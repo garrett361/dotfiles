@@ -19,6 +19,7 @@ REPOS=(
     flash-attention
     Megatron-LM
     ring-flash-attention
+    triton
 )
 JOBS=4
 
