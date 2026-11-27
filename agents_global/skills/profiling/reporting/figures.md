@@ -10,6 +10,7 @@ two left-aligned timelines plus a per-category delta panel).
 - One panel per arm, stacked, sharing a time axis in milliseconds.
 - Rows per stream of interest: `timeline_figure.py` draws the main compute stream, plus a communication row
   with `--comm-kernel REGEX`.
+- The communication row defaults to FSDP's backward reduce-scatters; for the forward all-gathers pass `--comm-kernel nccl --comm-step-marker forward --launch-annotation '^FSDP::all_gather \(' --comm-row-label all-gather`.
 - Align both arms at the start of the region that changed, at t = 0, and mark where the region ends in each
   arm (see "What reads well").
 - Color by category, name the region (`--region-label`, shown with its length on each panel), and annotate

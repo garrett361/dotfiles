@@ -63,7 +63,7 @@ Op level:
   measured waits inside the kernel and contention, comparably across implementations? `tools/exposed-comm.md`
   (`scripts/exposed_comm.py`, `scripts/triton_event_recorder.py`; known-answer controls: `scripts/exposed_comm_controls.py`).
 - What should this cost in principle, compute- vs bandwidth-bound per op, and what MFU could it reach? `scripts/roofline.py`
-  over a TOML ops file in the investigation's `inputs/` (no GPU); `--measured` sets `step_accounting.py --csv` totals beside it.
+  over a TOML ops file in the investigation's `inputs/` (no GPU); `--measured` sets `step_accounting.py --csv` totals beside it; at what tokens per GPU compute would hide communication: `roofline.py --sweep` / `--balance` with pass multipliers in `calls`.
 
 End to end, from traces:
 - Why doesn't an op win show up in step time? Capture both arms (`tools/torch-profiler.md`), then diff them with
