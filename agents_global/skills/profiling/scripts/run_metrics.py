@@ -33,9 +33,13 @@ quartiles and the count of values). The mean suits all-step views, where one-tim
 dropped, and a metric with no values in a run is reported on stderr. `--run` can replace `--csv` in lines mode
 too; bars need the summary CSV. `--pool` merges the `--run`s that share a GROUP:VARIANT into one row whose statistic
 is taken over all their selected values, e.g. the per-arm median of a once-per-run value (a startup phase logged at
-the first step) over repeated runs of the arm. METRIC may also be a per-step ratio 'NUM / DEN' or 'NUM / DEN * SCALE' (spaces
-around `/` and `*` required, since metric names contain slashes), e.g.
-"s_per_mtok=time/forward_backward / progress/num_tokens * 1e6" to normalize a time by a varying per-step workload.
+the first step) over repeated runs of the arm. METRIC may also be a per-step product and ratio of terms and constants, evaluated
+left to right, such as 'NUM / DEN', 'NUM / DEN * SCALE' or 'A * B / C' (spaces around `/` and `*` required, since
+metric names contain slashes), e.g. "s_per_mtok=time/forward_backward / progress/num_tokens * 1e6" to normalize a
+time by a varying per-step workload, or "tokens=perf/throughput * time/forward_backward" to recover a count that a
+rate was computed from. Such products may be added and subtracted with ` + ` and ` - `, e.g. "perf/throughput *
+time/forward_backward - progress/input_tokens - progress/output_tokens". A step missing any term, or dividing by
+zero, is skipped. In `--step-table`, the METRIC text itself names the column.
 Each term of METRIC may be `delta(NAME)`, the per-step increase of a cumulative counter, and may end in `@RUN_DIR` to
 read it from another run. E.g. when arm B pads rows that arm A does not, on the same samples, B's non-padding
 tokens/s/GPU on 64 GPUs is "tok_s_gpu=delta(progress/num_tokens)@runs/a / time/step * 0.015625".
@@ -49,6 +53,18 @@ limits the steps and `--digits` sets the printed precision. METRIC takes the sam
 fewer than 80% of steps stall) and the steps more than X above it (count, share, range of the excess), for counting
 stalls such as a node's power-brake episodes.
 
+Fit: `--fit "COLUMN=Y ~ X"` (repeatable) fits Y = intercept + slope * X by least squares over each run's `--steady`
+steps, writes one CSV row per run and fit to `--out`, and prints intercept and slope with standard errors, r^2,
+residual std (n - 2 degrees of freedom) and step count.
+Y and X take the METRIC forms above. Use it to split a per-step time into a fixed part and a part proportional to a
+workload that varies from step to step, e.g. "fb=time/forward_backward ~ perf/throughput * time/forward_backward"
+gives seconds per token (slope) and the per-step cost that does not scale with tokens (intercept: optimizer, clip).
+
+Large logs: `--line-filter TEXT` (repeatable) parses only the `.jsonl` lines that contain any TEXT, streaming the
+file, so a multi-GB log that several processes write (e.g. `--line-filter '"producer": "trainer"'`, plus
+`--line-filter '"progress/input_tokens"'` to also keep one other process's step records) is read in one pass and in
+little memory. Each file is read once per invocation and shared by every metric.
+
 Usage:
   uv run --script run_metrics.py --out parity.csv --step-table optim/grad_norm --step-table time/step \\
     --run "dsv4:main=runs/main" --run "dsv4:fix=runs/fix"
@@ -60,12 +76,17 @@ Usage:
   uv run --script run_metrics.py --csv summary.csv --out steps.png --lines time/step --steady 5 20
   uv run --script run_metrics.py --out summary.csv --steady 5 20 --summarize "step_s=time/step" \\
     --summarize "peak_gib=perf/peak_memory" --run "qwen:A0=runs/a0/bench" --run "qwen:A1=runs/a1/bench"
+  uv run --script run_metrics.py --out fit.csv --steady 5 50 --prefer producer=trainer \\
+    --line-filter '"producer": "trainer"' --fit "fb=time/forward_backward ~ perf/throughput * time/forward_backward" \\
+    --run "prod:v2=runs/v2"
 """
 
 import argparse
 import csv
+import functools
 import json
 import math
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -105,11 +126,20 @@ def parse_args():
                         help="with --step-table, count steps more than X above the run's 20th percentile over the table's steps")
     parser.add_argument("--prefer", default=None, metavar="KEY=VALUE",
                         help="when several records of a step carry a metric, take the one whose KEY equals VALUE")
+    parser.add_argument("--fit", action="append", default=[], metavar="COLUMN=Y ~ X",
+                        help="least-squares Y = intercept + slope * X per run over the --steady steps")
+    parser.add_argument("--line-filter", action="append", default=[], metavar="TEXT",
+                        help="parse only .jsonl lines containing any TEXT, streaming the file (repeatable)")
     args = parser.parse_args()
     args.prefer = tuple(args.prefer.split("=", 1)) if args.prefer else None
     args.step_mod = tuple(map(int, args.step_mod.split(":"))) if args.step_mod else None
     args.not_step_mod = tuple(map(int, args.not_step_mod.split(":"))) if args.not_step_mod else None
+    global LINE_FILTERS
+    LINE_FILTERS = tuple(args.line_filter)
     return args
+
+
+LINE_FILTERS: tuple[str, ...] = ()
 
 
 def step_selected(step, args):
@@ -308,10 +338,14 @@ def flatten(record, prefix=""):
     return flat
 
 
-def read_records(path):
+@functools.lru_cache(maxsize=None)
+def read_records(path, line_filters=()):
+    """Records of a .json result or a .jsonl log; with line_filters, only the lines that contain any of them."""
     if path.suffix == ".json":
         return [{"step": 0, **flatten(json.loads(path.read_text()))}]
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    with path.open(errors="replace") as f:
+        return [json.loads(line) for line in f
+                if line.strip() and (not line_filters or any(text in line for text in line_filters))]
 
 
 def load_steps(run_dir, metric, prefer=None):
@@ -320,7 +354,7 @@ def load_steps(run_dir, metric, prefer=None):
     path = Path(run_dir)
     if not path.is_file():
         path = path / "monitors/file/metrics.jsonl"
-    for record in read_records(path):
+    for record in read_records(path, LINE_FILTERS):
         step = record.get("step")
         if step is None or metric not in record:
             continue
@@ -344,18 +378,98 @@ def load_term(run_dir, term, prefer=None):
     return load_steps(run_dir, term, prefer)
 
 
+def load_operand(run_dir, text, prefer=None):
+    """A constant (float) or a per-step dict of a term's values."""
+    try:
+        return float(text)
+    except ValueError:
+        return dict(load_term(run_dir, text, prefer))
+
+
 def load_metric(run_dir, spec, prefer=None):
-    """Per-step values of a term (see load_term), or of the per-step ratio for a spec 'NUM / DEN [* SCALE]'."""
-    if " / " not in spec:
+    """Per-step values of a sum or difference of products (see load_product), over the steps every product has."""
+    parts = re.split(r" ([+-]) ", spec)
+    if len(parts) == 1:
+        return load_product(run_dir, spec, prefer)
+    products = [dict(load_product(run_dir, part.strip(), prefer)) for part in parts[::2]]
+    steps = set.intersection(*(set(product) for product in products))
+    values = []
+    for s in sorted(steps):
+        value = products[0][s]
+        for sign, product in zip(parts[1::2], products[1:]):
+            value = value + product[s] if sign == "+" else value - product[s]
+        values.append((s, value))
+    return values
+
+
+def load_product(run_dir, spec, prefer=None):
+    """Per-step values of a term (see load_term), or of 'T1 op T2 op ...' with op in {*, /}, left to right."""
+    parts = re.split(r" ([*/]) ", spec)
+    if len(parts) == 1:
         return load_term(run_dir, spec, prefer)
-    numerator, denominator = spec.split(" / ", 1)
-    scale = 1.0
-    if " * " in denominator:
-        denominator, scale_text = denominator.split(" * ", 1)
-        scale = float(scale_text)
-    den_by_step = dict(load_term(run_dir, denominator.strip(), prefer))
-    numerator_steps = load_term(run_dir, numerator.strip(), prefer)
-    return [(s, v / den_by_step[s] * scale) for s, v in numerator_steps if den_by_step.get(s)]
+    operands = [load_operand(run_dir, part.strip(), prefer) for part in parts[::2]]
+    steps = set.intersection(*(set(op) for op in operands if isinstance(op, dict)))
+    values = []
+    for s in sorted(steps):
+        value = operands[0] if isinstance(operands[0], float) else operands[0][s]
+        for op, operand in zip(parts[1::2], operands[1:]):
+            factor = operand if isinstance(operand, float) else operand[s]
+            if op == "*":
+                value *= factor
+            elif factor:
+                value /= factor
+            else:
+                value = None
+                break
+        if value is not None:
+            values.append((s, value))
+    return values
+
+
+def write_fit(rows, args):
+    """Least-squares Y = intercept + slope * X per run and fit over the --steady steps, as CSV and markdown."""
+    out_rows = []
+    for row in rows:
+        for fit in args.fit:
+            column, formula = fit.split("=", 1)
+            y_spec, x_spec = (side.strip() for side in formula.split(" ~ ", 1))
+            ys = dict(load_metric(row["run_dir"], y_spec, args.prefer))
+            xs = dict(load_metric(row["run_dir"], x_spec, args.prefer))
+            steps = [s for s in sorted(set(ys) & set(xs))
+                     if (not args.steady or args.steady[0] <= s <= args.steady[1])
+                     and math.isfinite(ys[s]) and math.isfinite(xs[s])]
+            result = {"group": row["group"], "variant": row["variant"], "fit": column, "n": len(steps)}
+            if len(steps) >= 3:
+                x = [xs[s] for s in steps]
+                y = [ys[s] for s in steps]
+                line = statistics.linear_regression(x, y)
+                residuals = [yi - line.intercept - line.slope * xi for xi, yi in zip(x, y)]
+                r = statistics.correlation(x, y)
+                resid_std = math.sqrt(sum(e * e for e in residuals) / (len(x) - 2))
+                x_mean = statistics.fmean(x)
+                sxx = sum((xi - x_mean) ** 2 for xi in x)
+                result.update(intercept=line.intercept, slope=line.slope, r2=r * r, resid_std=resid_std,
+                              intercept_se=resid_std * math.sqrt(1 / len(x) + x_mean**2 / sxx),
+                              slope_se=resid_std / math.sqrt(sxx), x_min=min(x), x_max=max(x))
+            else:
+                print(f"warning: {column}: fewer than 3 steps with both terms in {row['run_dir']}", file=sys.stderr)
+            out_rows.append(result)
+    fields = ["group", "variant", "fit", "n", "intercept", "intercept_se", "slope", "slope_se", "r2", "resid_std",
+              "x_min", "x_max"]
+    with open(args.out, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(out_rows)
+    print("| group | variant | fit | n | intercept (+- se) | slope (+- se) | r^2 | resid std | x range |")
+    print("|---|---|---|---:|---:|---:|---:|---:|---|")
+    for r in out_rows:
+        if "slope" in r:
+            print(f"| {r['group']} | {r['variant']} | {r['fit']} | {r['n']} "
+                  f"| {r['intercept']:.4g} +- {r['intercept_se']:.2g} | {r['slope']:.4g} +- {r['slope_se']:.2g} "
+                  f"| {r['r2']:.3f} | {r['resid_std']:.3g} | {r['x_min']:.4g}-{r['x_max']:.4g} |")
+        else:
+            print(f"| {r['group']} | {r['variant']} | {r['fit']} | {r['n']} | | | | | |")
+    print(f"wrote {args.out}")
 
 
 def draw_lines(rows, args):
@@ -441,6 +555,9 @@ def main():
         return
     if args.step_table:
         write_step_table(rows, args)
+        return
+    if args.fit:
+        write_fit(rows, args)
         return
     fig = draw_lines(rows, args) if args.lines else draw_bars(rows, args)
     if args.title:
