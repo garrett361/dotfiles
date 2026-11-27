@@ -30,10 +30,11 @@ The ops file (all expressions are strings evaluated over `[params]`; a param is 
   with `per = "step"`), `ref` (source reference) and `mfu_counted` (bool, informational).
 
 Output (markdown, stdout): device peaks with ridge points, one table per group (`--group-by FIELD`, default
-`group`) with per-op FLOPs, bytes, intensity, ridge, bound, ideal ms per micro batch and share, a group summary, a
-per-layer-kind view (compute, bandwidth-bound and communication ms per layer), totals (ideal ms, compute- vs
-bandwidth-bound share, ideal MFU under the file's definition), a communication table, and every op's formulas. With `--measured CSV` (e.g. `step_accounting.py --csv`: first
-column row names, one column of ms), `--map LABEL:REGEX` (repeatable; CSV rows whose name matches REGEX, first map
+`group`) with per-op FLOPs, bytes, intensity, ridge, bound, ideal us per call (to set beside per-kernel trace
+times), ideal ms per micro batch and share, a group summary, a per-layer-kind view (compute, bandwidth-bound and
+communication ms per layer, with the per-layer overlap bound), totals (ideal ms, compute- vs bandwidth-bound share,
+ideal MFU under the file's definition), a communication table, and every op's formulas. With `--measured CSV`
+(e.g. `step_accounting.py --csv`: first column row names, one column of ms), `--map LABEL:REGEX` (repeatable; CSV rows whose name matches REGEX, first map
 wins, are summed into LABEL, a value of `--measured-by FIELD`, default the group-by field) adds measured vs ideal
 per label, with each label's achieved TFLOP/s (its ops' FLOPs over the measured time, so FLOPs the ops file
 does not count, such as recompute it leaves out, lower it). `--measured-column` picks the CSV column (default the first data column) and `--measured-scale`
@@ -235,14 +236,14 @@ def group_tables(ops: list[Op], by: str, total_s: float, compute: dict, memory: 
     for label, members in sorted(groups.items(), key=lambda item: -sum(op.seconds for op in item[1])):
         group_s = sum(op.seconds for op in members)
         lines += [f"### {label}: {group_s * 1e3:.3f} ms ({pct(group_s, total_s)})", ""]
-        lines += ["| op | peak | calls | GFLOP | GB | FLOP/B | ridge | bound | ms | % |"]
-        lines += ["|---|---|---:|---:|---:|---:|---:|---|---:|---:|"]
+        lines += ["| op | peak | calls | GFLOP | GB | FLOP/B | ridge | bound | us per call | ms | % |"]
+        lines += ["|---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|"]
         for op in sorted(members, key=lambda op: -op.seconds):
             bound = "compute" if op.compute_bound else "bw"
             lines.append(
                 f"| {op.name} | {op.spec['peak']} | {num(op.calls)} | {num(op.total_flops / 1e9)} | "
                 f"{num(op.total_bytes / 1e9)} | {intensity(op)} | {num(ridge(op, compute, memory))} | {bound} | "
-                f"{op.seconds * 1e3:.3f} | {pct(op.seconds, total_s)} |"
+                f"{op.seconds_per_call * 1e6:.1f} | {op.seconds * 1e3:.3f} | {pct(op.seconds, total_s)} |"
             )
         lines.append("")
     return lines
