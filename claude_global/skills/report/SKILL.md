@@ -7,7 +7,7 @@ description: How to organize and write a report that people will read, such as a
 
 A reader should get the answer in the first screen and the evidence for it in the rest. The page has no length cap; the chat reply that delivers it stays short.
 
-For reports on what is in a dataset, also read `data.md`. To publish a report as a Hugging Face Space for the team, also read `hf-space.md`.
+For reports on what is in a dataset, also read `data.md`. For a report on why a specific setup (cluster, parallel layout, training or inference run) performs as it does and how to speed it up, also read `perf-investigation.md`. To publish a report as a Hugging Face Space for the team, also read `hf-space.md`.
 
 ## Order
 
