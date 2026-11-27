@@ -59,6 +59,7 @@ a PR. Its steps have no optimizer, so take full-step timing claims from SFT runs
 - Keep full-model untraced runs as the timing claim.
 - Its first 6 layers are sliding, sliding, CSA, HCA, CSA, HCA (`compress_ratios` 0, 0, 4, 128, 4, 128 in
   the DeepSeek-V4-Flash-0731 `config.json`), so the proxy exercises all three attention layer types.
+- DeepSeek V4 with EP 8 inside a node, on 2 or more nodes: about 98% of the FSDP NIC bytes per layer are expert weights (on 2 nodes, 805 MB of expert all-gather per rank per layer against about 17 MB of dense all-gather per NIC), because each expert shard group has one rank per node and so runs on a single rail.
 
 ## Launching on Slurm
 
@@ -71,6 +72,7 @@ a PR. Its steps have no optimizer, so take full-step timing claims from SFT runs
 - Any `--slurm.*` flag sends a single-node config through Slurm; pass `--slurm.partition <p>`, since it
   defaults to `cluster` (the job name defaults to `prime-rl`). The script uses `output_dir` verbatim after
   `cd $PROJECT_DIR`, so pass an absolute `--output-dir` if you launch from elsewhere.
+- Multi-node SFT inside an existing allocation: a `multi_node` deployment requires `[slurm]` and runs only as an sbatch script (as of prime-rl `401be2c46` and `main` on 2026-11-27). Instead render a single-node config with `uv run sft ... --no-monitors.prime --dry-run`, with `data.batch_size` sized for all nodes, then on every node (`srun --jobid=<job> --overlap -N<N> --ntasks-per-node=1`) run `torchrun --nnodes <N> --nproc-per-node 8 --rdzv-backend c10d --rdzv-endpoint <first host>:<port> -m prime_rl.trainer.sft.train @ <run dir>/configs/attempt_<a>/resolved/sft.json`, exporting `PRL_ATTEMPT_CONFIG_DIR` (that `resolved/` directory) and `PRL_ATTEMPT_LOG_DIR` (`<run dir>/logs/attempt_<a>`) as the sbatch templates do.
 
 ## Startup timing without a capture
 
@@ -100,3 +102,4 @@ re-run the run-directory check, which rejects anything the launcher did not writ
 - Jobs run `uv sync` at start and can fail on transient GitHub errors fetching wheels; resubmit.
 - Fake data with `length = "fixed"` is one full-length document per row, so document-boundary code paths
   only see one case; use real packed data when they matter.
+- Fake data with `length = "variable"` changes shapes every step, so hand-written Triton kernels respecialize and DeepGEMM JIT-compiles as new shapes appear, giving multi-second stall steps (DeepSeek V4: mHC kernels, 3 stalls in the first 17 of 40 steps, none after). For timing use `data.pad_to_seq_len = true`, or report steady state after the last compile event (`scripts/compile_events.py`).
