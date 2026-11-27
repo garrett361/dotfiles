@@ -20,11 +20,13 @@ torch.optim's step range) is assigned:
   e.g. `prime_rl::...`, `flash_attn_3::...`); `inductor` (`triton_*`); `copy` (memcpy, memset); `eager` (the rest).
   Custom comes before inductor because the profiler can name a custom op's Triton kernel like an Inductor kernel.
 - a recompute flag (activation checkpointing): a backward-pass kernel moves to pass `recompute` when it is launched
-  inside a custom op (whatever its class) whose name does not match `--backward-op`, when it is a GEMM whose launching
-  op's `Input Dims` and `Input Strides` both equal a forward GEMM's in the same layer type, or when it is an Inductor
-  kernel listed for its layer type in `--recompute-kernels` (JSON
-  `{"<layer type>": [kernel names]}`, from `inductor_kernels.py --recompute-json`). Strides matter because a dgrad GEMM
-  often has a forward GEMM's dims (`dx = dy @ W` for one linear has the dims of `x @ W.T` for another linear in the
+  inside custom ops (whatever its class) none of whose names match `--backward-op` (so a helper op such as a peer
+  exchange called from a backward op stays backward), when it is a GEMM (whatever its class) whose launching op's
+  `Input Dims` and `Input Strides` both equal a forward GEMM's in the same layer type, or when its name is listed for
+  its layer type in `--recompute-kernels` (JSON `{"<layer type>": [kernel names]}`, from `inductor_kernels.py
+  --recompute-json`, or hand-written for kernels whose name marks them as forward, e.g. a user Triton kernel
+  `..._fwd_kernel` that a compiled backward launches), whatever `--class` rule relabeled it. Strides matter because a
+  dgrad GEMM often has a forward GEMM's dims (`dx = dy @ W` for one linear has the dims of `x @ W.T` for another linear in the
   layer, or for the same linear when it is square), but reads the weight in its stored layout, where the forward reads
   a transposed view; the recompute replays the forward call, strides included. A gradient GEMM whose dims and strides
   both equal a forward GEMM's still counts as recompute, so totals over passes are exact and the pass split can be
@@ -161,14 +163,15 @@ def kernel_rows(args):
         segment = found.group("segment")
         cls = classify(k, chain, launch_context(stack), args, class_rules)
         custom = next((o["name"] for o in reversed(chain) if is_custom(o["name"])), "")
+        customs = " > ".join(o["name"] for o in chain if is_custom(o["name"]))
         rows.append(dict(
             ts=k["ts"], dur=k["dur"], name=k["name"], short=short_name(k["name"]), stream=k["tid"], cls=cls,
-            segment=segment, seg_start=mark["ts"], custom=custom, site=site(chain, custom),
+            segment=segment, seg_start=mark["ts"], custom=custom, customs=customs, site=site(chain, custom),
             ltype=next((label for rx, label in layer_types if rx.search(segment)), segment),
             pass_="backward" if "backward" in found.group("pass") else "forward",
             compiled=any(o["name"].startswith(COMPILED) for o in stack),
             gemm_operands=json.dumps([chain[-1].get("args", {}).get(k) for k in ("Input Dims", "Input Strides")])
-            if cls == "gemm" and chain else None,
+            if chain and (re.search(args.gemm, k["name"], re.I) or GEMM_OP.match(chain[-1]["name"])) else None,
             bytes=arg_bytes(chain[-1]) if chain else 0,
             compiled_gemm=(chain[-1]["ts"] if chain and GEMM_OP.match(chain[-1]["name"]) and not custom
                            and any(o["name"].startswith("CompiledFunctionBackward") for o in chain) else None),
@@ -208,9 +211,9 @@ def mark_recompute(rows, args):
             if sequenced[key]:
                 r["pass_"] = "recompute"
             continue
-        forward_custom = bool(r["custom"]) and not re.search(args.backward_op, r["custom"], re.I)
-        forward_gemm = r["cls"] == "gemm" and r["gemm_operands"] in forward_gemms[r["ltype"]]
-        listed = r["cls"] == "inductor" and r["name"] in recompute_names[r["ltype"]]
+        forward_custom = bool(r["custom"]) and not re.search(args.backward_op, r["customs"], re.I)
+        forward_gemm = r["gemm_operands"] is not None and r["gemm_operands"] in forward_gemms[r["ltype"]]
+        listed = r["cls"] != "nccl" and r["name"] in recompute_names[r["ltype"]]
         if forward_custom or forward_gemm or listed:
             r["pass_"] = "recompute"
 

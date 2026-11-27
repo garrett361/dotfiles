@@ -40,6 +40,19 @@ per label, with each label's achieved TFLOP/s (its ops' FLOPs over the measured 
 does not count, such as recompute it leaves out, lower it). `--measured-column` picks the CSV column (default the first data column) and `--measured-scale`
 multiplies measured values (e.g. 0.5 for a two-micro-batch step).
 
+`--label LABEL:REGEX` (repeatable, first match wins on the op name, unmatched ops get `unlabeled`) sets each op's
+field `label`, so `--group-by label` or `--measured-by label` compares ideal and measured time on groups the ops file
+does not define (e.g. kernel groups a trace classifies). `--measured` takes a comma-separated list of CSVs (e.g. one per
+rank); each is mapped on its own, the table shows the mean per label plus the largest file's value and its index.
+`--measured-key COL1,COL2,...` names each CSV row by those columns joined with `|` instead of the first column (e.g.
+`layer_type,pass_,cls` for `layer_inventory.py`'s `_inventory.csv`, with `--measured-column ms`), and
+`--calls-column COL` sums a launch count per label for a per-call column. `--row-scale REGEX=X` (repeatable, first
+match) multiplies the rows whose name matches by X on top of `--measured-scale`, e.g. to extrapolate a proxy's
+per-layer-type measurements to a full model's layer counts; `--measured-filter REGEX` ignores rows whose name does not
+match (e.g. other layer types and passes, which would otherwise be listed as unmapped). The measured table also gives the achieved bandwidth (the
+label's ideal bytes over its measured time) and whether the ideal is mostly bandwidth-bound; `--measured-csv OUT` writes
+it.
+
 `--sweep NAME=V1,V2,...` adds a table of the compute ideal, its bandwidth-bound part, the communication total and
 each layer kind's compute and communication ms per layer at each value of one param (e.g. tokens per GPU), and
 `--balance NAME=LO,HI` bisects for the value at which the compute ideal equals the communication total (assumes
@@ -49,6 +62,8 @@ one crossing in the interval). To compare one pass or one layer kind, put multip
 Usage:
   uv run --script roofline.py OPS.toml [--set n_layers=6] [--set micro_batches=100] [--group-by kind]
        [--measured step_accounting.csv --measured-scale 0.5 --map "moe_gemm:MoE expert GEMM" ...]
+       [--label "mHC:^mhc" --group-by label --measured a.csv,b.csv --measured-key layer_type,pass_,cls
+        --measured-column ms --calls-column launches --row-scale "^CSA=10.5" --measured-csv out.csv]
        [--sweep T=8192,32768,131072] [--balance T=1024,1048576]
 """
 
@@ -387,52 +402,99 @@ def comm_section(comm_ops: list[Op], total_s: float) -> list[str]:
     return lines + [""]
 
 
-def measured_section(args, ops: list[Op], total_s: float) -> list[str]:
-    with open(args.measured, newline="") as handle:
+def read_measured(path: str, args, maps: list) -> tuple[dict, dict, list, str]:
+    with open(path, newline="") as handle:
         rows = list(csv.reader(handle))
     header, body = rows[0], rows[1:]
     column = header.index(args.measured_column) if args.measured_column else 1
-    maps = []
-    for item in args.map:
-        label, _, pattern = item.partition(":")
-        maps.append((label, re.compile(pattern)))
-    measured = defaultdict(float)
+    keys = [header.index(col) for col in args.measured_key.split(",")] if args.measured_key else [0]
+    calls_col = header.index(args.calls_column) if args.calls_column else None
+    scales = [(re.compile(item.rpartition("=")[0]), float(item.rpartition("=")[2])) for item in args.row_scale]
+    measured, calls = defaultdict(float), defaultdict(float)
     unmapped = []
     for row in body:
         if len(row) <= column or not row[column]:
             continue
-        value = float(row[column]) * args.measured_scale
-        label = next((label for label, pattern in maps if pattern.search(row[0])), None)
+        name = "|".join(row[k] for k in keys)
+        if args.measured_filter and not re.search(args.measured_filter, name):
+            continue
+        scale = args.measured_scale * next((x for rx, x in scales if rx.search(name)), 1.0)
+        value = float(row[column]) * scale
+        label = next((label for label, pattern in maps if pattern.search(name)), None)
         if label is None:
-            unmapped.append((row[0], value))
+            unmapped.append((name, value))
         else:
             measured[label] += value
+            if calls_col is not None and row[calls_col]:
+                calls[label] += float(row[calls_col]) * scale
+    return measured, calls, unmapped, header[column]
+
+
+def measured_section(args, ops: list[Op], total_s: float, memory: Resource) -> list[str]:
+    maps = []
+    for item in args.map:
+        label, _, pattern = item.partition(":")
+        maps.append((label, re.compile(pattern)))
+    paths = args.measured.split(",")
+    per_file = [read_measured(path, args, maps) for path in paths]
+    n = len(per_file)
+    measured, calls = defaultdict(float), defaultdict(float)
+    for m, c, _, _ in per_file:
+        for label, value in m.items():
+            measured[label] += value / n
+        for label, value in c.items():
+            calls[label] += value / n
+    unmapped_sum = defaultdict(float)
+    for _, _, unmapped, _ in per_file:
+        for name, value in unmapped:
+            unmapped_sum[name] += value / n
     by = args.measured_by or args.group_by
-    ideal, flops = defaultdict(float), defaultdict(float)
+    ideal, flops, nbytes, bw_ms = defaultdict(float), defaultdict(float), defaultdict(float), defaultdict(float)
     for op in ops:
         ideal[op.field(by)] += op.seconds * 1e3
         flops[op.field(by)] += op.total_flops
+        nbytes[op.field(by)] += op.total_bytes
+        if not op.compute_bound:
+            bw_ms[op.field(by)] += op.seconds * 1e3
     labels = list(dict.fromkeys(label for label, _ in maps))
+    many = n > 1
     lines = [
         f"## Measured vs ideal by {by}",
         "",
-        f"Measured: `{args.measured}` column `{header[column]}` x {num(args.measured_scale)}.",
+        f"Measured: `{args.measured}` column `{per_file[0][3]}` x {num(args.measured_scale)}"
+        + (f", mean over {n} files" if many else "")
+        + (f", row scales {', '.join(args.row_scale)}" if args.row_scale else "")
+        + f". Achieved TB/s = the label's ideal bytes over its measured time, against {memory.value / 1e12:.2f} TB/s.",
         "",
-        "| label | measured ms | ideal ms | measured / ideal | gap ms | measured TFLOP/s |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| label | measured ms | " + ("max ms (file) | " if many else "") + ("calls | ms/call | " if args.calls_column else "")
+        + "ideal ms | bound | measured / ideal | gap ms | measured TFLOP/s | achieved TB/s |",
+        "|---|---:|" + ("---:|" if many else "") + ("---:|---:|" if args.calls_column else "") + "---:|---|---:|---:|---:|---:|",
     ]
+    out_rows = []
     for label in sorted(labels, key=lambda label: -(measured[label] - ideal[label])):
         ratio = f"{measured[label] / ideal[label]:.2f}x" if ideal[label] else "-"
         rate = f"{flops[label] / measured[label] / 1e9:.0f}" if measured[label] and flops[label] else "-"
+        tbps = f"{nbytes[label] / measured[label] / 1e9:.2f}" if measured[label] and nbytes[label] else "-"
+        bound = "-" if not ideal[label] else ("bw" if bw_ms[label] >= ideal[label] / 2 else "compute")
+        values = [m.get(label, 0.0) for m, _, _, _ in per_file]
+        worst = max(range(n), key=lambda i: values[i])
+        per_call = f"{measured[label] / calls[label]:.3f}" if calls[label] else "-"
         lines.append(
-            f"| {label} | {measured[label]:.3f} | {ideal[label]:.3f} | {ratio} | {measured[label] - ideal[label]:.3f} "
-            f"| {rate} |"
+            f"| {label} | {measured[label]:.3f} | "
+            + (f"{values[worst]:.3f} ({worst}) | " if many else "")
+            + (f"{calls[label]:g} | {per_call} | " if args.calls_column else "")
+            + f"{ideal[label]:.3f} | {bound} | {ratio} | {measured[label] - ideal[label]:.3f} | {rate} | {tbps} |"
         )
+        out_rows.append(dict(label=label, measured_ms=round(measured[label], 4), max_ms=round(values[worst], 4),
+                             max_file=worst, calls=round(calls[label], 2), ideal_ms=round(ideal[label], 4), bound=bound,
+                             gap_ms=round(measured[label] - ideal[label], 4), ideal_gflop=round(flops[label] / 1e9, 3),
+                             ideal_gb=round(nbytes[label] / 1e9, 4)))
     mapped_ms, ideal_mapped = sum(measured.values()), sum(ideal[label] for label in labels)
     ratio = f"{mapped_ms / ideal_mapped:.2f}x" if ideal_mapped else "-"
+    pad = ("| " if many else "") + ("| | " if args.calls_column else "")
     lines += [
-        f"| **mapped total** | **{mapped_ms:.3f}** | **{ideal_mapped:.3f}** | **{ratio}** | "
-        f"**{mapped_ms - ideal_mapped:.3f}** | |",
+        f"| **mapped total** | **{mapped_ms:.3f}** | {pad}**{ideal_mapped:.3f}** | | **{ratio}** | "
+        f"**{mapped_ms - ideal_mapped:.3f}** | | |",
         "",
     ]
     unmatched_ideal = [label for label in ideal if label not in labels]
@@ -442,10 +504,19 @@ def measured_section(args, ops: list[Op], total_s: float) -> list[str]:
             + ", ".join(f"{label} ({ideal[label]:.3f} ms)" for label in sorted(unmatched_ideal))
             + "."
         )
-    if unmapped:
+    if unmapped_sum:
         lines.append(
-            "Measured rows not mapped: " + ", ".join(f"{name} ({value:.3f} ms)" for name, value in unmapped) + "."
+            "Measured rows not mapped: "
+            + ", ".join(f"{name} ({value:.3f} ms)" for name, value in unmapped_sum.items())
+            + f". Sum {sum(unmapped_sum.values()):.3f} ms."
         )
+    if args.measured_csv:
+        with open(args.measured_csv, "w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(out_rows[0]) if out_rows else ["label"])
+            writer.writeheader()
+            writer.writerows(out_rows)
+            for name, value in unmapped_sum.items():
+                writer.writerow(dict(label=f"unmapped: {name}", measured_ms=round(value, 4)))
     return lines + [""]
 
 
@@ -563,6 +634,12 @@ def main() -> None:
     parser.add_argument("--measured-by", default=None, help="op field the --map labels refer to (default: --group-by)")
     parser.add_argument("--measured-column", default=None, help="CSV column with the values (default: second column)")
     parser.add_argument("--measured-scale", type=float, default=1.0, help="multiply measured values (default 1)")
+    parser.add_argument("--measured-key", default=None, help="comma list of CSV columns naming a row (default: first)")
+    parser.add_argument("--calls-column", default=None, help="CSV column with launch counts, for ms per call")
+    parser.add_argument("--row-scale", action="append", default=[], metavar="REGEX=X", help="scale matching rows by X")
+    parser.add_argument("--measured-csv", default=None, help="write the measured vs ideal table to this CSV")
+    parser.add_argument("--measured-filter", default=None, help="regex: ignore CSV rows whose name does not match")
+    parser.add_argument("--label", action="append", default=[], metavar="LABEL:REGEX", help="op name -> field label")
     parser.add_argument("--sweep", default=None, metavar="NAME=V1,V2,...", help="tabulate totals over a param's values")
     parser.add_argument("--balance", default=None, metavar="NAME=LO,HI", help="find where compute equals comm")
     args = parser.parse_args()
@@ -571,6 +648,10 @@ def main() -> None:
         spec = tomllib.load(handle)
     raw = dict(spec.get("params", {}))
     raw.update(parse_assignments(args.set, parser, "--set"))
+    label_rules = [(item.partition(":")[0], re.compile(item.partition(":")[2])) for item in args.label]
+    for entry in spec["ops"]:
+        if label_rules:
+            entry["label"] = next((label for label, rx in label_rules if rx.search(entry["name"])), "unlabeled")
     params, compute, memory, links, ops, comm_ops = evaluate(spec, raw)
     total_s = sum(op.seconds for op in ops)
 
@@ -587,7 +668,7 @@ def main() -> None:
     lines += peak_table(ops, total_s)
     lines += layer_table(spec, params, ops, comm_ops)
     if args.measured:
-        lines += measured_section(args, ops, total_s)
+        lines += measured_section(args, ops, total_s, memory)
     lines += comm_section(comm_ops, total_s)
     lines += group_tables(ops, args.group_by, total_s, compute, memory)
     lines += formulas_section(spec, params, args.set)
