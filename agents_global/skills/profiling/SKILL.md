@@ -121,6 +121,7 @@ Runs, host and compiler:
   `scripts/sync_stacks/`, `sync_stacks_report.py` (file:line) and `join_sync_dumps.py`; syncs outside torch (NCCL, ctypes
   launches) and pageable copies per rank from nsys: `scripts/nsys_syncs.py`; `analysis/cuda-syncs.md`.
 - What is allocated at a run's peak, by allocation site, and which buffers differ between two arms' peaks? Record with `scripts/memory_history/` on PYTHONPATH (no project edit), or in prime-pt with its in-tree recorder (`PRL_MEMORY_RECORD=<dir>`, `PRL_MEMORY_SNAPSHOT_STEP=<n>`), whose pickled snapshot `scripts/memory_peak.py` reads directly; then `scripts/memory_peak.py` (`--diff`, `--blocks`).
+- Did a slow step retry allocations or call cudaMalloc? `scripts/alloc_stats/` on PYTHONPATH (per-rank, per-step allocator counters, no project edit), then `run_metrics.py --step-table "delta(alloc/num_alloc_retries)@<out>/alloc_rank<R>.jsonl"` beside the run's step time.
 - How much host RAM did a run or one phase of it take (pinned buffers, offloaded tensors, page cache), against the
   node's idle level? Log `/proc/meminfo` during the run, then `scripts/host_memory.py` (logger in its docstring).
 - Is each rank's pinned or offloaded host memory on its GPU's NUMA node (socket), and is one node short of memory
