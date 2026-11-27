@@ -13,8 +13,9 @@ The ops file (all expressions are strings evaluated over `[params]`; a param is 
 - `[params]`: named numbers or expressions over other params. `--set NAME=EXPR` overrides or adds one (repeatable).
   Expressions allow + - * / // % **, parentheses, and min, max, ceil, floor, log2, sqrt.
 - `[device]`: `bandwidth = "<name>"` picks the memory entry (default the first). `[device.compute.<name>]` and
-  `[device.memory.<name>]` and `[device.links.<name>]` each hold `value` (FLOP/s or bytes/s), `source` and optional
-  `verified` (default true; false prints the value as UNVERIFIED) and `dense` (compute peaks: dense or sparse).
+  `[device.memory.<name>]` and `[device.links.<name>]` each hold `value` (FLOP/s or bytes/s, a number or an
+  expression over `[params]`, so `--set` can swap in measured rates), `source` and optional `verified` (default
+  true; false prints the value as UNVERIFIED) and `dense` (compute peaks: dense or sparse).
 - `[layers]`: layer kind -> count expression. The kind `all` is shared: its ops run in every layer, and the
   per-layer view adds them to each other kind.
 - `[schedule]`: `micro_batches_per_step` expression; ops with `per = "step"` are amortized over it.
@@ -30,17 +31,24 @@ The ops file (all expressions are strings evaluated over `[params]`; a param is 
 
 Output (markdown, stdout): device peaks with ridge points, one table per group (`--group-by FIELD`, default
 `group`) with per-op FLOPs, bytes, intensity, ridge, bound, ideal ms per micro batch and share, a group summary, a
-per-layer-kind view, totals (ideal ms, compute- vs bandwidth-bound share, ideal MFU under the file's definition),
-a communication table, and every op's formulas. With `--measured CSV` (e.g. `step_accounting.py --csv`: first
+per-layer-kind view (compute, bandwidth-bound and communication ms per layer), totals (ideal ms, compute- vs
+bandwidth-bound share, ideal MFU under the file's definition), a communication table, and every op's formulas. With `--measured CSV` (e.g. `step_accounting.py --csv`: first
 column row names, one column of ms), `--map LABEL:REGEX` (repeatable; CSV rows whose name matches REGEX, first map
 wins, are summed into LABEL, a value of `--measured-by FIELD`, default the group-by field) adds measured vs ideal
 per label, with each label's achieved TFLOP/s (its ops' FLOPs over the measured time, so FLOPs the ops file
 does not count, such as recompute it leaves out, lower it). `--measured-column` picks the CSV column (default the first data column) and `--measured-scale`
 multiplies measured values (e.g. 0.5 for a two-micro-batch step).
 
+`--sweep NAME=V1,V2,...` adds a table of the compute ideal, its bandwidth-bound part, the communication total and
+each layer kind's compute and communication ms per layer at each value of one param (e.g. tokens per GPU), and
+`--balance NAME=LO,HI` bisects for the value at which the compute ideal equals the communication total (assumes
+one crossing in the interval). To compare one pass or one layer kind, put multipliers in `calls` and the
+`[layers]` counts and zero the others with `--set`.
+
 Usage:
   uv run --script roofline.py OPS.toml [--set n_layers=6] [--set micro_batches=100] [--group-by kind]
        [--measured step_accounting.csv --measured-scale 0.5 --map "moe_gemm:MoE expert GEMM" ...]
+       [--sweep T=8192,32768,131072] [--balance T=1024,1048576]
 """
 
 import argparse
@@ -148,11 +156,11 @@ class Op:
         return str(self.spec.get(name, "-"))
 
 
-def resources(table: dict) -> dict[str, Resource]:
+def resources(table: dict, params: Params) -> dict[str, Resource]:
     return {
         name: Resource(
             name,
-            float(entry["value"]),
+            float(params.eval(entry["value"])),
             entry.get("source", "no source given"),
             entry.get("verified", True) and "source" in entry,
             entry.get("dense"),
@@ -273,35 +281,50 @@ def peak_table(ops: list[Op], total_s: float) -> list[str]:
     return lines + [""]
 
 
-def layer_table(spec: dict, params: Params, ops: list[Op]) -> list[str]:
+def per_layer_seconds(layer_counts: dict, ops: list[Op], bw_only: bool = False) -> dict[str, float]:
+    """Seconds per layer of each kind other than the shared one, each including the shared kind's ops."""
+    per_layer = defaultdict(float)
+    for op in ops:
+        kind = op.spec.get("layer")
+        if kind is None or not layer_counts[kind] or (bw_only and op.compute_bound):
+            continue
+        per_layer[kind] += op.seconds / layer_counts[kind]
+    kinds = [kind for kind in layer_counts if kind != SHARED_LAYER] or [SHARED_LAYER]
+    shared = per_layer[SHARED_LAYER] if kinds != [SHARED_LAYER] else 0.0
+    return {kind: per_layer[kind] + shared for kind in kinds}
+
+
+def layer_table(spec: dict, params: Params, ops: list[Op], comm_ops: list[Op]) -> list[str]:
     layer_counts = {kind: params.eval(expr) for kind, expr in spec.get("layers", {}).items()}
     if not layer_counts:
         return []
-    per_layer = defaultdict(float)
-    per_layer_bw = defaultdict(float)
-    for op in ops:
-        kind = op.spec.get("layer")
-        if kind is None or not layer_counts[kind]:
-            continue
-        per_layer[kind] += op.seconds / layer_counts[kind]
-        per_layer_bw[kind] += 0 if op.compute_bound else op.seconds / layer_counts[kind]
-    kinds = [kind for kind in layer_counts if kind != SHARED_LAYER] or [SHARED_LAYER]
-    lines = ["## Per layer", "", "| layer kind | count | ms per layer | bw-bound ms per layer | ms, all of this kind |"]
-    lines.append("|---|---:|---:|---:|---:|")
-    shared = per_layer[SHARED_LAYER] if kinds != [SHARED_LAYER] else 0.0
-    shared_bw = per_layer_bw[SHARED_LAYER] if kinds != [SHARED_LAYER] else 0.0
-    layers_s = 0.0
-    for kind in kinds:
-        one = per_layer[kind] + shared
+    one_layer = per_layer_seconds(layer_counts, ops)
+    one_layer_bw = per_layer_seconds(layer_counts, ops, bw_only=True)
+    one_layer_comm = per_layer_seconds(layer_counts, comm_ops)
+    lines = ["## Per layer", ""]
+    lines += [
+        "| layer kind | count | ms per layer | bw-bound ms per layer | comm ms per layer | max(compute, comm) ms "
+        "| ms, all of this kind |"
+    ]
+    lines.append("|---|---:|---:|---:|---:|---:|---:|")
+    layers_s = overlapped_s = 0.0
+    for kind, one in one_layer.items():
         layers_s += one * layer_counts[kind]
+        bound = max(one, one_layer_comm[kind])
+        overlapped_s += bound * layer_counts[kind]
         lines.append(
-            f"| {kind} | {num(layer_counts[kind])} | {one * 1e3:.3f} | {(per_layer_bw[kind] + shared_bw) * 1e3:.3f} | "
-            f"{one * layer_counts[kind] * 1e3:.3f} |"
+            f"| {kind} | {num(layer_counts[kind])} | {one * 1e3:.3f} | {one_layer_bw[kind] * 1e3:.3f} | "
+            f"{one_layer_comm[kind] * 1e3:.3f} | {bound * 1e3:.3f} | {one * layer_counts[kind] * 1e3:.3f} |"
         )
     other_s = sum(op.seconds for op in ops if "layer" not in op.spec)
     lines += ["", f"All layers: {layers_s * 1e3:.3f} ms per micro batch; ops outside layers: {other_s * 1e3:.3f} ms.", ""]
-    if kinds != [SHARED_LAYER]:
-        lines += [f"Each kind's row includes the `{SHARED_LAYER}` ops ({shared * 1e3:.3f} ms per layer).", ""]
+    lines += [
+        f"Per-layer overlap bound: {overlapped_s * 1e3:.3f} ms per micro batch, the layers' time if each layer's "
+        "communication overlaps its own compute perfectly (meaningful per pass, when both belong to the same pass).",
+        "",
+    ]
+    if list(one_layer) != [SHARED_LAYER] and SHARED_LAYER in layer_counts:
+        lines += [f"Each kind's row includes the `{SHARED_LAYER}` ops.", ""]
     return lines
 
 
@@ -442,6 +465,92 @@ def formulas_section(spec: dict, params: Params, overrides: list[str]) -> list[s
     return lines + [""]
 
 
+def parse_assignments(items: list[str], parser: argparse.ArgumentParser, flag: str) -> dict[str, str]:
+    assignments = {}
+    for item in items:
+        name, sep, expr = item.partition("=")
+        if not sep:
+            parser.error(f"{flag} expects NAME=EXPR, got {item!r}")
+        assignments[name.strip()] = expr.strip()
+    return assignments
+
+
+def evaluate(spec: dict, raw: dict) -> tuple:
+    """Params, device resources and ops for one assignment of the params."""
+    params = Params(raw)
+    device = spec["device"]
+    compute = resources(device["compute"], params)
+    memories = resources(device["memory"], params)
+    memory = memories[device["bandwidth"]] if "bandwidth" in device else next(iter(memories.values()))
+    links = resources(device.get("links", {}), params)
+    ops, comm_ops = build_ops(spec, params, compute, memory, links)
+    return params, compute, memory, links, ops, comm_ops
+
+
+def sweep_row(spec: dict, raw: dict, name: str, value: float) -> dict:
+    params, _, _, _, ops, comm_ops = evaluate(spec, {**raw, name: value})
+    layer_counts = {kind: params.eval(expr) for kind, expr in spec.get("layers", {}).items()}
+    return {
+        "compute": sum(op.seconds for op in ops),
+        "bw": sum(op.seconds for op in ops if not op.compute_bound),
+        "comm": sum(op.seconds for op in comm_ops),
+        "per_layer": per_layer_seconds(layer_counts, ops) if layer_counts else {},
+        "per_layer_comm": per_layer_seconds(layer_counts, comm_ops) if layer_counts else {},
+    }
+
+
+def sweep_section(spec: dict, raw: dict, sweep: str, parser: argparse.ArgumentParser) -> list[str]:
+    name, sep, values = sweep.partition("=")
+    if not sep:
+        parser.error(f"--sweep expects NAME=V1,V2,..., got {sweep!r}")
+    rows = [(value, sweep_row(spec, raw, name, Params(raw).eval(value))) for value in values.split(",")]
+    kinds = list(rows[0][1]["per_layer"])
+    header = f"| {name} | compute ms | bw-bound ms | comm ms | comm / compute |"
+    header += "".join(f" {kind} ms/layer | {kind} comm ms/layer |" for kind in kinds)
+    lines = [f"## Sweep over {name}", "", header, "|---|---:|---:|---:|---:|" + "---:|---:|" * len(kinds)]
+    for value, row in rows:
+        ratio = f"{row['comm'] / row['compute']:.2f}" if row["compute"] else "-"
+        line = f"| {value} | {row['compute'] * 1e3:.3f} | {row['bw'] * 1e3:.3f} | {row['comm'] * 1e3:.3f} | {ratio} |"
+        line += "".join(
+            f" {row['per_layer'][kind] * 1e3:.3f} | {row['per_layer_comm'][kind] * 1e3:.3f} |" for kind in kinds
+        )
+        lines.append(line)
+    return lines + [""]
+
+
+def balance_section(spec: dict, raw: dict, balance: str, parser: argparse.ArgumentParser) -> list[str]:
+    name, sep, bounds = balance.partition("=")
+    low_high = bounds.split(",")
+    if not sep or len(low_high) != 2:
+        parser.error(f"--balance expects NAME=LO,HI, got {balance!r}")
+    low, high = (Params(raw).eval(bound) for bound in low_high)
+
+    def excess(value: float) -> float:
+        row = sweep_row(spec, raw, name, value)
+        return row["compute"] - row["comm"]
+
+    lines = [f"## Compute equals communication: {name}", ""]
+    low_excess, high_excess = excess(low), excess(high)
+    if (low_excess > 0) == (high_excess > 0):
+        lines.append(
+            f"No crossing in [{num(low, 6)}, {num(high, 6)}]: compute minus comm is {low_excess * 1e3:.3f} ms at the "
+            f"low end and {high_excess * 1e3:.3f} ms at the high end."
+        )
+        return lines + [""]
+    for _ in range(60):
+        middle = (low + high) / 2
+        if (excess(middle) > 0) == (low_excess > 0):
+            low = middle
+        else:
+            high = middle
+    row = sweep_row(spec, raw, name, (low + high) / 2)
+    lines.append(
+        f"Compute ideal equals communication at {name} = {num((low + high) / 2, 6)} "
+        f"(compute {row['compute'] * 1e3:.3f} ms, comm {row['comm'] * 1e3:.3f} ms per micro batch)."
+    )
+    return lines + [""]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ops_file")
@@ -453,24 +562,15 @@ def main() -> None:
     parser.add_argument("--measured-by", default=None, help="op field the --map labels refer to (default: --group-by)")
     parser.add_argument("--measured-column", default=None, help="CSV column with the values (default: second column)")
     parser.add_argument("--measured-scale", type=float, default=1.0, help="multiply measured values (default 1)")
+    parser.add_argument("--sweep", default=None, metavar="NAME=V1,V2,...", help="tabulate totals over a param's values")
+    parser.add_argument("--balance", default=None, metavar="NAME=LO,HI", help="find where compute equals comm")
     args = parser.parse_args()
 
     with open(args.ops_file, "rb") as handle:
         spec = tomllib.load(handle)
     raw = dict(spec.get("params", {}))
-    for item in args.set:
-        name, sep, expr = item.partition("=")
-        if not sep:
-            parser.error(f"--set expects NAME=EXPR, got {item!r}")
-        raw[name.strip()] = expr.strip()
-    params = Params(raw)
-
-    device = spec["device"]
-    compute = resources(device["compute"])
-    memories = resources(device["memory"])
-    memory = memories[device["bandwidth"]] if "bandwidth" in device else next(iter(memories.values()))
-    links = resources(device.get("links", {}))
-    ops, comm_ops = build_ops(spec, params, compute, memory, links)
+    raw.update(parse_assignments(args.set, parser, "--set"))
+    params, compute, memory, links, ops, comm_ops = evaluate(spec, raw)
     total_s = sum(op.seconds for op in ops)
 
     lines = [f"# Roofline: {args.title or args.ops_file}", ""]
@@ -478,9 +578,13 @@ def main() -> None:
     if spec.get("assumptions"):
         lines += ["## Assumptions", ""] + [f"- {item}" for item in spec["assumptions"]] + [""]
     lines += device_section(compute, memory, links)
+    if args.sweep:
+        lines += sweep_section(spec, raw, args.sweep, parser)
+    if args.balance:
+        lines += balance_section(spec, raw, args.balance, parser)
     lines += summary_table(ops, args.group_by, total_s)
     lines += peak_table(ops, total_s)
-    lines += layer_table(spec, params, ops)
+    lines += layer_table(spec, params, ops, comm_ops)
     if args.measured:
         lines += measured_section(args, ops, total_s)
     lines += comm_section(comm_ops, total_s)
