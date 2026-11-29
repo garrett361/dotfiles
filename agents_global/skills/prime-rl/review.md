@@ -45,7 +45,8 @@ before weighing in on the user's points, and do not fold their views into it.
 - Fan out reviewers in parallel, read-only, each with the diff and PR body inlined. Lenses, merged for a
   small diff:
   - **Correctness:** what the change does on every path it touches (offload and non-offload, SFT and RL,
-    fresh start and resume).
+    fresh start and resume). Before proposing a redesign, check whether the failure can be fixed at the line
+    that fails; prefer that over changes to what runs earlier.
   - **Claims:** every factual statement in new comments and the PR description, verified against the pinned
     library source with `file:line`. Verdict per claim: true, false, or partial.
   - **Evidence:** does the reported data establish causality, and which measurement would settle what it
