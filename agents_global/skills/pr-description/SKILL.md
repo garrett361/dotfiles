@@ -35,10 +35,10 @@ compliance statements) goes in verbatim, and this skill's minimal format
 governs everything the repo doesn't mandate. Check for PR-body requirements
 before drafting.
 
-1-2 sentences: first what the PR changes, then what that improves over the
-current code. Open with the change itself, not background or motivation, so
-the first sentence alone tells a reviewer what the PR does. A single
-sentence is the ideal when it alone can carry the point. Then a plain bullet
+1-2 sentences: first the problem the current code has and what it costs (a
+failure, a wrong result, wasted time), then what the PR changes to fix it. A
+reviewer who reads only the first sentence should know what was broken; the
+"This PR ..." clause follows in the same paragraph. Then a plain bullet
 list, only if there are necessary PR details the prose didn't cover. Never
 use section headers like `## Summary` for this part.
 
@@ -77,7 +77,7 @@ budget.
 A typical result, and the shape to aim for:
 
 ```markdown
-The trainer's FP8 activation cast is now bit-identical to vLLM's production CUDA op. RL compares trainer and inference logprobs token by token, so the old disagreement between the two quantizers was model-independent noise.
+The trainer's FP8 activation cast disagreed with vLLM's production CUDA op, and RL compares trainer and inference logprobs token by token, so the two quantizers added model-independent noise. This PR makes the trainer's cast bit-identical to vLLM's.
 
 - Three kernels floor `amax` at `1e-10` and use `tl.math.div_rn` for scale and quotient. Triton's `/` lowers to multiply-by-reciprocal, one fp32 ULP off.
 - The weight kernel is untouched: vLLM's weight path already matched at 100%.
