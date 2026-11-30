@@ -59,7 +59,7 @@
     "feature-dev@claude-plugins-official": false,
     "github@claude-plugins-official": false,
     "lua-lsp@claude-plugins-official": true,
-    "pyright-lsp@claude-plugins-official": true,
+    "pyright-lsp@claude-plugins-official": false,
     "ralph-loop@claude-plugins-official": false,
     "skill-creator@claude-plugins-official": false,
     "code-simplifier@claude-plugins-official": false,
