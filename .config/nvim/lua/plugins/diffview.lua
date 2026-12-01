@@ -121,14 +121,16 @@ end
 ---its stale `origin` ref, and a base branch already containing HEAD ranks last. The fork is skipped
 ---when the base is the default branch, whose unpushed local commits never reach the PR. `gh pr
 ---list` rather than `gh pr view`: it exits 0 with an empty list for no PR, so a non-zero exit
----means a real failure.
+---means a real failure. Fetches `origin/<base>` when it lags GitHub's base tip: `gh pr checkout`
+---brings in the base commits the PR sits on without moving it, so a stale ref would pull them into
+---the diff.
 local function gh_pr_base(branch, decline)
 	if vim.fn.executable("gh") ~= 1 then
 		decline("no gh", vim.log.levels.INFO)
 		return nil
 	end
-	local query =
-		{ "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName" }
+	local fields = "baseRefName,baseRefOid"
+	local query = { "gh", "pr", "list", "--head", branch, "--state", "open", "--json", fields }
 	local result = run(query, 3000)
 	if not ok(result) then
 		decline("gh failed: " .. error_detail(result), vim.log.levels.WARN)
@@ -147,6 +149,15 @@ local function gh_pr_base(branch, decline)
 
 	local candidates = {}
 	local remote_base = "refs/remotes/origin/" .. base
+	local remote_tip = run({ "git", "rev-parse", "--verify", "-q", remote_base }, 2000)
+	if not ok(remote_tip) or vim.trim(remote_tip.stdout or "") ~= prs[1].baseRefOid then
+		local fetch_refspec = ("+refs/heads/%s:%s"):format(base, remote_base)
+		local fetch = run({ "git", "fetch", "--no-tags", "origin", fetch_refspec }, 10000)
+		if not ok(fetch) then
+			local reason = ("fetch of origin/%s failed: %s"):format(base, error_detail(fetch))
+			decline(reason, vim.log.levels.WARN)
+		end
+	end
 	local has_remote_base = ref_exists(remote_base)
 	if has_remote_base then
 		candidates[#candidates + 1] = { ref = remote_base, description = "origin/" .. base }
