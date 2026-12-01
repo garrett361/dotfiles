@@ -17,13 +17,13 @@ done
 ME=$(gh api user --jq .login)
 
 tag_one_pr() {
-    local repo created title url is_draft number pr head requested my_reviews state commit
-    local verdict="" verdict_commit="" comment_commit="" tags
+    local repo created title url is_draft number pr head requested author author_name my_reviews
+    local state commit verdict="" verdict_commit="" comment_commit="" tags author_line
     IFS=$'\t' read -r repo created title url is_draft <<<"$1"
     number=${url##*/}
     pr=$(gh api "repos/$ORG/$repo/pulls/$number" \
-        --jq "[.head.sha, (.requested_reviewers | any(.login == \"$ME\"))] | @tsv")
-    IFS=$'\t' read -r head requested <<<"$pr"
+        --jq "[.head.sha, (.requested_reviewers | any(.login == \"$ME\")), .user.login] | @tsv")
+    IFS=$'\t' read -r head requested author <<<"$pr"
     my_reviews=$(gh api --paginate "repos/$ORG/$repo/pulls/$number/reviews" \
         --jq ".[] | select(.user.login == \"$ME\") | \"\(.state) \(.commit_id)\"")
     while read -r state commit; do
@@ -58,7 +58,13 @@ tag_one_pr() {
     if [[ $is_draft == true ]]; then
         tags+=", draft"
     fi
-    printf '%s\t%s\t[%s] %s\t%s\t%s\n' "$repo" "$created" "$tags" "$title" "$url" "$is_draft"
+    author_name=$(gh api "users/$author" --jq '.name // empty')
+    author_line="@$author"
+    if [[ -n $author_name ]]; then
+        author_line+=" ($author_name)"
+    fi
+    printf '%s\t%s\t[%s] %s\t%s\t%s\t%s\n' \
+        "$repo" "$created" "$tags" "$title" "$url" "$is_draft" "$author_line"
 }
 
 tag_review_state() (
@@ -89,7 +95,7 @@ print_section() {
             --json repository,createdAt,title,url,isDraft \
             --jq '.[] | "\(.repository.name)\t\(.createdAt)\t\(.title)\t\(.url)\t\(.isDraft)"'
     done | sort -u | sort -t $'\t' -k1,1 -k2,2 | "$annotate" |
-        awk -F '\t' 'NR > 1 { print "" } { print $3; print $4 } END { if (NR == 0) print "(none)" }'
+        awk -F '\t' 'NR > 1 { print "" } { print $3; if ($6 != "") print $6; print $4 } END { if (NR == 0) print "(none)" }'
 }
 
 print_section "My PRs" cat --author
