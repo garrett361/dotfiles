@@ -54,11 +54,12 @@ before weighing in on the user's points, and do not fold their views into it.
   - **Conventions:** the repo's AGENTS.md. The user's own conventions (their CLAUDE.md, and this skill's rules such as committing benchmark code under `benchmarks/scripts/`) govern the user's work only, so leave them out of the review file. When the PR clearly breaks good practice by those rules, tell the user in chat instead.
 - When a claim is about library failure modes, have a subagent search upstream issues and note the fix
   version relative to the pinned one.
-- Separate measured, code-verified, and inferred in every finding.
+- Separate measured, code-verified, and inferred in the chat report, not the review file.
 
 ## Report
 
-- Lead with a one-line verdict: approve, approve with comments, or request changes; what the PR changes, as behavior before and after; and which items gate the merge. Keep how the review verified things out of the verdict. Then critical and borderline findings, each with a recommendation.
+- Lead with a one-line verdict (approve, approve with comments, or request changes) and which items gate the merge. Then critical and borderline findings, each with a recommendation.
+- Ask the user before requesting a measurement in the review; it may already exist elsewhere.
 - Leave out nits: inaccurate or overstated wording in the PR description, commit messages, or comments that changes no behavior and would not mislead someone acting on the code. The claims lens still checks every claim, but report a false claim only when it matters, for example when it implies a fix or behavior change that did not happen.
 - Supporting links are permalinks: prime-rl at the PR head SHA, libraries at the pinned tag. Say which links
   were not opened on GitHub.
@@ -81,7 +82,7 @@ before weighing in on the user's points, and do not fold their views into it.
 - Answer the user's comments and questions in conversation, and fold agreed wording into the file.
 - Write the review body for whoever acts on it, often another agent rather than the PR author: just enough to
   be actionable, no more.
-  - Lead every top-level item and inline comment with the core issue in one plain sentence, the way you would say it to the author, before any API names, mechanism or numbers (e.g. "this doesn't test the layout real FSDP checkpoints have"); then the mechanism and evidence, then the fix. A reader who stops after the first sentence should know what is wrong. Phrase it as a friendly, direct colleague would: state the issue and its impact plainly, then propose the fix ("Suggest...", "Would it work to...?"), never a verdict such as "this is wrong". Be honest about severity: don't call a real problem "small" or a must-fix "a thought". Short sentences; split a longer comment into issue, fix and side notes as separate paragraphs.
+  - Title each top-level item with the issue in a few plain words (e.g. "With more than one table, communication is serialized"), and open each inline comment with it in one sentence. Then the mechanism in one or two sentences, the permalink, and the fix. No side notes, estimates, or caveats about how a finding was verified. Phrase it as a friendly, direct colleague would: state the issue and its impact plainly, then propose the fix ("Suggest...", "Would it work to...?"), never a verdict such as "this is wrong". Be honest about severity: don't call a real problem "small" or a must-fix "a thought". Short sentences.
   - Describe only the code at head. Do not cite commit messages, earlier revisions, or where a claim was first
     written; link the current line that makes or contradicts it.
   - Corrections and bugs: a GitHub permalink at the PR head SHA with line numbers
