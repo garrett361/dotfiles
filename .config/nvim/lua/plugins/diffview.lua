@@ -121,9 +121,9 @@ end
 ---its stale `origin` ref, and a base branch already containing HEAD ranks last. The fork is skipped
 ---when the base is the default branch, whose unpushed local commits never reach the PR. `gh pr
 ---list` rather than `gh pr view`: it exits 0 with an empty list for no PR, so a non-zero exit
----means a real failure. Fetches `origin/<base>` when it lags GitHub's base tip: `gh pr checkout`
----brings in the base commits the PR sits on without moving it, so a stale ref would pull them into
----the diff.
+---means a real failure. The PR's `baseRefOid` stands in for `origin/<base>` when it is local, since
+---`gh pr checkout` brings in the base commits the PR sits on without moving `origin/<base>`; only
+---when it is missing is `origin/<base>` fetched.
 local function gh_pr_base(branch, decline)
 	if vim.fn.executable("gh") ~= 1 then
 		decline("no gh", vim.log.levels.INFO)
@@ -149,8 +149,9 @@ local function gh_pr_base(branch, decline)
 
 	local candidates = {}
 	local remote_base = "refs/remotes/origin/" .. base
-	local remote_tip = run({ "git", "rev-parse", "--verify", "-q", remote_base }, 2000)
-	if not ok(remote_tip) or vim.trim(remote_tip.stdout or "") ~= prs[1].baseRefOid then
+	local pr_base = prs[1].baseRefOid
+	if not (pr_base and ok(run({ "git", "cat-file", "-e", pr_base .. "^{commit}" }, 2000))) then
+		pr_base = nil
 		local fetch_refspec = ("+refs/heads/%s:%s"):format(base, remote_base)
 		local fetch = run({ "git", "fetch", "--no-tags", "origin", fetch_refspec }, 10000)
 		if not ok(fetch) then
@@ -158,8 +159,13 @@ local function gh_pr_base(branch, decline)
 			decline(reason, vim.log.levels.WARN)
 		end
 	end
-	local has_remote_base = ref_exists(remote_base)
-	if has_remote_base then
+	local remote_ref
+	if pr_base then
+		remote_ref = pr_base
+		local description = ("origin/%s at the PR base (%s)"):format(base, pr_base:sub(1, 7))
+		candidates[#candidates + 1] = { ref = pr_base, description = description }
+	elseif ref_exists(remote_base) then
+		remote_ref = remote_base
 		candidates[#candidates + 1] = { ref = remote_base, description = "origin/" .. base }
 	else
 		decline("no origin/" .. base, vim.log.levels.WARN)
@@ -177,7 +183,7 @@ local function gh_pr_base(branch, decline)
 		decline(("git tree parent %s != PR base %s"):format(tree_parent, base), vim.log.levels.WARN)
 	end
 	local local_base = "refs/heads/" .. base
-	if not has_remote_base and ref_exists(local_base) then
+	if not remote_ref and ref_exists(local_base) then
 		candidates[#candidates + 1] = { ref = local_base, description = "local " .. base }
 	end
 
@@ -195,7 +201,7 @@ local function gh_pr_base(branch, decline)
 		decline("no usable ref for PR base " .. base, vim.log.levels.WARN)
 		return nil
 	end
-	if has_remote_base and nearest.ref ~= remote_base then
+	if remote_ref and nearest.ref ~= remote_ref then
 		decline(("origin/%s stale"):format(base), vim.log.levels.INFO)
 	end
 	return nearest.ref, nearest.description
