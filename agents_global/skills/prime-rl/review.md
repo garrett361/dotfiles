@@ -58,7 +58,7 @@ before weighing in on the user's points, and do not fold their views into it.
 
 ## Report
 
-- Lead with a one-line verdict (approve, approve with comments, or request changes) and which items gate the merge. Then critical and borderline findings, each with a recommendation.
+- Lead with a one-line verdict (approve, approve with comments, or request changes) and which items must be addressed before merging. Then critical and borderline findings, each with a recommendation.
 - Ask the user before requesting a measurement in the review; it may already exist elsewhere.
 - Leave out nits: inaccurate or overstated wording in the PR description, commit messages, or comments that changes no behavior and would not mislead someone acting on the code. The claims lens still checks every claim, but report a false claim only when it matters, for example when it implies a fix or behavior change that did not happen.
 - Supporting links are permalinks: prime-rl at the PR head SHA, libraries at the pinned tag. Say which links
@@ -81,7 +81,7 @@ before weighing in on the user's points, and do not fold their views into it.
 
 - Answer the user's comments and questions in conversation, and fold agreed wording into the file.
 - Write the review body for whoever acts on it, often another agent rather than the PR author: just enough to
-  be actionable, no more.
+  be actionable, no more, in plain, terse technical language.
   - Title each top-level item with the issue in a few plain words (e.g. "With more than one table, communication is serialized"), and open each inline comment with it in one sentence. Then the mechanism in one or two sentences, the permalink, and the fix. No side notes, estimates, or caveats about how a finding was verified. Phrase it as a friendly, direct colleague would: state the issue and its impact plainly, then propose the fix ("Suggest...", "Would it work to...?"), never a verdict such as "this is wrong". Be honest about severity: don't call a real problem "small" or a must-fix "a thought". Short sentences.
   - Describe only the code at head. Do not cite commit messages, earlier revisions, or where a claim was first
     written; link the current line that makes or contradicts it.
