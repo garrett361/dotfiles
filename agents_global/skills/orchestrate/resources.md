@@ -9,6 +9,7 @@ Release an allocation as soon as no stream has a known next use for it: when its
 ## Holding and handing out
 
 - Acquire within the round's compute budget: a cap on machines held at once until the hard stop, recorded in the decisions file. Re-acquiring within the cap needs no new decision; growing it needs the user. Never lend beyond the cap.
+- Once the user grants an allocation, split it across streams (CPU slices, GPUs, a newly needed stream) without asking; ask only to acquire more, grow the cap, or extend past the grant.
 - Hold one allocation per slice you may release on its own (each development machine, the timing node) and one for the multi-machine pool, sized to the largest queued run. Part of an allocation cannot be given back, and a multi-machine step spans only one allocation's machines.
 - Size each slice by the stream's next measurement: a device or one machine for development and per-op work; the pool only for the runs that need several machines (end-to-end, scaling).
 - Split a machine's devices among agents explicitly (which devices each owns); one owner runs whole-machine jobs, or you schedule windows for them and have the other agents stop by a stated time.
