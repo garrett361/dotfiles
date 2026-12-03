@@ -9,6 +9,13 @@ and every positional and keyword argument, with CPU tensors of at most ARG_LOG_M
 and ints, floats, strings and lists of them written as values, and anything else as its type and shape. Device
 tensors are never read, so the hook adds no host sync.
 
+An `nn.Module` argument is written as its type plus, under `"module_classes"`, how many of its submodules (itself
+included) are instances of each class, counted over every class in each submodule's MRO by qualified name, so a base
+class's count includes its subclasses. With ARG_LOG_MODULE_CLASSES=0 it is written as its type only.
+
+Example: how many modules of the trainer's model are `RMSNorm` or a subclass of it, from the model FSDP wraps:
+  ARG_LOG_TARGET=prime_rl.trainer.model:setup_fsdp ...
+
 When the target is a `torch.library.custom_op` (a CustomOpDef), its implementations are wrapped in place instead, so
 the log has every eager call of the op, including the calls a compiled graph makes at run time.
 
@@ -35,6 +42,7 @@ if (
 
     _module_name, _function_name = os.environ["ARG_LOG_TARGET"].split(":")
     _max_numel = int(os.environ.get("ARG_LOG_MAX_NUMEL", "65536"))
+    _module_classes = os.environ.get("ARG_LOG_MODULE_CLASSES", "1") != "0"
     os.makedirs(os.environ["ARG_LOG_OUT"], exist_ok=True)
     _path = os.path.join(os.environ["ARG_LOG_OUT"], f"args_rank{os.environ.get('RANK', '0')}.jsonl")
     _calls = [0]
@@ -49,6 +57,13 @@ if (
             if v.device.type == "cpu" and v.numel() <= _max_numel:
                 return v.tolist()
             return {"tensor": str(v.dtype), "device": str(v.device), "shape": list(v.shape)}
+        if _module_classes and torch is not None and isinstance(v, torch.nn.Module):
+            counts = {}
+            for module in v.modules():
+                for cls in type(module).__mro__:
+                    name = f"{cls.__module__}.{cls.__qualname__}"
+                    counts[name] = counts.get(name, 0) + 1
+            return {"type": type(v).__name__, "module_classes": dict(sorted(counts.items()))}
         return {"type": type(v).__name__}
 
     def _wrap(function):
