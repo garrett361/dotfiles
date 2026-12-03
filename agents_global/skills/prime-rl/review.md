@@ -61,8 +61,8 @@ before weighing in on the user's points, and do not fold their views into it.
 - Lead with a one-line verdict (approve, approve with comments, or request changes) and which items must be addressed before merging. Then critical and borderline findings, each with a recommendation.
 - Ask the user before requesting a measurement in the review; it may already exist elsewhere.
 - Leave out nits: inaccurate or overstated wording in the PR description, commit messages, or comments that changes no behavior and would not mislead someone acting on the code. The claims lens still checks every claim, but report a false claim only when it matters, for example when it implies a fix or behavior change that did not happen.
-- Supporting links are permalinks: prime-rl at the PR head SHA, libraries at the pinned tag. Say which links
-  were not opened on GitHub.
+- Supporting links are permalinks: prime-rl at the PR head SHA, other repos at the commit SHA of the pinned
+  version. Say which links were not opened on GitHub.
 - Write the review to `~/tmp/review-prime-rl-<pr#>.md` by default (create `~/tmp/` if missing) and iterate on
   that file with the user; it is pasted into GitHub as the review body. Never post to GitHub without explicit
   approval.
@@ -85,6 +85,7 @@ before weighing in on the user's points, and do not fold their views into it.
   - Title each top-level item with the issue in a few plain words (e.g. "With more than one table, communication is serialized"), and open each inline comment with it in one sentence. In a comment longer than a couple of sentences (an explanation, a diagram, or code), put a short bold label first, e.g. "**Pickle safety:**"; a one-line comment needs none. Then the mechanism in one or two sentences, the permalink, and the fix. No side notes, estimates, or caveats about how a finding was verified. Phrase it as a friendly, direct colleague would: state the issue and its impact plainly, then propose the fix ("Suggest..."), never a verdict such as "this is wrong" and never as a question: check each proposed fix first (trace it, and run a minimal CPU reproduction when one is feasible) and say in chat, not in the comment, what stayed unverified. Be honest about severity: don't call a real problem "small" or a must-fix "a thought". Short sentences.
   - Describe only the code at head. Do not cite commit messages, earlier revisions, or where a claim was first
     written; link the current line that makes or contradicts it.
+  - Every claim about another repo's code (vLLM, torch, ModelExpress, ...) carries a markdown hyperlink to the exact lines at the commit SHA of the pinned version: resolve the tag to its commit and check the file there matches the installed one. This applies to inline comments too.
   - Corrections and bugs: a GitHub permalink at the PR head SHA with line numbers
     (`.../blob/<sha>/<path>#L<a>-L<b>`) for every location, the defect in one or two sentences, and the
     expected behavior. Show every suggested code change as code, never only in prose: a minimal diff or
