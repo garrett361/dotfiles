@@ -71,8 +71,8 @@ duration). With `--per-segment`, the same per (pass, segment) run, e.g. per laye
 `--timeline REGEX` prints every activity of the `--timeline-index`th invocation of a segment whose name matches REGEX
 in pass `--timeline-pass` (forward or backward; a backward invocation includes its recompute): offset from its first
 activity, duration, stream (main or side), pass, op, kernel name, and each main-stream gap with its cause. `--csv P`
-writes `P_stalls.csv` (one row per gap), `P_side.csv` (one row per side activity), `P_main_comm.csv` (one row
-per main-stream communication kernel), with `--timeline`, `P_timeline.csv` and, with `--inflight`, `P_inflight.csv`
+writes `P_stalls.csv` (one row per gap), `P_side.csv` (one row per side activity, with a collective's dtype and in and
+out bytes), `P_main_comm.csv` (one row per main-stream communication kernel), with `--timeline`, `P_timeline.csv` and, with `--inflight`, `P_inflight.csv`
 (one row per pass window and, with `--per-segment`, per segment window); `--json` writes the totals.
 
 Usage:
@@ -610,10 +610,12 @@ def main():
                             s["next"]])
         with open(f"{args.csv}_side.csv", "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["start_us", "dur_us", "covered_us", "exposed_us", "kind", "pass", "segment", "op", "name"])
+            w.writerow(["start_us", "dur_us", "covered_us", "exposed_us", "kind", "pass", "segment", "op", "name",
+                        "dtype", "in_bytes", "out_bytes"])
             for a in report_side:
+                msg = message(a) or ("-", "-", "-", "", "", "")
                 w.writerow([a["ts"], a["dur"], a["covered"], a["exposed"], a["kind"], a["pass"], a["segment"], a["op"],
-                            a["name"]])
+                            a["name"], msg[2], msg[3], msg[4]])
         with open(f"{args.csv}_main_comm.csv", "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["start_us", "dur_us", "pass", "segment", "op", "name"])
