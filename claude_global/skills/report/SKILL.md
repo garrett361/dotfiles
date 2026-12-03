@@ -7,6 +7,8 @@ description: How to organize and write a report artifact that people will read, 
 
 A reader should get the answer in the first screen and the evidence for it in the rest. The page has no length cap; the chat reply that delivers it stays short.
 
+For reports on what is in a dataset, also read `data.md`.
+
 ## Order
 
 - Open with summary cards: three or four, each a short label, the answer in a few words, and one or two supporting lines. A reader who stops after the cards should know the conclusion. State each comparison in words a reader can act on without arithmetic ("7% slower than X", not "1.07x"); keep the ratio in the table.
@@ -31,14 +33,16 @@ A reader should get the answer in the first screen and the evidence for it in th
 - When items have a status (adopted, partial, ruled out, untried), color-code it the same way in every diagram and table, with hues that read in order and stay far apart.
 - Mark measured against predicted everywhere, and say what a model was checked against and what it never was.
 - Say which run, hardware and step a measured figure comes from.
+- When some numbers come from a small sample and others cover the whole thing the reader cares about (for example a random sample drawn from the full dataset), lead with the numbers that cover the whole. Use the small sample's numbers as examples, and say how far they can be trusted to represent the whole.
 
 ## Words
 
 - Keep prose light: short sentences, plain words, and bullets instead of a dense paragraph. Prefer spelling out a long comma-separated list as bullets, one item per line.
 - Put qualifiers (one run, modeled, within noise) in a tag, a parenthesis or the collapsed table, not as extra clauses in the main sentence.
-- Avoid jargon, including the project's internal names (code names, model-size and run labels, option labels, design letters, version tags): name a thing by what it does. When a term is unavoidable, define it inline at first use.
+- Avoid jargon, including the project's internal names (code names, model-size and run labels, option labels, design letters, version tags): name a thing by what it does. When a term is unavoidable, define it inline at first use. This includes tables: a reader should understand each row on its own, in plain language, without reading the methods.
 - A simple model that yields a rule of thumb is worth including: name the few quantities, write the formulas in a code-style block, plug in the numbers, and end with the rule.
 - Give every number its unit and say whether it is measured or derived. Keep the same name for the same thing everywhere.
+- Put every count in context by saying what it is out of. Write "9 of the 25 code documents in the sample (147 documents in all)", not "nine documents".
 - When the report maximizes one quantity, state every effect in its unit throughout the main line of the report. A component's own units (an optimizer's time, a kernel's speedup) belong where that component is explained in detail.
 - Prose and lists run the full width of the tables and figures, even where general design guidance suggests about 65 characters per line.
 
