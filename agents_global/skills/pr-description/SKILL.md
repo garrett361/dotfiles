@@ -69,6 +69,15 @@ A results table beats prose when the claim is a measured change; it replaces
 sentences rather than adding to them. Keep the whole description to one screen,
 roughly 30 lines as rendered on GitHub, including any table.
 
+When the change fits in a short before/after block of cartoon pseudocode (code
+that keeps only the steps that matter and is not meant to run), include one.
+Collapse helpers and boilerplate into one plainly named call, define any
+shorthand in one line above the block, and annotate the lines that changed.
+Keep it to about 10 lines; it replaces the prose it makes redundant and counts
+toward the one-screen budget. If the real code reads much worse than the
+cartoon, tell the user: the gap often points to a simplification worth making
+before review.
+
 For a perf PR, back the table with a profiler figure when one shows the
 mechanism; follow the `profiling` skill's `reporting/figures.md` for how to make,
 embed, and caption it. The figure and caption don't count toward the one-screen
