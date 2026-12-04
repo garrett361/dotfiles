@@ -34,8 +34,9 @@ read it from another run. E.g. when arm B pads rows that arm A does not, on the 
 tokens/s/GPU on 64 GPUs is "tok_s_gpu=delta(progress/num_tokens)@runs/a / time/step * 0.015625".
 
 Step table: `--step-table METRIC` (repeatable) writes one CSV row per step to `--out`, with a column per metric and
-run, and prints each metric as a markdown table, runs side by side, ending in each run's max |diff| from the first
-`--run`. Use it for parity checks (do two arms track step by step?) and to read off per-step stalls; `--steady`
+run, and prints each metric as a markdown table, runs side by side, ending in each run's max absolute and relative
+diff from the first `--run` and the first step where they differ. Use it for parity checks (do two arms track step by
+step?) and to read off per-step stalls; `--steady`
 limits the steps and `--digits` sets the printed precision. METRIC takes the same forms as in `--summarize`.
 `--stall-above X` adds rows with each run's 20th percentile over the table's steps (its unstalled step time while
 fewer than 80% of steps stall) and the steps more than X above it (count, share, range of the excess), for counting
@@ -305,11 +306,17 @@ def write_step_table(rows, args):
         for s in steps:
             cells = [f"{values[s]:.{args.digits}g}" if s in values else "" for values in per_run]
             print(f"| {s} | " + " | ".join(cells) + " |")
-        diffs = []
+        diffs, rel_diffs, first_diffs = [], [], []
         for values in per_run:
             shared = [s for s in steps if s in values and s in per_run[0]]
             diffs.append(f"{max(abs(values[s] - per_run[0][s]) for s in shared):.3g}" if shared else "")
+            rel = [abs(values[s] - per_run[0][s]) / abs(per_run[0][s]) for s in shared if per_run[0][s] != 0]
+            rel_diffs.append(f"{max(rel):.3g}" if rel else "")
+            differing = [s for s in shared if values[s] != per_run[0][s]]
+            first_diffs.append(str(differing[0]) if differing else ("none" if shared else ""))
         print(f"| max abs diff vs {labels[0]} | " + " | ".join(diffs) + " |")
+        print(f"| max rel diff vs {labels[0]} | " + " | ".join(rel_diffs) + " |")
+        print(f"| first differing step vs {labels[0]} | " + " | ".join(first_diffs) + " |")
         if args.stall_above is not None:
             bases, stalls = [], []
             for values in per_run:
