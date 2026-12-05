@@ -1,6 +1,6 @@
 # Layer similarity with CKA
 
-Use this when you want to know which layers compute similar representations of the same tokens, where along depth the representation changes fastest, or how depth splits into regions; or when comparing the same layer across checkpoints or models. `scripts/cka.py` implements linear CKA, the layer map and the region split; its module docstring documents them.
+Use this when you want to know which layers compute similar representations of the same tokens, where along depth the representation changes fastest, or how depth splits into regions; or when comparing the same layer across checkpoints or models.
 
 ## Recipe
 

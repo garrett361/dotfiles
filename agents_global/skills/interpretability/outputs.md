@@ -1,10 +1,10 @@
 # Output-side measurements
 
-Use this when scoring what an intervention does to the model's predictions (loss, entropy, top-1, KL), when testing whether it acts as a temperature change, whether a written direction is invisible to the output head, or whether it pushes predictions toward token frequencies. `scripts/outputs.py` implements the functions named below; its module docstring documents them.
+Use this when scoring what an intervention does to the model's predictions (loss, entropy, top-1, KL), when testing whether it acts as a temperature change, whether a written direction is invisible to the output head, or whether it pushes predictions toward token frequencies.
 
 ## Recipe
 
-1. Compute logits with `fp32_logits(h, head_weight, softcap)`: the hidden state is rounded to the head's dtype, as the model feeds it, and the matmul runs in fp32. Near a softcap `tanh` saturates, and low-precision logits collapse onto a few values whose argmax ties flip on rounding noise, inflating top-1 change rates.
+1. Compute logits with `fp32_logits(h, head_weight, softcap)`: the hidden state is rounded to the head's dtype, as the model feeds it, and the matmul runs in fp32. Near a softcap `tanh` saturates, and low-precision logits collapse onto a few values whose argmax ties flip on rounding noise, inflating top-1 change rates; small KL values drown in rounding too.
 2. Score per token with `token_metrics` and `compare` (NLL, entropy, top-1 change, `KL(base||alt)`), restricted to the training loss mask, and put intervals on pooled differences with `scripts/bootstrap.py paired`.
 3. Report the floor: top-1 agreement and KL between two unmodified runs.
 
@@ -25,6 +25,5 @@ Build log unigram frequencies from the targets of the same corpus, smoothed (for
 
 ## Pitfalls
 
-- Logits computed in the model's low precision inflate top-1 change rates and bury small KL values; always use fp32 logits for these comparisons.
 - A temperature claim from the slope alone depends on the weighting; the entropy change does not.
 - `rho` from the raw unembedding misleads when a norm gain or projection precedes the head; use the effective unembedding.

@@ -1,6 +1,6 @@
 # Spectra and geometry
 
-Use this when you want to know how many directions a weight matrix uses, whether an activation cloud is dominated by a shared offset or a few massive channels, or how a set of rows (router rows, expert or unembedding vectors) sits relative to each other. `scripts/spectra.py` implements everything below; its module docstring documents the functions and the CLI. For the covariance-based effective dimensionality of activations with bootstrap intervals, use `effective-dimensionality.md`.
+Use this when you want to know how many directions a weight matrix uses, whether an activation cloud is dominated by a shared offset or a few massive channels, or how a set of rows (router rows, expert or unembedding vectors) sits relative to each other. For the covariance-based effective dimensionality of activations with bootstrap intervals, use `effective-dimensionality.md`.
 
 ## Recipe
 
@@ -12,7 +12,7 @@ Use this when you want to know how many directions a weight matrix uses, whether
 ## Pitfalls
 
 - A falling participation ratio can be one bias coordinate. Before calling a representation lower dimensional, check the centered value and the value with the top channels masked; if only the raw value moved, the finding is a growing offset.
-- Tensor-wide norms hide single entries. A matrix's Frobenius norm can stay flat while one entry or row grows; also report the per-row or per-entry maximum.
+- Report per-row or per-entry maxima beside a matrix's norm (`workflows.md`).
 - Massive channels often sit at specific positions (the first token of a document, delimiters). Compare the statistics on position 0 alone against the remaining positions before pooling them.
 - Pool statistics across heads, experts or layers only after centering within each one, or the between-group offsets dominate the pooled spectrum.
 - `row_pairs` forms an N x N cosine matrix; subsample rows when N is in the tens of thousands, and say so.

@@ -1,6 +1,6 @@
 # Routes of an effect
 
-Use this when an intervention changes the output and you need to know how much of the change goes directly to the output and how much through a mediator: a normalization's per-token scale, a gate, a downstream unit, or one part of the removed write. `scripts/routes.py` implements the functions named below; its module docstring documents them.
+Use this when an intervention changes the output and you need to know how much of the change goes directly to the output and how much through a mediator: a normalization's per-token scale, a gate, a downstream unit, or one part of the removed write.
 
 ## Total vs direct effect
 
@@ -31,4 +31,4 @@ When the factors are smooth functions of a scale `alpha` on the removed write (1
 - Partial ablations are not additive. Removing part A and part B separately does not sum to removing both. Report the interaction, and read single-component results as directions (which sign, which factor matters more), not as sizes; take sizes from Shapley values or integrated gradients.
 - Freezing can enlarge an effect (norm compensation, above); never assume the direct effect is a fraction of the total.
 - Frozen values must come from the same tokens in the same order; `freeze_norm_scale` and `replay` raise when the call count differs.
-- Compute the tail and the head in fp32 (`outputs.md`); otherwise rounding dominates small terms and the completeness residual.
+- Compute the tail and the head in fp32 (`outputs.md`), or rounding swamps the completeness residual.

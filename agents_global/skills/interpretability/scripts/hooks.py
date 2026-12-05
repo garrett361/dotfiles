@@ -25,8 +25,8 @@ record the activation at another token, or on another input, with `capture`, the
 
 Every context manager removes its hook on exit, including on an exception, and on a normal exit raises if its hook
 never fired (the module was bypassed, e.g. by a fused kernel); `replay` also raises if the number of calls differs
-from the number of recorded tensors. A `positions` mask whose shape differs from the
-tensor's leading axes raises (e.g. a mixture-of-experts layer that permutes tokens).
+from the number of recorded tensors. A `positions` mask whose shape differs from the tensor's leading axes raises
+(e.g. a mixture-of-experts layer that permutes tokens).
 
 Import it with this directory on `sys.path` from any Python environment that has torch; it assumes nothing about the
 model beyond `torch.nn.Module` calls. `--self-test` checks every context manager on a toy MLP on the CPU.

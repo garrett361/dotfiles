@@ -37,6 +37,6 @@ These measures describe the covariance of the cloud of tokens, not any one vecto
 - Cross-checkpoint comparisons need the same token set, the same `N`, the same centering and the same site (before or after a normalization layer changes the answer). A difference inside the paired interval is not a difference.
 - Bootstrap cost grows as the cube of the smaller of rows and channels per replicate. `effdim.py` defaults to 200 replicates; lower `--n` for very wide sites and say how many you used.
 - Per-channel standardization is itself unstable for heavy-tailed channels, since a few extreme rows set the standard deviation; also report robust scaling (divide each channel by its median absolute deviation, MAD) before running `effdim.py`.
-- Save float32: float16 overflows to infinity above 65504, and one `inf` poisons the whole spectrum.
+- Save float32 (`statistics.md`, saved arrays).
 - When pooling over heads, streams or layers, center within each group first, or the offsets between groups dominate the pooled spectrum.
 - Name the token selection rule (documents, positions, masks, any activation threshold) beside every dimensionality number; a selected subset has its own spectrum.

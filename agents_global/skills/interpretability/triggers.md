@@ -1,6 +1,6 @@
 # Mining what activates a unit
 
-Use this when you have a unit's per-token activations and want to state what text it responds to, with evidence that does not restate the selection. `scripts/triggers.py` implements the functions named below; its module docstring documents them.
+Use this when you have a unit's per-token activations and want to state what text it responds to, with evidence that does not restate the selection.
 
 ## Recipe
 
@@ -22,4 +22,4 @@ Use this when you have a unit's per-token activations and want to state what tex
 - Shuffled and absent context differ: shuffled text is itself unusual and can trigger a unit that tracks unpredictability, so compare against the unrelated ordered prefix before concluding anything about context.
 - Decoding tokens one at a time splits multi-byte characters in byte-level tokenizers, so pieces can hold replacement characters and not join to the document text; check on a sample that the joined pieces equal the decoded document before trusting regex offsets.
 - Give every share its count and total, put a Wilson interval on prevalences and resample documents for category shares (`statistics.md`).
-- Activations saved as float16 overflow to infinity above 65504; save float32 or `log10|a|`.
+- Save activations as float32 (`statistics.md`, saved arrays).

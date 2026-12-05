@@ -1,6 +1,6 @@
 # Statistics for interpretability findings
 
-Use this when putting an interval on an effect measured over tokens, documents or training steps, or when deciding whether an effect is real or carried by a few documents. `scripts/bootstrap.py` implements the methods named below; its module docstring documents them.
+Use this when putting an interval on an effect measured over tokens, documents or training steps, or when deciding whether an effect is real or carried by a few documents.
 
 ## Cluster (document) bootstrap
 

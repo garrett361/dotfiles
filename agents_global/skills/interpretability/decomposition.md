@@ -1,8 +1,8 @@
 # Decomposing a channel into its writers
 
-Use this when a residual-stream channel takes unusual values and you want to know which components wrote it, or which upstream writes drive one MLP neuron. `scripts/decompose.py` implements the functions named below; its module docstring documents them.
+Use this when a residual-stream channel takes unusual values and you want to know which components wrote it, or which upstream writes drive one MLP neuron.
 
-## Exact residual decomposition
+## Recipe
 
 The residual stream entering layer `L` is the embedding plus every earlier sublayer's output (attention and MLP), each multiplied by its write gate when the architecture gates writes into streams. So channel `c` decomposes exactly into per-writer terms.
 
@@ -15,15 +15,14 @@ The residual stream entering layer `L` is the embedding plus every earlier subla
 
 A gated MLP neuron computes `h = act(g) u`. With the input norm's per-token scale held fixed, `g` and `u` are linear in the residual, so each upstream write's part of them follows from the weights (`preactivation_parts`). `gated_mlp_attribution` then gives each part's first-order effect `act'(g) u g_k + act(g) u_k` beside the exact effect of removing it, `act(g) u - act(g - g_k)(u - u_k)`.
 
-- First order is reliable only for parts that are small relative to `g` and `u`; for large parts quote the exact removal, and note that first-order terms do not sum to `h`.
-- Holding the norm scale fixed gives the direct route only. Removing a large write also changes the scale; measure that with a rerun (`routes.md`).
-
 ## Activation-weighted vs weight-only writer ranking
 
-Ranking the units that write channel `c` by weight alone (`|W_down[c, f]|`) measures capacity, not use. The actual write is activation times weight, `h[t, f] W_down[c, f]`: a unit with a modest weight and very large activations on the tokens of interest can dominate, while the largest-weight unit may be quiet there. `writer_ranking` returns both rankings and their top-k overlap. A claim that "unit `f` writes channel `c`" made from weights needs the activation-weighted check on the actual token set.
+Ranking the units that write channel `c` by weight alone (`|W_down[c, f]|`) measures capacity, not use. The actual write is activation times weight, `h[t, f] W_down[c, f]`: a unit with a modest weight and very large activations on the tokens of interest can dominate, while the largest-weight unit may be quiet there. `writer_ranking` returns both rankings and their top-k overlap.
 
 ## Pitfalls
 
+- First order is reliable only for parts that are small relative to `g` and `u`; for large parts quote the exact removal, and note that first-order terms do not sum to `h`.
+- Holding the norm scale fixed gives the direct route only. Removing a large write also changes the scale; measure that with a rerun (`routes.md`).
 - A residual accumulated in low precision does not close exactly against an fp32 sum of its components: expect a relative gap near that dtype's rounding, and report it.
 - Shares computed on a selected token set (for example the tokens where the channel is extreme) describe that set only; state the selection beside every share.
 - Signed shares can exceed 1 when large writers cancel; report the opposing shares too, not only the largest positive one.

@@ -1,6 +1,6 @@
 # Mixture-of-experts routing
 
-Use this when you want to describe how a mixture-of-experts layer routes tokens (load balance, dead experts, specialization by data domain or token identity, experts that fire together) or to test what routing contributes by intervening on the router. `scripts/moe_routing.py` implements the statistics; its module docstring documents them.
+Use this when you want to describe how a mixture-of-experts layer routes tokens (load balance, dead experts, specialization by data domain or token identity, experts that fire together) or to test what routing contributes by intervening on the router.
 
 ## Recipe
 

@@ -25,7 +25,7 @@ Use this when removing a unit, head or channel to test whether the model needs i
 ## Pitfalls
 
 - Mean ablation exaggerates attention-output effects. A head's output depends strongly on position and context, so its mean over all tokens is a vector the head rarely writes at any one position; the downstream damage then partly measures the off-distribution write rather than the lost information. Compare with zero, position-matched means or resample ablation before quoting a size.
-- Recomputing only the tail (`hooks.md`) is a shortcut that must be gated: on the same rows, the tail recompute with no intervention reproduces the full forward's per-token loss within tolerance, and one real intervention agrees with a full forward. Redo the gate whenever the checkpoint, batch or configuration changes.
+- Recomputing only the tail needs the gate in `hooks.md`.
 - Ablating several units or parts together is rarely the sum of ablating each alone. Report the joint effect and the interaction (`routes.md`) instead of summing single effects.
 - Unpaired comparisons (different tokens or documents per arm) mix the effect with sampling noise; always score the same tokens.
 - Selecting units by their ablation effect and then reporting that effect on the same tokens is circular: select on one document split, measure on another (`statistics.md`).

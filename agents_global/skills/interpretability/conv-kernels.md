@@ -1,6 +1,6 @@
 # Short convolution kernels
 
-Use this when a layer applies a short causal depthwise convolution (a few taps per channel, common before linear attention or state-space layers) and you want to know what each channel's filter does: pass the current token, shift by one, delay, smooth or difference. `scripts/conv_kernels.py` implements the metrics and classes; its module docstring documents them.
+Use this when a layer applies a short causal depthwise convolution (a few taps per channel, common before linear attention or state-space layers) and you want to know what each channel's filter does: pass the current token, shift by one, delay, smooth or difference.
 
 ## Recipe
 

@@ -1,6 +1,6 @@
 # Attention heads
 
-Use this when you want to characterize what each attention head attends to (local, previous token, sink, long range), find induction or copy heads, or describe a linear-attention layer's memory. `scripts/attention.py` implements the pattern statistics and the induction evaluator; its module docstring documents them.
+Use this when you want to characterize what each attention head attends to (local, previous token, sink, long range), find induction or copy heads, or describe a linear-attention layer's memory.
 
 ## Pattern statistics
 
@@ -26,6 +26,6 @@ Use this when you want to characterize what each attention head attends to (loca
 - Pooling queries across documents in a packed sequence lets queries see other documents' keys; compute per document.
 - Far-range mass is zero by construction at queries closer to the start than the range; restrict that statistic to late queries (pass `positions`) and say which.
 - Sink mass at position 0 depends on what sits there (a beginning-of-sequence token or not); keep it fixed across compared runs.
-- Mean ablation exaggerates attention effects, and zero ablation of a head that writes a large constant is off-manifold; use a constant (mean-output) control for sink heads and report both.
+- Zero ablation of a head that writes a large constant is off-manifold; for sink heads add a constant (mean-output) control and report both. Mean ablation of heads: `ablations.md`.
 - Random-token spans are off-distribution; confirm induction heads on natural repeated text (repeated names or code identifiers) before generalizing.
 - Skip the first tokens of each repeat (`skip` in `repeat_positions`): a head cannot yet know it is inside a copy.

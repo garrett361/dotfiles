@@ -1,6 +1,6 @@
 # Hooks and interventions
 
-Use this when you need an activation from inside a PyTorch model, or need to change one during a forward pass: ablate, scale, patch or freeze it. `scripts/hooks.py` implements the context managers named below; its module docstring documents them.
+Use this when you need an activation from inside a PyTorch model, or need to change one during a forward pass: ablate, scale, patch or freeze it.
 
 ## Forward hooks vs pre-hooks
 
@@ -45,12 +45,8 @@ To find where unit `u` fires strongly over many tokens without storing every act
 - Scaling multiplies it by `alpha` (`mode="scale"`). Sweep `alpha` from 1 toward 0 in steps for a dose-response curve; small steps stay on-manifold.
 - Patching replaces it with its value on another real input (`replay` with a capture from that input), or with the value recorded at another token (`donor_patch(module, donor, positions)`, which writes the donor rows at the masked positions).
 - Freezing records a quantity in a baseline pass and replays it in the intervention pass (`replay`), so it cannot respond to the intervention. Freezing a downstream unit while ablating an upstream one separates the direct effect from the effect mediated by the frozen unit.
-- Baseline, scoring and collateral effects: `ablations.md`. Splitting an effect into routes (direct vs through a norm, Shapley, integrated gradients): `routes.md`.
+- Baseline, scoring and collateral effects: `ablations.md`; fp32 logits and output metrics: `outputs.md`. Splitting an effect into routes (direct vs through a norm, Shapley, integrated gradients): `routes.md`.
 
 ## Recomputing only the tail
 
-When the intervention is on one of the last sublayers, cache the input to the first changed module in a baseline pass and recompute only from there to the logits (for the final MLP: its input, the MLP, the final norm and the output head). This makes sweeps over many units cheap. Validate once: the tail recompute with no intervention reproduces the full forward's logits within tolerance, and one intervention agrees with a full forward.
-
-## Logits in fp32
-
-Low-precision logits tie or flip the argmax among near-equal tokens, and small KL values drown in rounding. Compute the output head in fp32 (`scripts/outputs.py` `fp32_logits`) when comparing top-1 tokens or computing KL, and report top-1 agreement between two unmodified runs as the floor; `outputs.md` has the rest of the output-side metrics.
+When the intervention is on one of the last sublayers, cache the input to the first changed module in a baseline pass and recompute only from there to the logits (for the final MLP: its input, the MLP, the final norm and the output head). This makes sweeps over many units cheap. Gate it on the same rows: the tail recompute with no intervention reproduces the full forward's logits and per-token loss within tolerance, and one real intervention agrees with a full forward. Redo the gate whenever the checkpoint, batch or configuration changes.
