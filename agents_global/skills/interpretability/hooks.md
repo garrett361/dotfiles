@@ -1,0 +1,55 @@
+# Hooks and interventions
+
+Use this when you need an activation from inside a PyTorch model, or need to change one during a forward pass: ablate, scale, patch or freeze it. `scripts/hooks.py` implements the context managers named below; its module docstring documents them.
+
+## Forward hooks vs pre-hooks
+
+- `module.register_forward_hook(fn)` calls `fn(module, args, output)` after the forward; returning a value replaces the output.
+- `module.register_forward_pre_hook(fn)` calls `fn(module, args)` before the forward with the positional inputs; returning a tuple replaces them. Inputs passed by keyword are visible only with `with_kwargs=True`.
+- Hook the module whose input or output is exactly the quantity you want, and check the call site passes it positionally.
+- Always remove hooks. A leaked hook silently changes every later measurement. The `hooks.py` context managers remove theirs on exit, including on an exception; when in doubt, check that `module._forward_hooks` and `module._forward_pre_hooks` are empty.
+
+## Capturing a neuron inside an MLP
+
+A gated MLP computes `h[s,f] = act(g[s,f]) * u[s,f]` with `g[s,f] = W_gate[f,d] x[s,d]` and `u[s,f] = W_up[f,d] x[s,d]`, then `y[s,d] = W_down[d,f] h[s,f]`. Neuron `f`'s activation `h[:, f]` exists only as the input to the down projection, so capture it with a pre-hook there: `capture(mlp.down, inputs=True)`.
+
+The alternative is to capture `x` (the MLP's input) and recompute `g`, `u` and `h` from the weights, which also separates the gate and up parts. Validate the recompute against the pre-hook capture once (equal within the dtype's tolerance) before relying on it. Neuron `f`'s write into the residual stream is `h[s,f] W_down[d,f]` for that one `f`.
+
+## Fused and custom kernels bypass hooks
+
+Module hooks fire only when the module's `__call__` runs. A fused MLP kernel, a custom autograd function that takes `self.down.weight` directly, or a grouped expert GEMM never calls the submodule, so a hook on it never fires and an ablation silently does nothing. Under `torch.compile`, run the investigation in eager mode where you can, and otherwise verify every hook fired and changed the output.
+
+- The `hooks.py` context managers raise on a normal exit if their hook never fired.
+- Run the plain, unfused reference path once on the same batch and compare its per-token loss with the production path (report the maximum and mean absolute difference). Agreement within the dtype's tolerance means conclusions from the reference path transfer.
+- Mixture-of-experts layers permute tokens before the experts: a hook on an expert sees its routed tokens in routing order, so map rows back to positions through the routing indices.
+
+## Sharded and distributed tensors
+
+Before indexing a captured tensor, write down which axis is sharded and how.
+
+- Data parallel and FSDP shard parameters, not activations: each rank sees full activations for its own slice of the batch.
+- Tensor parallel splits the hidden axis: unit `f` lives on one rank, so map the global index to that rank and its local offset, or gather with `full_tensor()` on a DTensor (memory cost).
+- Context parallel splits the sequence axis: map positions back to the document before joining.
+- Save per rank with the rank in the file name and join offline.
+
+## Sparse events above a threshold
+
+To find where unit `u` fires strongly over many tokens without storing every activation, pass `capture` an `fn` that keeps `(row, position, unit, value)` for values above a threshold, with a cap of `K` events per row (keep the top `K`). Also record, per row, how many values crossed the threshold before capping, and whether the cap was hit. A hit cap makes every count a lower bound: report how many rows hit it. Store the threshold, the token total and the document total beside the events, so every count has its total.
+
+## Ablating, scaling, patching and freezing
+
+- Zero ablation sets the unit's input to the down projection to 0 (`ablate_units(down, idx)`). It is off-manifold when the unit is rarely near 0.
+- Mean ablation sets it to its mean over a reference token set (`mode="mean"`, means from a `capture` pass). It stays closer to activations the model produces.
+- Scaling multiplies it by `alpha` (`mode="scale"`). Sweep `alpha` from 1 toward 0 in steps for a dose-response curve; small steps stay on-manifold.
+- Patching replaces it with its value on another real input (`replay` with a capture from that input).
+- Freezing records a quantity in a baseline pass and replays it in the intervention pass (`replay`), so it cannot respond to the intervention. Freezing a downstream unit while ablating an upstream one separates the direct effect from the effect mediated by the frozen unit.
+- Baseline: apply the same intervention to random units of the same layer, the same count, over several random draws, and report the effect beside that distribution.
+- Measure on the target tokens and on a control set: the per-token loss change, the target token's logit change, and the KL divergence between output distributions. Run the unmodified model twice to get the run-to-run floor.
+
+## Recomputing only the tail
+
+When the intervention is on one of the last sublayers, cache the input to the first changed module in a baseline pass and recompute only from there to the logits (for the final MLP: its input, the MLP, the final norm and the output head). This makes sweeps over many units cheap. Validate once: the tail recompute with no intervention reproduces the full forward's logits within tolerance, and one intervention agrees with a full forward.
+
+## Logits in fp32
+
+Low-precision logits tie or flip the argmax among near-equal tokens, and small KL values drown in rounding. Compute the output head in fp32 (`F.linear(h.float(), W_head.float())`) when comparing top-1 tokens or computing KL, and report top-1 agreement between two unmodified runs as the floor.
