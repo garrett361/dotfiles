@@ -2,6 +2,14 @@
 
 Use this when putting an interval on an effect measured over tokens, documents or training steps, or when deciding whether an effect is real or carried by a few documents.
 
+## Recipe
+
+1. Resample at the level where samples cluster: documents for tokens (cluster bootstrap), contiguous blocks for training steps (block bootstrap).
+2. Score an ablation as paired per-token differences (paired ablation effects).
+3. Choose a token-pooled or document-equal statistic and say which.
+4. Report how concentrated the effect is (concentration).
+5. Label the number. Every reported number carries its sample (token set, `N` tokens in `M` documents, checkpoint), its statistic (pooled or document-equal, mean or median) and its interval type (for example: 95% percentile interval, cluster bootstrap over documents, 2000 replicates, seed 0). A toy example: "mean loss change on target tokens +0.12 nats, 95% percentile interval [0.08, 0.17], cluster bootstrap over 400 documents (31,000 tokens), document-equal; top 5 documents hold 9% of the effect".
+
 ## Cluster (document) bootstrap
 
 Tokens of one document share context, so they are not independent samples. A token-level bootstrap treats `N` correlated tokens as `N` independent ones and gives intervals that are too narrow. Resample documents with replacement, keep every token of each drawn document, recompute the statistic on the pooled tokens, and repeat (2000 replicates for a 95% percentile interval): `cluster_bootstrap(values, doc_ids)`, or `bootstrap.py cluster values.npy doc_ids.npy`.
@@ -12,7 +20,7 @@ Tokens of one document share context, so they are not independent samples. A tok
 
 ## Token-pooled vs document-equal
 
-A pooled mean weights each document by its token count, so long documents dominate. For a document-equal mean or median, reduce each document to one value first, then bootstrap with each document as its own cluster (`clusters = np.arange(n_docs)`). Report which one you used. When the two disagree, a few long documents drive the pooled value.
+A pooled mean weights each document by its token count, so long documents dominate. For a document-equal mean or median, reduce each document to one value first, then bootstrap with each document as its own cluster (`clusters = np.arange(n_docs)`). When the two disagree, a few long documents drive the pooled value.
 
 ## Concentration
 
@@ -38,18 +46,8 @@ Quantities tracked over training steps or checkpoints (a unit's mean activation 
 
 A resumed run logs some steps twice: keep the last value per step first (`dedupe_steps`). Then flag spikes against a causal baseline, the median of the previous `window` values (`rolling_median_spikes`, or `bootstrap.py spikes`), never a centered or global median, which lets the spike and later steps set their own baseline. State the window and the ratio, and report how many steps had too little history to be scored.
 
-## Seed sensitivity near zero
+## Pitfalls
 
-An interval whose edge sits near zero can include or exclude zero depending on the bootstrap seed. Rerun with two or three seeds and more replicates; if the conclusion changes, report it as unresolved rather than picking the seed that excluded zero. Random choices in the experiment itself (which random units form the baseline) need their own repeats, separate from bootstrap seeds.
-
-## Circular selection
-
-Selecting tokens or units by the quantity you then report is circular. Tokens chosen because unit `u` is high there will show `u` high there, and regression to the mean will make it look lower when measured again. Select on one split of documents and measure on a held-out split, or select by an independent criterion (token identity, a label) and then measure the unit.
-
-## Saved arrays
-
-A float16 array overflows to infinity above 65504, which turns heavy-tailed activations or summed losses into `inf` and every statistic on them into `inf` or NaN. Save float32 (or `log10|a|`). The `bootstrap.py` CLI refuses non-finite inputs.
-
-## Labeling a number
-
-Every reported number carries its sample (token set, `N` tokens in `M` documents, checkpoint), its statistic (pooled or document-equal, mean or median) and its interval type (for example: 95% percentile interval, cluster bootstrap over documents, 2000 replicates, seed 0). A toy example: "mean loss change on target tokens +0.12 nats, 95% percentile interval [0.08, 0.17], cluster bootstrap over 400 documents (31,000 tokens), document-equal; top 5 documents hold 9% of the effect".
+- An interval whose edge sits near zero can include or exclude zero depending on the bootstrap seed. Rerun with two or three seeds and more replicates; if the conclusion changes, report it as unresolved rather than picking the seed that excluded zero. Random choices in the experiment itself (which random units form the baseline) need their own repeats, separate from bootstrap seeds.
+- Selecting tokens or units by the quantity you then report is circular. Tokens chosen because unit `u` is high there will show `u` high there, and regression to the mean will make it look lower when measured again. Select on one split of documents and measure on a held-out split, or select by an independent criterion (token identity, a label) and then measure the unit.
+- A float16 array overflows to infinity above 65504, which turns heavy-tailed activations or summed losses into `inf` and every statistic on them into `inf` or NaN. Save float32 (or `log10|a|`). The `bootstrap.py` CLI refuses non-finite inputs.

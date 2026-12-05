@@ -2,13 +2,17 @@
 
 Use this when you need an activation from inside a PyTorch model, or need to change one during a forward pass: ablate, scale, patch or freeze it.
 
+## Recipe
+
+1. Hook the module whose input or output is exactly the quantity you want, and check the call site passes it positionally.
+2. Before indexing a captured tensor, write down which axis is sharded and how (sharded tensors, below).
+3. Run the plain, unfused reference path once on the same batch and compare its per-token loss with the production path (report the maximum and mean absolute difference). Agreement within the dtype's tolerance means conclusions from the reference path transfer.
+4. Capture or intervene with the `hooks.py` context managers, which remove their hooks on exit, including on an exception, and raise on a normal exit if their hook never fired.
+
 ## Forward hooks vs pre-hooks
 
 - `module.register_forward_hook(fn)` calls `fn(module, args, output)` after the forward; returning a value replaces the output.
 - `module.register_forward_pre_hook(fn)` calls `fn(module, args)` before the forward with the positional inputs; returning a tuple replaces them. Inputs passed by keyword are visible only with `with_kwargs=True`.
-- Hook the module whose input or output is exactly the quantity you want, and check the call site passes it positionally.
-- Always remove hooks. A leaked hook silently changes every later measurement. The `hooks.py` context managers remove theirs on exit, including on an exception; when in doubt, check that `module._forward_hooks` and `module._forward_pre_hooks` are empty.
-- `capture` detaches, so it cannot feed gradient work: for gradients with respect to an activation, record the undetached output in your own hook, and when parameters are frozen call `requires_grad_()` on the first recorded activation so the graph reaches later ones.
 
 ## Capturing a neuron inside an MLP
 
@@ -16,17 +20,7 @@ A gated MLP computes `h[s,f] = act(g[s,f]) * u[s,f]` with `g[s,f] = W_gate[f,d] 
 
 The alternative is to capture `x` (the MLP's input) and recompute `g`, `u` and `h` from the weights, which also separates the gate and up parts. Validate the recompute against the pre-hook capture once (equal within the dtype's tolerance) before relying on it. Neuron `f`'s write into the residual stream is `h[s,f] W_down[d,f]` for that one `f`.
 
-## Fused and custom kernels bypass hooks
-
-Module hooks fire only when the module's `__call__` runs. A fused MLP kernel, a custom autograd function that takes `self.down.weight` directly, or a grouped expert GEMM never calls the submodule, so a hook on it never fires and an ablation silently does nothing. Under `torch.compile`, run the investigation in eager mode where you can, and otherwise verify every hook fired and changed the output.
-
-- The `hooks.py` context managers raise on a normal exit if their hook never fired.
-- Run the plain, unfused reference path once on the same batch and compare its per-token loss with the production path (report the maximum and mean absolute difference). Agreement within the dtype's tolerance means conclusions from the reference path transfer.
-- Mixture-of-experts layers permute tokens before the experts: a hook on an expert sees its routed tokens in routing order, so map rows back to positions through the routing indices.
-
 ## Sharded and distributed tensors
-
-Before indexing a captured tensor, write down which axis is sharded and how.
 
 - Data parallel and FSDP shard parameters, not activations: each rank sees full activations for its own slice of the batch.
 - Tensor parallel splits the hidden axis: unit `f` lives on one rank, so map the global index to that rank and its local offset, or gather with `full_tensor()` on a DTensor (memory cost).
@@ -50,3 +44,10 @@ To find where unit `u` fires strongly over many tokens without storing every act
 ## Recomputing only the tail
 
 When the intervention is on one of the last sublayers, cache the input to the first changed module in a baseline pass and recompute only from there to the logits (for the final MLP: its input, the MLP, the final norm and the output head). This makes sweeps over many units cheap. Gate it on the same rows: the tail recompute with no intervention reproduces the full forward's logits and per-token loss within tolerance, and one real intervention agrees with a full forward. Redo the gate whenever the checkpoint, batch or configuration changes.
+
+## Pitfalls
+
+- Fused and custom kernels bypass hooks. Module hooks fire only when the module's `__call__` runs. A fused MLP kernel, a custom autograd function that takes `self.down.weight` directly, or a grouped expert GEMM never calls the submodule, so a hook on it never fires and an ablation silently does nothing. Under `torch.compile`, run the investigation in eager mode where you can, and otherwise verify every hook fired and changed the output.
+- Mixture-of-experts layers permute tokens before the experts: a hook on an expert sees its routed tokens in routing order, so map rows back to positions through the routing indices.
+- A leaked hook silently changes every later measurement; when in doubt, check that `module._forward_hooks` and `module._forward_pre_hooks` are empty.
+- `capture` detaches, so it cannot feed gradient work: for gradients with respect to an activation, record the undetached output in your own hook, and when parameters are frozen call `requires_grad_()` on the first recorded activation so the graph reaches later ones.

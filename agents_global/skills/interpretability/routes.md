@@ -2,15 +2,13 @@
 
 Use this when an intervention changes the output and you need to know how much of the change goes directly to the output and how much through a mediator: a normalization's per-token scale, a gate, a downstream unit, or one part of the removed write.
 
-## Total vs direct effect
+## Recipe
 
 1. Record the mediator in a baseline pass: the norm's per-token scale with `capture(norm, fn=partial(rms_scale, eps=norm.eps), inputs=True)` (`layer_norm_scale` and the norm's bias for a LayerNorm), and any downstream gate or unit with `capture`.
 2. Total effect: run the intervention with everything free.
 3. Direct effect: run it again with the mediator frozen at its baseline value (`freeze_norm_scale`, and `hooks.replay` for gates or units).
 4. Report both per token and the mediated share `mediated_share(total, direct) = 1 - sum|DE| / sum|TE|`.
 5. Check the freeze once: freezing with scales recorded on the same, unmodified input reproduces the output.
-
-Norm compensation: an RMS-type norm divides by the stream's overall size, so removing a large write shrinks that size and scales every other channel up, partly undoing the removal. Freezing the scale removes this compensation, so the direct effect can exceed the total and the mediated share turns negative. That is the norm working as designed; report it as compensation, not as an error.
 
 ## Exact Shapley values over factor combinations
 
@@ -29,6 +27,6 @@ When the factors are smooth functions of a scale `alpha` on the removed write (1
 ## Pitfalls
 
 - Partial ablations are not additive. Removing part A and part B separately does not sum to removing both. Report the interaction, and read single-component results as directions (which sign, which factor matters more), not as sizes; take sizes from Shapley values or integrated gradients.
-- Freezing can enlarge an effect (norm compensation, above); never assume the direct effect is a fraction of the total.
+- Freezing can enlarge an effect; never assume the direct effect is a fraction of the total. An RMS-type norm divides by the stream's overall size, so removing a large write shrinks that size and scales every other channel up, partly undoing the removal. Freezing the scale removes this compensation, so the direct effect can exceed the total and the mediated share turns negative; report it as compensation, not as an error.
 - Frozen values must come from the same tokens in the same order; `freeze_norm_scale` and `replay` raise when the call count differs.
 - Compute the tail and the head in fp32 (`outputs.md`), or rounding swamps the completeness residual.
