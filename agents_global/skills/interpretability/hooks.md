@@ -8,6 +8,7 @@ Use this when you need an activation from inside a PyTorch model, or need to cha
 - `module.register_forward_pre_hook(fn)` calls `fn(module, args)` before the forward with the positional inputs; returning a tuple replaces them. Inputs passed by keyword are visible only with `with_kwargs=True`.
 - Hook the module whose input or output is exactly the quantity you want, and check the call site passes it positionally.
 - Always remove hooks. A leaked hook silently changes every later measurement. The `hooks.py` context managers remove theirs on exit, including on an exception; when in doubt, check that `module._forward_hooks` and `module._forward_pre_hooks` are empty.
+- `capture` detaches, so it cannot feed gradient work: for gradients with respect to an activation, record the undetached output in your own hook, and when parameters are frozen call `requires_grad_()` on the first recorded activation so the graph reaches later ones.
 
 ## Capturing a neuron inside an MLP
 
@@ -39,12 +40,12 @@ To find where unit `u` fires strongly over many tokens without storing every act
 ## Ablating, scaling, patching and freezing
 
 - Zero ablation sets the unit's input to the down projection to 0 (`ablate_units(down, idx)`). It is off-manifold when the unit is rarely near 0.
-- Mean ablation sets it to its mean over a reference token set (`mode="mean"`, means from a `capture` pass). It stays closer to activations the model produces.
+- Mean, median or constant ablation sets it to a per-unit value (`mode="mean"`, `"median"` or `"constant"`). `AblationSpec.parse("median").resolve(reference, idx, mask)` computes the value from a `capture` pass, optionally only over the loss mask. `ablations.md` covers which to choose.
+- Position-restricted ablation edits only where a boolean mask over the input's leading axes is True (`positions=`), e.g. only the query positions under study, leaving every other position's activation untouched.
 - Scaling multiplies it by `alpha` (`mode="scale"`). Sweep `alpha` from 1 toward 0 in steps for a dose-response curve; small steps stay on-manifold.
-- Patching replaces it with its value on another real input (`replay` with a capture from that input).
+- Patching replaces it with its value on another real input (`replay` with a capture from that input), or with the value recorded at another token (`donor_patch(module, donor, positions)`, which writes the donor rows at the masked positions).
 - Freezing records a quantity in a baseline pass and replays it in the intervention pass (`replay`), so it cannot respond to the intervention. Freezing a downstream unit while ablating an upstream one separates the direct effect from the effect mediated by the frozen unit.
-- Baseline: apply the same intervention to random units of the same layer, the same count, over several random draws, and report the effect beside that distribution.
-- Measure on the target tokens and on a control set: the per-token loss change, the target token's logit change, and the KL divergence between output distributions. Run the unmodified model twice to get the run-to-run floor.
+- Baseline, scoring and collateral effects: `ablations.md`. Splitting an effect into routes (direct vs through a norm, Shapley, integrated gradients): `routes.md`.
 
 ## Recomputing only the tail
 
@@ -52,4 +53,4 @@ When the intervention is on one of the last sublayers, cache the input to the fi
 
 ## Logits in fp32
 
-Low-precision logits tie or flip the argmax among near-equal tokens, and small KL values drown in rounding. Compute the output head in fp32 (`F.linear(h.float(), W_head.float())`) when comparing top-1 tokens or computing KL, and report top-1 agreement between two unmodified runs as the floor.
+Low-precision logits tie or flip the argmax among near-equal tokens, and small KL values drown in rounding. Compute the output head in fp32 (`scripts/outputs.py` `fp32_logits`) when comparing top-1 tokens or computing KL, and report top-1 agreement between two unmodified runs as the floor; `outputs.md` has the rest of the output-side metrics.

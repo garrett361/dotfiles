@@ -4,33 +4,51 @@
 the detached output (or, with `inputs=True`, the first positional input); `fn` defaults to a clone. Pass an `fn` that
 reduces the tensor (move to CPU, keep a unit's slice, keep sparse events above a threshold) to bound memory.
 
-`ablate_units(linear, idx, mode="zero"|"mean"|"scale", value=None)` edits the input of a projection (an MLP's down
+`ablate_units(linear, idx, mode="zero", value=None, positions=None)` edits the input of a projection (an MLP's down
 projection, an attention output projection) along its last axis at the unit indices `idx`: `zero` sets them to 0,
-`mean` to `value` (one value per unit, e.g. means captured on a reference set), `scale` multiplies them by `value`.
+`mean`, `median` and `constant` set them to `value` (a scalar or one value per unit), `scale` multiplies them by
+`value`. `positions`, a boolean mask over the input's leading axes (e.g. batch x sequence), restricts the edit to the
+positions where it is True, e.g. only the query positions under study.
+
+`AblationSpec.parse("zero"|"mean"|"median"|"constant=V"|"scale=V")` reads an ablation from a string (a CLI flag or a
+sweep list), and `spec.resolve(reference, idx, mask)` returns the matching `value`: the per-unit mean or median of
+reference activations (captured with `capture(linear, inputs=True)`) over their leading axes, optionally only where
+`mask` is True (e.g. the loss mask), or the constant or scale factor itself.
 
 `replay(module, recorded, inputs=False, idx=None)` replaces the output (or first input) of the i-th call with
 `recorded[i]`, optionally only at the last-axis indices `idx`: record a quantity in a baseline pass with `capture`,
 then freeze it in the intervention pass.
 
+`donor_patch(module, donor, positions, inputs=False, idx=None)` overwrites the output (or first input) at the positions
+where the boolean mask `positions` is True with the rows of `donor`, optionally only at the last-axis indices `idx`:
+record the activation at another token, or on another input, with `capture`, then write it in at the target tokens.
+
 Every context manager removes its hook on exit, including on an exception, and on a normal exit raises if its hook
 never fired (the module was bypassed, e.g. by a fused kernel); `replay` also raises if the number of calls differs
-from the number of recorded tensors.
+from the number of recorded tensors. A `positions` mask whose shape differs from the
+tensor's leading axes raises (e.g. a mixture-of-experts layer that permutes tokens).
 
 Import it with this directory on `sys.path` from any Python environment that has torch; it assumes nothing about the
-model beyond `torch.nn.Module` calls. Running the file runs a CPU self-test on a toy MLP.
+model beyond `torch.nn.Module` calls. `--self-test` checks every context manager on a toy MLP on the CPU.
 
 Usage:
-  from hooks import ablate_units, capture, replay
+  from hooks import AblationSpec, ablate_units, capture, donor_patch, replay
   with capture(mlp.down, inputs=True) as acts: model(batch)
-  python hooks.py
+  spec = AblationSpec.parse("median")
+  with ablate_units(mlp.down, [u], spec.mode, spec.resolve(torch.cat(acts), [u]), positions=query_mask): model(batch)
+  python hooks.py --self-test
 """
 
+import argparse
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, Literal
+from dataclasses import dataclass
+from typing import Any, Literal, cast, get_args
 
 import torch
 from torch import nn
+
+Mode = Literal["zero", "mean", "median", "constant", "scale"]
 
 
 def _check_fired(calls: int, what: str, module: nn.Module) -> None:
@@ -61,15 +79,62 @@ def capture(
     _check_fired(len(records), "capture", module)
 
 
+def _position_mask(positions: torch.Tensor, live: torch.Tensor, module: nn.Module) -> torch.Tensor:
+    """Move a boolean position mask to the tensor's device and check it covers the tensor's leading axes."""
+    where = positions.to(device=live.device, dtype=torch.bool)
+    if where.shape != live.shape[:-1]:
+        raise RuntimeError(f"positions {tuple(where.shape)} do not match {type(module).__name__}'s {tuple(live.shape)}")
+    return where
+
+
+@dataclass(frozen=True)
+class AblationSpec:
+    """An ablation mode plus the constant or scale factor it needs; mean and median come from reference activations."""
+
+    mode: Mode = "zero"
+    value: float | None = None
+
+    @classmethod
+    def parse(cls, text: str) -> "AblationSpec":
+        """Read `zero`, `mean`, `median`, `constant=V` or `scale=V`."""
+        name, _, number = text.partition("=")
+        if name not in get_args(Mode):
+            raise ValueError(f"unknown ablation {text!r}: expected one of {get_args(Mode)}")
+        if (name in ("constant", "scale")) != bool(number):
+            raise ValueError(f"ablation {text!r}: constant and scale take =V, the others take no value")
+        return cls(cast(Mode, name), float(number) if number else None)
+
+    def resolve(
+        self,
+        reference: torch.Tensor | None,
+        idx: Sequence[int] | torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> float | torch.Tensor | None:
+        """The `value` for `ablate_units`: per-unit mean or median of reference rows (where mask is True), or V."""
+        if self.mode not in ("mean", "median"):
+            return self.value
+        if reference is None:
+            raise ValueError(f"ablation {self.mode!r} needs reference activations")
+        units = reference[..., torch.as_tensor(idx, dtype=torch.long)].float()
+        rows = units.reshape(-1, units.shape[-1])
+        if mask is not None:
+            rows = rows[mask.reshape(-1).to(torch.bool)]
+        if self.mode == "mean":
+            return rows.mean(dim=0)
+        ordered = rows.sort(dim=0).values
+        return (ordered[(len(rows) - 1) // 2] + ordered[len(rows) // 2]) / 2
+
+
 @contextmanager
 def ablate_units(
     linear: nn.Module,
     idx: Sequence[int] | torch.Tensor,
-    mode: Literal["zero", "mean", "scale"] = "zero",
+    mode: Mode = "zero",
     value: float | torch.Tensor | None = None,
+    positions: torch.Tensor | None = None,
 ) -> Iterator[None]:
-    """Zero, mean-replace or scale the projection's input at unit indices idx along its last axis."""
-    if mode in ("mean", "scale") and value is None:
+    """Zero, replace or scale the projection's input at unit indices idx (last axis), optionally only at positions."""
+    if mode != "zero" and value is None:
         raise ValueError(f"mode {mode!r} needs a value")
     index = torch.as_tensor(idx, dtype=torch.long)
     calls = 0
@@ -77,14 +142,17 @@ def ablate_units(
     def edit(_: nn.Module, args: tuple[Any, ...]) -> tuple[Any, ...]:
         nonlocal calls
         calls += 1
-        x = args[0].clone()
+        live = args[0]
+        x = live.clone()
         units = index.to(x.device)
         if mode == "zero":
             x[..., units] = 0
-        elif mode == "mean":
-            x[..., units] = torch.as_tensor(value, dtype=x.dtype, device=x.device)
-        else:
+        elif mode == "scale":
             x[..., units] = x[..., units] * torch.as_tensor(value, dtype=x.dtype, device=x.device)
+        else:
+            x[..., units] = torch.as_tensor(value, dtype=x.dtype, device=x.device)
+        if positions is not None:
+            x = torch.where(_position_mask(positions, live, linear)[..., None], x, live)
         return (x, *args[1:])
 
     handle = linear.register_forward_pre_hook(edit)
@@ -121,13 +189,7 @@ def replay(
         out[..., units] = frozen[..., units]
         return out
 
-    def on_input(_: nn.Module, args: tuple[Any, ...]) -> tuple[Any, ...]:
-        return (substitute(args[0]), *args[1:])
-
-    def on_output(_: nn.Module, __: tuple[Any, ...], output: torch.Tensor) -> torch.Tensor:
-        return substitute(output)
-
-    handle = module.register_forward_pre_hook(on_input) if inputs else module.register_forward_hook(on_output)
+    handle = _register_substitution(module, substitute, inputs)
     try:
         yield
     finally:
@@ -135,6 +197,55 @@ def replay(
     _check_fired(calls, "replay", module)
     if calls != len(recorded):
         raise RuntimeError(f"replay on {type(module).__name__}: {calls} calls but {len(recorded)} recorded")
+
+
+@contextmanager
+def donor_patch(
+    module: nn.Module,
+    donor: torch.Tensor,
+    positions: torch.Tensor,
+    inputs: bool = False,
+    idx: Sequence[int] | torch.Tensor | None = None,
+) -> Iterator[None]:
+    """Overwrite the output, or first input, where the boolean mask positions is True with donor's rows."""
+    index = None if idx is None else torch.as_tensor(idx, dtype=torch.long)
+    calls = 0
+
+    def substitute(live: torch.Tensor) -> torch.Tensor:
+        nonlocal calls
+        calls += 1
+        where = _position_mask(positions, live, module)
+        rows = donor.to(device=live.device, dtype=live.dtype).expand(int(where.sum()), live.shape[-1])
+        out = live.clone()
+        if index is None:
+            out[where] = rows
+        else:
+            units = index.to(live.device)
+            picked = out[where]
+            picked[:, units] = rows[:, units]
+            out[where] = picked
+        return out
+
+    handle = _register_substitution(module, substitute, inputs)
+    try:
+        yield
+    finally:
+        handle.remove()
+    _check_fired(calls, "donor_patch", module)
+
+
+def _register_substitution(
+    module: nn.Module, substitute: Callable[[torch.Tensor], torch.Tensor], inputs: bool
+) -> torch.utils.hooks.RemovableHandle:
+    """Register a hook that passes the first positional input, or the output, through substitute."""
+
+    def on_input(_: nn.Module, args: tuple[Any, ...]) -> tuple[Any, ...]:
+        return (substitute(args[0]), *args[1:])
+
+    def on_output(_: nn.Module, __: tuple[Any, ...], output: torch.Tensor) -> torch.Tensor:
+        return substitute(output)
+
+    return module.register_forward_pre_hook(on_input) if inputs else module.register_forward_hook(on_output)
 
 
 class ToyMLP(nn.Module):
@@ -185,6 +296,42 @@ def self_test() -> None:
             model(x + 1)
         assert torch.equal(partial[0][:, 3], hidden[0][:, 3]) and not torch.equal(partial[0], hidden[0])
 
+        assert AblationSpec.parse("scale=0.5") == AblationSpec("scale", 0.5)
+        for bad in ("scale", "zero=1", "mode"):
+            try:
+                AblationSpec.parse(bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"{bad!r} parsed")
+        reference = torch.tensor([[1.0, 0.0], [2.0, 0.0], [4.0, 0.0], [100.0, 0.0]])
+        assert torch.equal(torch.as_tensor(AblationSpec("median").resolve(reference, [0])), torch.tensor([3.0]))
+        trimmed_mean = AblationSpec("mean").resolve(reference, [0], reference[:, 0] < 50)
+        assert torch.equal(torch.as_tensor(trimmed_mean), torch.tensor([7 / 3]))
+        median = torch.as_tensor(AblationSpec("median").resolve(hidden[0], [4]))
+        query = torch.tensor([False, True, False])
+        with ablate_units(model.down, [4], "median", median, positions=query), capture(model.down, inputs=True) as at:
+            model(x)
+        assert torch.equal(at[0][~query], hidden[0][~query]) and torch.equal(at[0][1, 4], median[0])
+        try:
+            with ablate_units(model.down, [4], positions=torch.ones(2, dtype=torch.bool)):
+                model(x)
+        except RuntimeError as err:
+            assert "do not match" in str(err)
+        else:
+            raise AssertionError("a mismatched position mask did not raise")
+
+        source_row, target_rows = hidden[0][0], torch.tensor([False, True, True])
+        with donor_patch(model.down, source_row, target_rows, inputs=True):
+            patched = model(x)
+        assert torch.equal(patched[0], baseline[0]) and torch.allclose(patched[1:], baseline[0].expand(2, 4))
+        with (
+            donor_patch(model.down, source_row, target_rows, inputs=True, idx=[6]),
+            capture(model.down, inputs=True) as d,
+        ):
+            model(x)
+        assert torch.equal(d[0][1:, 6], source_row[6].expand(2)) and torch.equal(d[0][:, :6], hidden[0][:, :6])
+
         try:
             with ablate_units(model.down, [0]):
                 model.up(x)
@@ -198,8 +345,20 @@ def self_test() -> None:
         except KeyError:
             pass
         assert _no_hooks(model.up) and _no_hooks(model.down), "hooks left behind"
-    print("self-test passed: capture shapes, ablation and replay effects, bypass detection, hook removal")
+    print(
+        "self-test passed: capture shapes, ablation specs and position masks, replay and donor patches, "
+        "bypass detection, hook removal"
+    )
+
+
+def main() -> None:
+    """Run the self-test."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--self-test", action="store_true")
+    if not parser.parse_args().self_test:
+        parser.error("this module is imported; run it only with --self-test")
+    self_test()
 
 
 if __name__ == "__main__":
-    self_test()
+    main()

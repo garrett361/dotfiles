@@ -1,0 +1,20 @@
+# Layer similarity with CKA
+
+Use this when you want to know which layers compute similar representations of the same tokens, where along depth the representation changes fastest, or how depth splits into regions; or when comparing the same layer across checkpoints or models. `scripts/cka.py` implements linear CKA, the layer map and the region split; its module docstring documents them.
+
+## Recipe
+
+1. Capture each layer's residual stream (or any site) on the same tokens in the same order, upcast to float32, and save either one `(layers, rows, channels)` array or one array per layer. Use the same row subset for every layer; a few thousand tokens from many documents is usually enough.
+2. Run `uv run --script scripts/cka.py layers.npy --regions 3 --save cka.npy`. It prints the map, the CKA between adjacent layers and the contiguous regions that maximize the mean CKA within regions minus the mean CKA between them.
+3. Read the adjacent-layer CKA as a profile over depth: a dip marks a layer that rewrites the representation. Read the regions as a summary of the map's block structure, and plot the map.
+4. To compare checkpoints, compute `linear_cka(x_a, x_b)` for the same layer and the same rows in both, and repeat for a few layers to get the profile of change.
+5. Put an interval on a CKA value by resampling documents (`statistics.md`, `bootstrap.py`'s `cluster_resamples`) and recomputing it on each draw.
+
+## Pitfalls
+
+- Linear CKA is dominated by the highest-variance directions. A massive channel shared by every layer makes all layers look alike; recompute with outlier channels masked (`geometry.md`) or on unit-normalized rows, and report both.
+- CKA of unrelated representations is not 0 on a finite sample: for independent noise it is about the channel count over the row count. Compare against a shuffled-row baseline (permute the rows of one layer) at the same size.
+- Rows must be the same tokens in the same order in every layer. A mismatch silently lowers every value.
+- The region split always returns regions, even on a map without block structure. Report the contrast beside the regions, and check that the split is stable under document resampling or a different `--regions`.
+- With fewer rows than channels, `cka_map` holds one N x N Gram matrix per layer in memory (`8 L N^2` bytes); with more rows it works pair by pair in channel space instead.
+- Exhaustive search over boundaries grows as the layer count to the power `regions - 1`; it is instant for three or four regions at a few dozen layers.

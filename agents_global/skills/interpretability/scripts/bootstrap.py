@@ -2,7 +2,8 @@
 # requires-python = ">=3.10"
 # dependencies = ["numpy"]
 # ///
-"""Cluster and block bootstrap intervals, plus how concentrated an effect is in its top clusters.
+"""Cluster, Poisson and block bootstrap intervals, paired ablation effects with a clustered standard error, how
+concentrated an effect is in its top clusters, prevalence intervals and spike detection on step series.
 
 `cluster_bootstrap(values, clusters, stat=np.mean, n=2000, seed=0, ci=0.95)` resamples whole clusters (documents) with
 replacement, keeps every row of each drawn cluster, and applies `stat` to the pooled rows; `values` may be 1-D or have
@@ -16,24 +17,47 @@ replacement and concatenated to the series length. `lag1_autocorr(series)` gives
 beside it.
 
 `concentration(values, clusters, k)` returns the top-k clusters by absolute summed effect, their share of the summed
-absolute per-cluster effect, and the rows left after dropping them.
+absolute per-cluster effect, and the rows left after dropping them. `leave_top_out(values, clusters, ks, stat)` gives
+the statistic after dropping the top k clusters for each k, to check that no handful of documents carries the sign.
+
+`paired_delta(base, alt, clusters, mask=None)` is the pooled per-token difference `Delta = sum(alt - base) / N` of a
+paired intervention (the same tokens scored with and without it, `mask` usually the training loss mask) with the
+document-clustered ratio-estimator standard error `sqrt(n/(n-1) sum_i (d_i - Delta w_i)^2) / N`, where `d_i` is
+document i's summed difference, `w_i` its token count, `n` the number of documents and `N` the token count.
+
+`PoissonBootstrap(clusters, n, seed)` draws one Poisson(1) weight per cluster and replicate once; `.ratio(num, den)`
+gives the interval of `sum num / sum den` (a mean when `den` is omitted) and `.replicates(num, den)` the raw
+replicates. Every statistic computed from one instance shares the same draws, so differences and ratios of paired
+statistics (alt vs base on the same tokens) get correct intervals from replicate-wise arithmetic.
+
+`wilson_interval(k, n, ci)` is the Wilson score interval for a prevalence `k / n`, sensible at `k = 0` and small `n`.
+`dedupe_steps(steps, values)` keeps the last value logged for each step (a resumed run logs some steps twice), and
+`rolling_median_spikes(values, window, ratio, min_history)` flags the steps whose value is at least `ratio` times the
+median of the previous `window` finite values (causal: the baseline never includes the step itself or later ones).
 
 Each bootstrap returns an `Estimate(point, low, high)`: the statistic on the full data and a percentile interval.
 `basic_interval(point, replicates, ci)` gives the basic (reverse percentile) interval instead, for statistics that
 resampling itself biases (duplicated documents lower spectral measures such as the participation ratio).
 
-The CLI reads `.npy` files. `cluster` prints the estimate and, with `--top-k K`, the top-K clusters' share and the
-estimate without them; `block` prints the estimate and the lag-1 autocorrelation; `--self-test` checks the methods on
-synthetic data with known structure.
+The CLI reads `.npy` files and refuses non-finite values (a float16 array overflows to inf above 65504; save effects
+in float32). `cluster` prints the estimate and, with `--top-k K`, the top-K clusters' share and the estimate without
+them; `block` prints the estimate and the lag-1 autocorrelation; `paired` prints the paired difference with its
+clustered standard error and Poisson interval; `spikes` prints the flagged steps; `wilson` prints a prevalence
+interval; `--self-test` checks the methods on synthetic data with known structure.
 
 Usage:
   uv run --script bootstrap.py cluster VALUES.npy CLUSTERS.npy [--stat mean|median] [--top-k K] [--n N] [--seed S]
   uv run --script bootstrap.py block SERIES.npy --block B [--stat mean|median] [--n N] [--seed S]
+  uv run --script bootstrap.py paired BASE.npy ALT.npy CLUSTERS.npy [--mask MASK.npy] [--n N] [--seed S]
+  uv run --script bootstrap.py spikes SERIES.npy --steps STEPS.npy [--window 200] [--ratio 2.0]
+  uv run --script bootstrap.py wilson K N
   uv run --script bootstrap.py --self-test
 """
 
 import argparse
-from collections.abc import Callable, Iterator
+import math
+from collections.abc import Callable, Iterator, Sequence
+from statistics import NormalDist
 from typing import NamedTuple
 
 import numpy as np
@@ -53,6 +77,20 @@ class Concentration(NamedTuple):
     share: float
     kept_values: np.ndarray
     kept_clusters: np.ndarray
+
+
+class PairedDelta(NamedTuple):
+    delta: float
+    se: float
+    n_tokens: int
+    n_clusters: int
+    max_abs_diff: float
+
+
+class SpikeScan(NamedTuple):
+    baseline: np.ndarray
+    ratio: np.ndarray
+    spikes: np.ndarray
 
 
 def percentile_interval(point: float, replicates: np.ndarray, ci: float) -> Estimate:
@@ -135,6 +173,110 @@ def concentration(values: np.ndarray, clusters: np.ndarray, k: int) -> Concentra
     return Concentration(ids[top], float(abs_sums[top].sum() / abs_sums.sum()), values[keep], clusters[keep])
 
 
+def leave_top_out(
+    values: np.ndarray, clusters: np.ndarray, ks: Sequence[int] = (1, 3, 10), stat: Stat = np.mean
+) -> list[tuple[int, float, float]]:
+    """(k, top-k share of the summed |effect|, stat without the top k clusters) for each k."""
+    out = []
+    for k in ks:
+        conc = concentration(values, clusters, k)
+        out.append((k, conc.share, float(stat(conc.kept_values))))
+    return out
+
+
+def _cluster_sums(values: np.ndarray, clusters: np.ndarray) -> np.ndarray:
+    """Sum of values within each cluster, clusters ordered by id."""
+    _, cluster_index = np.unique(np.asarray(clusters), return_inverse=True)
+    return np.bincount(cluster_index, weights=np.asarray(values, dtype=np.float64))
+
+
+def paired_delta(
+    base: np.ndarray, alt: np.ndarray, clusters: np.ndarray, mask: np.ndarray | None = None
+) -> PairedDelta:
+    """Pooled mean of alt - base over tokens, with the document-clustered ratio-estimator standard error."""
+    base, alt, clusters = np.asarray(base, np.float64), np.asarray(alt, np.float64), np.asarray(clusters)
+    keep = np.isfinite(base) & np.isfinite(alt)
+    if mask is not None:
+        keep &= np.asarray(mask, dtype=bool)
+    diff, kept_clusters = alt[keep] - base[keep], clusters[keep]
+    n_tokens = len(diff)
+    delta = float(diff.sum() / n_tokens)
+    doc_sums = _cluster_sums(diff, kept_clusters)
+    doc_tokens = _cluster_sums(np.ones(n_tokens), kept_clusters)
+    n_clusters = len(doc_sums)
+    if n_clusters < 2:
+        raise ValueError(f"a clustered standard error needs at least 2 clusters, got {n_clusters}")
+    variance = n_clusters / (n_clusters - 1) * np.sum((doc_sums - delta * doc_tokens) ** 2) / n_tokens**2
+    return PairedDelta(delta, float(math.sqrt(variance)), n_tokens, n_clusters, float(np.abs(diff).max()))
+
+
+class PoissonBootstrap:
+    """Poisson(1) weights per cluster and replicate, drawn once and shared by every statistic of the same rows."""
+
+    def __init__(self, clusters: np.ndarray, n: int = 2000, seed: int = 0) -> None:
+        self.clusters = np.asarray(clusters)
+        n_clusters = len(np.unique(self.clusters))
+        self.weights = np.random.default_rng(seed).poisson(1.0, size=(n, n_clusters)).astype(np.float64)
+
+    def replicates(self, num: np.ndarray, den: np.ndarray | None = None) -> np.ndarray:
+        """Replicates of sum(num) / sum(den) over rows, den defaulting to one per row."""
+        if len(num) != len(self.clusters):
+            raise ValueError(f"{len(num)} rows but {len(self.clusters)} cluster ids")
+        denominator = np.ones(len(num)) if den is None else den
+        return (self.weights @ _cluster_sums(num, self.clusters)) / (
+            self.weights @ _cluster_sums(denominator, self.clusters)
+        )
+
+    def ratio(self, num: np.ndarray, den: np.ndarray | None = None, ci: float = 0.95) -> Estimate:
+        """Percentile interval for sum(num) / sum(den) over rows."""
+        denominator = np.ones(len(num)) if den is None else np.asarray(den, dtype=np.float64)
+        point = float(np.sum(num, dtype=np.float64) / denominator.sum())
+        return percentile_interval(point, self.replicates(num, den), ci)
+
+
+def wilson_interval(k: float, n: float, ci: float = 0.95) -> tuple[float, float]:
+    """Wilson score interval for the proportion k / n."""
+    if n <= 0:
+        raise ValueError(f"need a positive total, got {n}")
+    z = NormalDist().inv_cdf(0.5 + ci / 2)
+    p = k / n
+    denominator = 1 + z * z / n
+    center = (p + z * z / (2 * n)) / denominator
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denominator
+    return max(0.0, center - half), min(1.0, center + half)
+
+
+def dedupe_steps(steps: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Sorted unique steps, each with the last value logged for it."""
+    steps, values = np.asarray(steps), np.asarray(values)
+    reversed_unique, reversed_index = np.unique(steps[::-1], return_index=True)
+    return reversed_unique, values[::-1][reversed_index]
+
+
+def rolling_median_spikes(
+    values: np.ndarray, window: int = 200, ratio: float = 2.0, min_history: int = 20
+) -> SpikeScan:
+    """Flag values at least ratio times the median of the previous window finite values."""
+    values = np.asarray(values, dtype=np.float64)
+    baseline = np.full(len(values), np.nan)
+    for i in range(len(values)):
+        history = values[max(0, i - window) : i]
+        history = history[np.isfinite(history)]
+        if len(history) >= min_history:
+            baseline[i] = np.median(history)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        relative = values / baseline
+    return SpikeScan(baseline, relative, np.flatnonzero(relative >= ratio))
+
+
+def load_finite(path: str) -> np.ndarray:
+    """Load a .npy array, refusing non-finite values."""
+    array = np.load(path)
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{path} holds non-finite values (dtype {array.dtype}; float16 overflows above 65504)")
+    return array
+
+
 def format_estimate(name: str, estimate: Estimate, ci: float) -> str:
     """One line with a point estimate and its interval, naming the interval type."""
     return f"{name}: {estimate.point:.6g} [{estimate.low:.6g}, {estimate.high:.6g}] ({ci:.0%} percentile interval)"
@@ -177,6 +319,50 @@ def self_test() -> None:
     assert conc.top_clusters.tolist() == [7] and conc.share > 0.9, conc.share
     assert len(conc.kept_values) == len(values) - rows_per_doc and 7 not in conc.kept_clusters
     print(f"concentration: planted cluster found, top-1 share {conc.share:.2f}")
+    flipped = values - values.mean() - 0.2
+    flipped[clusters == 3] += 20
+    dropped = leave_top_out(flipped, clusters, ks=(1,))
+    assert np.mean(flipped) > 0 > dropped[0][2], dropped
+    print("leave_top_out: dropping one planted document flips the sign")
+
+    effect = rng.normal(0, 0.5, n_docs)
+    base = rng.normal(2, 1, n_docs * rows_per_doc)
+    alt = base + np.repeat(effect, rows_per_doc) + rng.normal(0, 0.05, n_docs * rows_per_doc)
+    paired = paired_delta(base, alt, clusters)
+    assert abs(paired.delta - np.mean(alt - base)) < 1e-12 and paired.n_clusters == n_docs
+    boot = np.array([np.mean((alt - base)[rows]) for rows in cluster_resamples(clusters, 2000, 0)])
+    assert 0.8 < paired.se / boot.std() < 1.25, (paired.se, boot.std())
+    loss_mask = np.ones(len(base), dtype=bool)
+    loss_mask[::rows_per_doc] = False
+    assert paired_delta(base, alt, clusters, loss_mask).n_tokens == len(base) - n_docs
+    print(f"paired_delta: clustered SE {paired.se:.4f} vs cluster-bootstrap SD {boot.std():.4f}")
+
+    poisson = PoissonBootstrap(clusters, n=2000, seed=0)
+    pois = poisson.ratio(alt - base)
+    resampled = cluster_bootstrap(alt - base, clusters)
+    width_ratio = (pois.high - pois.low) / (resampled.high - resampled.low)
+    assert abs(pois.point - paired.delta) < 1e-12 and 0.8 < width_ratio < 1.25, width_ratio
+    shared = poisson.replicates(alt) - poisson.replicates(base)
+    assert np.allclose(shared, poisson.replicates(alt - base))
+    print(f"PoissonBootstrap: interval {width_ratio:.2f}x the resampling interval; shared draws pair exactly")
+
+    assert wilson_interval(0, 10)[0] < 1e-12 and abs(wilson_interval(0, 10)[1] - 0.2775) < 1e-4
+    low, high = wilson_interval(5, 10)
+    assert abs(low - 0.2366) < 1e-4 and abs(high - 0.7634) < 1e-4
+    print("wilson_interval: matches tabulated values at 0/10 and 5/10")
+
+    logged_steps = np.array([1, 2, 3, 4, 5, 3, 4, 5, 6])
+    logged = np.array([1.0, 1, 9, 9, 9, 1, 1, 1, 1])
+    unique_steps, deduped = dedupe_steps(logged_steps, logged)
+    assert unique_steps.tolist() == [1, 2, 3, 4, 5, 6] and deduped.tolist() == [1.0] * 6
+    series = 1 + 0.01 * rng.normal(size=300)
+    series[250] = 3.0
+    scan = rolling_median_spikes(series, window=100, ratio=2.0)
+    assert scan.spikes.tolist() == [250] and np.isnan(scan.baseline[:20]).all()
+    later = series.copy()
+    later[251:] = 100.0
+    assert rolling_median_spikes(later, window=100, ratio=2.0).baseline[250] == scan.baseline[250]
+    print("dedupe_steps, rolling_median_spikes: last value per step kept, planted spike found, baseline causal")
     print("self-test passed")
 
 
@@ -185,6 +371,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true")
     sub = parser.add_subparsers(dest="command")
+    paired_cmd = sub.add_parser("paired")
+    paired_cmd.add_argument("base", help=".npy file of per-token values without the intervention")
+    paired_cmd.add_argument("alt", help=".npy file of per-token values with the intervention, same tokens")
+    paired_cmd.add_argument("clusters", help=".npy file of cluster ids, one per token")
+    paired_cmd.add_argument("--mask", help=".npy boolean file of tokens to keep (e.g. the loss mask)")
+    paired_cmd.add_argument("--n", type=int, default=2000, help="Poisson bootstrap replicates")
+    paired_cmd.add_argument("--seed", type=int, default=0)
+    paired_cmd.add_argument("--ci", type=float, default=0.95)
+    spikes_cmd = sub.add_parser("spikes")
+    spikes_cmd.add_argument("values", help=".npy file of one value per logged step")
+    spikes_cmd.add_argument("--steps", required=True, help=".npy file of the step of each value")
+    spikes_cmd.add_argument("--window", type=int, default=200, help="previous steps in the median baseline")
+    spikes_cmd.add_argument("--ratio", type=float, default=2.0, help="flag values at least this multiple of it")
+    wilson_cmd = sub.add_parser("wilson")
+    wilson_cmd.add_argument("k", type=float, help="count with the property")
+    wilson_cmd.add_argument("n", type=float, help="total count")
+    wilson_cmd.add_argument("--ci", type=float, default=0.95)
     for name in ("cluster", "block"):
         command = sub.add_parser(name)
         command.add_argument("values", help=".npy file of values (one per row, or one per step for block)")
@@ -204,7 +407,34 @@ def main() -> None:
         return
     if args.command is None:
         parser.error("give a command or --self-test")
-    values = np.load(args.values)
+    if args.command == "wilson":
+        low, high = wilson_interval(args.k, args.n, args.ci)
+        print(
+            f"{args.k:g} / {args.n:g} = {args.k / args.n:.4g} [{low:.4g}, {high:.4g}] ({args.ci:.0%} Wilson interval)"
+        )
+        return
+    if args.command == "paired":
+        base, alt, clusters = load_finite(args.base), load_finite(args.alt), np.load(args.clusters)
+        mask = None if args.mask is None else np.load(args.mask).astype(bool)
+        paired = paired_delta(base, alt, clusters, mask)
+        print(f"{paired.n_tokens} tokens in {paired.n_clusters} clusters, max |token diff| {paired.max_abs_diff:.4g}")
+        print(f"delta (alt - base): {paired.delta:.6g}, clustered SE {paired.se:.4g}")
+        keep = np.ones(len(base), dtype=bool) if mask is None else mask
+        estimate = PoissonBootstrap(clusters[keep], args.n, args.seed).ratio(alt[keep] - base[keep], ci=args.ci)
+        print(
+            f"Poisson cluster bootstrap: [{estimate.low:.6g}, {estimate.high:.6g}] ({args.ci:.0%} percentile interval)"
+        )
+        return
+    if args.command == "spikes":
+        steps, series = dedupe_steps(np.load(args.steps), np.load(args.values))
+        scan = rolling_median_spikes(series, args.window, args.ratio)
+        print(
+            f"{len(steps)} unique steps, {len(scan.spikes)} at >= {args.ratio:g}x the median of the last {args.window}"
+        )
+        for i in scan.spikes:
+            print(f"step {steps[i]}: {series[i]:.4g} ({scan.ratio[i]:.2f}x)")
+        return
+    values = load_finite(args.values)
     stat = STATS[args.stat]
     if args.command == "cluster":
         clusters = np.load(args.clusters)

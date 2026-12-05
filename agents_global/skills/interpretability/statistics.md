@@ -8,6 +8,7 @@ Tokens of one document share context, so they are not independent samples. A tok
 
 - The number of documents, not tokens, sets the interval width. With only a handful of documents no bootstrap gives a trustworthy interval: report the per-document values instead.
 - A statistic that resampling itself biases (spectral measures such as the participation ratio) needs the basic interval, `basic_interval`, rather than the percentile interval; `effective-dimensionality.md` explains why.
+- Similarity and dimensionality measures are biased at finite size (CKA of independent noise is about channels over rows, not 0), so compare each against a null baseline at the same `N`, such as shuffled rows.
 
 ## Token-pooled vs document-equal
 
@@ -15,11 +16,27 @@ A pooled mean weights each document by its token count, so long documents domina
 
 ## Concentration
 
-Report the top-`k` documents' share of the total effect and the estimate with them removed (`bootstrap.py cluster ... --top-k K`, or `concentration`). If removing them flips the sign or moves the interval across zero, the finding is about those documents: present them as examples, not as a general effect.
+Report the top-`k` documents' share of the total effect and the estimate with them removed (`bootstrap.py cluster ... --top-k K`, or `concentration`). If removing them flips the sign or moves the interval across zero, the finding is about those documents: present them as examples, not as a general effect. `leave_top_out(values, clusters, ks=(1, 3, 10))` repeats the check at several `k` in one call.
+
+## Paired ablation effects
+
+An ablation scored on the same tokens as the unmodified model is a paired comparison: work with the per-token differences `d[t] = alt[t] - base[t]` on the training loss mask, never with two separately averaged losses. `paired_delta(base, alt, doc_ids, mask)` (or `bootstrap.py paired`) gives the pooled difference `Delta = sum_t d[t] / N` and its document-clustered ratio-estimator standard error, with variance `n/(n-1) sum_i (d_i - Delta w_i)^2 / N^2`, where `d_i` is document `i`'s summed difference, `w_i` its token count, `n` the number of documents and `N` the number of tokens. It also reports the largest per-token difference, which should sit well above the run-to-run floor.
+
+## Poisson bootstrap with shared weights
+
+`PoissonBootstrap(doc_ids)` draws one Poisson(1) weight per document and replicate, once. Every statistic computed from the same instance uses the same draws, so a difference or ratio of two statistics on the same tokens (alt vs base, one category's share of another) gets its interval from replicate-wise arithmetic, keeping the pairing. It needs only per-document sums, so it is cheap for many statistics over many tokens.
+
+## Prevalence
+
+For a share `k / n` (documents containing a pattern, tokens above a threshold), report the Wilson score interval (`wilson_interval`, or `bootstrap.py wilson K N`): unlike the normal approximation it stays inside [0, 1] and is sensible at `k = 0`. When the items cluster (tokens within documents), compute the prevalence per document or use the cluster bootstrap instead.
 
 ## Block bootstrap for step series
 
 Quantities tracked over training steps or checkpoints (a unit's mean activation per checkpoint, a loss difference per step) are autocorrelated. State the lag-1 autocorrelation `r1` beside every interval (`lag1_autocorr`). Resample contiguous blocks with `block_bootstrap(series, block)`: choose the block several times longer than the lag where the autocorrelation falls near zero, and report the interval at two block lengths to show it is stable. For a rough check, an AR(1) series of `n` steps holds about `n (1 - r1) / (1 + r1)` independent steps.
+
+## Spikes in step series
+
+A resumed run logs some steps twice: keep the last value per step first (`dedupe_steps`). Then flag spikes against a causal baseline, the median of the previous `window` values (`rolling_median_spikes`, or `bootstrap.py spikes`), never a centered or global median, which lets the spike and later steps set their own baseline. State the window and the ratio, and report how many steps had too little history to be scored.
 
 ## Seed sensitivity near zero
 
@@ -28,6 +45,10 @@ An interval whose edge sits near zero can include or exclude zero depending on t
 ## Circular selection
 
 Selecting tokens or units by the quantity you then report is circular. Tokens chosen because unit `u` is high there will show `u` high there, and regression to the mean will make it look lower when measured again. Select on one split of documents and measure on a held-out split, or select by an independent criterion (token identity, a label) and then measure the unit.
+
+## Saved arrays
+
+A float16 array overflows to infinity above 65504, which turns heavy-tailed activations or summed losses into `inf` and every statistic on them into `inf` or NaN. Save float32 (or `log10|a|`). The `bootstrap.py` CLI refuses non-finite inputs.
 
 ## Labeling a number
 
