@@ -1,6 +1,6 @@
 # Routes of an effect
 
-Use this when an intervention changes the output and you need to know how much of the change goes directly to the output and how much through a mediator: a normalization's per-token scale, a gate, a downstream unit, or one part of the removed write.
+Use this when an intervention changes the output and you need to know how much of the change goes directly to the output and how much through something in between (a mediator): a normalization's per-token scale, a gate, a downstream unit, or one part of what the intervention removed. The basic method reruns the intervention with the mediator held at its baseline value: the change that remains is the direct effect, and the rest went through the mediator.
 
 ## Recipe
 

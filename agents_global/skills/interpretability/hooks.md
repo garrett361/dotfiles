@@ -1,6 +1,6 @@
 # Hooks and interventions
 
-Use this when you need an activation from inside a PyTorch model, or need to change one during a forward pass: ablate, scale, patch or freeze it.
+A hook is a function PyTorch calls each time a module runs; it can record the module's input or output, or replace it. Use this when you need an activation from inside a model, or need to change one during a forward pass: ablate it (replace it with zero or a typical value), scale it, patch it (substitute its value from another input) or freeze it (hold it at its value from an unmodified pass).
 
 ## Recipe
 

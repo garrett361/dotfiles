@@ -1,6 +1,6 @@
 # Attention heads
 
-Use this when you want to characterize what each attention head attends to (local, previous token, sink, long range), find induction or copy heads, or describe a linear-attention layer's memory.
+An attention head lets each token read from earlier tokens, weighting them by an attention pattern. Use this to describe where each head looks: nearby tokens, the previous token, far back, or a sink (a fixed position, here the first token, that heads attend to when they have nothing useful to read). It also finds copy heads (induction heads), which spot an earlier occurrence of the current token and predict the token that followed it, and describes the memory of linear-attention layers, which keep a fixed-size running state instead of attending to every earlier token.
 
 ## Pattern statistics
 

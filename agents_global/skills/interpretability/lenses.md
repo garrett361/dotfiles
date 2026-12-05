@@ -1,6 +1,6 @@
 # Logit and Jacobian lenses
 
-Use this when you want to read what an intermediate layer's residual stream already predicts, or to find the depth at which the final prediction forms.
+A lens reads an intermediate layer's residual stream as if it were the last layer's, showing what the model would predict if it stopped there. The logit lens applies the final normalization and output head directly; the Jacobian lens first maps the residual through a fitted linear approximation of the remaining layers, which reads early layers better. Use this when you want to read what an intermediate layer already predicts, or to find the depth at which the final prediction forms.
 
 ## Recipe
 

@@ -1,6 +1,6 @@
 # Output-side measurements
 
-Use this when scoring what an intervention does to the model's predictions (loss, entropy, top-1, KL), when testing whether it acts as a temperature change, whether a written direction is invisible to the output head, or whether it pushes predictions toward token frequencies.
+Use this to measure what an intervention did to the model's next-token predictions: the loss, how spread out the predictions are (entropy), how often the top prediction changes (top-1), and how far the whole distribution moved (KL divergence). It also tests whether the change only sharpens or flattens the predictions (a temperature change), whether a direction written into the final hidden state is invisible to the output head, and whether predictions shift toward common tokens.
 
 ## Recipe
 

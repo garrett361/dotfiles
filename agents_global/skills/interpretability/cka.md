@@ -1,6 +1,6 @@
 # Layer similarity with CKA
 
-Use this when you want to know which layers compute similar representations of the same tokens, where along depth the representation changes fastest, or how depth splits into regions; or when comparing the same layer across checkpoints or models.
+CKA (centered kernel alignment) scores how alike two representations of the same tokens are, from near 0 for unrelated ones to 1 for ones equal up to a rotation and an overall scale. Use this when you want to know which layers compute similar representations of the same tokens, where along depth the representation changes fastest, or how depth splits into regions; or when comparing the same layer across checkpoints or models.
 
 ## Recipe
 

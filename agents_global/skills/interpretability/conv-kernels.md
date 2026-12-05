@@ -1,6 +1,6 @@
 # Short convolution kernels
 
-Use this when a layer applies a short causal depthwise convolution (a few taps per channel, common before linear attention or state-space layers) and you want to know what each channel's filter does: pass the current token, shift by one, delay, smooth or difference.
+Some layers, often just before linear attention or state-space layers, mix each channel with its own values at the last few tokens: a short causal depthwise convolution, with a few weights (taps) per channel. Use this to classify what each channel's filter does: pass the current token, shift by one, delay, smooth or difference.
 
 ## Recipe
 
