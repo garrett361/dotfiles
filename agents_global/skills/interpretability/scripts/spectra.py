@@ -6,7 +6,14 @@
 
 `weight_spectrum(w)` gives a 2-D weight matrix's singular values (from the eigenvalues of the smaller of `w w^T` and
 `w^T w`, so a tall or wide matrix costs one small eigensolve), the participation ratio, entropy rank and stable rank of
-the squared singular values, the top singular value's share of the squared Frobenius norm and the ratio `s1 / s2`.
+the squared singular values, the top singular value's share of the squared Frobenius norm, the ratio `s1 / s2`, and
+`random_init_baseline(m, n)`: the participation ratio of an iid Gaussian matrix of the same shape, `mn / (m + n + 1)`
+as a ratio of expected traces, about `mn / (m + n)`.
+
+For a product of low-rank factors `W = U V^T` (`U` [m, r], `V` [n, r]), `lowrank_spectrum(u, v)` gives the same
+statistics without forming `W`: with QR factors `U = Q_u R_u` and `V = Q_v R_v`, the singular values of `W` are those of
+the `r x r` core `R_u R_v^T` (`lowrank_singular_values`). `lowrank_pr(u, v)` gives the participation ratio alone as
+`tr(AB)^2 / tr(ABAB)` with `A = U^T U` and `B = V^T V`.
 
 `cloud_geometry(x)` describes activation vectors (rows x channels): the participation ratio and the top eigenvalue's
 share of the second-moment (raw) and covariance (centered) spectra, the mean pairwise cosine over distinct rows
@@ -23,11 +30,13 @@ by every row), the mean per-row excess kurtosis across channels before and after
 with them masked.
 
 The CLI reads a `.npy` file, or an array of an `.npz` file named by `--key`: `weight` prints `weight_spectrum`,
-`cloud` prints `cloud_geometry` and `outlier_channels`, `rows` prints `row_pairs`. `--self-test` checks each against
-synthetic data with known answers.
+`lowrank` reads U and V (`--factor-key` names V inside an `.npz` FACTOR) and prints `lowrank_spectrum`, `cloud` prints
+`cloud_geometry` and `outlier_channels`, `rows` prints `row_pairs`. `--self-test` checks each against synthetic data
+with known answers.
 
 Usage:
   uv run --script spectra.py weight W.npy
+  uv run --script spectra.py lowrank U.npy V.npy
   uv run --script spectra.py cloud acts.npy [--top-k 4]
   uv run --script spectra.py rows W.npz --key router
   uv run --script spectra.py --self-test
@@ -50,12 +59,16 @@ def singular_values(w: np.ndarray) -> np.ndarray:
     return np.sqrt(np.clip(np.linalg.eigvalsh(gram), 0, None))[::-1]
 
 
-def weight_spectrum(w: np.ndarray) -> dict[str, Any]:
-    """Rank measures of a weight matrix's squared singular values, its top energy share and s1 / s2."""
-    s = singular_values(w)
+def random_init_baseline(m: int, n: int) -> float:
+    """Participation ratio of an m x n iid Gaussian matrix, as the ratio of expected traces mn / (m + n + 1)."""
+    return m * n / (m + n + 1)
+
+
+def spectrum_stats(s: np.ndarray, shape: tuple[int, int]) -> dict[str, Any]:
+    """Rank measures of squared singular values, the top energy share, s1 / s2 and the random Gaussian baseline."""
     energy = np.square(s)
     return {
-        "shape": tuple(np.shape(w)),
+        "shape": shape,
         "frobenius": float(np.sqrt(energy.sum())),
         "s1": float(s[0]),
         "s1/s2": float(s[0] / s[1]) if len(s) > 1 and s[1] > 0 else float("inf"),
@@ -63,8 +76,36 @@ def weight_spectrum(w: np.ndarray) -> dict[str, Any]:
         "participation ratio": participation_ratio(energy),
         "entropy rank": entropy_rank(energy),
         "stable rank": stable_rank(energy),
+        "random Gaussian participation ratio": random_init_baseline(*shape),
         "top singular values": s[:5].tolist(),
     }
+
+
+def weight_spectrum(w: np.ndarray) -> dict[str, Any]:
+    """Spectrum statistics of a 2-D weight matrix."""
+    m, n = np.shape(w)
+    return spectrum_stats(singular_values(w), (m, n))
+
+
+def lowrank_singular_values(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Singular values of W = U V^T, largest first, from the core R_u R_v^T of the QR factors of U and V."""
+    _, r_u = np.linalg.qr(np.asarray(u, dtype=np.float64))
+    _, r_v = np.linalg.qr(np.asarray(v, dtype=np.float64))
+    return np.linalg.svd(r_u @ r_v.T, compute_uv=False)
+
+
+def lowrank_spectrum(u: np.ndarray, v: np.ndarray) -> dict[str, Any]:
+    """Spectrum statistics of W = U V^T without forming W."""
+    if u.shape[1] != v.shape[1]:
+        raise ValueError(f"factors of shapes {u.shape} and {v.shape} do not share a rank axis")
+    return spectrum_stats(lowrank_singular_values(u, v), (len(u), len(v)))
+
+
+def lowrank_pr(u: np.ndarray, v: np.ndarray) -> float:
+    """Participation ratio of W = U V^T, tr(AB)^2 / tr(ABAB) with A = U^T U and B = V^T V."""
+    u, v = np.asarray(u, dtype=np.float64), np.asarray(v, dtype=np.float64)
+    ab = (u.T @ u) @ (v.T @ v)
+    return float(np.trace(ab) ** 2 / np.trace(ab @ ab))
 
 
 def unit_rows(x: np.ndarray) -> np.ndarray:
@@ -174,6 +215,17 @@ def self_test() -> None:
     assert abs(spiked["s1/s2"] - k / (k - 1)) < 1e-6, spiked
     print(f"rank-{k} weight with equal singular values: PR {flat['participation ratio']:.3f}, top-1 share 1/{k}")
 
+    u, v = rng.normal(size=(3 * d, k)), rng.normal(size=(d, k))
+    product = u @ v.T
+    assert np.allclose(lowrank_singular_values(u, v), singular_values(product)[:k]), "QR core disagrees"
+    assert abs(lowrank_pr(u, v) - weight_spectrum(product)["participation ratio"]) < 1e-9, "trace form disagrees"
+    assert lowrank_spectrum(u, v)["shape"] == product.shape
+    print(f"rank-{k} product U V^T: QR-core singular values and PR {lowrank_pr(u, v):.3f} match the formed product")
+    gaussian = weight_spectrum(rng.normal(size=(400, 100)))
+    ratio = gaussian["participation ratio"] / gaussian["random Gaussian participation ratio"]
+    assert abs(ratio - 1) < 0.03, gaussian
+    print(f"400 x 100 Gaussian: PR {gaussian['participation ratio']:.1f}, baseline mn/(m+n+1) {400 * 100 / 501:.1f}")
+
     rows, offset = 4000, 20.0
     isotropic = rng.normal(size=(rows, d))
     plain = cloud_geometry(isotropic)
@@ -222,9 +274,11 @@ def self_test() -> None:
 def main() -> None:
     """Parse arguments and print the requested statistics."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", nargs="?", choices=("weight", "cloud", "rows"))
-    parser.add_argument("array", nargs="?", help=".npy or .npz file holding a 2-D array")
+    parser.add_argument("mode", nargs="?", choices=("weight", "lowrank", "cloud", "rows"))
+    parser.add_argument("array", nargs="?", help=".npy or .npz file holding a 2-D array (U for lowrank)")
+    parser.add_argument("factor", nargs="?", help="V for lowrank, W = U V^T")
     parser.add_argument("--key", help="array name inside an .npz file")
+    parser.add_argument("--factor-key", help="array name inside an .npz FACTOR file")
     parser.add_argument("--top-k", type=int, default=4, help="outlier channels to report and mask (cloud)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -239,6 +293,11 @@ def main() -> None:
         raise ValueError(f"expected a 2-D array, got shape {x.shape}: reshape or slice it first")
     if args.mode == "weight":
         print_stats(f"weight {x.shape}", weight_spectrum(x))
+    elif args.mode == "lowrank":
+        if args.factor is None:
+            parser.error("lowrank needs U and V")
+        v = load(args.factor, args.factor_key)
+        print_stats(f"U V^T with U {x.shape}, V {v.shape}", lowrank_spectrum(x, v))
     elif args.mode == "cloud":
         print_stats(f"cloud of {x.shape[0]} rows x {x.shape[1]} channels", cloud_geometry(x))
         print_stats(f"top {args.top_k} channels by mean square", outlier_channels(x, args.top_k))

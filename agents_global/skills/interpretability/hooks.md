@@ -6,7 +6,7 @@ A hook is a function PyTorch calls each time a module runs; it can record the mo
 
 1. Hook the module whose input or output is exactly the quantity you want, and check the call site passes it positionally.
 2. Before indexing a captured tensor, write down which axis is sharded and how (sharded tensors, below).
-3. Run the plain, unfused reference path once on the same batch and compare its per-token loss with the production path (report the maximum and mean absolute difference). Agreement within the dtype's tolerance means conclusions from the reference path transfer.
+3. Validate once against the production path. Either run the plain, unfused reference path on the same batch and compare per-token loss, or, when a fused kernel hides an intermediate and you recompute it from the weights, compare the recompute with what the kernel exposes (its returned intermediate, or the module output rebuilt from your recompute). Report the maximum and relative RMS difference; agreement within the dtype's tolerance means conclusions transfer.
 4. Capture or intervene with the `hooks.py` context managers, which remove their hooks on exit, including on an exception, and raise on a normal exit if their hook never fired.
 
 ## Forward hooks vs pre-hooks
@@ -18,7 +18,7 @@ A hook is a function PyTorch calls each time a module runs; it can record the mo
 
 A gated MLP computes `h[s,f] = act(g[s,f]) * u[s,f]` with `g[s,f] = W_gate[f,d] x[s,d]` and `u[s,f] = W_up[f,d] x[s,d]`, then `y[s,d] = W_down[d,f] h[s,f]`. Neuron `f`'s activation `h[:, f]` exists only as the input to the down projection, so capture it with a pre-hook there: `capture(mlp.down, inputs=True)`.
 
-The alternative is to capture `x` (the MLP's input) and recompute `g`, `u` and `h` from the weights, which also separates the gate and up parts. Validate the recompute against the pre-hook capture once (equal within the dtype's tolerance) before relying on it. Neuron `f`'s write into the residual stream is `h[s,f] W_down[d,f]` for that one `f`.
+The alternative is to capture `x` (the MLP's input) and recompute `g`, `u` and `h` from the weights, which also separates the gate and up parts. Validate the recompute once (Recipe step 3) before relying on it. Neuron `f`'s write into the residual stream is `h[s,f] W_down[d,f]` for that one `f`.
 
 ## Sharded and distributed tensors
 
@@ -47,7 +47,8 @@ When the intervention is on one of the last sublayers, cache the input to the fi
 
 ## Pitfalls
 
-- Fused and custom kernels bypass hooks. Module hooks fire only when the module's `__call__` runs. A fused MLP kernel, a custom autograd function that takes `self.down.weight` directly, or a grouped expert GEMM never calls the submodule, so a hook on it never fires and an ablation silently does nothing. Under `torch.compile`, run the investigation in eager mode where you can, and otherwise verify every hook fired and changed the output.
+- Fused and custom kernels bypass hooks. Module hooks fire only when the module's `__call__` runs. A fused MLP kernel, a custom autograd function that takes `self.down.weight` directly, or a grouped expert GEMM never calls the submodule, so a hook on it never fires and an ablation silently does nothing. Under `torch.compile`, run the investigation in eager mode where you can, and otherwise verify every hook fired and changed the output. To see a value that passes only through a plain method, temporarily wrap that attribute on the instance, restore it in `finally`, and check that the wrapper ran.
+- A float32 matmul in a reference recompute runs as TF32 (about 10 mantissa bits) when torch's float32 matmul precision is 'high' or 'medium' (`torch.get_float32_matmul_precision()`; the default is 'highest'). Set 'highest' for the recompute and restore the previous value afterwards, or state the precision used.
 - Mixture-of-experts layers permute tokens before the experts: a hook on an expert sees its routed tokens in routing order, so map rows back to positions through the routing indices.
 - A leaked hook silently changes every later measurement; when in doubt, check that `module._forward_hooks` and `module._forward_pre_hooks` are empty.
 - `capture` detaches, so it cannot feed gradient work: for gradients with respect to an activation, record the undetached output in your own hook, and when parameters are frozen call `requires_grad_()` on the first recorded activation so the graph reaches later ones.

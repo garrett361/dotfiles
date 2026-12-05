@@ -6,7 +6,7 @@ Use this when loading model state for an investigation: reading a few tensors (w
 
 1. Build each checkpoint with the configuration it was trained under: architecture or numerics options can change during a run, and a later configuration may load an earlier checkpoint without error and behave differently.
 2. Reproduce a known evaluation loss on a known batch within tolerance before any intervention. A mismatch points to a wrong configuration, weights silently left at initialization by a non-strict load, a dtype difference or a tokenizer mismatch.
-3. Sample the probe documents once with a recorded seed and rule, save their token ids and document ids, and reuse the file for every checkpoint and arm. Use equal-length documents when comparing positions, and keep a held-out split for measuring what was selected on the first (`statistics.md`).
+3. Sample the probe documents once with a recorded seed and rule, save their token ids and document ids, and reuse the file for every checkpoint and arm. Use equal-length documents when comparing positions, and keep a held-out split for measuring what was selected on the first (`statistics.md`). When a claim is about the training distribution, use held-out documents and match the mixture: pick source `s` with probability proportional to `w_s / L_s`, where `w_s` is its mixture weight and `L_s` its mean document length after a length cap, so that tokens arrive in proportion `w_s`. Cap every document's length so none dominates a cluster or the sample, and record the cap and any sources without held-out data, with their weights.
 4. To inspect a few tensors, read the checkpoint's metadata and load only those entries (next section) rather than the full checkpoint.
 
 ## Reading a few tensors without loading everything

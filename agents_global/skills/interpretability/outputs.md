@@ -4,7 +4,7 @@ Use this to measure what an intervention did to the model's next-token predictio
 
 ## Recipe
 
-1. Compute logits with `fp32_logits(h, head_weight, softcap)`: the hidden state is rounded to the head's dtype, as the model feeds it, and the matmul runs in fp32. Near a softcap `tanh` saturates, and low-precision logits collapse onto a few values whose argmax ties flip on rounding noise, inflating top-1 change rates; small KL values drown in rounding too.
+1. Compute logits with `fp32_logits(h, head_weight, softcap)`: the hidden state is rounded to the head's dtype, as the model feeds it, and the matmul runs in float32, or in TF32 if torch's float32 matmul precision is 'high' or 'medium' (`hooks.md`). Near a softcap `tanh` saturates, and low-precision logits collapse onto a few values whose argmax ties flip on rounding noise, inflating top-1 change rates; small KL values drown in rounding too.
 2. Score per token with `token_metrics` and `compare` (NLL, entropy, top-1 change, `KL(base||alt)`), restricted to the training loss mask, and put intervals on pooled differences with `scripts/bootstrap.py paired`.
 3. Report the floor: top-1 agreement and KL between two unmodified runs.
 

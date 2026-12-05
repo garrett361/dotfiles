@@ -17,11 +17,24 @@ Each equals `K` when `K` eigenvalues are equal and the rest zero, and 1 for a si
 ## Recipe
 
 1. Fix the token set: the same documents and positions for every arm you compare. A different token set moves the spectrum more than most real effects.
-2. Capture the vectors at the site (`scripts/hooks.py` `capture`), upcast to float32, and save them as a rows x channels `.npy` with a matching array of document ids, one per row.
+2. Capture the vectors at the site (`scripts/hooks.py` `capture`), upcast to float32, and save them as a rows x channels `.npy` with a matching array of document ids, one per row. If they would not fit in memory, accumulate sums instead (next section).
 3. Decide on centering. Center (covariance) when the question is how many directions the variation spans. Leave uncentered (second moment) only when the mean direction is itself the object; uncentered, a large mean offset adds one dominant eigenvalue. State which you used.
 4. Run `uv run --script scripts/effdim.py acts.npy --clusters doc_ids.npy`. It prints the three measures as given, without the highest-variance channel, and after per-channel standardization, each with a basic bootstrap interval over documents, plus the top channel's and the top eigenvalue's share of the variance.
 5. Add `--curve` to see PR against sample size. A curve still rising at full size means the estimate is limited by the sample: compare arms only at equal size, and treat the difference with care.
 6. Compare checkpoints or layers with `--compare other.npy` over the same rows: it resamples the same documents for both arms and prints the paired difference with its interval.
+
+## Many tokens or wide sites
+
+`effdim.py` on rows holds several float64 copies of them and solves a channels x channels eigenproblem per variant and replicate, so never save a cloud larger than memory.
+
+1. In the capture hook, add each chunk to a `scripts/moments.py` `MomentAccumulator`. It keeps, per cluster and in float64, the token count `n`, the channel sum `S1[c] = sum_t x[t,c]` and the Gram `S2[c,c'] = sum_t x[t,c] x[t,c']`. Sums from data-parallel ranks merge by addition.
+2. The covariance is then `C = S2/n - outer(mu, mu)` with `mu = S1/n`. This one-pass formula cancels when `|mu|` is much larger than the spread, so pass a fixed reference vector near the mean (the same on every rank), which the accumulator subtracts before summing.
+3. Use one cluster per document while clusters x channels^2 float64 values fit; otherwise buckets of whole documents (`statistics.md`).
+4. Save the sums and run `uv run --script scripts/effdim.py moments.npz --moments`: the same tables, with intervals from Poisson weights on the per-cluster sums. `--compare` and `--curve` work as for rows.
+
+## A linear readout of a cloud
+
+For a readout `z[t,e] = W[e,c] x[t,c] + b[e]`, the centered covariance of `z` is `W C W^T`. Centering commutes with an affine map, but not with a nonlinearity, and the uncentered second moment depends on `b`. The nonzero eigenvalues of `W C W^T` are those of `C^(1/2) G C^(1/2)` with `G = W^T W`, so `PR(z) = tr(CG)^2 / tr(CGCG)` and the other measures come from a channels x channels matrix, without forming `z`. When the readout splits into blocks along its output axis (heads, streams), use each block's `G_s = W_s^T W_s`. `effdim.py --readout W.npy [--readout-blocks S]` prints these with intervals, from rows or sums; `readout_pr` and `readout_spectrum` are importable. PR is invariant to rotations, not to general linear maps, so measure what the next nonlinearity sees.
 
 ## Per-token vectors vs a covariance over tokens
 
@@ -31,12 +44,12 @@ These measures describe the covariance of the cloud of tokens, not any one vecto
 
 - Small samples bias every measure low. A centered covariance from `N` rows has rank at most `N - 1`, so PR is capped by the row count when channels outnumber rows. Even with more rows than channels, sampling noise spreads the eigenvalues: for isotropic data in `K` dimensions the sample PR is about `K / (1 + K / N)`. Use many more rows than the dimension you expect, compare arms at equal `N`, and show the `--curve`.
 - Resample documents, not tokens. Tokens of one document share context, so a token-level bootstrap gives intervals that are too narrow (`statistics.md`).
-- Resampling itself biases these measures. A bootstrap draw holds about 63% distinct documents, and duplicated rows add no new directions, so replicate values sit below the point estimate. `effdim.py` therefore reports the basic interval (the replicates' spread reflected about the point estimate), and warns when the shift exceeds half the interval width; that warning means the estimate is limited by the sample, not that the interval is precise.
+- Resampling itself biases these measures. A bootstrap draw holds about 63% distinct documents, and duplicated rows add no new directions, so replicate values sit below the point estimate. `effdim.py` therefore reports the basic interval (the replicates' spread reflected about the point estimate), and warns when the shift exceeds both half the interval width and 1% of the point estimate; that warning means the estimate is limited by the sample, not that the interval is precise. The basic interval can exclude the point estimate and can extend above the rank.
 - One massive channel dominates. A single channel with variance orders of magnitude above the rest (common in residual streams) collapses PR and stable rank toward 1, whatever the other channels do. Report the measures with and without the top channel and after per-channel standardization (which gives the correlation matrix's spectrum), with the top channel's share of the variance. If the variants disagree strongly, the finding is "one channel dominates", not a dimensionality. To name the top few channels, tell a constant offset from a high-variance channel, and see the geometry with them masked, use `geometry.md`.
 - A dominant direction need not sit on one channel. When the top eigenvalue's share is large but no single channel's is, dropping a channel does nothing; report the top eigenvalue's share and the spectrum instead.
 - Cross-checkpoint comparisons need the same token set, the same `N`, the same centering and the same site (before or after a normalization layer changes the answer). A difference inside the paired interval is not a difference.
 - Bootstrap cost grows as the cube of the smaller of rows and channels per replicate. `effdim.py` defaults to 200 replicates; lower `--n` for very wide sites and say how many you used.
 - Per-channel standardization is itself unstable for heavy-tailed channels, since a few extreme rows set the standard deviation; also report robust scaling (divide each channel by its median absolute deviation, MAD) before running `effdim.py`.
 - Save float32 (`statistics.md`).
-- When pooling over heads, streams or layers, center within each group first, or the offsets between groups dominate the pooled spectrum.
+- When stacking heads, streams or layers as extra rows, center within each group first, or the offsets between groups dominate the pooled spectrum. Concatenating them along the channel axis needs no per-group centering, since global centering already centers each block.
 - Name the token selection rule (documents, positions, masks, any activation threshold) beside every dimensionality number; a selected subset has its own spectrum.

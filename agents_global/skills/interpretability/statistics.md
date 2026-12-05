@@ -34,6 +34,9 @@ An ablation scored on the same tokens as the unmodified model is a paired compar
 
 `PoissonBootstrap(doc_ids)` draws one Poisson(1) weight per document and replicate, once. Every statistic computed from the same instance uses the same draws, so a difference or ratio of two statistics on the same tokens (alt vs base, one category's share of another) gets its interval from replicate-wise arithmetic, keeping the pairing. It needs only per-document sums, so it is cheap for many statistics over many tokens.
 
+- A statistic built from sums (a covariance spectrum from moments, a ratio) gets its interval the same way: keep the sums per cluster, take `PoissonBootstrap(clusters).weights` (replicates x clusters), recompute the statistic from each replicate's weighted sums, and report the basic interval when resampling biases it (`effdim.py --moments`).
+- If per-document sums are too large to keep (a Gram per document), assign whole documents at random to about 100 buckets (`scripts/moments.py` `bucket_ids`) and use the buckets as clusters.
+
 ## Prevalence
 
 For a share `k / n` (documents containing a pattern, tokens above a threshold), report the Wilson score interval (`wilson_interval`, or `bootstrap.py wilson K N`): unlike the normal approximation it stays inside [0, 1] and is sensible at `k = 0`. When the items cluster (tokens within documents), compute the prevalence per document or use the cluster bootstrap instead.
@@ -49,5 +52,6 @@ A resumed run logs some steps twice: keep the last value per step first (`dedupe
 ## Pitfalls
 
 - An interval whose edge sits near zero can include or exclude zero depending on the bootstrap seed. Rerun with two or three seeds and more replicates; if the conclusion changes, report it as unresolved rather than picking the seed that excluded zero. Random choices in the experiment itself (which random units form the baseline) need their own repeats, separate from bootstrap seeds.
+- Two disjoint halves that agree are one draw of the sampling spread: their difference has about twice the full sample's standard error. That makes them a stability check, not an interval.
 - Selecting tokens or units by the quantity you then report is circular. Tokens chosen because unit `u` is high there will show `u` high there, and regression to the mean will make it look lower when measured again. Select on one split of documents and measure on a held-out split, or select by an independent criterion (token identity, a label) and then measure the unit.
 - A float16 array overflows to infinity above 65504, which turns heavy-tailed activations or summed losses into `inf` and every statistic on them into `inf` or NaN. Save float32 (or `log10|a|`). The `bootstrap.py` CLI refuses non-finite inputs.
