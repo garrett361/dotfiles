@@ -93,8 +93,8 @@ def region_contrast(cka: np.ndarray, labels: np.ndarray) -> float:
 def depth_regions(cka: np.ndarray, n_regions: int = 3) -> tuple[float, list[tuple[int, int]]]:
     """Contiguous regions of the layer axis maximizing within-minus-between CKA: (contrast, [(first, last), ...])."""
     n = len(cka)
-    if not 2 <= n_regions <= n:
-        raise ValueError(f"need 2 <= n_regions <= {n}, got {n_regions}")
+    if not 2 <= n_regions < n:
+        raise ValueError(f"need 2 <= n_regions < {n} so some region holds two layers, got {n_regions}")
     best_contrast = -np.inf
     best_cuts: tuple[int, ...] = ()
     for cuts in itertools.combinations(range(1, n), n_regions - 1):
@@ -182,7 +182,7 @@ def main() -> None:
     print("\nadjacent-layer CKA:")
     for i in range(len(reps) - 1):
         print(f"  {names[i]} -> {names[i + 1]}: {cka[i, i + 1]:.3f}")
-    if len(reps) >= args.regions:
+    if len(reps) > args.regions:
         contrast, regions = depth_regions(cka, args.regions)
         spans = ", ".join(f"{names[a]}..{names[b]}" for a, b in regions)
         print(f"\n{args.regions} regions (within minus between CKA {contrast:.3f}): {spans}")

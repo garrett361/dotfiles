@@ -9,11 +9,12 @@ The Jacobian lens first maps `h` to the final residual with the average Jacobian
 respect to layer `l`'s residual, then applies `readout`. `cotangent_basis(unembed, k, rows=None)` returns the top-`k`
 right singular vectors `U[k, D]` of the unembedding (optionally restricted to `rows`, e.g. frequent tokens) and the
 share of its squared Frobenius norm they hold. Since logits only see `W_U J[l]`, and `W_U ~= W_U U^T U`, fitting
-`U J[l]` (k vector-Jacobian products) instead of all of `J[l]` (D of them) gives the best rank-k approximation of
-`W_U J[l]`. `fit_jacobian_lens(forward, batches, basis, positions=None)` runs `forward(batch)`, which must return the
-list of layer residuals (tensors still in the autograd graph, sharing the final residual's leading axes) and the final
-residual; for each basis vector `u[k]` it backpropagates `u[k]` from every kept position of the final residual and
-averages each layer's gradient over the kept positions. It returns `J[l] = U^T (U J[l])`, each `[D, D_l]`.
+`U J[l]` (k vector-Jacobian products) instead of all of `J[l]` (D of them) reproduces `W_U J[l]` up to the error of
+replacing `W_U` with its best rank-k approximation (exact once `k` reaches its rank).
+`fit_jacobian_lens(forward, batches, basis, positions=None)` runs `forward(batch)`, which must return the list of layer
+residuals (tensors still in the autograd graph, sharing the final residual's leading axes) and the final residual; for
+each basis vector `u[k]` it backpropagates `u[k]` from every kept position of the final residual and averages each
+layer's gradient over the kept positions. It returns `J[l] = U^T (U J[l])`, each `[D, D_l]`.
 `jacobian_lens(h, J, readout)` applies it. With sequence mixing (attention), the gradient at position `p` also
 collects paths through later positions, so the fitted map is a position-averaged total sensitivity, not the
 same-position Jacobian.
