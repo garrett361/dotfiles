@@ -72,6 +72,16 @@ a PR. Its steps have no optimizer, so take full-step timing claims from SFT runs
   defaults to `cluster` (the job name defaults to `prime-rl`). The script uses `output_dir` verbatim after
   `cd $PROJECT_DIR`, so pass an absolute `--output-dir` if you launch from elsewhere.
 
+## Startup timing without a capture
+
+prime-pt trainers with the per-rank startup breakdown (`<startup timer>` in `<startup module>`) record
+every relaunch themselves: each rank writes `<run dir>/startup/job_<slurm job>/phases_rank<R>.jsonl` in
+`host_phases` format (launch spans from the Slurm job start, the startup phases, first-step sub-phases and the calls
+named in `<startup calls>`, until the end of step 1), so `scripts/host_phases.py <that dir>` gives per-rank min,
+median, max and merged-clock spans with no project edit or PYTHONPATH hook. The same reduction is logged once as
+`startup/<name>/{min,median,max,slowest_rank}`, `startup/<phase>/critical` and `startup/total_wall` beside the
+step-1 metrics. Add `scripts/host_phases/` targets only for what `<startup calls>` does not name.
+
 ## Fresh compile caches per arm
 
 sbatch exports the submitting environment, so set per-run caches at submit time:
