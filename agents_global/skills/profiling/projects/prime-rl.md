@@ -82,6 +82,13 @@ median, max and merged-clock spans with no project edit or PYTHONPATH hook. The 
 `startup/<name>/{min,median,max,slowest_rank}`, `startup/<phase>/critical` and `startup/total_wall` beside the
 step-1 metrics. Add `scripts/host_phases/` targets only for what `<startup calls>` does not name.
 
+- prime-pt's `GarbageCollection` (`config.gc`) disables automatic GC just before the training loop and freezes after the first optimizer step, so step 1 onward runs without automatic collections, while imports, model build and checkpoint load before it pay automatic gen2 collections (17 per rank, 4.6-5.4 s, on a 4-rank proxy); see `analysis/startup.md`.
+- The first optimizer step is about 80% Dynamo tracing of `<foreach AdamW update>`, one call per AdamW group (187 tensors on a 6-layer proxy, 1,160 on a full-size model). Its gradient inputs are `as_strided` views into FSDP's shared reduce-scatter buffers (nonzero offsets, aliased), so a warm-up on scratch tensors would have to reproduce those layouts before the first backward.
+- The compile-cache bundle key includes the run directory and the node venv path (`<bundle key function>` in `trainer/compile_cache.py`), so every new run directory compiles cold once: time warm starts on a run directory that already filled its bundle. The venv cache key hashes the installed packages' `RECORD` files (`<venv cache module>`), so a reinstall by a different uv version changes it (a repack and re-extract) even with `uv.lock` unchanged.
+- Inductor's FX and AOT caches miss on any change under `src/`, by design (`torch.compiler.config.cache_key_tag` is the source fingerprint), so a bitwise A/B of two source arms cannot share a compile cache as `SKILL.md` section 3 suggests; run both arms with `model.compile.deterministic` and `<deterministic backward option>` instead.
+- The checkpoint load template (`AppState.state_dict` in `trainer/ckpt.py`) splits packed DTensors (fused qkv, dense gate_up) along their FSDP-sharded dimension, which redistributes them (all-to-all or all-gather): 0.05 s on 4 ranks without HSDP, 0.4-1.0 s at HSDP 2x2, 3.6-4.5 s at HSDP 2x8 over 2 nodes. An uninitialized template only moves that cost into the join.
+- To make a test run save step N and exit cleanly, set `PRIME_RL_ADMIN_TOKEN` yourself (the launcher otherwise keeps its own operator token) and POST `/v1/actions` with `{"type": "pause", "step": N}` and the token in the `X-Prime-Admin-Token` header. The control port (`<control port>`, default 8040) collides between runs that share a node, so give each run its own.
+
 ## Fresh compile caches per arm
 
 sbatch exports the submitting environment, so set per-run caches at submit time:
