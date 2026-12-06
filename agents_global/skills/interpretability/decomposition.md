@@ -19,6 +19,10 @@ A gated MLP neuron computes `h = act(g) u`. With the input norm's per-token scal
 
 Ranking the units that write channel `c` by weight alone (`|W_down[c, f]|`) measures capacity, not use. The actual write is activation times weight, `h[t, f] W_down[c, f]`: a unit with a modest weight and very large activations on the tokens of interest can dominate, while the largest-weight unit may be quiet there. `writer_ranking` returns both rankings and their top-k overlap.
 
+## Readers of a constant channel
+
+A channel that is nearly constant over tokens acts as a bias for every linear reader of it. For each reader, split its preactivation on real tokens into the part that comes from that channel (its column times the normalized channel value) and the rest, and report each part's mean norm beside its token spread, with per-layer ranges next to medians; a part whose spread is small next to its mean is a bias stand-in. Pair it with zero against mean ablation of the channel's writer: zero far above mean says only the constant matters (`ablations.md`). When explicit biases were added later by a fit to the existing model (an on-load least-squares fold, for example), their direction relative to the constant part is largely set by construction; the informative quantities are whether the channel is still written and read afterwards and how the ablation costs change.
+
 ## Pitfalls
 
 - First order is reliable only for parts that are small relative to `g` and `u`; for large parts quote the exact removal, and note that first-order terms do not sum to `h`.

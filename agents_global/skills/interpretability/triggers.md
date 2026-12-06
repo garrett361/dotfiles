@@ -17,7 +17,7 @@ Use this when you have a unit's per-token activations and want to say what text 
 
 ## Pitfalls
 
-- Check whether the trigger position is trained: separator or special tokens whose own prediction is masked from the loss can carry very large activations with no function. Report triggers at unscored positions separately, keep them out of activation-scale statistics (maxima, clamp or saturation shares), and test function only through scored positions.
+- Check whether the trigger position is trained: a separator or special token's own prediction may be masked from the loss, and if it nearly always ends its document no later scored token reads it, so it can carry very large activations with little or no function. Confirm with the token's embedding row (unchanged across checkpoints under an optimizer without weight decay means no gradient at all). Report triggers at unscored positions separately, keep them out of activation-scale statistics (maxima, clamp or saturation shares), and test function only through scored positions.
 - Circular spans: any span, onset or category defined by the unit's own activation cannot test a hypothesis about that unit.
 - Event caps make counts lower bounds. Report how many rows hit the cap (`over_cap`), and run the relative screen too.
 - Shuffled and absent context differ: shuffled text is itself unusual and can trigger a unit that tracks unpredictability, so compare against the unrelated ordered prefix before concluding anything about context.

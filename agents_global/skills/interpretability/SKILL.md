@@ -20,12 +20,12 @@ Read only the file a line names; each script's module docstring documents it. Ru
 - What does each attention head attend to, and which heads copy? `attention-heads.md`, `scripts/attention.py`.
 - What does each channel of a short causal convolution do? `conv-kernels.md`, `scripts/conv_kernels.py`.
 - How does a mixture-of-experts layer route tokens? `moe-routing.md`, `scripts/moe_routing.py`.
-- Which components wrote a residual channel, or drive an MLP neuron? `decomposition.md`, `scripts/decompose.py`.
+- Which components wrote a residual channel or drive an MLP neuron, and which readers use a constant channel? `decomposition.md`, `scripts/decompose.py`.
 - What text activates a unit, without restating the selection? `triggers.md`, `scripts/triggers.py`.
 
 ## Interventions and attribution
 
-- Capture, ablate, scale, patch or freeze an activation? `hooks.md`, `scripts/hooks.py`.
+- Capture, ablate, scale, patch or freeze an activation, or edit a weight a kernel reads directly (sharded too)? `hooks.md`, `scripts/hooks.py`.
 - A hook does nothing or differs from the production path, or many units must be swept cheaply on a late sublayer? `hooks.md` (fused kernels, sharded tensors, recomputing only the tail).
 - Which ablation (zero, mean, median, resample), against what baseline, scored how? `ablations.md`.
 - How much of an effect is direct vs through a norm or other factors? `routes.md`, `scripts/routes.py`.
@@ -42,7 +42,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 
 ## Setup and statistics
 
-- Read a few tensors from a checkpoint, swap parameters between checkpoints, find rows the optimizer never touched, check a loader, or build a seeded probe set? `workflows.md`.
+- Read a few tensors from a checkpoint, swap parameters between checkpoints, find rows the optimizer never touched or when a sparse row last got a gradient, check a loader, or build a seeded probe set? `workflows.md`.
 - Interval on an effect over tokens of many documents or on a paired ablation, or on (or spikes in) a series over training steps? `statistics.md`, `scripts/bootstrap.py` (`cluster`, `paired`, `block`, `spikes`).
 - Is the effect carried by a few documents, or is the selection circular? `statistics.md`.
 

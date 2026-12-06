@@ -7,7 +7,7 @@ A hook is a function PyTorch calls each time a module runs; it can record the mo
 1. Hook the module whose input or output is exactly the quantity you want, and check the call site passes it positionally.
 2. Before indexing a captured tensor, write down which axis is sharded and how (sharded tensors, below).
 3. Validate once against the production path. Either run the plain, unfused reference path on the same batch and compare per-token loss, or, when a fused kernel hides an intermediate and you recompute it from the weights, compare the recompute with what the kernel exposes (its returned intermediate, or the module output rebuilt from your recompute). Report the maximum and relative RMS difference; agreement within the tolerance of the precision the production kernels compute in (not only the stored weights' dtype: low-precision GEMMs with block scales put a full-precision recompute off by far more than the stored dtype's rounding) means conclusions transfer. Tell a wrong recompute from quantization noise by checking that the error is spread evenly over channels and tokens. When the hook needs a different execution path (unfused writes, eager instead of fused kernels), measure the per-token difference to the production path over the whole probe set (signed mean, mean absolute value, 99th percentile, spread of per-document means) and rerun the production path once to show it is deterministic: a loss delta measured on the hooked path is trustworthy only above that spread at the level it is reported.
-4. Capture or intervene with the `hooks.py` context managers, which remove their hooks on exit, including on an exception, and raise on a normal exit if their hook never fired.
+4. Capture or intervene with the `hooks.py` context managers (or edit a weight, below), which remove their hooks on exit, including on an exception, and raise on a normal exit if their hook never fired.
 
 ## Forward hooks vs pre-hooks
 
@@ -40,6 +40,10 @@ To find where unit `u` fires strongly over many tokens without storing every act
 - Patching replaces it with its value on another real input (`replay` with a capture from that input), or with the value recorded at another token (`donor_patch(module, donor, positions)`, which writes the donor rows at the masked positions).
 - Freezing records a quantity in a baseline pass and replays it in the intervention pass (`replay`), so it cannot respond to the intervention. Freezing a downstream unit while ablating an upstream one separates the direct effect from the effect mediated by the frozen unit.
 - Baseline, scoring and collateral effects: `ablations.md`; fp32 logits and output metrics: `outputs.md`. Splitting an effect into routes (direct vs through a norm, Shapley, integrated gradients): `routes.md`.
+
+## Editing weights
+
+When a kernel reads a weight directly (no module call to hook), edit the weight instead of an activation: under `torch.no_grad()`, change it in place, run, and restore the saved values in `finally`. On sharded parameters change only the local shard, mapping global indices through the shard's offset in the sharding layout; the next gather picks up the edit. Two checks: rerun the unmodified model after the arms and require the base result bit for bit (the restore worked), and edit one entry known to matter and require a nonzero effect (the edit reached the kernel).
 
 ## Recomputing only the tail
 
