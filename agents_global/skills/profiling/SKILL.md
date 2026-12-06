@@ -88,7 +88,7 @@ End to end, from traces:
   no project edit; it also starts the stack sampler), then `scripts/host_phases.py` (per-rank min, median, max and
   span on the merged clock). Is a phase I/O-bound on NFS: how many bytes the node reads, with how many requests in
   flight and what round trip? `scripts/nfs_sampler.py`, one per node beside the job (`--ops GETATTR,LOOKUP,ACCESS` adds
-  metadata RPCs; `scripts/nfs_window.py` totals each RPC kind over a phase's window, to compare arms by calls sent); a per-rank read rate far under
+  metadata RPCs; `scripts/nfs_window.py` totals each RPC kind over a phase's window, to compare arms by calls sent). Node counters include every job on the node; when another stream shares the node, attribute bytes only within a phase window (`nfs_window.py`) of a run you own. A per-rank read rate far under
   the node's ceiling with about one request in flight per reader means latency-bound sequential reads (add reads in
   flight), a flat node rate with rising round trips means the server or link is the limit.
 - Does a background thread (async checkpoint writer, metrics or data thread) starve the training thread of the GIL,
@@ -124,7 +124,7 @@ Runs, host and compiler:
   node's idle level? Log `/proc/meminfo` during the run, then `scripts/host_memory.py` (logger in its docstring).
 - What did one Python function receive on each call, per rank (e.g. each micro-batch's document lengths), with no
   project edit and no host sync? `scripts/arg_log/` on PYTHONPATH (a custom op too, e.g. one called from compiled
-  code). When did each rank first reach it, and how long did the earliest rank of each group wait (startup skew at a
+  code; tensor strides, offsets, bases and storage aliasing: `ARG_LOG_TENSOR_LAYOUT=1`). When did each rank first reach it, and how long did the earliest rank of each group wait (startup skew at a
   collective)? `scripts/arg_log_arrivals.py` over those logs.
 - Did two prime-pt runs (e.g. a resumed arm against an unbroken one) train on exactly the same micro-batches, step by
   step? `scripts/fingerprint_diff.py` over their `<fingerprint dir>/` (`<fingerprint option>` on).
@@ -134,10 +134,12 @@ Runs, host and compiler:
   one launch's steps from a shared hold job, `--mark` adds events from other logs).
 - Which imports cost a process's start (self vs cumulative, per package), and how do two runs compare (a venv on NFS vs a
   local copy)? Run with `python -X importtime`, then `scripts/importtime.py` over the stderr files.
+- Why is a launch or relaunch slow up to step 1, and which first guesses should I rule out (GC pauses taken for I/O, NFS page-fault and metadata patterns, checkpoint read volume, warm-start compile, process-group creation, archive unpack)? `analysis/startup.md`.
 - Which ATen ops and source lines does each Inductor kernel cover, and which backward-graph kernels replay the checkpointed forward? `scripts/inductor_kernels.py` over a `TORCH_COMPILE_DEBUG=1` dump.
 - Which rank or node compiled (Dynamo recompile, DeepGEMM or Triton JIT) in which step, and when was the last compile, so
   step time can be reported over all steps and after it? `scripts/compile_events.py`, then `scripts/run_metrics.py
   --steady <last+1> <end>` (and `--stat mean` for the all-step view).
+- How much of a cold or warm start's compile time is Dynamo (tracing, guards) and how much the backend (AOTAutograd, Inductor, cache loads), per compiled frame and rank? `scripts/compile_metrics.py` over `TORCH_TRACE` logs.
 - How much slower is arm B than arm A at the operating point, with an interval, from interleaved rounds of runs on the
   same hosts (the round as the unit), and how many rounds does a target standard error need (two same-arm pilot runs:
   offset, step-difference spread, autocorrelation)? `scripts/paired_rounds.py`.
