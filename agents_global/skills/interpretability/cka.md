@@ -13,7 +13,7 @@ CKA (centered kernel alignment) scores how alike two representations of the same
 ## Pitfalls
 
 - Linear CKA is dominated by the highest-variance directions. A massive channel shared by every layer makes all layers look alike; recompute with outlier channels masked (`geometry.md`) or on unit-normalized rows, and report both.
-- CKA of unrelated representations is not 0 on a finite sample: for independent noise it is about the channel count over the row count. Compare against a shuffled-row baseline (permute the rows of one layer) at the same size.
+- CKA of unrelated representations is not 0 on a finite sample, and its level is not a constant: it is about the share of each centered Gram matrix's energy on its diagonal (each row's own norm), which is `D / (D + N)` for isotropic data with `D` channels and `N` rows and depends on the spectrum otherwise, so it can change several-fold between layers on the same tokens. Compute the shuffled-row baseline (permute the rows of one layer) per layer at the same size and report it beside every value.
 - Rows must be the same tokens in the same order in every layer. A mismatch silently lowers every value.
 - The region split always returns regions, even on a map without block structure. Report the contrast beside the regions, and check that the split is stable under document resampling or a different `--regions`.
 - With fewer rows than channels, `cka_map` holds one N x N Gram matrix per layer in memory (`8 L N^2` bytes); with more rows it works pair by pair in channel space instead.

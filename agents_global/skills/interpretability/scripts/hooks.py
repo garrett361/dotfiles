@@ -372,8 +372,8 @@ def self_test() -> None:
             pass
         assert _no_hooks(model.up) and _no_hooks(model.down), "hooks left behind"
     print(
-        "self-test passed: capture shapes and tuple outputs, ablation specs and position masks, replay and donor patches, "
-        "bypass detection, hook removal"
+        "self-test passed: capture shapes and tuple outputs, ablation specs and position masks, replay and donor "
+        "patches, bypass detection, hook removal"
     )
 
 

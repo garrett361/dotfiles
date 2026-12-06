@@ -4,14 +4,14 @@ An attention head lets each token read from earlier tokens, weighting them by an
 
 ## Pattern statistics
 
-1. Capture `q` and `k` for one layer exactly as the attention kernel sees them: after rotary embedding and any q/k normalization, per document (`[T, H, Dh]` and `[T, H_kv, Dh]`). If the kernel takes packed sequences, split at the document boundaries first.
+1. Capture `q` and `k` for one layer exactly as the attention kernel sees them: after rotary embedding and any q/k normalization, per document (`[T, H, Dh]` and `[T, H_kv, Dh]`). If the kernel takes packed sequences, split at the document boundaries first. Post-norm q and k are usually internal to the attention module's forward, so no module hook reaches them: wrap the instance's method that passes them to the kernel (record, then call the original; restore in `finally` and check the wrapper ran, `hooks.md`), and compute the statistics inside the wrapper per document instead of storing `[T, H, Dh]` tensors.
 2. Run `head_stats(q, k)` per document; it samples query positions (skipping the first 16 by default) and returns one value per head for entropy, normalized entropy, mean distance, self, previous-token, local, far and sink mass, and the largest logit and log-sum-exp. Average over documents and resample documents for intervals (`statistics.md`).
 3. If the kernel adds anything to the logits (sliding windows, soft caps, sink logits, ALiBi), compute the probabilities yourself and call `pattern_stats(probs, positions, logits=...)` instead.
 4. Read heads by their dominant mass: previous-token heads (previous-token mass near 1), sink heads (sink mass near 1, often used as a no-op), local heads (mass within a short window), and broad heads (normalized entropy near 1). The largest logit and log-sum-exp flag heads at risk of overflow or saturation.
 
 ## Induction and copying
 
-1. Build `tokens, start = repeated_span_batch(B, span, distance, vocab, prefix=(bos,))`: random spans repeated `distance` tokens later. Use two or three distances, short and long.
+1. Build `tokens, start = repeated_span_batch(B, span, distance, vocab, prefix=(bos,))`: random spans repeated `distance` tokens later. Use two or three distances, short and long. For short distances, pack many repeat documents into each row with document boundaries, as training packs documents, and score per document: it cuts the forward passes per intervention arm many-fold.
 2. Run the model on `tokens`, capture `q` and `k` per layer, compute `probs = softmax(causal_logits(q, k, positions))` at `positions = repeat_positions(start, span)`, and score `induction_scores(probs, positions, distance)`: the mass on the token after the earlier copy, against the uniform baseline.
 3. Score the model with `copy_scores(logits, tokens, positions)`: greedy next-token accuracy and NLL inside the repeat. A model that copies well but has no single head with high induction mass spreads the mechanism over heads.
 4. Confirm a candidate induction head causally: ablate it (`hooks.md`) and measure the copy accuracy drop against ablating random heads of the same layer.

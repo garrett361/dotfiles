@@ -6,14 +6,14 @@ Use this when a residual-stream channel takes unusual values and you want to kno
 
 The residual stream entering layer `L` is the embedding plus every earlier sublayer's output (attention and MLP), each multiplied by its write gate when the architecture gates writes into streams. So channel `c` decomposes exactly into per-writer terms.
 
-1. Capture each writer's contribution at channel `c` (`capture(module, fn=lambda t: t[..., c].float().cpu())`, times the gate if there is one) and the residual at channel `c` entering layer `L`, on the same tokens.
+1. Capture each writer's contribution at channel `c` (`capture(module, fn=lambda t: t[..., c].float().cpu())`, times the gate if there is one) and the residual at channel `c` entering layer `L`, on the same tokens. With several parallel residual streams, decompose each stream on its own: when a sublayer writes `stream[s] += gate[s] block_output`, writer `k`'s term in stream `s` is its block output times its write gate for `s`, with no cross-stream term.
 2. Run `decompose(components, total, mask)`, or save the components to an `.npz` and run `uv run --script scripts/decompose.py COMPONENTS.npz TOTAL.npy`.
 3. Require closure at rounding level. A larger gap means a missing writer: a bias, a scaled skip connection, a gate, or a norm applied to the residual itself.
 4. Read the signed shares: `sum sign(total) c_k / sum|total|`, which sum to 1 under closure. A negative share opposes the channel's value. Group shares by layer or component type, and put intervals on them by resampling documents (`statistics.md`).
 
 ## First-order upstream attribution through a gated MLP
 
-A gated MLP neuron computes `h = act(g) u`. With the input norm's per-token scale held fixed, `g` and `u` are linear in the residual, so each upstream write's part of them follows from the weights (`preactivation_parts`). `gated_mlp_attribution` then gives each part's first-order effect `act'(g) u g_k + act(g) u_k` beside the exact effect of removing it, `act(g) u - act(g - g_k)(u - u_k)`.
+A gated MLP neuron computes `h = act(g) u`. With the input norm's per-token scale held fixed, `g` and `u` are linear in the residual, so each upstream write's part of them follows from the weights (`preactivation_parts`). When the block reads a gated mix of several normalized streams, hold every stream's norm scale and the read gates (which depend on the input too) at their recorded values, and check that the reconstruction matches the captured block input before attributing. `gated_mlp_attribution` then gives each part's first-order effect `act'(g) u g_k + act(g) u_k` beside the exact effect of removing it, `act(g) u - act(g - g_k)(u - u_k)`.
 
 ## Activation-weighted vs weight-only writer ranking
 

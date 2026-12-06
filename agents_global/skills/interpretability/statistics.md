@@ -16,7 +16,7 @@ Tokens of one document share context, so they are not independent samples. A tok
 
 - The number of documents, not tokens, sets the interval width. With only a handful of documents no bootstrap gives a trustworthy interval: report the per-document values instead.
 - A statistic that resampling itself biases (spectral measures such as the participation ratio) needs the basic interval, `basic_interval`, rather than the percentile interval; `effective-dimensionality.md` explains why.
-- Similarity and dimensionality measures are biased at finite size (CKA of independent noise is about channels over rows, not 0), so compare each against a null baseline at the same `N`, such as shuffled rows.
+- Similarity and dimensionality measures are biased at finite size (CKA of independent isotropic noise is about channels over channels plus rows, not 0), so compare each against a null baseline at the same `N`, such as shuffled rows.
 
 ## Token-pooled vs document-equal
 
