@@ -41,9 +41,11 @@ import argparse
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
+
+from bootstrap import write_json
 
 
 class Span(NamedTuple):
@@ -288,6 +290,7 @@ def main() -> None:
     """Parse arguments and print the requested trigger analysis."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
     spans_cmd = sub.add_parser("spans")
     spans_cmd.add_argument("acts", help=".npy file, one activation per token")
@@ -321,6 +324,12 @@ def main() -> None:
         spans = regex_spans(pieces, doc_ids, args.regex)
         n_repeat = sum(s.repeat for s in spans)
         print(f"{len(spans)} spans in {len({s.doc for s in spans})} documents ({n_repeat} repeats)")
+        results: dict[str, Any] = {
+            "spans": len(spans),
+            "documents": len({s.doc for s in spans}),
+            "repeats": n_repeat,
+            "profiles": [],
+        }
         for anchor, offsets in (("start", range(-args.before, args.after + 1)), ("end", range(-args.after, 3))):
             for repeat in (False, True):
                 subset = [s for s in spans if s.repeat == repeat]
@@ -328,21 +337,27 @@ def main() -> None:
                 if len(profile.kept) == 0:
                     continue
                 kind = "repeat" if repeat else "first"
-                medians = " ".join(f"{o:+d}:{m:.3g}" for o, m in zip(offsets, np.median(profile.values, axis=0)))
+                median = np.median(profile.values, axis=0)
+                medians = " ".join(f"{o:+d}:{m:.3g}" for o, m in zip(offsets, median))
                 print(f"{anchor} profile, {kind}, {len(profile.kept)} spans, median by offset: {medians}")
+                entry = {"anchor": anchor, "kind": kind, "spans": len(profile.kept), "offsets": list(offsets)}
+                results["profiles"].append(entry | {"median": median})
                 if args.threshold is not None:
                     shares = profile_summary(profile, args.threshold)["share_above"]
+                    results["profiles"][-1] |= {"threshold": args.threshold, "share above": shares}
                     print(
                         f"  share >= {args.threshold:g}: "
                         + " ".join(f"{o:+d}:{s:.2f}" for o, s in zip(offsets, shares))
                     )
         peaks = first_vs_repeat(acts, spans)
+        results["peaks"] = peaks
         for kind in ("first", "repeat"):
             if len(peaks[kind]):
                 print(f"{kind} spans: median peak {np.median(peaks[kind]):.3g} over {len(peaks[kind])}")
         if len(peaks["pairs"]):
             first, repeat = np.median(peaks["pairs"], axis=0)
             print(f"{len(peaks['pairs'])} same-string pairs: median peak first {first:.3g}, repeat {repeat:.3g}")
+        write_json(args.json, results)
     else:
         rows = None if args.rows is None else np.load(args.rows)
         screen = tail_screen(acts, args.absolute, args.relative, args.cap, rows)
@@ -355,6 +370,8 @@ def main() -> None:
                 f"unit {unit}: {screen.count_absolute[unit]} absolute, {screen.count_relative[unit]} relative, "
                 f"median |a| {screen.median_abs[unit]:.3g}, max |a| {screen.max_abs[unit]:.3g}{flag}"
             )
+        thresholds = {"absolute": args.absolute, "relative": args.relative, "cap": args.cap}
+        write_json(args.json, {"tokens": acts.shape[0], "units": acts.shape[1], **thresholds, "screen": screen})
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ An ablation scored on the same tokens as the unmodified model is a paired compar
 `PoissonBootstrap(doc_ids)` draws one Poisson(1) weight per document and replicate, once. Every statistic computed from the same instance uses the same draws, so a difference or ratio of two statistics on the same tokens (alt vs base, one category's share of another) gets its interval from replicate-wise arithmetic, keeping the pairing. It needs only per-document sums, so it is cheap for many statistics over many tokens.
 
 - A statistic built from sums (a covariance spectrum from moments, a ratio) gets its interval the same way: keep the sums per cluster, take `PoissonBootstrap(clusters).weights` (replicates x clusters), recompute the statistic from each replicate's weighted sums, and report the basic interval when resampling biases it (`effdim.py --moments`).
+- A subgroup spanning fewer than about 20 documents gets replicates in which all its documents draw weight 0; those are NaN and `.ratio` raises. Report per-document values for such subgroups.
 - If per-document sums are too large to keep (a Gram per document), assign whole documents at random to about 100 buckets (`scripts/moments.py` `bucket_ids`) and use the buckets as clusters.
 
 ## Prevalence
@@ -43,7 +44,7 @@ For a share `k / n` (documents containing a pattern, tokens above a threshold), 
 
 ## Block bootstrap for step series
 
-Quantities tracked over training steps or checkpoints (a unit's mean activation per checkpoint, a loss difference per step) are autocorrelated. State the lag-1 autocorrelation `r1` beside every interval (`lag1_autocorr`). Resample contiguous blocks with `block_bootstrap(series, block)`: choose the block several times longer than the lag where the autocorrelation falls near zero, and report the interval at two block lengths to show it is stable. For a rough check, an AR(1) series of `n` steps holds about `n (1 - r1) / (1 + r1)` independent steps.
+Quantities tracked over training steps or checkpoints (a unit's mean activation per checkpoint, a loss difference per step) are autocorrelated. State the lag-1 autocorrelation `r1` beside every interval (`lag1_autocorr`). Resample contiguous blocks with `block_bootstrap(series, block)`: choose the block several times longer than the lag where the autocorrelation falls near zero, and report the interval at two block lengths to show it is stable. For a rough check, an AR(1) series of `n` steps holds about `n (1 - r1) / (1 + r1)` independent steps. To put an interval on a correlation or regression slope between step series, pass an `(n_steps, k)` array and a `stat` over its columns: rows are resampled together.
 
 ## Spikes in step series
 

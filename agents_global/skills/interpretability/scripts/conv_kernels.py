@@ -36,6 +36,7 @@ from typing import Any
 
 import numpy as np
 
+from bootstrap import write_json
 from effdim import load
 
 CLASSES = ("identity", "shift", "delay", "difference", "smoother", "mixed")
@@ -131,6 +132,7 @@ def main() -> None:
         help="DC share, in single-tap units, below which a kernel is a difference filter",
     )
     parser.add_argument("--save", help="write per-channel metrics and classes to this .npz file")
+    parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -157,10 +159,13 @@ def main() -> None:
     print(f"{len(w)} channels, {taps} taps (lag {taps - 1} .. 0)\n")
     print("| class | channels | share | " + " | ".join(METRICS) + " |")
     print("|---" * (len(METRICS) + 3) + "|")
+    classes: dict[str, Any] = {}
     for name in CLASSES:
         members = labels == name
         if not members.any():
             continue
+        classes[name] = {"channels": int(members.sum()), "share": members.mean()}
+        classes[name] |= {m: metrics[m][members].mean() for m in METRICS}
         means = " | ".join(f"{metrics[m][members].mean():.3g}" for m in METRICS)
         print(f"| {name} | {int(members.sum())} | {members.mean():.1%} | {means} |")
     tap_energy = np.square(w).sum(axis=0) / np.square(w).sum()
@@ -168,6 +173,10 @@ def main() -> None:
     print("\n| lag | share of all kernel energy | share of channels with their largest tap here |\n|---|---|---|")
     for j in range(taps):
         print(f"| {taps - 1 - j} | {tap_energy[j]:.3f} | {argmax_share[j]:.3f} |")
+    lags = {"lag": np.arange(taps)[::-1], "energy share": tap_energy, "largest-tap share": argmax_share}
+    write_json(
+        args.json, {"channels": len(w), "taps": taps, "dropped zero": int(zero.sum()), "classes": classes} | lags
+    )
 
 
 if __name__ == "__main__":

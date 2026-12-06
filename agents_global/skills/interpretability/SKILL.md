@@ -5,7 +5,7 @@ description: Investigate what a trained model's neurons, channels, heads and rep
 
 # Interpretability
 
-Read only the file a line names; each script's module docstring documents it. Run numpy scripts with `uv run --script scripts/<name>.py`; import torch scripts (`hooks`, `lens`, `attention`, `outputs`, `routes`) and `moments` from the project's interpreter with `scripts/` on `sys.path`.
+Read only the file a line names; each script's module docstring documents it. Run numpy scripts with `uv run --script scripts/<name>.py` (each CLI takes `--json OUT` to save what it prints); import torch scripts (`hooks`, `lens`, `attention`, `outputs`, `routes`) and `moments` from the project's interpreter with `scripts/` on `sys.path`.
 
 ## Representations
 

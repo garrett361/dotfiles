@@ -33,9 +33,10 @@ the participation ratio `tr(CG)^2 / tr(CGCG)` without an eigensolve, for one `G`
 
 `--compare OTHER` reads a second array (or, with `--moments`, a second sums file with the same cluster keys) over the
 same rows (another checkpoint or layer on the same tokens) and also prints OTHER's measures and the paired difference
-OTHER - VECTORS, both arms resampled with the same clusters. `--curve` prints the as-given participation ratio on
-random subsets of clusters (or rows) of growing size: a curve still rising at full size means the estimate is limited
-by the sample, so compare arms only at equal size. `--self-test` checks the measures on synthetic data of known
+OTHER - VECTORS, both arms resampled with the same clusters. `--curve` prints the participation ratio of every
+variant on random subsets of clusters (or rows) of growing size: a curve still rising at full size means the estimate
+is limited by the sample, so compare arms only at equal size, and read the curve of the variant you report. `--json
+OUT` also writes every printed number to a JSON file. `--self-test` checks the measures on synthetic data of known
 dimension.
 
 Usage:
@@ -48,11 +49,11 @@ Usage:
 
 import argparse
 from collections.abc import Callable
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 import numpy as np
 
-from bootstrap import Estimate, PoissonBootstrap, basic_interval, cluster_resamples
+from bootstrap import Estimate, PoissonBootstrap, basic_interval, cluster_resamples, write_json
 from moments import MomentAccumulator, second_moment
 
 MEASURES = ("participation ratio", "entropy rank", "stable rank")
@@ -194,39 +195,45 @@ def sample_limited(point: float, replicates: np.ndarray, estimate: Estimate) -> 
 
 def print_table(
     title: str, labels: tuple[str, ...], point: np.ndarray, replicates: np.ndarray | None, ci: float
-) -> None:
-    """Print a labels x measures table, with basic intervals and a bias warning when replicates are given."""
+) -> dict[str, Any]:
+    """Print a labels x measures table, with basic intervals and a bias warning when replicates are given; return it."""
     print(f"\n{title}")
     print("| | " + " | ".join(MEASURES) + " |")
     print("|---" * (len(MEASURES) + 1) + "|")
     biased = []
+    table: dict[str, Any] = {}
     for v, label in enumerate(labels):
         cells = []
+        table[label] = {}
         for m, measure in enumerate(MEASURES):
             if replicates is None:
                 cells.append(f"{point[v, m]:.3g}")
+                table[label][measure] = point[v, m]
                 continue
             est = basic_interval(point[v, m], replicates[:, v, m], ci)
             cells.append(f"{est.point:.3g} [{est.low:.3g}, {est.high:.3g}]")
+            table[label][measure] = est
             if sample_limited(point[v, m], replicates[:, v, m], est):
                 biased.append(f"{measure} ({label})")
         print(f"| {label} | " + " | ".join(cells) + " |")
     if biased:
         print(f"resampling shifts the estimate by more than half its interval width for {', '.join(biased)}:")
         print("the estimate is limited by the sample size (check --curve), so compare arms only at equal size")
+    return table | {"sample limited": biased}
 
 
-def print_dominance(name: str, top: int, share: float, eigs: np.ndarray) -> None:
-    """Print the highest-variance channel's and the largest eigenvalue's shares of the total variance."""
+def print_dominance(name: str, top: int, share: float, eigs: np.ndarray) -> dict[str, Any]:
+    """Print the highest-variance channel's and the largest eigenvalue's shares of the total variance; return them."""
     print(f"{name}: highest-variance channel {top} holds {share:.1%} of the total variance")
     print(f"{name}: largest eigenvalue holds {eigs[0] / eigs.sum():.1%} of the total variance")
+    return {"top channel": top, "top channel share": share, "top eigenvalue share": eigs[0] / eigs.sum()}
 
 
-def rows_arm(name: str, x: np.ndarray, center: bool) -> tuple[TableFn, TableFn]:
+def rows_arm(name: str, x: np.ndarray, center: bool) -> tuple[TableFn, TableFn, dict[str, Any]]:
     """Print an arm's dominance; return functions from a row-index draw (None: all rows) to its variant measures and
-    to its covariance."""
+    to its covariance, and the dominance."""
     top, share = top_variance_channel(x, center)
-    print_dominance(name, top, share, spectrum(x, center))
+    dominance = print_dominance(name, top, share, spectrum(x, center))
     variants = make_variants(top, center)
 
     def table(rows: Draw) -> np.ndarray:
@@ -235,12 +242,12 @@ def rows_arm(name: str, x: np.ndarray, center: bool) -> tuple[TableFn, TableFn]:
     def covariance(rows: Draw) -> np.ndarray:
         return np.cov(x if rows is None else x[rows], rowvar=False, bias=True)
 
-    return table, covariance
+    return table, covariance, dominance
 
 
-def moments_arm(name: str, acc: MomentAccumulator, center: bool) -> tuple[TableFn, TableFn]:
+def moments_arm(name: str, acc: MomentAccumulator, center: bool) -> tuple[TableFn, TableFn, dict[str, Any]]:
     """Print an arm's dominance; return functions from cluster weights (None: all ones) to its variant measures and
-    to its covariance (or second moment) matrix."""
+    to its covariance (or second moment) matrix, and the dominance."""
     _, n, s1, s2 = acc.stacked()
 
     def matrix(weights: Draw) -> np.ndarray:
@@ -250,8 +257,8 @@ def moments_arm(name: str, acc: MomentAccumulator, center: bool) -> tuple[TableF
     full = matrix(None)
     variance = np.clip(np.diag(full), 0, None)
     top = int(np.argmax(variance))
-    print_dominance(name, top, float(variance[top] / variance.sum()), matrix_spectrum(full))
-    return (lambda weights: matrix_measures(matrix(weights), top)), matrix
+    dominance = print_dominance(name, top, float(variance[top] / variance.sum()), matrix_spectrum(full))
+    return (lambda weights: matrix_measures(matrix(weights), top)), matrix, dominance
 
 
 def readout_fn(covariance: TableFn, grams: list[np.ndarray]) -> TableFn:
@@ -265,9 +272,9 @@ def point_and_replicates(fn: TableFn, draws: list[np.ndarray] | None) -> tuple[n
 
 
 def subsample_curve(
-    n_clusters: int, rows_and_pr: Callable[[np.ndarray], tuple[int, float]], draws: int, seed: int
-) -> list[tuple[int, int, float]]:
-    """Mean as-given participation ratio over random cluster subsets of growing size: (clusters, rows, PR)."""
+    n_clusters: int, rows_and_pr: Callable[[np.ndarray], tuple[int, np.ndarray]], draws: int, seed: int
+) -> list[tuple[int, int, np.ndarray]]:
+    """Mean participation ratio of every variant over random cluster subsets of growing size: (clusters, rows, PRs)."""
     rng = np.random.default_rng(seed)
     sizes = sorted({max(1, n_clusters // 2**k) for k in range(5)})
     curve = []
@@ -276,30 +283,37 @@ def subsample_curve(
             rows_and_pr(rng.choice(n_clusters, size=size, replace=False))
             for _ in range(draws if size < n_clusters else 1)
         ]
-        curve.append((size, int(np.mean([r for r, _ in results])), float(np.mean([pr for _, pr in results]))))
+        curve.append((size, int(np.mean([r for r, _ in results])), np.mean([pr for _, pr in results], axis=0)))
     return curve
 
 
 def rows_curve_fn(
     x: np.ndarray, clusters: np.ndarray, center: bool
-) -> tuple[int, Callable[[np.ndarray], tuple[int, float]]]:
-    """Cluster count and a function from a cluster subset to its row count and as-given PR."""
+) -> tuple[int, Callable[[np.ndarray], tuple[int, np.ndarray]]]:
+    """Cluster count and a function from a cluster subset to its row count and every variant's PR."""
     ids, cluster_index = np.unique(clusters, return_inverse=True)
+    variants = make_variants(top_variance_channel(x, center)[0], center)
 
-    def rows_and_pr(subset: np.ndarray) -> tuple[int, float]:
+    def rows_and_pr(subset: np.ndarray) -> tuple[int, np.ndarray]:
         keep = np.isin(cluster_index, subset)
-        return int(keep.sum()), participation_ratio(spectrum(x[keep], center))
+        return int(keep.sum()), all_measures(x[keep], variants, center)[:, 0]
 
     return len(ids), rows_and_pr
 
 
-def moments_curve_fn(acc: MomentAccumulator, center: bool) -> tuple[int, Callable[[np.ndarray], tuple[int, float]]]:
-    """Cluster count and a function from a cluster subset to its row count and as-given PR, from the sums."""
+def moments_curve_fn(
+    acc: MomentAccumulator, center: bool
+) -> tuple[int, Callable[[np.ndarray], tuple[int, np.ndarray]]]:
+    """Cluster count and a function from a cluster subset to its row count and every variant's PR, from the sums."""
     _, n, s1, s2 = acc.stacked()
 
-    def rows_and_pr(subset: np.ndarray) -> tuple[int, float]:
-        m = second_moment(n[subset].sum(), s1[subset].sum(axis=0), s2[subset].sum(axis=0), acc.reference, center)
-        return int(n[subset].sum()), participation_ratio(matrix_spectrum(m))
+    def matrix(subset: np.ndarray) -> np.ndarray:
+        return second_moment(n[subset].sum(), s1[subset].sum(axis=0), s2[subset].sum(axis=0), acc.reference, center)
+
+    top = int(np.argmax(np.diag(matrix(np.arange(len(n))))))
+
+    def rows_and_pr(subset: np.ndarray) -> tuple[int, np.ndarray]:
+        return int(n[subset].sum()), matrix_measures(matrix(subset), top)[:, 0]
 
     return len(n), rows_and_pr
 
@@ -370,8 +384,19 @@ def self_test() -> None:
     print("a shift above half the interval width but below 1% of the estimate raises no warning")
     n_curve, rows_and_pr = rows_curve_fn(x, clusters, center=True)
     curve = subsample_curve(n_curve, rows_and_pr, draws=3, seed=0)
-    assert curve[-1][0] == n_docs and curve[0][2] < curve[-1][2], curve
-    print(f"subsample curve: PR {curve[0][2]:.2f} on {curve[0][1]} rows, {curve[-1][2]:.2f} on {curve[-1][1]} rows")
+    assert curve[-1][0] == n_docs and curve[0][2][0] < curve[-1][2][0], curve
+    print(
+        f"subsample curve: PR {curve[0][2][0]:.2f} on {curve[0][1]} rows, {curve[-1][2][0]:.2f} on {curve[-1][1]} rows"
+    )
+    wide = rng.normal(size=(rows, 128))
+    wide[:, 0] *= 30
+    spiked_curve = subsample_curve(*rows_curve_fn(wide, clusters, center=True), draws=3, seed=0)
+    as_given, without_top = (np.array([prs[v] for *_, prs in spiked_curve]) for v in (0, 1))
+    assert as_given.max() < 1.5 and without_top[0] < without_top[-1] - 10, spiked_curve
+    print(
+        f"one massive channel over 128 dims: as-given curve flat below {as_given.max():.2f}, without it"
+        f" {without_top[0]:.0f} -> {without_top[-1]:.0f}"
+    )
 
     offset_x = spiked_channel + 50.0
     acc = MomentAccumulator(d, reference=offset_x[0])
@@ -386,7 +411,7 @@ def self_test() -> None:
     sparse_acc = MomentAccumulator(d)
     sparse_acc.add(sparse, np.arange(few_rows) // 10)
     weights = PoissonBootstrap(np.arange(few_rows // 10), n=200, seed=0).weights
-    table_fn, _ = moments_arm("sums", sparse_acc, center=True)
+    table_fn, _, _ = moments_arm("sums", sparse_acc, center=True)
     sums_point, sums_reps = point_and_replicates(table_fn, list(weights))
     assert sums_reps is not None
     sums_est = basic_interval(sums_point[0, 0], sums_reps[:, 0, 0], 0.95)
@@ -425,6 +450,7 @@ def main() -> None:
     parser.add_argument("--n", type=int, default=200, help="bootstrap replicates (each costs one eigensolve)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--ci", type=float, default=0.95)
+    parser.add_argument("--json", help="also write every printed number to this JSON file")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -442,6 +468,7 @@ def main() -> None:
     arms: list[tuple[str, np.ndarray | MomentAccumulator]]
     draws: list[np.ndarray] | None
     centering = "centered" if center else "uncentered"
+    results: dict[str, Any] = {"centering": centering}
     if args.moments:
         paths = [args.vectors] + ([args.compare] if args.compare else [])
         accs = [MomentAccumulator.load(path) for path in paths]
@@ -487,31 +514,37 @@ def main() -> None:
     tables: dict[str, list[tuple[np.ndarray, np.ndarray | None]]] = {"": [], " readout W x + b": []}
     for name, data in arms:
         if isinstance(data, MomentAccumulator):
-            table, covariance = moments_arm(name, data, center)
+            table, covariance, dominance = moments_arm(name, data, center)
         else:
-            table, covariance = rows_arm(name, data, center)
+            table, covariance, dominance = rows_arm(name, data, center)
+        results[f"{name} dominance"] = dominance
         tables[""].append(point_and_replicates(table, draws))
-        print_table(f"{name}{interval}", VARIANTS, *tables[""][-1], args.ci)
+        results[name] = print_table(f"{name}{interval}", VARIANTS, *tables[""][-1], args.ci)
         if grams is not None:
             readout_table = readout_fn(covariance, grams)
             tables[" readout W x + b"].append(point_and_replicates(readout_table, draws))
-            print_table(f"{name} readout W x + b{interval}", readout_labels, *tables[" readout W x + b"][-1], args.ci)
+            title = f"{name} readout W x + b"
+            results[title] = print_table(f"{title}{interval}", readout_labels, *tables[" readout W x + b"][-1], args.ci)
     if len(arms) == 2:
         for title, labels in (("", VARIANTS), (" readout W x + b", readout_labels)):
             if not tables[title]:
                 continue
             (base, base_reps), (alt, alt_reps) = tables[title]
             diff_reps = None if base_reps is None or alt_reps is None else alt_reps - base_reps
-            print_table(f"COMPARE - VECTORS{title}, paired{interval}", labels, alt - base, diff_reps, args.ci)
+            paired_title = f"COMPARE - VECTORS{title}, paired"
+            results[paired_title] = print_table(f"{paired_title}{interval}", labels, alt - base, diff_reps, args.ci)
 
     if args.curve:
         if args.moments:
             n_curve, rows_and_pr = moments_curve_fn(accs[0], center)
         else:
             n_curve, rows_and_pr = rows_curve_fn(x, clusters if clusters is not None else np.arange(len(x)), center)
-        print("\n| clusters | rows | participation ratio (as given) |\n|---|---|---|")
-        for size, rows, pr in subsample_curve(n_curve, rows_and_pr, args.curve_draws, args.seed):
-            print(f"| {size} | {rows} | {pr:.3g} |")
+        print("\n| clusters | rows | " + " | ".join(f"PR {v}" for v in VARIANTS) + " |\n" + "|---" * 5 + "|")
+        results["curve"] = []
+        for size, rows, prs in subsample_curve(n_curve, rows_and_pr, args.curve_draws, args.seed):
+            print(f"| {size} | {rows} | " + " | ".join(f"{pr:.3g}" for pr in prs) + " |")
+            results["curve"].append({"clusters": size, "rows": rows} | dict(zip(VARIANTS, prs)))
+    write_json(args.json, results)
 
 
 if __name__ == "__main__":

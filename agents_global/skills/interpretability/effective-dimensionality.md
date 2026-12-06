@@ -20,7 +20,7 @@ Each equals `K` when `K` eigenvalues are equal and the rest zero, and 1 for a si
 2. Capture the vectors at the site (`scripts/hooks.py` `capture`), upcast to float32, and save them as a rows x channels `.npy` with a matching array of document ids, one per row. If they would not fit in memory, accumulate sums instead (next section).
 3. Decide on centering. Center (covariance) when the question is how many directions the variation spans. Leave uncentered (second moment) only when the mean direction is itself the object; uncentered, a large mean offset adds one dominant eigenvalue. State which you used.
 4. Run `uv run --script scripts/effdim.py acts.npy --clusters doc_ids.npy`. It prints the three measures as given, without the highest-variance channel, and after per-channel standardization, each with a basic bootstrap interval over documents, plus the top channel's and the top eigenvalue's share of the variance.
-5. Add `--curve` to see PR against sample size. A curve still rising at full size means the estimate is limited by the sample: compare arms only at equal size, and treat the difference with care.
+5. Add `--curve` to see PR against sample size, one column per variant; read the column of the variant you report. A curve still rising at full size means the estimate is limited by the sample: compare arms only at equal size, and treat the difference with care.
 6. Compare checkpoints or layers with `--compare other.npy` over the same rows: it resamples the same documents for both arms and prints the paired difference with its interval.
 
 ## Many tokens or wide sites

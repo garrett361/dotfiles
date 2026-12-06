@@ -13,8 +13,9 @@ indices themselves, for statistics of several outputs or paired comparisons that
 
 `block_bootstrap(series, block, stat=np.mean, n=2000, seed=0, ci=0.95)` is a moving-block bootstrap for an
 autocorrelated series (one value per training step or checkpoint): contiguous blocks of length `block` are drawn with
-replacement and concatenated to the series length. `lag1_autocorr(series)` gives the lag-1 autocorrelation to state
-beside it.
+replacement and concatenated to the series length. `series` may also be `(steps, k)` with one column per quantity:
+rows are resampled together, so a `stat` over columns (a correlation or regression slope between two step series)
+gets a valid interval. `lag1_autocorr(series)` gives the lag-1 autocorrelation to state beside it.
 
 `concentration(values, clusters, k)` returns the top-k clusters by absolute summed effect, their share of the summed
 absolute per-cluster effect, and the rows left after dropping them. `leave_top_out(values, clusters, ks, stat)` gives
@@ -28,7 +29,9 @@ document i's summed difference, `w_i` its token count, `n` the number of documen
 `PoissonBootstrap(clusters, n, seed)` draws one Poisson(1) weight per cluster and replicate once; `.ratio(num, den)`
 gives the interval of `sum num / sum den` (a mean when `den` is omitted) and `.replicates(num, den)` the raw
 replicates. Every statistic computed from one instance shares the same draws, so differences and ratios of paired
-statistics (alt vs base on the same tokens) get correct intervals from replicate-wise arithmetic.
+statistics (alt vs base on the same tokens) get correct intervals from replicate-wise arithmetic. A replicate in which
+every cluster with a nonzero `den` draws weight 0 is NaN; `.ratio` raises when any are, which happens for subgroups
+spanning fewer than about 20 clusters: report their per-cluster values instead.
 
 `wilson_interval(k, n, ci)` is the Wilson score interval for a prevalence `k / n`, sensible at `k = 0` and small `n`.
 `dedupe_steps(steps, values)` keeps the last value logged for each step (a resumed run logs some steps twice), and
@@ -43,22 +46,24 @@ The CLI reads `.npy` files and refuses non-finite values (a float16 array overfl
 in float32). `cluster` prints the estimate and, with `--top-k K`, the top-K clusters' share and the estimate without
 them; `block` prints the estimate and the lag-1 autocorrelation; `paired` prints the paired difference with its
 clustered standard error and Poisson interval; `spikes` prints the flagged steps; `wilson` prints a prevalence
-interval; `--self-test` checks the methods on synthetic data with known structure.
+interval; `--json OUT` also writes those numbers to a JSON file (`write_json`, which every numpy CLI here uses);
+`--self-test` checks the methods on synthetic data with known structure.
 
 Usage:
   uv run --script bootstrap.py cluster VALUES.npy CLUSTERS.npy [--stat mean|median] [--top-k K] [--n N] [--seed S]
   uv run --script bootstrap.py block SERIES.npy --block B [--stat mean|median] [--n N] [--seed S]
   uv run --script bootstrap.py paired BASE.npy ALT.npy CLUSTERS.npy [--mask MASK.npy] [--n N] [--seed S]
   uv run --script bootstrap.py spikes SERIES.npy --steps STEPS.npy [--window 200] [--ratio 2.0]
-  uv run --script bootstrap.py wilson K N
+  uv run --script bootstrap.py wilson K N [--json OUT.json]
   uv run --script bootstrap.py --self-test
 """
 
 import argparse
+import json
 import math
 from collections.abc import Callable, Iterator, Sequence
 from statistics import NormalDist
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -223,15 +228,23 @@ class PoissonBootstrap:
         if len(num) != len(self.clusters):
             raise ValueError(f"{len(num)} rows but {len(self.clusters)} cluster ids")
         denominator = np.ones(len(num)) if den is None else den
-        return (self.weights @ _cluster_sums(num, self.clusters)) / (
-            self.weights @ _cluster_sums(denominator, self.clusters)
-        )
+        top = self.weights @ _cluster_sums(num, self.clusters)
+        bottom = self.weights @ _cluster_sums(denominator, self.clusters)
+        return np.divide(top, bottom, out=np.full(len(top), np.nan), where=bottom != 0)
 
     def ratio(self, num: np.ndarray, den: np.ndarray | None = None, ci: float = 0.95) -> Estimate:
         """Percentile interval for sum(num) / sum(den) over rows."""
         denominator = np.ones(len(num)) if den is None else np.asarray(den, dtype=np.float64)
         point = float(np.sum(num, dtype=np.float64) / denominator.sum())
-        return percentile_interval(point, self.replicates(num, den), ci)
+        replicates = self.replicates(num, den)
+        empty = int(np.isnan(replicates).sum())
+        if empty:
+            used = len(np.unique(self.clusters[denominator != 0]))
+            raise ValueError(
+                f"{empty} of {len(replicates)} replicates drew weight 0 for all {used} clusters with a nonzero "
+                "denominator: too few clusters for an interval, report per-cluster values"
+            )
+        return percentile_interval(point, replicates, ci)
 
 
 def wilson_interval(k: float, n: float, ci: float = 0.95) -> tuple[float, float]:
@@ -277,6 +290,28 @@ def load_finite(path: str) -> np.ndarray:
     return array
 
 
+def jsonable(obj: Any) -> Any:
+    """Convert numpy values, named tuples and nested containers to plain JSON types."""
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, tuple) and hasattr(obj, "_asdict"):
+        return jsonable(obj._asdict())
+    if isinstance(obj, dict):
+        return {str(key): jsonable(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [jsonable(value) for value in obj]
+    return obj
+
+
+def write_json(path: str | None, results: dict[str, Any]) -> None:
+    """Write a CLI's printed numbers to `path` as JSON, so a checker recomputes from a file, not from printed text."""
+    if path is not None:
+        with open(path, "w") as f:
+            json.dump(jsonable(results), f, indent=1)
+
+
 def format_estimate(name: str, estimate: Estimate, ci: float) -> str:
     """One line with a point estimate and its interval, naming the interval type."""
     return f"{name}: {estimate.point:.6g} [{estimate.low:.6g}, {estimate.high:.6g}] ({ci:.0%} percentile interval)"
@@ -312,6 +347,10 @@ def self_test() -> None:
     block_ratio = (blocked.high - blocked.low) / (iid.high - iid.low)
     assert block_ratio > 2, f"block interval only {block_ratio:.2f}x the iid interval"
     print(f"block bootstrap: lag-1 autocorrelation {r1:.2f}, interval {block_ratio:.1f}x wider than iid")
+    paired_series = np.stack([series, series + rng.normal(0, 1, length)], axis=1)
+    corr = block_bootstrap(paired_series, 50, stat=lambda x: float(np.corrcoef(x[:, 0], x[:, 1])[0, 1]))
+    assert corr.low < np.sqrt(1 / (1 + (1 - phi**2))) < corr.high and corr.high < 1, corr
+    print(f"block bootstrap of a (steps, 2) array: correlation {corr.point:.2f} [{corr.low:.2f}, {corr.high:.2f}]")
 
     spiked = values.copy()
     spiked[clusters == 7] += 1000
@@ -345,6 +384,25 @@ def self_test() -> None:
     shared = poisson.replicates(alt) - poisson.replicates(base)
     assert np.allclose(shared, poisson.replicates(alt - base))
     print(f"PoissonBootstrap: interval {width_ratio:.2f}x the resampling interval; shared draws pair exactly")
+    subgroup = np.isin(clusters, [3, 4]).astype(np.float64)
+    assert np.isnan(poisson.replicates(alt * subgroup, subgroup)).any()
+    try:
+        poisson.ratio(alt * subgroup, subgroup)
+    except ValueError as err:
+        assert "all 2 clusters" in str(err), err
+    else:
+        raise AssertionError("a two-cluster subgroup gave an interval")
+    print("PoissonBootstrap: a subgroup of 2 clusters gets NaN replicates and ratio raises")
+
+    record = {"estimate": pois, "counts": np.arange(3), "share": np.float32(0.5), "pairs": [(1, 2, 0.25)]}
+    assert jsonable(record) == {
+        "estimate": {"point": pois.point, "low": pois.low, "high": pois.high},
+        "counts": [0, 1, 2],
+        "share": 0.5,
+        "pairs": [[1, 2, 0.25]],
+    }
+    assert json.loads(json.dumps(jsonable(record)))["counts"] == [0, 1, 2]
+    print("jsonable: estimates, arrays, numpy scalars and tuples become plain JSON")
 
     assert wilson_interval(0, 10)[0] < 1e-12 and abs(wilson_interval(0, 10)[1] - 0.2775) < 1e-4
     low, high = wilson_interval(5, 10)
@@ -370,6 +428,7 @@ def main() -> None:
     """Parse arguments and print the requested estimate."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
     paired_cmd = sub.add_parser("paired")
     paired_cmd.add_argument("base", help=".npy file of per-token values without the intervention")
@@ -412,6 +471,7 @@ def main() -> None:
         print(
             f"{args.k:g} / {args.n:g} = {args.k / args.n:.4g} [{low:.4g}, {high:.4g}] ({args.ci:.0%} Wilson interval)"
         )
+        write_json(args.json, {"k": args.k, "n": args.n, "share": args.k / args.n, "low": low, "high": high})
         return
     if args.command == "paired":
         base, alt, clusters = load_finite(args.base), load_finite(args.alt), np.load(args.clusters)
@@ -424,6 +484,7 @@ def main() -> None:
         print(
             f"Poisson cluster bootstrap: [{estimate.low:.6g}, {estimate.high:.6g}] ({args.ci:.0%} percentile interval)"
         )
+        write_json(args.json, {"paired": paired, "poisson interval": estimate, "replicates": args.n, "seed": args.seed})
         return
     if args.command == "spikes":
         steps, series = dedupe_steps(np.load(args.steps), np.load(args.values))
@@ -433,6 +494,10 @@ def main() -> None:
         )
         for i in scan.spikes:
             print(f"step {steps[i]}: {series[i]:.4g} ({scan.ratio[i]:.2f}x)")
+        spikes = [{"step": steps[i], "value": series[i], "ratio": scan.ratio[i]} for i in scan.spikes]
+        write_json(
+            args.json, {"unique steps": len(steps), "window": args.window, "ratio": args.ratio, "spikes": spikes}
+        )
         return
     values = load_finite(args.values)
     stat = STATS[args.stat]
@@ -441,6 +506,7 @@ def main() -> None:
         estimate = cluster_bootstrap(values, clusters, stat, args.n, args.seed, args.ci)
         print(f"{len(values)} rows in {len(np.unique(clusters))} clusters")
         print(format_estimate(args.stat, estimate, args.ci))
+        results: dict[str, Any] = {"rows": len(values), "clusters": len(np.unique(clusters)), args.stat: estimate}
         if args.top_k:
             conc = concentration(values, clusters, args.top_k)
             print(
@@ -448,10 +514,18 @@ def main() -> None:
             )
             without = cluster_bootstrap(conc.kept_values, conc.kept_clusters, stat, args.n, args.seed, args.ci)
             print(format_estimate(f"{args.stat} without them", without, args.ci))
+            results |= {
+                "top clusters": conc.top_clusters,
+                "top share": conc.share,
+                f"{args.stat} without them": without,
+            }
     else:
         estimate = block_bootstrap(values, args.block, stat, args.n, args.seed, args.ci)
-        print(f"{len(values)} steps, block {args.block}, lag-1 autocorrelation {lag1_autocorr(values):.3f}")
+        r1 = lag1_autocorr(values)
+        print(f"{len(values)} steps, block {args.block}, lag-1 autocorrelation {r1:.3f}")
         print(format_estimate(args.stat, estimate, args.ci))
+        results = {"steps": len(values), "block": args.block, "lag-1 autocorrelation": r1, args.stat: estimate}
+    write_json(args.json, results | {"replicates": args.n, "seed": args.seed, "ci": args.ci})
 
 
 if __name__ == "__main__":

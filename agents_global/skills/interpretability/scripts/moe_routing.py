@@ -43,6 +43,8 @@ from typing import Any
 
 import numpy as np
 
+from bootstrap import write_json
+
 
 def entropy(p: np.ndarray) -> float:
     """Shannon entropy in nats of a nonnegative vector, normalized to sum to 1."""
@@ -229,6 +231,7 @@ def main() -> None:
     parser.add_argument("--min-count", type=int, default=5, help="training occurrences a token id needs")
     parser.add_argument("--top-pairs", type=int, default=5, help="expert pairs with the highest PMI to print")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -244,14 +247,19 @@ def main() -> None:
     scores = np.load(args.scores) if args.scores else None
 
     print(f"{len(indices)} tokens, top-{indices.shape[1]} of {n_experts} experts")
-    for name, value in load_stats(indices, n_experts, scores).items():
+    load = load_stats(indices, n_experts, scores)
+    results: dict[str, Any] = {"tokens": len(indices), "k": indices.shape[1], "experts": n_experts, "load": load}
+    for name, value in load.items():
         print(f"  {name}: {value:.4g}" if isinstance(value, float) else f"  {name}: {value}")
     if scores is not None:
-        print(f"  top-k weight entropy / log k: {router_entropy(scores):.4g}")
+        results["top-k weight entropy / log k"] = router_entropy(scores)
+        print(f"  top-k weight entropy / log k: {results['top-k weight entropy / log k']:.4g}")
     if args.probs:
-        print(f"  router entropy / log E: {router_entropy(np.load(args.probs)):.4g}")
+        results["router entropy / log E"] = router_entropy(np.load(args.probs))
+        print(f"  router entropy / log E: {results['router entropy / log E']:.4g}")
     if args.labels:
         stats = label_stats(indices, np.load(args.labels), n_experts)
+        results["labels"] = stats
         print(
             f"\nlabel vs expert: NMI {stats['NMI']:.4g}\n| JS (nats) | " + " | ".join(map(str, stats["labels"])) + " |"
         )
@@ -261,17 +269,20 @@ def main() -> None:
     if args.tokens:
         docs = np.load(args.docs) if args.docs else None
         split = split_half_predictability(indices, np.load(args.tokens), scores, docs, args.min_count, args.seed)
+        results["split half"] = split
         print("\ntoken id -> top-1 expert, held-out half:")
         for name, value in split.items():
             print(f"  {name}: {value:.4g}")
     if indices.shape[1] > 1:
         co = coactivation_pmi(indices, n_experts, args.top_pairs)
+        results["co-activation"] = {name: value for name, value in co.items() if name != "PMI"}
         print("\nco-activation:")
         for name, value in co.items():
             if name == "top pairs":
                 print("  top pairs: " + ", ".join(f"({a}, {b}) {v:.3g}" for a, b, v in value))
             elif name != "PMI":
                 print(f"  {name}: {value:.4g}")
+    write_json(args.json, results)
 
 
 if __name__ == "__main__":

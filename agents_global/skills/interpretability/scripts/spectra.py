@@ -47,6 +47,7 @@ from typing import Any
 
 import numpy as np
 
+from bootstrap import write_json
 from effdim import entropy_rank, load, participation_ratio, stable_rank
 
 QUANTILES = (0.5, 0.95, 0.99)
@@ -280,6 +281,7 @@ def main() -> None:
     parser.add_argument("--key", help="array name inside an .npz file")
     parser.add_argument("--factor-key", help="array name inside an .npz FACTOR file")
     parser.add_argument("--top-k", type=int, default=4, help="outlier channels to report and mask (cloud)")
+    parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -291,18 +293,24 @@ def main() -> None:
     x = load(args.array, args.key)
     if x.ndim != 2:
         raise ValueError(f"expected a 2-D array, got shape {x.shape}: reshape or slice it first")
+    results: dict[str, Any] = {"mode": args.mode, "shape": x.shape}
     if args.mode == "weight":
-        print_stats(f"weight {x.shape}", weight_spectrum(x))
+        results["weight"] = weight_spectrum(x)
+        print_stats(f"weight {x.shape}", results["weight"])
     elif args.mode == "lowrank":
         if args.factor is None:
             parser.error("lowrank needs U and V")
         v = load(args.factor, args.factor_key)
-        print_stats(f"U V^T with U {x.shape}, V {v.shape}", lowrank_spectrum(x, v))
+        results["lowrank"] = lowrank_spectrum(x, v)
+        print_stats(f"U V^T with U {x.shape}, V {v.shape}", results["lowrank"])
     elif args.mode == "cloud":
-        print_stats(f"cloud of {x.shape[0]} rows x {x.shape[1]} channels", cloud_geometry(x))
-        print_stats(f"top {args.top_k} channels by mean square", outlier_channels(x, args.top_k))
+        results["cloud"], results["outliers"] = cloud_geometry(x), outlier_channels(x, args.top_k)
+        print_stats(f"cloud of {x.shape[0]} rows x {x.shape[1]} channels", results["cloud"])
+        print_stats(f"top {args.top_k} channels by mean square", results["outliers"])
     else:
-        print_stats(f"{x.shape[0]} rows of {x.shape[1]} channels", row_pairs(x))
+        results["rows"] = row_pairs(x)
+        print_stats(f"{x.shape[0]} rows of {x.shape[1]} channels", results["rows"])
+    write_json(args.json, results)
 
 
 if __name__ == "__main__":

@@ -36,6 +36,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from bootstrap import write_json
+
 Activation = tuple[Callable[[np.ndarray], np.ndarray], Callable[[np.ndarray], np.ndarray]]
 
 
@@ -183,6 +185,7 @@ def main() -> None:
     parser.add_argument("total", nargs="?", help=".npy file of the captured channel")
     parser.add_argument("--mask", help=".npy boolean file selecting tokens (e.g. the loss mask)")
     parser.add_argument("--top", type=int, default=20, help="print the N largest shares by magnitude")
+    parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -197,6 +200,7 @@ def main() -> None:
     for name in order[: args.top]:
         print(f"{name}: {result.shares[name]:+.4f}")
     print(f"sum of all {len(order)} shares: {sum(result.shares.values()):.4f}")
+    write_json(args.json, result._asdict())
 
 
 if __name__ == "__main__":

@@ -35,6 +35,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from bootstrap import write_json
+
 
 def centered(x: np.ndarray) -> np.ndarray:
     """Float64 copy of x with every column centered over the rows."""
@@ -162,6 +164,7 @@ def main() -> None:
     parser.add_argument("--keys", nargs="+", help="array names, in layer order, inside an .npz file")
     parser.add_argument("--regions", type=int, default=3, help="number of contiguous depth regions")
     parser.add_argument("--save", help="write the CKA map to this .npy file")
+    parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -182,10 +185,13 @@ def main() -> None:
     print("\nadjacent-layer CKA:")
     for i in range(len(reps) - 1):
         print(f"  {names[i]} -> {names[i + 1]}: {cka[i, i + 1]:.3f}")
+    results = {"names": names, "rows": len(reps[0]), "cka": cka, "adjacent": np.diag(cka, 1)}
     if len(reps) > args.regions:
         contrast, regions = depth_regions(cka, args.regions)
         spans = ", ".join(f"{names[a]}..{names[b]}" for a, b in regions)
         print(f"\n{args.regions} regions (within minus between CKA {contrast:.3f}): {spans}")
+        results |= {"regions": regions, "contrast": contrast}
+    write_json(args.json, results)
 
 
 if __name__ == "__main__":
