@@ -10,10 +10,12 @@ time; each gets its offset from the origin and the gap since the previous row's 
 submit line matches (to pick one launch's steps out of a shared hold job; a submit line with newlines, such as a
 heredoc, is matched on its first line), `--after`/`--before` (unix times) keep steps starting in a window.
 `--mark NAME=UNIX_TIME` (repeatable) adds a point event, e.g. the batch script's first line from a file's mtime, or a
-process start computed from an application log.
+process start computed from an application log. `--emit PREFIX` also prints one `PREFIX event=<name> start=.. end=..
+elapsed=.. gap=..` line per row (steps named `stepN_<name>` in time order, marks by name) followed by `--tags "k=v
+..."`, so phase_timers.py can take medians over several launches (e.g. `--by arm,event`).
 
 Usage: uv run --script slurm_steps.py JOBID [--origin UNIX_TIME] [--match REGEX] [--after T] [--before T]
-       [--mark script_start=1796537192.8] [--csv out.csv]
+       [--mark script_start=1796537192.8] [--csv out.csv] [--emit LAUNCH --tags "arm=b round=1"]
 """
 
 import argparse
@@ -38,6 +40,8 @@ def main():
     parser.add_argument("--before", type=float)
     parser.add_argument("--mark", action="append", default=[])
     parser.add_argument("--csv")
+    parser.add_argument("--emit")
+    parser.add_argument("--tags", default="")
     args = parser.parse_args()
 
     fields = "JobID,JobName,Start,End,NNodes,State,SubmitLine"
@@ -62,17 +66,19 @@ def main():
             continue
         if (args.after is not None and begin < args.after) or (args.before is not None and begin > args.before):
             continue
-        rows.append((begin, epoch(end), f"step {job_id.split('.', 1)[1]} {name} ({nodes} nodes, {state})"))
+        rows.append((begin, epoch(end), f"step {job_id.split('.', 1)[1]} {name} ({nodes} nodes, {state})", name))
     for spec in args.mark:
         name, value = spec.split("=", 1)
-        rows.append((float(value), None, f"mark {name}"))
+        rows.append((float(value), None, f"mark {name}", None))
     origin = args.origin if args.origin is not None else job_start
     rows.sort(key=lambda row: row[0])
     print(f"origin {origin:.1f} ({'--origin' if args.origin is not None else 'job start'}); seconds")
     print(f"{'start':>8} {'end':>8} {'elapsed':>8} {'gap':>7}  event")
     previous_end = origin
     table = []
-    for begin, end, label in rows:
+    emitted = []
+    steps_seen = 0
+    for begin, end, label, step_name in rows:
         elapsed = (end - begin) if end is not None else None
         gap = begin - previous_end
         print(
@@ -80,7 +86,17 @@ def main():
             f"{'' if elapsed is None else f'{elapsed:8.1f}':>8} {gap:7.1f}  {label}"
         )
         table.append((label, begin - origin, None if end is None else end - origin, elapsed, gap))
+        if args.emit:
+            if step_name is None:
+                event = label.split(" ", 1)[1]
+            else:
+                event = f"step{steps_seen}_{step_name}"
+                steps_seen += 1
+            fields = f"start={begin - origin:.1f}" + ("" if end is None else f" end={end - origin:.1f} elapsed={elapsed:.1f}")
+            emitted.append(f"{args.emit} event={event} {fields} gap={gap:.1f} {args.tags}".rstrip())
         previous_end = max(previous_end, end if end is not None else begin)
+    for line in emitted:
+        print(line)
     if args.csv:
         with open(args.csv, "w", newline="") as f:
             writer = csv.writer(f)
