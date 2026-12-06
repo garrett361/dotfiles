@@ -26,7 +26,9 @@ Summary: `--summarize COLUMN=METRIC` (repeatable) writes the per-run summary CSV
 steps without it) in COLUMN, plus COLUMN_min and COLUMN_max. The mean suits all-step views, where one-time stalls
 count. It also prints the rows as a markdown table. Non-finite values (NaN, inf) are
 dropped, and a metric with no values in a run is reported on stderr. `--run` can replace `--csv` in lines mode
-too; bars need the summary CSV. METRIC may also be a per-step ratio 'NUM / DEN' or 'NUM / DEN * SCALE' (spaces
+too; bars need the summary CSV. `--pool` merges the `--run`s that share a GROUP:VARIANT into one row whose statistic
+is taken over all their selected values, e.g. the per-arm median of a once-per-run value (a startup phase logged at
+the first step) over repeated runs of the arm. METRIC may also be a per-step ratio 'NUM / DEN' or 'NUM / DEN * SCALE' (spaces
 around `/` and `*` required, since metric names contain slashes), e.g.
 "s_per_mtok=time/forward_backward / progress/num_tokens * 1e6" to normalize a time by a varying per-step workload.
 Each term of METRIC may be `delta(NAME)`, the per-step increase of a cumulative counter, and may end in `@RUN_DIR` to
@@ -79,6 +81,7 @@ def parse_args():
     parser.add_argument("--lines", action="append", default=[], help="per-step metric name in metrics.jsonl")
     parser.add_argument("--steady", type=int, nargs=2, default=None, metavar=("LO", "HI"))
     parser.add_argument("--stat", choices=("median", "mean"), default="median", help="summary statistic per run")
+    parser.add_argument("--pool", action="store_true", help="with --summarize, one row per GROUP:VARIANT over all its runs")
     parser.add_argument("--step-mod", default=None, metavar="M:R", help="keep only steps with step %% M == R")
     parser.add_argument("--not-step-mod", default=None, metavar="M:R", help="drop steps with step %% M == R")
     parser.add_argument("--title", default="")
@@ -123,11 +126,21 @@ def write_summary(rows, args):
     fields = ["group", "variant", "run_dir"]
     for column, _ in columns:
         fields += [column, f"{column}_min", f"{column}_max"]
+    if args.pool:
+        pooled = {}
+        for row in rows:
+            key = (row["group"], row["variant"])
+            if key in pooled:
+                pooled[key]["run_dir"] += ";" + row["run_dir"]
+            else:
+                pooled[key] = dict(row)
+        rows = list(pooled.values())
     for row in rows:
         for column, metric in columns:
             values = [
                 v
-                for s, v in load_metric(row["run_dir"], metric, args.prefer)
+                for run_dir in row["run_dir"].split(";")
+                for s, v in load_metric(run_dir, metric, args.prefer)
                 if step_selected(s, args) and math.isfinite(v)
             ]
             if not values:
