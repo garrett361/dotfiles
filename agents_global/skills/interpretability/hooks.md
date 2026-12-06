@@ -43,7 +43,7 @@ To find where unit `u` fires strongly over many tokens without storing every act
 
 ## Editing weights
 
-When a kernel reads a weight directly (no module call to hook), edit the weight instead of an activation: under `torch.no_grad()`, change it in place, run, and restore the saved values in `finally`. On sharded parameters change only the local shard, mapping global indices through the shard's offset in the sharding layout; the next gather picks up the edit. Two checks: rerun the unmodified model after the arms and require the base result bit for bit (the restore worked), and edit one entry known to matter and require a nonzero effect (the edit reached the kernel).
+When a kernel reads a weight directly (no module call to hook), edit the weight instead of an activation: under `torch.no_grad()`, change it in place, run, and restore the saved values in `finally`. On sharded parameters change only the local shard, mapping global indices through the shard's offset in the sharding layout; the next gather picks up the edit. Two checks: rerun the unmodified model after the arms and require the base result bit for bit when the path was shown deterministic, else within its run-to-run spread (the restore worked), and edit one entry known to matter and require a nonzero effect (the edit reached the kernel).
 
 ## Recomputing only the tail
 

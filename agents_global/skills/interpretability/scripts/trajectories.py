@@ -335,6 +335,16 @@ def self_test() -> None:
     total = deltas.sum(axis=0)
     in_sample = (deltas @ total) ** 2 / (np.sum(deltas**2, axis=1) * (total @ total))
     assert churn_drift.mean() < 0.01 < in_sample.mean(), (churn_drift.mean(), in_sample.mean())
+    kicks = rng.normal(size=(400, checkpoints + 1))
+    correlated = np.cumsum(kicks[:, 1:] + kicks[:, :-1], axis=1)
+    correlated_drift = speed_split(correlated, steps)["drift share"]
+    deltas = np.diff(function_space(correlated), axis=0)
+    total = deltas.sum(axis=0)
+    own_only = [
+        (deltas[c] @ (total - deltas[c])) ** 2 / (deltas[c] @ deltas[c] * np.sum((total - deltas[c]) ** 2))
+        for c in range(len(deltas))
+    ]
+    assert correlated_drift.mean() < 0.01 < np.mean(own_only), (correlated_drift.mean(), np.mean(own_only))
     print(
         f"speed split on a driftless random walk: drift share {churn_drift.mean():.4f} with the interval left out of"
         f" the direction, {in_sample.mean():.3f} when the direction includes it"

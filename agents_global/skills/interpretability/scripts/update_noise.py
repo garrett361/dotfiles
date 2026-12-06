@@ -40,9 +40,10 @@ steps, `C_K = coherence_null(beta, K)`, about `beta b / K` for large `K`; 1 dire
 `restoring_time(cos, gap)` inverts it under one restoring timescale `tau` (`cos = -(1 - exp(-gap / tau)) / 2`), and
 `restoring_fit(gaps, distances, norm)` fits `D^2 = 2 s (1 - exp(-gap / tau)) |W|^2`, whose `s` is the stationary noise
 share of the weight's squared norm (`tau` is reported as infinite and `s` as NaN when the best `tau` exceeds three times
-the longest gap, where no restoring is identified; `s` is capped at 1). `displacement_report` gives the restoring time
-from consecutive cosines at the checkpoint gap and at twice it: a single restoring timescale predicts the same value
-from both, so disagreement means the one-timescale model does not hold.
+the longest gap, where no restoring is identified; `s` is capped at 1). `displacement_report(steps, flats, beta)` gives
+the restoring time from consecutive cosines at the checkpoint gap and at twice it, after subtracting the momentum
+overlap when `beta` is given (needed when the gap is not much longer than `1 / (1 - beta)`): a single restoring
+timescale predicts the same value from both, so disagreement means the one-timescale model does not hold.
 
 `noise_norm(r0, lrs, wd, update_rms, c)` iterates `r^2[t+1] = (1 - lr wd)^2 r^2[t] + c (update_rms lr)^2`, the weight
 RMS of a random walk of fixed-size steps (`update_rms` per unit lr) correlated through momentum (`c = (1 + beta) / (1 -
@@ -235,8 +236,9 @@ def simulate(
     }
 
 
-def displacement_report(steps: np.ndarray, flats: np.ndarray) -> dict[str, Any]:
-    """Exponent, restoring fit and consecutive cosines for checkpoints of one family."""
+def displacement_report(steps: np.ndarray, flats: np.ndarray, beta: float | None = None) -> dict[str, Any]:
+    """Exponent, restoring fit and consecutive cosines for checkpoints of one family; with beta, the momentum overlap
+    is subtracted from each consecutive cosine before it is inverted to a restoring time."""
     gaps, distances = pair_distances(steps, flats)
     report: dict[str, Any] = {
         "checkpoints": len(steps),
@@ -249,8 +251,10 @@ def displacement_report(steps: np.ndarray, flats: np.ndarray) -> dict[str, Any]:
         for stride, name in ((1, ""), (2, " at twice the gap")):
             if len(steps[::stride]) < 3:
                 continue
+            gap = int(steps[stride] - steps[0])
             cosine = float(consecutive_cosines(steps[::stride], flats[::stride]).mean())
-            tau = restoring_time(cosine, float(steps[stride] - steps[0]))
+            overlap = 0.0 if beta is None else momentum_overlap_cosine(beta, gap)
+            tau = restoring_time(cosine - overlap, float(gap))
             report[f"consecutive cosine{name}"] = cosine
             report[f"restoring time from cosine{name}"] = tau if tau <= span else float("inf")
     return report
@@ -328,6 +332,16 @@ def self_test() -> None:
     assert abs(fit["tau"] / tau - 1) < 0.2 and displacement_exponent(*pair_distances(steps, restored)) < 0.4, fit
     cos_tau = restoring_time(float(consecutive_cosines(steps, restored).mean()), 250)
     assert abs(cos_tau / tau - 1) < 0.25 and abs(consecutive_cosines(steps, walk).mean()) < 0.05, cos_tau
+    momentum_tau, momentum_beta = 200.0, 0.95
+    kicks = np.zeros(2000)
+    pulled = np.zeros((4001, 2000))
+    for t in range(1, 4001):
+        kicks = momentum_beta * kicks + rng.normal(size=2000)
+        pulled[t] = np.exp(-1 / momentum_tau) * pulled[t - 1] + kicks
+    close = np.arange(1000, 4001, 50)
+    corrected = displacement_report(close, pulled[close], beta=momentum_beta)
+    ratio = corrected["restoring time from cosine at twice the gap"] / corrected["restoring time from cosine"]
+    assert abs(ratio - 1) < 0.35, corrected
     report = displacement_report(steps, restored)
     one_timescale = report["restoring time from cosine at twice the gap"] / report["restoring time from cosine"]
     assert abs(one_timescale - 1) < 0.3, report
@@ -367,6 +381,7 @@ def main() -> None:
     stats_cmd.add_argument("--dampened", action="store_true", help="the buffer is m = (1 - beta) g + beta m")
     disp_cmd = sub.add_parser("displacement", parents=[common])
     disp_cmd.add_argument("checkpoints", help=".npz of flattened weights of one family, keyed step_<N>")
+    disp_cmd.add_argument("--beta", type=float, help="momentum coefficient, to remove its overlap from the cosines")
     null_cmd = sub.add_parser("null", parents=[common])
     null_cmd.add_argument("--beta", type=float, required=True)
     null_cmd.add_argument("--shape", type=int, nargs=2, default=(64, 64))
@@ -409,7 +424,7 @@ def main() -> None:
         with np.load(args.checkpoints) as archive:
             keyed = sorted((int(name.removeprefix("step_")), archive[name].ravel()) for name in archive.files)
         steps, flats = np.array([s for s, _ in keyed]), np.stack([f for _, f in keyed])
-        results = displacement_report(steps, flats)
+        results = displacement_report(steps, flats, args.beta)
         for name, value in results.items():
             print(f"{name}: {value}")
     else:
