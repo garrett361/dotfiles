@@ -10,7 +10,7 @@ Use this when removing a unit, head or channel to test whether the model needs i
 4. Baseline: the same ablation on random units of the same layer, the same count and the same replacement rule, at least five draws. Report the target effect beside that distribution, not beside zero.
 5. Floor: run the unmodified model twice (or in two batch orders) and report the run-to-run per-token difference; effects below it are not measured.
 6. Necessity vs specificity: report the effect on the target tokens and the collateral effect on all other masked tokens. A unit whose removal raises the loss everywhere is necessary but not specific to the hypothesis.
-7. When the hypothesis is about particular query positions, ablate only there (`positions=`) and compare with ablating everywhere: if both give the same target effect, the other positions do not matter for it.
+7. When the hypothesis is about particular query positions, ablate only there (`positions=`) and compare with ablating everywhere: if both give the same target effect, the other positions do not matter for it. If the position-restricted effect is larger, the other positions were compensating (downstream units adapt to the ablation's write elsewhere); report both and do not read the everywhere effect as an upper bound.
 
 ## Choosing the replacement
 

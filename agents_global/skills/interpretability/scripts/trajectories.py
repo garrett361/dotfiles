@@ -25,19 +25,20 @@ depth; 0 means the event reverted, 1 that it lasted.
 Trajectory. `function_space(values, weights)` turns each checkpoint into the vector `sqrt(w[u] / sum w) value[u, c]`, so
 squared distances are weighted mean squared changes. `speed_split(values, steps, weights, degree)` gives the speed per
 interval and the share of its square along the overall direction (first to last checkpoint) and along each unit's own
-smooth fit (both from `values`, `steps` and `weights`): how much of the motion is net drift rather than churn that is
-walked back. `turn_scores(vectors, w)` gives `1 - cos(v[c] - v[c-w], v[c+w] - v[c])` per checkpoint and the 99th
-percentile of the same score after permuting the window's `2 w` per-interval displacements (sizes and endpoints kept).
-Permutations that keep the before/after split tie with the observed score, so the smallest attainable p-value is `2 /
-C(2w, w)`; it raises when that exceeds the threshold (a 99% threshold needs `w >= 5`). `pca_explained(vectors)` gives
-the explained-variance shares of the centered trajectory; a random walk alone puts about 61% (`6 / pi^2`) in the first
-component, with cosine-shaped components.
+smooth fit: how much of the motion is net drift rather than churn that is walked back. `group_steps(values, steps,
+groups, weights, degree)` pools each group's units (a data source, a length bin) into one weighted curve, removes a
+polynomial in log step, and gives each interval's change in robust standard deviations of that group's changes: a
+shared, sudden change of rate shows as a large value in one interval, and the largest value a known event (a schedule
+change, a restart) reaches is the positive control. `pca_explained(vectors)` gives the explained-variance shares of the
+centered trajectory; a random walk alone puts about 61% (`6 / pi^2`) in the first component, with cosine-shaped
+components.
 
-The CLI reads an `.npz` with `values` (units x checkpoints), `steps` and optional `weights`, and prints both parts;
-`--json OUT` saves them; `--self-test` checks every function on synthetic trajectories with planted events and turns.
+The CLI reads an `.npz` with `values` (units x checkpoints), `steps`, optional `weights` and optional `groups` (one
+label per unit), and prints both parts; `--json OUT` saves them; `--self-test` checks every function on synthetic
+trajectories with planted events and a shared step.
 
 Usage:
-  uv run --script trajectories.py curves.npz [--k 5] [--pre 4] [--post 6] [--window 3]
+  uv run --script trajectories.py curves.npz [--k 5] [--pre 4] [--post 6]
   uv run --script trajectories.py --self-test
 """
 
@@ -177,33 +178,24 @@ def speed_split(
     }
 
 
-def _turn(a: np.ndarray, b: np.ndarray) -> float:
-    """One minus the cosine between two displacements."""
-    return float(1 - a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
-
-
-def turn_scores(
-    vectors: np.ndarray, w: int = 6, n: int = 1000, seed: int = 0, level: float = 0.99
+def group_steps(
+    values: np.ndarray,
+    steps: np.ndarray,
+    groups: np.ndarray,
+    weights: np.ndarray | None = None,
+    degree: int = 3,
 ) -> dict[str, np.ndarray]:
-    """Direction change at each checkpoint with w on each side, and the `level` quantile of its permutation null."""
-    smallest_p = 2 / math.comb(2 * w, w)
-    if smallest_p > 1 - level:
-        raise ValueError(
-            f"w={w}: permutations keeping the before/after split tie with the observed score, so p >= {smallest_p:.3f}"
-            f" and a {level:.0%} threshold can never be exceeded; use a larger w"
-        )
-    rng = np.random.default_rng(seed)
-    deltas = np.diff(vectors, axis=0)
-    scores, null99 = np.full(len(vectors), np.nan), np.full(len(vectors), np.nan)
-    for c in range(w, len(vectors) - w):
-        local = deltas[c - w : c + w]
-        scores[c] = _turn(local[:w].sum(axis=0), local[w:].sum(axis=0))
-        null = []
-        for _ in range(n):
-            shuffled = local[rng.permutation(2 * w)]
-            null.append(_turn(shuffled[:w].sum(axis=0), shuffled[w:].sum(axis=0)))
-        null99[c] = np.quantile(null, level)
-    return {"turn": scores, "null quantile": null99}
+    """Per group, each interval's change of the pooled curve beyond a log-step trend, in robust sds of those changes."""
+    values = np.asarray(values, dtype=np.float64)
+    w = np.ones(len(values)) if weights is None else np.asarray(weights, dtype=np.float64)
+    labels = np.asarray(groups)
+    out = {}
+    for label in np.unique(labels):
+        member = labels == label
+        pooled = (values[member] * w[member, None]).sum(axis=0, keepdims=True) / w[member].sum()
+        residual = _project_out(pooled, _trend_design(steps, degree))
+        out[str(label)] = (np.diff(residual, axis=1) / robust_sd(residual)[:, None])[0]
+    return out
 
 
 def pca_explained(vectors: np.ndarray) -> np.ndarray:
@@ -214,7 +206,7 @@ def pca_explained(vectors: np.ndarray) -> np.ndarray:
 
 
 def self_test() -> None:
-    """Check events, persistence, speed split, turns and the random-walk PCA on synthetic trajectories."""
+    """Check events, persistence, speed split, group steps and the random-walk PCA on synthetic trajectories."""
     rng = np.random.default_rng(0)
     units, checkpoints = 3000, 40
     steps = np.arange(1, checkpoints + 1) * 1000
@@ -267,19 +259,15 @@ def self_test() -> None:
     walk = np.cumsum(rng.normal(size=(200, 5000)), axis=0)
     shares = pca_explained(walk)
     assert abs(shares[0] - 6 / np.pi**2) < 0.1, shares[:3]
-    path = np.cumsum(rng.normal(0, 0.05, size=(30, 400)), axis=0)
-    path[:15] += np.arange(15)[:, None] * np.eye(400)[0]
-    path[15:] += 14 * np.eye(400)[0] + np.arange(15)[:, None] * np.eye(400)[1]
-    turns = turn_scores(path, w=6, n=1000)
-    flagged = np.flatnonzero(turns["turn"] > turns["null quantile"])
-    assert 15 in flagged and set(flagged) <= set(range(10, 21)), flagged
-    try:
-        turn_scores(path, w=3)
-    except ValueError as err:
-        assert "never be exceeded" in str(err)
-    else:
-        raise AssertionError("w=3 with a 99% threshold did not raise")
-    print(f"pca: random walk puts {shares[0]:.2f} in its first component; turn_scores flags the planted turn {flagged}")
+    labels = np.where(np.arange(units) < units // 2, "early", "late")
+    stepped = values.copy()
+    stepped[labels == "late", 25:] -= 0.02
+    z = group_steps(stepped, steps, labels)
+    assert np.argmin(z["late"]) == 24 and z["late"][24] < -10 < -2 * np.abs(z["early"]).max(), z
+    print(
+        f"pca: random walk puts {shares[0]:.2f} in its first component; group_steps finds a shared step of one group"
+        f" at {z['late'][24]:.0f} robust sd, the other group's largest is {np.abs(z['early']).max():.1f}"
+    )
     print("self-test passed")
 
 
@@ -291,7 +279,6 @@ def main() -> None:
     parser.add_argument("--degree", type=int, default=3, help="polynomial degree of the trend in log step")
     parser.add_argument("--pre", type=int, default=4, help="checkpoints before an event for its baseline line")
     parser.add_argument("--post", type=int, default=6, help="checkpoints after an event in its profile")
-    parser.add_argument("--window", type=int, default=6, help="intervals on each side of a turn (at least 5 for 99%%)")
     parser.add_argument("--leave-one-out", action="store_true", help="exclude each unit from its own common mode")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     parser.add_argument("--self-test", action="store_true")
@@ -305,6 +292,7 @@ def main() -> None:
     with np.load(args.curves) as archive:
         values, steps = archive["values"].astype(np.float64), archive["steps"]
         weights = archive["weights"] if "weights" in archive.files else None
+        groups = archive["groups"] if "groups" in archive.files else np.zeros(len(values), dtype=int)
     residuals = smooth_residual(values, steps, args.degree, weights, args.leave_one_out)
     drops, rises = jumps(residuals, args.k)
     surrogate_drops, surrogate_rises = jumps(ar1_surrogate(residuals), args.k)
@@ -320,7 +308,7 @@ def main() -> None:
         "AR(1) surrogate": {"drop rate": surrogate_drops.mean(), "rise rate": surrogate_rises.mean()},
         "persistence of first drops": persistence(values, steps, first_drop, quiet, args.pre, args.post),
         "speed split": speed_split(values, steps, weights, args.degree),
-        "turns": turn_scores(vectors, args.window),
+        "group steps": group_steps(values, steps, groups, weights, args.degree),
         "pca explained": pca_explained(vectors)[:5],
     }
     for name, value in results.items():
