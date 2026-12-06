@@ -87,7 +87,8 @@ End to end, from traces:
   `scripts/host_phases/` on PYTHONPATH (per-call timers on `module:function` targets, summed timers for hot calls,
   no project edit; it also starts the stack sampler), then `scripts/host_phases.py` (per-rank min, median, max and
   span on the merged clock). Is a phase I/O-bound on NFS: how many bytes the node reads, with how many requests in
-  flight and what round trip? `scripts/nfs_sampler.py`, one per node beside the job; a per-rank read rate far under
+  flight and what round trip? `scripts/nfs_sampler.py`, one per node beside the job (`--ops GETATTR,LOOKUP,ACCESS` adds
+  metadata RPCs; `scripts/nfs_window.py` totals each RPC kind over a phase's window, to compare arms by calls sent); a per-rank read rate far under
   the node's ceiling with about one request in flight per reader means latency-bound sequential reads (add reads in
   flight), a flat node rate with rising round trips means the server or link is the limit.
 - Does a background thread (async checkpoint writer, metrics or data thread) starve the training thread of the GIL,
