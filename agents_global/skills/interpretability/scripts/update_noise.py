@@ -40,7 +40,9 @@ steps, `C_K = coherence_null(beta, K)`, about `beta b / K` for large `K`; 1 dire
 `restoring_time(cos, gap)` inverts it under one restoring timescale `tau` (`cos = -(1 - exp(-gap / tau)) / 2`), and
 `restoring_fit(gaps, distances, norm)` fits `D^2 = 2 s (1 - exp(-gap / tau)) |W|^2`, whose `s` is the stationary noise
 share of the weight's squared norm (`tau` is reported as infinite and `s` as NaN when the best `tau` exceeds three times
-the longest gap, where no restoring is identified; `s` is capped at 1).
+the longest gap, where no restoring is identified; `s` is capped at 1). `displacement_report` gives the restoring time
+from consecutive cosines at the checkpoint gap and at twice it: a single restoring timescale predicts the same value
+from both, so disagreement means the one-timescale model does not hold.
 
 `noise_norm(r0, lrs, wd, update_rms, c)` iterates `r^2[t+1] = (1 - lr wd)^2 r^2[t] + c (update_rms lr)^2`, the weight
 RMS of a random walk of fixed-size steps (`update_rms` per unit lr) correlated through momentum (`c = (1 + beta) / (1 -
@@ -243,10 +245,14 @@ def displacement_report(steps: np.ndarray, flats: np.ndarray) -> dict[str, Any]:
         "restoring fit": restoring_fit(gaps, distances, float(np.sqrt(np.mean(np.sum(np.square(flats), axis=1))))),
     }
     if len(steps) > 2 and len(set(np.diff(steps).tolist())) == 1:
-        cosines = consecutive_cosines(steps, flats)
-        report["consecutive cosine"] = float(cosines.mean())
-        tau = restoring_time(float(cosines.mean()), float(steps[1] - steps[0]))
-        report["restoring time from cosine"] = tau if tau <= 3 * (steps[-1] - steps[0]) else float("inf")
+        span = 3 * (steps[-1] - steps[0])
+        for stride, name in ((1, ""), (2, " at twice the gap")):
+            if len(steps[::stride]) < 3:
+                continue
+            cosine = float(consecutive_cosines(steps[::stride], flats[::stride]).mean())
+            tau = restoring_time(cosine, float(steps[stride] - steps[0]))
+            report[f"consecutive cosine{name}"] = cosine
+            report[f"restoring time from cosine{name}"] = tau if tau <= span else float("inf")
     return report
 
 
@@ -322,6 +328,9 @@ def self_test() -> None:
     assert abs(fit["tau"] / tau - 1) < 0.2 and displacement_exponent(*pair_distances(steps, restored)) < 0.4, fit
     cos_tau = restoring_time(float(consecutive_cosines(steps, restored).mean()), 250)
     assert abs(cos_tau / tau - 1) < 0.25 and abs(consecutive_cosines(steps, walk).mean()) < 0.05, cos_tau
+    report = displacement_report(steps, restored)
+    one_timescale = report["restoring time from cosine at twice the gap"] / report["restoring time from cosine"]
+    assert abs(one_timescale - 1) < 0.3, report
     print(
         f"exponents: walk {exponents['walk']:.2f}, drift {exponents['drift']:.2f}; restored walk tau {tau:.0f}"
         f" recovered as {fit['tau']:.0f} (distance fit) and {cos_tau:.0f} (consecutive cosines)"
