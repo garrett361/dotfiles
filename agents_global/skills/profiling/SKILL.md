@@ -127,6 +127,9 @@ Runs, host and compiler:
   code). When did each rank first reach it, and how long did the earliest rank of each group wait (startup skew at a
   collective)? `scripts/arg_log_arrivals.py` over those logs.
 - What keeps `torch.compile` recompiling, at which step? `scripts/recompile_reasons.py`.
+- Where does a Slurm job's time go before the application starts (job start to the batch script's first line, each srun
+  setup step, the gaps between them, the process start from the app's log)? `scripts/slurm_steps.py` (`--match` picks
+  one launch's steps from a shared hold job, `--mark` adds events from other logs).
 - Which imports cost a process's start (self vs cumulative, per package), and how do two runs compare (a venv on NFS vs a
   local copy)? Run with `python -X importtime`, then `scripts/importtime.py` over the stderr files.
 - Which ATen ops and source lines does each Inductor kernel cover, and which backward-graph kernels replay the checkpointed forward? `scripts/inductor_kernels.py` over a `TORCH_COMPILE_DEBUG=1` dump.
