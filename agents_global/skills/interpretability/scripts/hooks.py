@@ -1,9 +1,10 @@
 """Context managers that capture, ablate and replay activations with PyTorch module hooks.
 
 `capture(module, fn=None, inputs=False)` yields a list that receives `fn(t)` for every call of `module`, where `t` is
-the output (or, with `inputs=True`, the first positional input) as the module returns it, a tensor or a tuple, list or
-dict of tensors, with every tensor detached; `fn` defaults to a clone. Pass an `fn` that reduces it (pick the indices
-out of a router's tuple, move to CPU, keep a unit's slice, keep sparse events above a threshold) to bound memory.
+the output (or, with `inputs=True`, the first positional input) as the module returns it, a tensor or nested tuples,
+lists, dicts and dataclasses of tensors, with every tensor detached (any other object type raises); `fn` defaults to a
+clone. Pass an `fn` that reduces it (pick the indices out of a router's tuple, move to CPU, keep a unit's slice, keep
+sparse events above a threshold) to bound memory.
 
 `ablate_units(linear, idx, mode="zero", value=None, positions=None)` edits the input of a projection (an MLP's down
 projection, an attention output projection) along its last axis at the unit indices `idx`: `zero` sets them to 0,
@@ -41,6 +42,9 @@ Usage:
 """
 
 import argparse
+import copy
+import dataclasses
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -59,15 +63,23 @@ def _check_fired(calls: int, what: str, module: nn.Module) -> None:
 
 
 def _map_tensors(fn: Callable[[torch.Tensor], Any], obj: Any) -> Any:
-    """Apply fn to a tensor, or to every tensor inside a nested tuple, list or dict, keeping the container types."""
+    """Apply fn to a tensor or to every tensor inside nested tuples, lists, dicts and dataclasses, keeping types."""
     if isinstance(obj, torch.Tensor):
         return fn(obj)
     if isinstance(obj, dict):
-        return type(obj)((key, _map_tensors(fn, value)) for key, value in obj.items())
+        mapped = copy.copy(obj)
+        for key, value in obj.items():
+            mapped[key] = _map_tensors(fn, value)
+        return mapped
     if isinstance(obj, (tuple, list)):
         items = [_map_tensors(fn, item) for item in obj]
         return obj._make(items) if hasattr(obj, "_make") else type(obj)(items)
-    return obj
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        fields = {f.name: _map_tensors(fn, getattr(obj, f.name)) for f in dataclasses.fields(obj) if f.init}
+        return dataclasses.replace(obj, **fields)
+    if obj is None or isinstance(obj, (bool, int, float, complex, str, bytes, torch.dtype, torch.device, torch.Size)):
+        return obj
+    raise TypeError(f"capture cannot detach a {type(obj).__name__}: write a forward hook that picks its tensors out")
 
 
 @contextmanager
@@ -259,6 +271,14 @@ def _register_substitution(
     return module.register_forward_pre_hook(on_input) if inputs else module.register_forward_hook(on_output)
 
 
+@dataclass
+class RouterOutput:
+    """A dataclass output, as some modules return."""
+
+    scores: torch.Tensor
+    name: str = "router"
+
+
 class ToyRouter(nn.Module):
     """Returns the top-2 scores and indices, like a mixture-of-experts router, plus a dict of extras."""
 
@@ -302,6 +322,19 @@ def self_test() -> None:
     (top, extras), indices = routed[0], picked[0]
     assert torch.equal(top.indices, logits.topk(2, dim=-1).indices) and torch.equal(indices, top.indices)
     assert not top.values.requires_grad and not extras["scores"].requires_grad
+    identity = nn.Identity()
+    for wrapped in (RouterOutput(logits), defaultdict(list, scores=logits)):
+        with capture(identity) as seen:
+            identity(wrapped)
+        inner = seen[0].scores if isinstance(wrapped, RouterOutput) else seen[0]["scores"]
+        assert type(seen[0]) is type(wrapped) and not inner.requires_grad and inner.data_ptr() != logits.data_ptr()
+    try:
+        with capture(identity):
+            identity(object())
+    except TypeError as err:
+        assert "cannot detach" in str(err)
+    else:
+        raise AssertionError("an unknown output type passed through capture")
 
     with torch.no_grad():
         with ablate_units(model.down, [0, 1]):
