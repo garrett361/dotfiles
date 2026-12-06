@@ -15,7 +15,8 @@ Enabled only when GIL_PROBE_OUT is set, the process command line contains GIL_PR
 which leaves out data loader workers that inherit the environment), and $RANK is in GIL_PROBE_RANKS (default "all").
 Output: $GIL_PROBE_OUT/gil_rank<RANK>.jsonl, lines `{"gil": [t0, t1], "max_ms": .., "late_s": .., "late": n}` (late_s
 sums each wake-up's delay beyond 1 ms over the wake-ups more than 2 ms late; late counts them) and `{"gc": generation,
-"t0": .., "t1": .., "th": thread, "collected": n}`. Analyze with ../gil_probe.py. If HOST_PHASES_OUT or STACK_SAMPLER_OUT is
+"t0": .., "t1": .., "th": thread, "pid": pid, "collected": n}`; a forked child (a data loader worker) keeps the
+callback and writes its collections to the parent's file, told apart by pid. Analyze with ../gil_probe.py. If HOST_PHASES_OUT or STACK_SAMPLER_OUT is
 set, the sibling host_phases or stack_sampler sitecustomize starts too, since only one sitecustomize is imported per
 interpreter.
 """
@@ -53,6 +54,7 @@ def _start():
                     "t0": t0,
                     "t1": time.time(),
                     "th": threading.current_thread().name,
+                    "pid": os.getpid(),
                     "collected": info["collected"],
                 }
             )

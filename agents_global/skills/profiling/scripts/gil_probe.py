@@ -91,7 +91,8 @@ def main():
                 )
             elif (r["t1"] - r["t0"]) * 1e3 >= args.gc_ms:
                 print(
-                    f"{r['t0'] - origin:10.3f} {r['t1'] - origin:10.3f}  gc gen{r['gc']} {r['t1'] - r['t0']:.3f} s on {r['th']}, {r['collected']} collected"
+                    f"{r['t0'] - origin:10.3f} {r['t1'] - origin:10.3f}  gc gen{r['gc']} {r['t1'] - r['t0']:.3f} s on {r['th']}"
+                    f"{' (pid ' + str(r['pid']) + ')' if 'pid' in r else ''}, {r['collected']} collected"
                 )
 
 
