@@ -13,7 +13,9 @@ zero (a built-in null).
 
 `momentum_applied_share(beta, lags, nesterov=False)` is the share of one batch's gradient that momentum `m = g + beta m`
 has applied by each lag (lag 0 is the batch's own step): `1 - beta^(lag + 1)`, or with Nesterov `1 - beta^(lag + 2)`
-from lag 0. A memorization gap that builds up over lags like this share is the momentum tail of that batch.
+from lag 0. It assumes updates linear in the buffer; orthogonalized or normalized updates apply a batch's gradient
+nonlinearly, so read the curve as a guide there. A memorization gap that builds up over lags like this share is the
+momentum tail of that batch.
 
 For exposure events found in eval histories (a held-out document's loss dropping in one interval, `trajectories.md`),
 `ngram_share(document, segment, n)` is the share of the document's distinct `n`-grams of token ids that a training
@@ -117,7 +119,7 @@ def self_test() -> None:
 
     share = momentum_applied_share(0.9, np.array([0, 9, 99]))
     assert np.allclose(share, [0.1, 1 - 0.9**10, 1 - 0.9**100])
-    assert momentum_applied_share(0.9, np.array([0]), nesterov=True)[0] > share[0]
+    assert np.allclose(momentum_applied_share(0.9, np.array([0, 9]), nesterov=True), [1 - 0.9**2, 1 - 0.9**11])
 
     document = rng.integers(0, 50000, size=400).tolist()
     duplicate = (

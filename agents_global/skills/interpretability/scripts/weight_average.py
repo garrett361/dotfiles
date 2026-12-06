@@ -13,10 +13,12 @@ real move (a control of matched size). `full` is the average itself and `base` t
 `arm_effects(base, arms, doc_ids, mask, n, seed)` gives every arm's pooled per-token change from `base` with shared
 Poisson document weights (`bootstrap.py` `PoissonBootstrap`), so differences and ratios of arms keep their pairing.
 `attribution(effects, full)` gives, per family, the forward share `fwd / full` and the reverse share `(rev - full) /
-(base - full)`, the effect of removing the family from the average; the two bracket the family's part when families
-interact. `additivity(effects, full, families)` is the sum of the forward effects minus the full effect, with its
-interval: near 0 when family gains add up. `lerp_fit(ts, deltas)` fits `delta(T) = a T + b T^2` to an interpolation
-sweep and gives the best fraction `-a / (2 b)`; a pure-noise difference gives a parabola with its minimum near 1.
+(base - full)`, the effect of removing the family from the average; with pairwise interactions only, the two bracket the
+family's part; with three or more families interacting jointly they need not (both can sit far from the exact split),
+and exact Shapley values over families need all `2^k` hybrids (`routes.py` `subset_values`, `shapley`).
+`additivity(effects, full, families)` is the sum of the forward effects minus the full effect, with its interval: near 0
+when family gains add up. `lerp_fit(ts, deltas)` fits `delta(T) = a T + b T^2` to an interpolation sweep and gives the
+best fraction `-a / (2 b)`; a pure-noise difference gives a parabola with its minimum near 1.
 
 The CLI reads an `.npz` with `base`, `full`, `doc_ids`, optional `mask` and one array per arm named as above, and prints
 effects, shares, additivity and interpolation fits; `--json OUT` saves them; `--self-test` checks every function on

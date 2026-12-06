@@ -2,9 +2,10 @@
 
 `capture(module, fn=None, inputs=False)` yields a list that receives `fn(t)` for every call of `module`, where `t` is
 the output (or, with `inputs=True`, the first positional input) as the module returns it, a tensor or nested tuples,
-lists, dicts and dataclasses of tensors, with every tensor detached (any other object type raises); `fn` defaults to a
-clone. Pass an `fn` that reduces it (pick the indices out of a router's tuple, move to CPU, keep a unit's slice, keep
-sparse events above a threshold) to bound memory.
+lists, dicts and dataclasses of tensors, with every tensor detached (without `fn`, any other object type raises; with
+`fn`, other objects reach `fn` unchanged, so a layer returning `(x, None, cache)` can be captured with `fn=lambda out:
+out[0]`); `fn` defaults to a clone. Pass an `fn` that reduces it (pick the indices out of a router's tuple, move to CPU,
+keep a unit's slice, keep sparse events above a threshold) to bound memory.
 
 `ablate_units(linear, idx, mode="zero", value=None, positions=None)` edits the input of a projection (an MLP's down
 projection, an attention output projection) along its last axis at the unit indices `idx`: `zero` sets them to 0,
@@ -62,22 +63,22 @@ def _check_fired(calls: int, what: str, module: nn.Module) -> None:
         raise RuntimeError(f"{what} hook on {type(module).__name__} never fired: is the module bypassed?")
 
 
-def _map_tensors(fn: Callable[[torch.Tensor], Any], obj: Any) -> Any:
+def _map_tensors(fn: Callable[[torch.Tensor], Any], obj: Any, strict: bool = True) -> Any:
     """Apply fn to a tensor or to every tensor inside nested tuples, lists, dicts and dataclasses, keeping types."""
     if isinstance(obj, torch.Tensor):
         return fn(obj)
     if isinstance(obj, dict):
         mapped = copy.copy(obj)
         for key, value in obj.items():
-            mapped[key] = _map_tensors(fn, value)
+            mapped[key] = _map_tensors(fn, value, strict)
         return mapped
     if isinstance(obj, (tuple, list)):
-        items = [_map_tensors(fn, item) for item in obj]
+        items = [_map_tensors(fn, item, strict) for item in obj]
         return obj._make(items) if hasattr(obj, "_make") else type(obj)(items)
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        fields = {f.name: _map_tensors(fn, getattr(obj, f.name)) for f in dataclasses.fields(obj) if f.init}
+        fields = {f.name: _map_tensors(fn, getattr(obj, f.name), strict) for f in dataclasses.fields(obj) if f.init}
         return dataclasses.replace(obj, **fields)
-    if obj is None or isinstance(obj, (bool, int, float, complex, str, bytes, torch.dtype, torch.device, torch.Size)):
+    if not strict or obj is None or isinstance(obj, (bool, int, float, complex, str, bytes, torch.dtype, torch.device)):
         return obj
     raise TypeError(f"capture cannot detach a {type(obj).__name__}: write a forward hook that picks its tensors out")
 
@@ -89,10 +90,10 @@ def capture(module: nn.Module, fn: Callable[[Any], Any] | None = None, inputs: b
     records: list[Any] = []
 
     def on_input(_: nn.Module, args: tuple[Any, ...]) -> None:
-        records.append(store(_map_tensors(torch.Tensor.detach, args[0])))
+        records.append(store(_map_tensors(torch.Tensor.detach, args[0], strict=fn is None)))
 
     def on_output(_: nn.Module, __: tuple[Any, ...], output: Any) -> None:
-        records.append(store(_map_tensors(torch.Tensor.detach, output)))
+        records.append(store(_map_tensors(torch.Tensor.detach, output, strict=fn is None)))
 
     handle = module.register_forward_pre_hook(on_input) if inputs else module.register_forward_hook(on_output)
     try:
@@ -328,6 +329,10 @@ def self_test() -> None:
             identity(wrapped)
         inner = seen[0].scores if isinstance(wrapped, RouterOutput) else seen[0]["scores"]
         assert type(seen[0]) is type(wrapped) and not inner.requires_grad and inner.data_ptr() != logits.data_ptr()
+    cache = object()
+    with capture(identity, fn=lambda out: out[0]) as picked_first:
+        identity((logits, None, cache))
+    assert not picked_first[0].requires_grad and torch.equal(picked_first[0], logits)
     try:
         with capture(identity):
             identity(object())

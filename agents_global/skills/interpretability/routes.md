@@ -22,7 +22,7 @@ When the factors are smooth functions of a scale `alpha` on the removed write (1
 
 - Trace the effect at `alpha` in a grid that includes values above 1 (`scale_path`). An effect that keeps its direction above 1 is a dose response; a large `midpoint_nonlinearity` means a single endpoint comparison misrepresents the curve.
 - Remove one sub-path at a time (one part of the write, such as its component on one channel vs the rest) while keeping the others, and compare with removing everything.
-- A layer's direct effect from cached residuals alone: subtract the layer's write (its output residual minus its input residual, or that minus its mean for a mean ablation) from the final residual and read the result out. Nothing downstream is recomputed, so it is the direct path only; a full ablation of the same layer gives the total, and their difference the mediated part.
+- A layer's direct effect from cached residuals alone: subtract the layer's write (its output residual minus its input residual, or that minus its mean for a mean ablation) from the final residual and read the result out. No later layer is recomputed, but the readout recomputes the final norm's scale on the modified residual, so the number includes the route through that scale; freeze the scale (`freeze_norm_scale`) for the strictly direct path; a full ablation of the same layer gives the total, and their difference the mediated part.
 - To test what information a site carries, patch its activation from a donor token or input (`hooks.donor_patch`); an output that follows the donor shows the site carries the information that differs between them.
 
 ## Pitfalls

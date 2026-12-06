@@ -8,7 +8,7 @@ A model's loss on the exact rows it just trained on is lower than on fresh rows 
 2. Pick control rows from steps after every evaluated checkpoint: the same mix, never seen by any checkpoint you score.
 3. Score each row set at the checkpoint of interest `c` and at a base checkpoint `b` before the rows' step, as per-document mean losses on the training loss mask.
 4. Report the paired gap `[L_c(rows) - L_b(rows)] - [L_c(ctrl) - L_b(ctrl)]` with documents resampled within each set (`memorization.py gap`, `paired_gap`). Each set's own difficulty cancels in its change since the base, and the control removes what every document gained.
-5. Check the built-in null: for a checkpoint before the rows' step the gap must be zero within its interval. Score the rows of several steps at several checkpoints to get the gap against lag (steps since training), and compare its build-up with the share of the batch's gradient that momentum has applied by each lag (`momentum_applied_share`).
+5. Check the built-in null: for a checkpoint before the rows' step the gap must be zero within its interval. Score the rows of several steps at several checkpoints to get the gap against lag (steps since training), and compare its build-up with the share of the batch's gradient that momentum has applied by each lag (`momentum_applied_share`, exact for updates linear in the momentum buffer, a guide for orthogonalized or normalized updates).
 6. If the run keeps weight averages, score an average and the raw checkpoint of the same step on the same rows: the average's gap relative to never-seen rows shows how much of the recency-specific memorization averaging removes.
 
 ## Recipe: exposure dips in eval histories

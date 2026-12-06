@@ -215,6 +215,8 @@ def tail_screen(
     relative_events = magnitude >= relative * median
     documents = top_share = None
     if doc_ids is not None:
+        if len(doc_ids) != len(magnitude):
+            raise ValueError(f"{len(doc_ids)} document ids for {len(magnitude)} tokens")
         _, doc_index = np.unique(np.asarray(doc_ids), return_inverse=True)
         per_doc = [np.bincount(doc_index[relative_events[:, f]]) for f in range(magnitude.shape[1])]
         documents = np.array([int((counts > 0).sum()) for counts in per_doc])
@@ -293,6 +295,12 @@ def self_test() -> None:
     docs = np.repeat(np.arange(40), tokens // 40)
     by_doc = tail_screen(screen_acts, absolute=1e3, relative=100.0, doc_ids=docs)
     assert by_doc.documents[3] == 2 and by_doc.top_document_share[3] == 0.5 and by_doc.documents[0] == 0
+    try:
+        tail_screen(screen_acts, absolute=1e3, relative=100.0, doc_ids=docs[:-1])
+    except ValueError as err:
+        assert "document ids" in str(err)
+    else:
+        raise AssertionError("mismatched document ids did not raise")
     print("topk_overlap, tail_screen: scale-free overlap; absolute vs relative thresholds; cap flag")
 
     document = np.arange(100, 130)
