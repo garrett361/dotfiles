@@ -8,8 +8,12 @@ total import time (sum of top-level cumulative times), then the top `--top` modu
 cumulative time at depth `--depth` or shallower (the import tree's upper levels, where a lazy import would cut a
 whole subtree), and self time summed per top-level package. Several files can be given as `LABEL=path` to compare
 runs (e.g. a shared-filesystem venv against a local copy); the per-package table then has one column per label.
+`--under PREFIX` (repeatable) prints, per run, the subtrees rooted at a module starting with PREFIX whose importer does
+not, with their summed cumulative time and each one's chain of importers: what a lazy import of that package would
+take out of startup, and which import to make lazy.
 
 Usage: uv run --script importtime.py [LABEL=]importtime.txt [...] [--top 15] [--depth 2] [--csv out.csv]
+       [--under vllm --under prime_rl.trainer.models.deepseek_v4]
 """
 
 import argparse
@@ -32,12 +36,45 @@ def parse(path):
     return rows
 
 
+def importers(rows):
+    """Each row's importer as a row index (None at top level): the first later row one level shallower."""
+    parent = [None] * len(rows)
+    pending = defaultdict(list)
+    for index, (_, _, _, depth) in enumerate(rows):
+        for child in pending.pop(depth + 1, []):
+            parent[child] = index
+        pending[depth].append(index)
+    return parent
+
+
+def print_subtrees(rows, prefix):
+    parent = importers(rows)
+
+    def chain(index):
+        names = []
+        while parent[index] is not None:
+            index = parent[index]
+            names.append(rows[index][0])
+        return " < ".join(names) or "(top level)"
+
+    roots = [
+        index
+        for index, (module, _, _, _) in enumerate(rows)
+        if module.startswith(prefix) and not (parent[index] is not None and rows[parent[index]][0].startswith(prefix))
+    ]
+    total = sum(rows[index][2] for index in roots)
+    print(f"subtrees rooted at {prefix}*: {len(roots)}, {total / 1e6:.2f} s cumulative")
+    for index in sorted(roots, key=lambda index: -rows[index][2])[:10]:
+        print(f"  {rows[index][2] / 1e6:8.3f}  {rows[index][0]}  <  {chain(index)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("files", nargs="+")
     parser.add_argument("--top", type=int, default=15)
     parser.add_argument("--depth", type=int, default=2)
     parser.add_argument("--csv")
+    parser.add_argument("--under", action="append", default=[])
     args = parser.parse_args()
 
     runs = {}
@@ -56,6 +93,8 @@ def main():
         shallow = [row for row in rows if row[3] <= args.depth]
         for module, _, cumulative_us, depth in sorted(shallow, key=lambda row: -row[2])[: args.top]:
             print(f"  {cumulative_us / 1e6:8.3f}  {'  ' * depth}{module}")
+        for prefix in args.under:
+            print_subtrees(rows, prefix)
         for module, self_us, _, _ in rows:
             top = module.split(".")[0]
             packages[top][label] = packages[top].get(label, 0) + self_us
