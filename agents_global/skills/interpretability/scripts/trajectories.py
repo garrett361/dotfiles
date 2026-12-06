@@ -11,27 +11,28 @@ Events. `smooth_residual(values, steps, degree=3, weights=None, leave_one_out=Fa
 trend in log step and a common mode (the weighted mean residual, fitted per unit as one more regressor), so a shift
 shared by every unit is not counted as an event; with `leave_one_out` each unit's common mode excludes the unit itself,
 for units that hold a large share of the weight. `jumps(residuals, k)` flags single-interval drops and rises beyond `k`
-robust standard deviations of each unit's first differences (1.4826 times their median absolute deviation, so one step
-does not inflate its own threshold). `asymmetry(drops, rises)` gives the drop and rise rates per unit and interval,
-their difference with a unit-bootstrap interval, and the one-sided white-noise rate `P(z > k)`: any noise symmetric in
-time gives equal drop and rise rates, so the difference needs no noise model. `ar1_surrogate(residuals)` draws per-unit
-AR(1) series with each unit's own lag-1 autocorrelation and standard deviation, a second null for jump counts that is
-conservative when events exist (events raise the autocorrelation), while a white null is too liberal when residuals are
-autocorrelated. `persistence(values, steps, events, pre, post)` measures what remains of each event later: the unit's
-values after the event minus a line in log step fitted to the `pre` checkpoints before it, minus the same profile of
-control units at the same interval (which removes the bias of extrapolating a curved trend), divided by the event's
-depth; 0 means the event reverted, 1 that it lasted.
+robust standard deviations of each unit's first differences (1.4826 times the median absolute deviation of the unit's
+other differences, leaving out the interval and its two neighbours: a scale that includes the neighbours makes selected
+drops prefer small neighbouring changes, which biases the levels just before and after the event). `asymmetry(drops,
+rises)` gives the drop and rise rates per unit and interval, their difference with a unit-bootstrap interval, and the
+one-sided Gaussian tail rate `P(z > k)`: any noise symmetric in time gives equal drop and rise rates, so the difference
+needs no noise model, while the rates themselves have no model-free null (heavy-tailed noise exceeds the Gaussian rate).
+`persistence(values, steps, events, controls, pre, post)` measures what remains of the selected events later: each
+unit's values after its event minus a line in log step fitted to the `pre` checkpoints before the event's first
+checkpoint (never the checkpoints that selected it), minus the same profile of control units at the same interval (which
+removes the bias of extrapolating a curved trend), averaged over events and divided by its value at lag 0; 0 means the
+events reverted, 1 that they lasted.
 
 Trajectory. `function_space(values, weights)` turns each checkpoint into the vector `sqrt(w[u] / sum w) value[u, c]`, so
 squared distances are weighted mean squared changes. `speed_split(values, steps, weights, degree)` gives the speed per
-interval and the share of its square along the overall direction (first to last checkpoint) and along each unit's own
-smooth fit: how much of the motion is net drift rather than churn that is walked back. `group_steps(values, steps,
-groups, weights, degree)` pools each group's units (a data source, a length bin) into one weighted curve, removes a
-polynomial in log step, and gives each interval's change in robust standard deviations of that group's changes: a
-shared, sudden change of rate shows as a large value in one interval, and the largest value a known event (a schedule
-change, a restart) reaches is the positive control. `pca_explained(vectors)` gives the explained-variance shares of the
-centered trajectory; a random walk alone puts about 61% (`6 / pi^2`) in the first component, with cosine-shaped
-components.
+interval, the share of its square along the overall direction (first to last checkpoint), and the squared speed of each
+unit's own smooth fit over the squared speed (a ratio that can exceed 1 where the fit moves more than the data): how
+much of the motion is net drift rather than churn that is walked back. `group_steps(values, steps, groups, weights,
+degree)` pools each group's units (a data source, a length bin) into one weighted curve, removes a polynomial in log
+step, and gives each interval's change in robust standard deviations of that group's changes: a shared, sudden change of
+rate shows as a large value in one interval, and the largest value a known event (a schedule change, a restart) reaches
+is the positive control. `pca_explained(vectors)` gives the explained-variance shares of the centered trajectory; a
+random walk alone puts about 61% (`6 / pi^2`) in the first component, with cosine-shaped components.
 
 The CLI reads an `.npz` with `values` (units x checkpoints), `steps`, optional `weights` and optional `groups` (one
 label per unit), and prints both parts; `--json OUT` saves them; `--self-test` checks every function on synthetic
@@ -91,8 +92,14 @@ def robust_sd(residuals: np.ndarray) -> np.ndarray:
 
 
 def jumps(residuals: np.ndarray, k: float) -> tuple[np.ndarray, np.ndarray]:
-    """Boolean (units, intervals) masks of first differences below -k and above +k robust sds."""
-    z = np.diff(residuals, axis=1) / robust_sd(residuals)[:, None]
+    """Boolean (units, intervals) masks of first differences below -k and above +k robust sds, each interval's sd
+    taken from the unit's other first differences, leaving out the interval and its two neighbours."""
+    d = np.diff(np.asarray(residuals, dtype=np.float64), axis=1)
+    scale = np.empty_like(d)
+    for i in range(d.shape[1]):
+        others = np.delete(d, np.arange(max(i - 1, 0), min(i + 2, d.shape[1])), axis=1)
+        scale[:, i] = 1.4826 * np.median(np.abs(others - np.median(others, axis=1, keepdims=True)), axis=1)
+    z = d / scale
     return z < -k, z > k
 
 
@@ -110,22 +117,9 @@ def asymmetry(drops: np.ndarray, rises: np.ndarray, k: float, n: int = 1000, see
     }
 
 
-def ar1_surrogate(residuals: np.ndarray, seed: int = 0) -> np.ndarray:
-    """Per-unit AR(1) series with each unit's lag-1 autocorrelation and standard deviation."""
-    r = residuals - residuals.mean(axis=1, keepdims=True)
-    phi = np.clip(np.sum(r[:, 1:] * r[:, :-1], axis=1) / np.sum(r * r, axis=1), -0.99, 0.99)
-    sd = r.std(axis=1)
-    rng = np.random.default_rng(seed)
-    out = np.empty_like(r)
-    out[:, 0] = rng.normal(size=len(r)) * sd
-    for t in range(1, r.shape[1]):
-        out[:, t] = phi * out[:, t - 1] + rng.normal(size=len(r)) * sd * np.sqrt(1 - phi**2)
-    return out
-
-
 def _profiles(values: np.ndarray, logs: np.ndarray, units: np.ndarray, before: int, pre: int, post: int) -> np.ndarray:
-    """Rows of values after checkpoint `before` minus a line in log step fitted to the `pre` checkpoints up to it."""
-    window, later = slice(before - pre + 1, before + 1), slice(before + 1, before + 1 + post)
+    """Rows of values after checkpoint `before` minus a line in log step fitted to the `pre` checkpoints before it."""
+    window, later = slice(before - pre, before), slice(before + 1, before + 1 + post)
     design = np.column_stack([logs[window], np.ones(pre)])
     coef = np.linalg.lstsq(design, values[units, window].T, rcond=None)[0]
     return values[units, later] - (np.column_stack([logs[later], np.ones(post)]) @ coef).T
@@ -134,25 +128,22 @@ def _profiles(values: np.ndarray, logs: np.ndarray, units: np.ndarray, before: i
 def persistence(
     values: np.ndarray, steps: np.ndarray, events: np.ndarray, controls: np.ndarray, pre: int = 4, post: int = 6
 ) -> dict[str, Any]:
-    """Mean normalized after-event profile (lag 0 is the first checkpoint after the event) net of matched controls."""
+    """Mean after-event profile net of matched controls (lag 0 is the first checkpoint after the event), and that
+    profile over its lag-0 value."""
     values = np.asarray(values, dtype=np.float64)
     logs = np.log(np.asarray(steps, dtype=np.float64))
     control_units = np.flatnonzero(controls)
     baselines: dict[int, np.ndarray] = {}
     rows = []
     for unit, interval in zip(*np.nonzero(events)):
-        if interval - pre + 1 < 0 or interval + post >= values.shape[1]:
+        if interval - pre < 0 or interval + post >= values.shape[1]:
             continue
         if interval not in baselines:
             baselines[interval] = _profiles(values, logs, control_units, interval, pre, post).mean(axis=0)
-        net = _profiles(values, logs, np.array([unit]), interval, pre, post)[0] - baselines[interval]
-        rows.append(net / net[0])
-    profiles = np.array(rows) if rows else np.full((1, post), np.nan)
-    return {
-        "events": len(rows),
-        "mean profile": profiles.mean(axis=0),
-        "median profile": np.median(profiles, axis=0),
-    }
+        rows.append(_profiles(values, logs, np.array([unit]), interval, pre, post)[0] - baselines[interval])
+    net = np.array(rows) if rows else np.full((1, post), np.nan)
+    mean = net.mean(axis=0)
+    return {"events": len(rows), "mean net profile": mean, "profile": mean / mean[0]}
 
 
 def function_space(values: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
@@ -174,7 +165,7 @@ def speed_split(
     return {
         "speed": np.sqrt(squared),
         "drift share": (deltas @ overall) ** 2 / squared,
-        "smooth-fit share": np.sum(np.diff(fitted, axis=0) ** 2, axis=1) / squared,
+        "smooth-fit ratio": np.sum(np.diff(fitted, axis=0) ** 2, axis=1) / squared,
     }
 
 
@@ -239,18 +230,18 @@ def self_test() -> None:
         f" symmetric noise {null['drop rate']:.5f} vs {null['rise rate']:.5f}"
     )
 
-    surrogate = ar1_surrogate(residuals)
-    r = residuals - residuals.mean(axis=1, keepdims=True)
-    lag1 = np.sum(r[:, 1:] * r[:, :-1], axis=1) / np.sum(r * r, axis=1)
-    s = surrogate
-    lag1_s = np.sum(s[:, 1:] * s[:, :-1], axis=1) / np.sum(s * s, axis=1)
-    assert abs(np.median(lag1) - np.median(lag1_s)) < 0.1, (np.median(lag1), np.median(lag1_s))
+    noise_values = smooth[None] + 0.01 * rng.normal(size=(units, checkpoints))
+    noise_values = smooth[None] + 0.01 * rng.normal(size=(10000, checkpoints))
+    noise_drops, _ = jumps(smooth_residual(noise_values, steps), 3)
+    noise_profile = persistence(noise_values, steps, noise_drops, ~noise_drops.any(axis=1), pre=4, post=6)["profile"]
+    assert np.abs(noise_profile[1:]).max() < 0.06, noise_profile
+    print(f"persistence of pure-noise drops: {np.round(noise_profile, 2)} (0 after lag 0 is no persistence)")
 
     events = np.zeros_like(drops)
     events[planted, when[planted]] = True
     kept = persistence(values, steps, events, ~planted, pre=4, post=8)
-    assert abs(kept["mean profile"][-1] - 0.5) < 0.1 and kept["mean profile"][0] == 1, kept
-    print(f"persistence: planted lasting share 0.5 recovered as {kept['mean profile'][-1]:.2f} after 8 checkpoints")
+    assert abs(kept["profile"][-1] - 0.5) < 0.1 and kept["profile"][0] == 1, kept
+    print(f"persistence: planted lasting share 0.5 recovered as {kept['profile'][-1]:.2f} after 8 checkpoints")
 
     split = speed_split(values, steps)
     assert split["drift share"][0] > 0.9 and split["drift share"][-1] < 0.5, split["drift share"]
@@ -295,18 +286,13 @@ def main() -> None:
         groups = archive["groups"] if "groups" in archive.files else np.zeros(len(values), dtype=int)
     residuals = smooth_residual(values, steps, args.degree, weights, args.leave_one_out)
     drops, rises = jumps(residuals, args.k)
-    surrogate_drops, surrogate_rises = jumps(ar1_surrogate(residuals), args.k)
-    first_drop = np.zeros_like(drops)
-    has_drop = drops.any(axis=1)
-    first_drop[np.flatnonzero(has_drop), drops[has_drop].argmax(axis=1)] = True
     quiet = ~(np.abs(np.diff(residuals, axis=1)) > 4 * robust_sd(residuals)[:, None]).any(axis=1)
     vectors = function_space(values, weights)
     results: dict[str, Any] = {
         "units": len(values),
         "checkpoints": len(steps),
         "asymmetry": asymmetry(drops, rises, args.k),
-        "AR(1) surrogate": {"drop rate": surrogate_drops.mean(), "rise rate": surrogate_rises.mean()},
-        "persistence of first drops": persistence(values, steps, first_drop, quiet, args.pre, args.post),
+        "persistence of drops": persistence(values, steps, drops, quiet, args.pre, args.post),
         "speed split": speed_split(values, steps, weights, args.degree),
         "group steps": group_steps(values, steps, groups, weights, args.degree),
         "pca explained": pca_explained(vectors)[:5],
