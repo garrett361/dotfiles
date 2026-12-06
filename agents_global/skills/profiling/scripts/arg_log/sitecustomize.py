@@ -9,6 +9,11 @@ and every positional and keyword argument, with CPU tensors of at most ARG_LOG_M
 and ints, floats, strings and lists of them written as values, and anything else as its type and shape. Device
 tensors are never read, so the hook adds no host sync.
 
+With ARG_LOG_TENSOR_LAYOUT=1, a device tensor also gets its layout, without reading it: `stride`, `offset` (storage
+offset), `requires_grad`, `view` (whether it has a `_base`), `base_shape` and `base_stride` for a view, and `storage`, an
+index shared by the arguments of one call that use the same storage, so aliasing between list entries shows (what
+torch.compile guards and fakeifies). Lists and tuples holding tensors are then written entry by entry.
+
 An `nn.Module` argument is written as its type plus, under `"module_classes"`, how many of its submodules (itself
 included) are instances of each class, counted over every class in each submodule's MRO by qualified name, so a base
 class's count includes its subclasses. With ARG_LOG_MODULE_CLASSES=0 it is written as its type only.
@@ -43,20 +48,32 @@ if (
     _module_name, _function_name = os.environ["ARG_LOG_TARGET"].split(":")
     _max_numel = int(os.environ.get("ARG_LOG_MAX_NUMEL", "65536"))
     _module_classes = os.environ.get("ARG_LOG_MODULE_CLASSES", "1") != "0"
+    _layout = os.environ.get("ARG_LOG_TENSOR_LAYOUT", "0") == "1"
     os.makedirs(os.environ["ARG_LOG_OUT"], exist_ok=True)
     _path = os.path.join(os.environ["ARG_LOG_OUT"], f"args_rank{os.environ.get('RANK', '0')}.jsonl")
     _calls = [0]
 
-    def _value(v):
+    def _value(v, storages=None):
         if isinstance(v, (bool, int, float, str)) or v is None:
             return v
         if isinstance(v, (list, tuple)) and all(isinstance(x, (bool, int, float, str)) for x in v):
             return list(v)
         torch = sys.modules.get("torch")
+        if _layout and torch is not None and isinstance(v, (list, tuple)) and any(isinstance(x, torch.Tensor) for x in v):
+            return [_value(x, storages) for x in v]
         if torch is not None and isinstance(v, torch.Tensor):
             if v.device.type == "cpu" and v.numel() <= _max_numel:
                 return v.tolist()
-            return {"tensor": str(v.dtype), "device": str(v.device), "shape": list(v.shape)}
+            record = {"tensor": str(v.dtype), "device": str(v.device), "shape": list(v.shape)}
+            if _layout:
+                local = getattr(v, "_local_tensor", v)
+                pointer = local.untyped_storage().data_ptr()
+                storage = storages.setdefault(pointer, len(storages)) if storages is not None else None
+                record.update(stride=list(local.stride()), offset=local.storage_offset(), requires_grad=v.requires_grad,
+                              view=local._base is not None, storage=storage)
+                if local._base is not None:
+                    record.update(base_shape=list(local._base.shape), base_stride=list(local._base.stride()))
+            return record
         if _module_classes and torch is not None and isinstance(v, torch.nn.Module):
             counts = {}
             for module in v.modules():
@@ -71,8 +88,9 @@ if (
         def wrapper(*args, **kwargs):
             torch = sys.modules.get("torch")
             if torch is None or not torch.compiler.is_compiling():
-                record = {"call": _calls[0], "t_ns": time.time_ns(), "args": [_value(a) for a in args],
-                          "kwargs": {k: _value(v) for k, v in kwargs.items()}}
+                storages = {}
+                record = {"call": _calls[0], "t_ns": time.time_ns(), "args": [_value(a, storages) for a in args],
+                          "kwargs": {k: _value(v, storages) for k, v in kwargs.items()}}
                 _calls[0] += 1
                 with open(_path, "a") as out:
                     out.write(json.dumps(record) + "\n")
