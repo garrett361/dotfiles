@@ -9,9 +9,12 @@ over ranks, relative to the earliest event of any rank), which shows phases that
 summed function (HOST_PHASES_AGG): seconds and bytes per rank (median and max) and the median rank's rate in GB/s.
 `--rank-table NAME` prints every rank's seconds for one function (substring match), to find slow nodes. Ranks are
 labelled with the host each file records; `--hosts FILE` (lines `RANK HOST`) overrides those labels.
-`--window START END` keeps events starting between those seconds of the merged clock.
+`--window START END` keeps events starting between those seconds of the merged clock. `--calls NAME` lists every call
+of the functions matching NAME (substring) on `--calls-rank` (default 0): start on the merged clock and duration, to
+tell a one-time cost (first call pays a cache miss or a communicator setup) from a per-call one.
 
-Usage: uv run --script host_phases.py DIR [--window 0 300] [--rank-table read_data] [--csv out.csv]
+Usage: uv run --script host_phases.py DIR [--window 0 300] [--rank-table read_data] [--calls split] [--calls-rank 0]
+       [--csv out.csv]
 """
 
 import argparse
@@ -52,6 +55,8 @@ def main():
     parser.add_argument("--rank-table")
     parser.add_argument("--hosts")
     parser.add_argument("--csv")
+    parser.add_argument("--calls")
+    parser.add_argument("--calls-rank", type=int, default=0)
     args = parser.parse_args()
 
     ranks = load(args.directory)
@@ -123,6 +128,13 @@ def main():
             print(f"{name}: max seconds per host")
             for host, values in sorted(by_host.items(), key=lambda item: max(item[1]), reverse=True):
                 print(f"  {host}: max {max(values):.2f}, median {statistics.median(values):.2f} over {len(values)} ranks")
+
+    if args.calls and args.calls_rank in ranks:
+        events = [e for e in ranks[args.calls_rank][0] if args.calls in e["n"]]
+        events = [e for e in events if not args.window or args.window[0] <= e["t0"] - origin <= args.window[1]]
+        print(f"\ncalls on rank {args.calls_rank} matching {args.calls!r}: start s, duration s, function")
+        for event in sorted(events, key=lambda e: e["t0"]):
+            print(f"  {event['t0'] - origin:9.3f} {event['t1'] - event['t0']:9.4f}  {event['n']}")
 
     if args.csv:
         with open(args.csv, "w", newline="") as f:
