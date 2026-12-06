@@ -20,6 +20,7 @@ Use this when removing a unit, head or channel to test whether the model needs i
 - Constant: a control. Replacing with a fixed value tests whether a constant write (a bias-like offset, an attention sink's output) explains the effect.
 - Scale by `alpha`: a dose-response curve from 1 toward 0, and above 1 to test that the effect continues in the same direction (`routes.md`, scale paths).
 - Resample: patch in the unit's activation at the same position of a different, randomly chosen document (`donor_patch` or `replay`). It stays on-manifold by construction; average over several donors.
+- Subspace projection: replace `x` with `mu + P_k (x - mu)`, where `P_k` projects onto the top-`k` eigenvectors of the centered covariance and `mu` is the reference-set mean (to remove the subspace instead, use `x - P_k (x - mu)`). Baseline: the same with random `k`-dimensional subspaces. The model was not trained at rank `k`, so the loss rise overstates what a model trained at that size would lose.
 - Compute means and medians over the same masked token population the evaluation uses, and say which reference set they came from.
 
 ## Pitfalls

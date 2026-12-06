@@ -11,6 +11,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 
 - How many directions does an activation cloud, or a linear readout of it, use, even over more tokens than fit in memory? `effective-dimensionality.md`, `scripts/effdim.py`, `scripts/moments.py`.
 - Did that change between checkpoints, or is it limited by sample size? `scripts/effdim.py --compare`, `--curve`.
+- Does a low effective dimension mean capacity is unused? `effective-dimensionality.md`.
 - Is a weight, or a product of low-rank factors, low rank compared with its random init, or a cloud dominated by an offset or massive channels? `geometry.md`, `scripts/spectra.py`.
 - Which layers represent the same tokens alike? `cka.md`, `scripts/cka.py`.
 - What does an intermediate layer already predict? `lenses.md`, `scripts/lens.py`.
