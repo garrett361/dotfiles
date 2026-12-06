@@ -4,7 +4,7 @@ A mixture-of-experts layer holds many parallel MLPs (experts) and a small router
 
 ## Recipe
 
-1. Capture the router's output per layer: the top-k expert indices `[N, k]` and their weights, plus the token ids, document ids and one label per token (domain, language, token class) on a fixed evaluation set. Hook the router module itself; expert modules see tokens in routing order (`hooks.md`).
+1. Capture the router's output per layer: the top-k expert indices `[N, k]` and their weights, plus the token ids, document ids and one label per token (domain, language, token class) on a fixed evaluation set. Hook the router module itself; expert modules see tokens in routing order (`hooks.md`). A router usually returns a tuple (weights, indices, ...); `capture(router, fn=...)` passes it to `fn` as returned, so pick the indices and weights out there.
 2. Run `uv run --script scripts/moe_routing.py idx.npy --n-experts E --scores w.npy --labels lab.npy --tokens tok.npy --docs doc.npy` per layer.
 3. Load: effective experts by tokens and by weight (equal to `E` when balanced), dead experts, load CV and peak load. A gap between the two effective counts means some experts are picked often but with small weights.
 4. Specialization: NMI between label and expert, and the Jensen-Shannon divergence between labels' expert distributions (0 when identical, `log 2` when disjoint). Split-half predictability says how much of the top-1 choice the token id alone explains; compare it to the majority-expert baseline.

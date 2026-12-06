@@ -1,8 +1,9 @@
 """Context managers that capture, ablate and replay activations with PyTorch module hooks.
 
 `capture(module, fn=None, inputs=False)` yields a list that receives `fn(t)` for every call of `module`, where `t` is
-the detached output (or, with `inputs=True`, the first positional input); `fn` defaults to a clone. Pass an `fn` that
-reduces the tensor (move to CPU, keep a unit's slice, keep sparse events above a threshold) to bound memory.
+the output (or, with `inputs=True`, the first positional input) as the module returns it, a tensor or a tuple, list or
+dict of tensors, with every tensor detached; `fn` defaults to a clone. Pass an `fn` that reduces it (pick the indices
+out of a router's tuple, move to CPU, keep a unit's slice, keep sparse events above a threshold) to bound memory.
 
 `ablate_units(linear, idx, mode="zero", value=None, positions=None)` edits the input of a projection (an MLP's down
 projection, an attention output projection) along its last axis at the unit indices `idx`: `zero` sets them to 0,
@@ -57,19 +58,29 @@ def _check_fired(calls: int, what: str, module: nn.Module) -> None:
         raise RuntimeError(f"{what} hook on {type(module).__name__} never fired: is the module bypassed?")
 
 
+def _map_tensors(fn: Callable[[torch.Tensor], Any], obj: Any) -> Any:
+    """Apply fn to a tensor, or to every tensor inside a nested tuple, list or dict, keeping the container types."""
+    if isinstance(obj, torch.Tensor):
+        return fn(obj)
+    if isinstance(obj, dict):
+        return type(obj)((key, _map_tensors(fn, value)) for key, value in obj.items())
+    if isinstance(obj, (tuple, list)):
+        items = [_map_tensors(fn, item) for item in obj]
+        return obj._make(items) if hasattr(obj, "_make") else type(obj)(items)
+    return obj
+
+
 @contextmanager
-def capture(
-    module: nn.Module, fn: Callable[[torch.Tensor], Any] | None = None, inputs: bool = False
-) -> Iterator[list[Any]]:
-    """Collect fn(tensor) of the module's output, or first positional input, for every call."""
-    store = fn if fn is not None else torch.clone
+def capture(module: nn.Module, fn: Callable[[Any], Any] | None = None, inputs: bool = False) -> Iterator[list[Any]]:
+    """Collect fn(detached output), or fn(detached first positional input), for every call of the module."""
+    store = fn if fn is not None else lambda obj: _map_tensors(torch.clone, obj)
     records: list[Any] = []
 
     def on_input(_: nn.Module, args: tuple[Any, ...]) -> None:
-        records.append(store(args[0].detach()))
+        records.append(store(_map_tensors(torch.Tensor.detach, args[0])))
 
-    def on_output(_: nn.Module, __: tuple[Any, ...], output: torch.Tensor) -> None:
-        records.append(store(output.detach()))
+    def on_output(_: nn.Module, __: tuple[Any, ...], output: Any) -> None:
+        records.append(store(_map_tensors(torch.Tensor.detach, output)))
 
     handle = module.register_forward_pre_hook(on_input) if inputs else module.register_forward_hook(on_output)
     try:
@@ -248,6 +259,13 @@ def _register_substitution(
     return module.register_forward_pre_hook(on_input) if inputs else module.register_forward_hook(on_output)
 
 
+class ToyRouter(nn.Module):
+    """Returns the top-2 scores and indices, like a mixture-of-experts router, plus a dict of extras."""
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.return_types.topk, dict[str, torch.Tensor]]:
+        return x.topk(2, dim=-1), {"scores": x}
+
+
 class ToyMLP(nn.Module):
     """Two-layer MLP with named up and down projections, for the self-test."""
 
@@ -278,6 +296,14 @@ def self_test() -> None:
         assert hidden[0].shape == (3, 8) and out[0].shape == (3, 4)
         assert torch.equal(out[0], baseline)
 
+    router, logits = ToyRouter(), torch.randn(3, 5, requires_grad=True)
+    with capture(router) as routed, capture(router, fn=lambda out: out[0].indices) as picked:
+        router(logits)
+    (top, extras), indices = routed[0], picked[0]
+    assert torch.equal(top.indices, logits.topk(2, dim=-1).indices) and torch.equal(indices, top.indices)
+    assert not top.values.requires_grad and not extras["scores"].requires_grad
+
+    with torch.no_grad():
         with ablate_units(model.down, [0, 1]):
             ablated = model(x)
         assert not torch.allclose(ablated, baseline), "zero-ablation left the output unchanged"
@@ -346,7 +372,7 @@ def self_test() -> None:
             pass
         assert _no_hooks(model.up) and _no_hooks(model.down), "hooks left behind"
     print(
-        "self-test passed: capture shapes, ablation specs and position masks, replay and donor patches, "
+        "self-test passed: capture shapes and tuple outputs, ablation specs and position masks, replay and donor patches, "
         "bypass detection, hook removal"
     )
 
