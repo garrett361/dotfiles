@@ -21,7 +21,13 @@ needs no noise model, while the rates themselves have no model-free null (heavy-
 unit's values after its event minus a line in log step fitted to the `pre` checkpoints before the event's first
 checkpoint (never the checkpoints that selected it), minus the same profile of control units at the same interval (which
 removes the bias of extrapolating a curved trend), averaged over events and divided by its value at lag 0; 0 means the
-events reverted, 1 that they lasted.
+events reverted, 1 that they lasted. `drop_persistence(values, steps, k, pre, post)` runs that on every drop beyond `k`
+(quiet units, with no jump of either sign, as controls) and runs the identical selection and baseline on surrogates that
+keep each unit's residual power spectrum, hence its autocorrelation (`phase_surrogate`: random Fourier phases, added
+back to the fitted trend). Autocorrelated noise with no events reads as a lasting step (residual lag-1 autocorrelation
+0.45 gave a profile near 0.8 in the self-test), so report the residuals' lag-1 autocorrelation and the profile minus
+that null. The correction is approximate: noise with no events read 0.0 to 0.1 after it in tests (Gaussian, heavy-tailed
+and autocorrelated). Events inflate the residuals' autocorrelation, which makes it conservative.
 
 Trajectory. `function_space(values, weights)` turns each checkpoint into the vector `sqrt(w[u] / sum w) value[u, c]`, so
 squared distances are weighted mean squared changes. `speed_split(values, steps, weights, degree)` gives the speed per
@@ -146,6 +152,54 @@ def persistence(
     return {"events": len(rows), "mean net profile": mean, "profile": mean / mean[0]}
 
 
+def lag1_autocorr(residuals: np.ndarray) -> np.ndarray:
+    """Per-unit lag-1 autocorrelation of residuals."""
+    r = residuals - residuals.mean(axis=1, keepdims=True)
+    return np.sum(r[:, 1:] * r[:, :-1], axis=1) / np.sum(r * r, axis=1)
+
+
+def phase_surrogate(residuals: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Each unit's residual with random Fourier phases: the same power spectrum, so the same autocorrelation."""
+    spectrum = np.fft.rfft(residuals, axis=1)
+    phases = np.exp(2j * np.pi * rng.random(spectrum.shape))
+    phases[:, 0] = 1
+    if residuals.shape[1] % 2 == 0:
+        phases[:, -1] = 1
+    return np.fft.irfft(spectrum * phases, n=residuals.shape[1], axis=1)
+
+
+def drop_persistence(
+    values: np.ndarray,
+    steps: np.ndarray,
+    k: float = 5.0,
+    pre: int = 4,
+    post: int = 6,
+    degree: int = 3,
+    weights: np.ndarray | None = None,
+    null_draws: int = 4,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Persistence of every drop beyond k, beside the same pipeline run on phase surrogates of the residuals."""
+    values = np.asarray(values, dtype=np.float64)
+
+    def pipeline(curves: np.ndarray) -> dict[str, Any]:
+        drops, rises = jumps(smooth_residual(curves, steps, degree, weights), k)
+        return persistence(curves, steps, drops, ~(drops | rises).any(axis=1), pre, post)
+
+    residuals = smooth_residual(values, steps, degree, weights)
+    trend = values - residuals
+    rng = np.random.default_rng(seed)
+    observed = pipeline(values)
+    null = np.mean([pipeline(trend + phase_surrogate(residuals, rng))["profile"] for _ in range(null_draws)], axis=0)
+    return {
+        "events": observed["events"],
+        "median lag-1 autocorrelation": float(np.median(lag1_autocorr(residuals))),
+        "profile": observed["profile"],
+        "surrogate null profile": null,
+        "corrected profile": observed["profile"] - null,
+    }
+
+
 def function_space(values: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
     """(checkpoints, units) vectors sqrt(w / sum w) * value, so squared distance is a weighted mean squared change."""
     values = np.asarray(values, dtype=np.float64)
@@ -236,6 +290,20 @@ def self_test() -> None:
     noise_profile = persistence(noise_values, steps, noise_drops, ~noise_drops.any(axis=1), pre=4, post=6)["profile"]
     assert np.abs(noise_profile[1:]).max() < 0.06, noise_profile
     print(f"persistence of pure-noise drops: {np.round(noise_profile, 2)} (0 after lag 0 is no persistence)")
+    ar = np.zeros((5000, checkpoints))
+    ar[:, 0] = rng.normal(size=5000)
+    for t in range(1, checkpoints):
+        ar[:, t] = 0.7 * ar[:, t - 1] + np.sqrt(1 - 0.7**2) * rng.normal(size=5000)
+    autocorrelated = drop_persistence(smooth[None] + 0.01 * ar, steps, k=3)
+    assert autocorrelated["profile"][1:].min() > 0.5, autocorrelated
+    assert np.abs(autocorrelated["corrected profile"][1:]).max() < 0.1, autocorrelated
+    white = drop_persistence(noise_values, steps, k=3)
+    assert np.abs(white["corrected profile"][1:]).max() < 0.1, white
+    print(
+        f"AR(1) noise, no events: raw profile {autocorrelated['profile'][1:].mean():.2f} after lag 0, corrected by the"
+        f" surrogate null {autocorrelated['corrected profile'][1:].mean():+.2f} (residual lag-1"
+        f" {autocorrelated['median lag-1 autocorrelation']:.2f})"
+    )
 
     events = np.zeros_like(drops)
     events[planted, when[planted]] = True
@@ -286,13 +354,12 @@ def main() -> None:
         groups = archive["groups"] if "groups" in archive.files else np.zeros(len(values), dtype=int)
     residuals = smooth_residual(values, steps, args.degree, weights, args.leave_one_out)
     drops, rises = jumps(residuals, args.k)
-    quiet = ~(np.abs(np.diff(residuals, axis=1)) > 4 * robust_sd(residuals)[:, None]).any(axis=1)
     vectors = function_space(values, weights)
     results: dict[str, Any] = {
         "units": len(values),
         "checkpoints": len(steps),
         "asymmetry": asymmetry(drops, rises, args.k),
-        "persistence of drops": persistence(values, steps, drops, quiet, args.pre, args.post),
+        "persistence of drops": drop_persistence(values, steps, args.k, args.pre, args.post, args.degree, weights),
         "speed split": speed_split(values, steps, weights, args.degree),
         "group steps": group_steps(values, steps, groups, weights, args.degree),
         "pca explained": pca_explained(vectors)[:5],
