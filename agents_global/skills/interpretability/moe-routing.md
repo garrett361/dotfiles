@@ -8,7 +8,8 @@ A mixture-of-experts layer holds many parallel MLPs (experts) and a small router
 2. Run `uv run --script scripts/moe_routing.py idx.npy --n-experts E --scores w.npy --labels lab.npy --tokens tok.npy --docs doc.npy` per layer.
 3. Load: effective experts by tokens and by weight (equal to `E` when balanced), dead experts, load CV and peak load. A gap between the two effective counts means some experts are picked often but with small weights.
 4. Specialization: NMI between label and expert, and the Jensen-Shannon divergence between labels' expert distributions (0 when identical, `log 2` when disjoint). Split-half predictability says how much of the top-1 choice the token id alone explains; compare it to the majority-expert baseline.
-5. Co-activation: the PMI of expert pairs chosen for the same token, against the independent-routing value printed beside it (negative, because a token cannot pick an expert twice). Pairs far above that value fire together.
+5. Position: report the share of documents' first tokens sent to each layer's most common first-token expert beside that expert's share of other tokens (a per-token label NMI dilutes this to nothing), and test later positions by comparing early and late occurrences of the same token id inside the same long documents against a null that permutes the early/late label within each token id. Read the depth profile from token-id split-half predictability beside NMI with a coarse token class and with domain.
+6. Co-activation: the PMI of expert pairs chosen for the same token, against the independent-routing value printed beside it (negative, because a token cannot pick an expert twice). Pairs far above that value fire together.
 
 ## Router interventions (workflow)
 
