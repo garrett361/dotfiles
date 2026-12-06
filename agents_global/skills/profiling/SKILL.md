@@ -126,6 +126,8 @@ Runs, host and compiler:
   code). When did each rank first reach it, and how long did the earliest rank of each group wait (startup skew at a
   collective)? `scripts/arg_log_arrivals.py` over those logs.
 - What keeps `torch.compile` recompiling, at which step? `scripts/recompile_reasons.py`.
+- Which imports cost a process's start (self vs cumulative, per package), and how do two runs compare (a venv on NFS vs a
+  local copy)? Run with `python -X importtime`, then `scripts/importtime.py` over the stderr files.
 - Which ATen ops and source lines does each Inductor kernel cover, and which backward-graph kernels replay the checkpointed forward? `scripts/inductor_kernels.py` over a `TORCH_COMPILE_DEBUG=1` dump.
 - Which rank or node compiled (Dynamo recompile, DeepGEMM or Triton JIT) in which step, and when was the last compile, so
   step time can be reported over all steps and after it? `scripts/compile_events.py`, then `scripts/run_metrics.py
