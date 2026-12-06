@@ -34,13 +34,15 @@ distinguishable from noise drops, never events that reverted.
 Trajectory. `function_space(values, weights)` turns each checkpoint into the vector `sqrt(w[u] / sum w) value[u, c]`, so
 squared distances are weighted mean squared changes. `speed_split(values, steps, weights, degree)` gives the speed per
 interval, the share of its square along the overall direction (first to last checkpoint), and the squared speed of each
-unit's own smooth fit over the squared speed (a ratio that can exceed 1 where the fit moves more than the data): how
-much of the motion is net drift rather than churn that is walked back. `group_steps(values, steps, groups, weights,
-degree)` pools each group's units (a data source, a length bin) into one weighted curve, removes a polynomial in log
-step, and gives each interval's change in robust standard deviations of that group's changes: a shared, sudden change of
-rate shows as a large value in one interval, and the largest value a known event (a schedule change, a restart) reaches
-is the positive control. `pca_explained(vectors)` gives the explained-variance shares of the centered trajectory; a
-random walk alone puts about 61% (`6 / pi^2`) in the first component, with cosine-shaped components.
+unit's own smooth fit over the squared speed (a ratio that can exceed 1 where the fit moves more than the data), both
+directions estimated without the interval and its two neighbours, since a direction that contains the measured interval
+projects it onto itself: how much of the motion is net drift rather than churn that is walked back. `group_steps(values,
+steps, groups, weights, degree)` pools each group's units (a data source, a length bin) into one weighted curve, removes
+a polynomial in log step, and gives each interval's change in robust standard deviations of that group's changes: a
+shared, sudden change of rate shows as a large value in one interval, and the largest value a known event (a schedule
+change, a restart) reaches is the positive control. `pca_explained(vectors)` gives the explained-variance shares of the
+centered trajectory; a random walk alone puts about 61% (`6 / pi^2`) in the first component, with cosine-shaped
+components.
 
 The CLI reads an `.npz` with `values` (units x checkpoints), `steps`, optional `weights` and optional `groups` (one
 label per unit), and prints both parts; `--json OUT` saves them; `--self-test` checks every function on synthetic
@@ -217,17 +219,25 @@ def function_space(values: np.ndarray, weights: np.ndarray | None = None) -> np.
 def speed_split(
     values: np.ndarray, steps: np.ndarray, weights: np.ndarray | None = None, degree: int = 3
 ) -> dict[str, np.ndarray]:
-    """Speed per interval, and the share of its square along the overall direction and along each unit's smooth fit."""
+    """Speed per interval, and the share of its square along the overall direction and along each unit's smooth fit,
+    both directions estimated without the interval and its neighbours."""
+    values = np.asarray(values, dtype=np.float64)
     vectors = function_space(values, weights)
     deltas = np.diff(vectors, axis=0)
-    overall = (vectors[-1] - vectors[0]) / np.linalg.norm(vectors[-1] - vectors[0])
-    fitted = function_space(values - _project_out(values, _trend_design(steps, degree)), weights)
-    squared = np.sum(deltas**2, axis=1)
-    return {
-        "speed": np.sqrt(squared),
-        "drift share": (deltas @ overall) ** 2 / squared,
-        "smooth-fit ratio": np.sum(np.diff(fitted, axis=0) ** 2, axis=1) / squared,
-    }
+    total = vectors[-1] - vectors[0]
+    design = _trend_design(steps, degree)
+    n = len(deltas)
+    drift, smooth = np.empty(n), np.empty(n)
+    for c in range(n):
+        nearby = slice(max(c - 1, 0), min(c + 2, n))
+        direction = total - deltas[nearby].sum(axis=0)
+        drift[c] = (deltas[c] @ direction) ** 2 / (deltas[c] @ deltas[c] * (direction @ direction))
+        keep = np.ones(len(steps), dtype=bool)
+        keep[max(c - 1, 0) : c + 3] = False
+        coef = np.linalg.lstsq(design[keep], values[:, keep].T, rcond=None)[0]
+        fitted = function_space((design[[c, c + 1]] @ coef).T, weights)
+        smooth[c] = np.sum((fitted[1] - fitted[0]) ** 2) / (deltas[c] @ deltas[c])
+    return {"speed": np.sqrt(np.sum(deltas**2, axis=1)), "drift share": drift, "smooth-fit ratio": smooth}
 
 
 def group_steps(
@@ -319,6 +329,16 @@ def self_test() -> None:
     print(f"persistence: planted lasting share 0.5 recovered as {kept['profile'][-1]:.2f} after 8 checkpoints")
 
     split = speed_split(values, steps)
+    churn = np.cumsum(rng.normal(size=(400, checkpoints)), axis=1)
+    churn_drift = speed_split(churn, steps)["drift share"]
+    deltas = np.diff(function_space(churn), axis=0)
+    total = deltas.sum(axis=0)
+    in_sample = (deltas @ total) ** 2 / (np.sum(deltas**2, axis=1) * (total @ total))
+    assert churn_drift.mean() < 0.01 < in_sample.mean(), (churn_drift.mean(), in_sample.mean())
+    print(
+        f"speed split on a driftless random walk: drift share {churn_drift.mean():.4f} with the interval left out of"
+        f" the direction, {in_sample.mean():.3f} when the direction includes it"
+    )
     assert split["drift share"][0] > 0.9 and split["drift share"][-1] < 0.5, split["drift share"]
     print(f"speed split: drift share {split['drift share'][0]:.2f} early, {split['drift share'][-1]:.2f} late")
 
