@@ -126,6 +126,8 @@ Runs, host and compiler:
   project edit and no host sync? `scripts/arg_log/` on PYTHONPATH (a custom op too, e.g. one called from compiled
   code). When did each rank first reach it, and how long did the earliest rank of each group wait (startup skew at a
   collective)? `scripts/arg_log_arrivals.py` over those logs.
+- Did two prime-pt runs (e.g. a resumed arm against an unbroken one) train on exactly the same micro-batches, step by
+  step? `scripts/fingerprint_diff.py` over their `<fingerprint dir>/` (`<fingerprint option>` on).
 - What keeps `torch.compile` recompiling, at which step? `scripts/recompile_reasons.py`.
 - Where does a Slurm job's time go before the application starts (job start to the batch script's first line, each srun
   setup step, the gaps between them, the process start from the app's log)? `scripts/slurm_steps.py` (`--match` picks
