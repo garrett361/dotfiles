@@ -7,9 +7,10 @@ elapsed; 1 s resolution) and of marks from other logs, relative to the job start
 Answers "how long from the job start to the batch script's first line, to each srun step, and to the application's
 process start", e.g. a relaunch's setup steps (sync, unpack, cleanup) before the trainer step. Rows are sorted by
 time; each gets its offset from the origin and the gap since the previous row's end. `--match REGEX` keeps steps whose
-submit line matches (to pick one launch's steps out of a shared hold job), `--after`/`--before` (unix times) keep
-steps starting in a window. `--mark NAME=UNIX_TIME` (repeatable) adds a point event, e.g. the batch script's first
-line from a file's mtime, or a process start computed from an application log.
+submit line matches (to pick one launch's steps out of a shared hold job; a submit line with newlines, such as a
+heredoc, is matched on its first line), `--after`/`--before` (unix times) keep steps starting in a window.
+`--mark NAME=UNIX_TIME` (repeatable) adds a point event, e.g. the batch script's first line from a file's mtime, or a
+process start computed from an application log.
 
 Usage: uv run --script slurm_steps.py JOBID [--origin UNIX_TIME] [--match REGEX] [--after T] [--before T]
        [--mark script_start=1796537192.8] [--csv out.csv]
@@ -45,7 +46,10 @@ def main():
     ).stdout
     rows, job_start = [], None
     for line in out.splitlines():
-        job_id, name, start, end, nodes, state, submit = line.split("|", 6)
+        fields = line.split("|", 6)
+        if len(fields) < 7 or not fields[0].startswith(args.job):
+            continue
+        job_id, name, start, end, nodes, state, submit = fields
         if job_id == args.job:
             job_start = epoch(start)
             continue
