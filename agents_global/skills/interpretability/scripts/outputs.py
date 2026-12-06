@@ -12,6 +12,11 @@ temperature change gives cosine 1 and `a` away from 1), plus the residual fracti
 counts equally; with `weights=mean_probability(z0, z1)` the entries that carry probability dominate. The two can
 disagree, even on which side of 1 the slope falls, so report the entropy change as the summary.
 
+`heldout_temperature(logits, target, doc_ids, temperatures)` asks whether one model's loss can be cut by an output
+temperature: it scores the NLL of `logits / T` for each `T`, picks the best `T` on even-numbered documents and returns
+the saving over `T = 1` on the odd-numbered ones, pooled per token and per held-out document (for an interval). The
+best `T` always saves something on the documents that chose it, so only the held-out saving is evidence.
+
 `null_space_basis(weight, k)` returns the bottom-k right singular vectors `V0` ([D, k]) of an unembedding `W` ([V, D]),
 or of an effective unembedding the caller builds (e.g. `W` times a final norm's gain); `null_share(V0, v)` is
 `rho = ||V0^T v|| / ||v||` per vector, near 1 for a direction the head barely reads. `logit_variance(weight, v)` is the
@@ -62,6 +67,35 @@ def compare(
         "dentropy": after["entropy"] - before["entropy"],
         "top1_changed": after["top1"] != before["top1"],
         "kl": (logp_base.exp() * (logp_base - logp_alt)).sum(dim=-1),
+    }
+
+
+def heldout_temperature(
+    logits: torch.Tensor,
+    target: torch.Tensor,
+    doc_ids: torch.Tensor,
+    temperatures: torch.Tensor,
+    ignore_index: int = -100,
+) -> dict[str, torch.Tensor]:
+    """Best output temperature on even documents and its NLL saving over T = 1 on odd documents."""
+    if not (temperatures == 1).any():
+        raise ValueError("temperatures must include 1, the baseline")
+    keep = target != ignore_index
+    logits, target, doc_ids = logits[keep].float(), target[keep], doc_ids[keep]
+    _, doc_index = torch.unique(doc_ids, return_inverse=True)
+    held_out = doc_index % 2 == 1
+    nll = torch.stack([token_metrics(logits / t, target)["nll"] for t in temperatures])
+    best = int(nll[:, ~held_out].mean(dim=1).argmin())
+    saving = nll[int((temperatures == 1).nonzero()[0])] - nll[best]
+    per_doc = torch.zeros(int(doc_index.max()) + 1).index_add_(0, doc_index, saving)
+    counts = torch.bincount(doc_index, minlength=len(per_doc)).float()
+    odd_docs = torch.arange(len(per_doc)) % 2 == 1
+    return {
+        "select nll": nll[:, ~held_out].mean(dim=1),
+        "best temperature": temperatures[best],
+        "held-out saving per token": saving[held_out].mean(),
+        "held-out saving per document": per_doc[odd_docs] / counts[odd_docs],
+        "held-out tokens per document": counts[odd_docs],
     }
 
 
@@ -139,6 +173,21 @@ def self_test() -> None:
     same = compare(logits, logits, target)
     assert torch.equal(same["kl"], torch.zeros(tokens)) and not same["top1_changed"].any()
     print("token_metrics, compare: uniform logits give log V; ignored targets are NaN; identical passes give 0")
+
+    docs = torch.arange(4000).repeat_interleave(8)
+    true_logits = 2 * torch.randn(len(docs), vocab)
+    sampled = torch.distributions.Categorical(logits=true_logits).sample()
+    grid = torch.linspace(0.6, 1.6, 21)
+    overconfident = heldout_temperature(1.25 * true_logits, sampled, docs, grid)
+    calibrated = heldout_temperature(true_logits, sampled, docs, grid)
+    assert abs(float(overconfident["best temperature"]) - 1.25) < 0.1, overconfident["best temperature"]
+    assert overconfident["held-out saving per token"] > 0.01 and abs(calibrated["best temperature"] - 1) < 0.1
+    assert abs(float(calibrated["held-out saving per token"])) < 2e-3, calibrated["held-out saving per token"]
+    print(
+        f"heldout_temperature: logits 1.25x too sharp pick T {float(overconfident['best temperature']):.2f} and save"
+        f" {float(overconfident['held-out saving per token']):.3f} nats on held-out documents; calibrated ones save"
+        f" {float(calibrated['held-out saving per token']):.4f}"
+    )
 
     hotter = logits / 2.0
     for weights in (None, mean_probability(logits, hotter)):
