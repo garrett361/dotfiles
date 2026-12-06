@@ -5,7 +5,7 @@ Use this when you have a unit's per-token activations and want to say what text 
 ## Recipe
 
 1. Collect, on one fixed token set: the unit's activation, the token ids, each token decoded on its own, the document ids, and the per-token NLL and entropy.
-2. Screen for heavy-tailed units with `tail_screen` (or `triggers.py screen`) using both an absolute threshold and a threshold relative to each unit's median `|a|`. An absolute floor misses units with a smaller scale.
+2. Screen for heavy-tailed units with `tail_screen` (or `triggers.py screen`) using both an absolute threshold and a threshold relative to each unit's median `|a|`. An absolute floor misses units with a smaller scale. Pass the document ids (`--docs`) and rank candidates among units whose events spread over many documents (for example no document holding more than a quarter of them); report one-document tails separately, since one long repetitive document can fill several units' tails.
 3. Turn the hypothesis into text-defined spans: a regex on the decoded text (`regex_spans`), such as identifiers, hex strings or a delimiter pattern. Never define spans as "where the unit is high": onset profiles of such spans rise by construction.
 4. Plot onset and offset profiles (`aligned_profile` at the span's start and end, `profile_summary`): does the activation jump at the span's first token and drop after its last?
 5. Compare first occurrences with repeats of the same string later in the document (`first_vs_repeat`). A unit that fires on the first occurrence and not the repeat tracks unpredictable content, not the surface form.
@@ -17,6 +17,7 @@ Use this when you have a unit's per-token activations and want to say what text 
 
 ## Pitfalls
 
+- Check whether the trigger position is trained: separator or special tokens whose own prediction is masked from the loss can carry very large activations with no function. Report triggers at unscored positions separately, keep them out of activation-scale statistics (maxima, clamp or saturation shares), and test function only through scored positions.
 - Circular spans: any span, onset or category defined by the unit's own activation cannot test a hypothesis about that unit.
 - Event caps make counts lower bounds. Report how many rows hit the cap (`over_cap`), and run the relative screen too.
 - Shuffled and absent context differ: shuffled text is itself unusual and can trigger a unit that tracks unpredictability, so compare against the unrelated ordered prefix before concluding anything about context.

@@ -20,12 +20,14 @@ not. `percentile_examples(scores, quantiles)` picks representative examples at s
 of the top ones. `coarsen(labels, mapping)` and `label_agreement(a, b)` (agreement and Cohen's kappa between two
 independent labelings of the same items) check label noise at fine and coarse granularity.
 
-`topk_overlap(a, b, k)` is the Jaccard overlap of two units' top-k tokens, comparable across units of different
-scale. `tail_screen(acts, absolute, relative, cap, rows)` counts, per unit, tokens with `|a|` above an absolute
-threshold and above `relative` times the unit's median `|a|`, and flags units with more than `cap` events in one row
-(an event capture with that per-row cap would undercount them). `context_variants(tokens, position, keep, unrelated,
-rng)` builds the context tests for one position: the full document prefix, only the last `keep` tokens, the prefix
-shuffled, and an unrelated ordered prefix of equal length, each ending at the same window.
+`topk_overlap(a, b, k)` is the Jaccard overlap of two units' top-k tokens, comparable across units of different scale.
+`tail_screen(acts, absolute, relative, cap, rows)` counts, per unit, tokens with `|a|` above an absolute threshold and
+above `relative` times the unit's median `|a|`, and flags units with more than `cap` events in one row (an event capture
+with that per-row cap would undercount them); with `doc_ids` it also gives how many documents hold each unit's
+relative-threshold events and the largest document's share, since one repetitive document can fill a unit's whole tail.
+`context_variants(tokens, position, keep, unrelated, rng)` builds the context tests for one position: the full document
+prefix, only the last `keep` tokens, the prefix shuffled, and an unrelated ordered prefix of equal length, each ending
+at the same window.
 
 The CLI's `spans` command prints span counts, onset and offset profiles and first vs repeat peaks for a regex;
 `screen` prints the heavy-tail screen; `--self-test` checks every function on synthetic data with known answers.
@@ -74,6 +76,8 @@ class TailScreen(NamedTuple):
     median_abs: np.ndarray
     max_abs: np.ndarray
     over_cap: np.ndarray
+    documents: np.ndarray | None = None
+    top_document_share: np.ndarray | None = None
 
 
 def document_bounds(doc_ids: np.ndarray) -> list[tuple[int, int, int]]:
@@ -188,9 +192,15 @@ def topk_overlap(a: np.ndarray, b: np.ndarray, k: int) -> float:
 
 
 def tail_screen(
-    acts: np.ndarray, absolute: float, relative: float, cap: int | None = None, rows: np.ndarray | None = None
+    acts: np.ndarray,
+    absolute: float,
+    relative: float,
+    cap: int | None = None,
+    rows: np.ndarray | None = None,
+    doc_ids: np.ndarray | None = None,
 ) -> TailScreen:
-    """Per-unit counts above an absolute and a median-relative threshold on |acts| [T, F], with a per-row cap flag."""
+    """Per-unit counts above an absolute and a median-relative threshold on |acts| [T, F], a per-row cap flag, and
+    with doc_ids how many documents hold relative-threshold events and the largest document's share of them."""
     magnitude = np.abs(np.asarray(acts, dtype=np.float64))
     median = np.median(magnitude, axis=0)
     above = magnitude >= absolute
@@ -202,8 +212,15 @@ def tail_screen(
         per_row = np.zeros((row_index.max() + 1, magnitude.shape[1]), dtype=np.int64)
         np.add.at(per_row, row_index, above)
         over_cap = (per_row > cap).any(axis=0)
+    relative_events = magnitude >= relative * median
+    documents = top_share = None
+    if doc_ids is not None:
+        _, doc_index = np.unique(np.asarray(doc_ids), return_inverse=True)
+        per_doc = [np.bincount(doc_index[relative_events[:, f]]) for f in range(magnitude.shape[1])]
+        documents = np.array([int((counts > 0).sum()) for counts in per_doc])
+        top_share = np.array([counts.max() / counts.sum() if counts.sum() else 0.0 for counts in per_doc])
     return TailScreen(
-        above.sum(axis=0), (magnitude >= relative * median).sum(axis=0), median, magnitude.max(axis=0), over_cap
+        above.sum(axis=0), relative_events.sum(axis=0), median, magnitude.max(axis=0), over_cap, documents, top_share
     )
 
 
@@ -273,6 +290,9 @@ def self_test() -> None:
     assert screen.count_absolute[3] == screen.count_relative[3] == 20
     assert screen.over_cap.tolist() == [False, False, False, True, True]
     assert screen.count_absolute[4] > 300 and screen.count_relative[4] < 20
+    docs = np.repeat(np.arange(40), tokens // 40)
+    by_doc = tail_screen(screen_acts, absolute=1e3, relative=100.0, doc_ids=docs)
+    assert by_doc.documents[3] == 2 and by_doc.top_document_share[3] == 0.5 and by_doc.documents[0] == 0
     print("topk_overlap, tail_screen: scale-free overlap; absolute vs relative thresholds; cap flag")
 
     document = np.arange(100, 130)
@@ -306,6 +326,7 @@ def main() -> None:
     screen_cmd.add_argument("--relative", type=float, required=True, help="multiple of each unit's median |activation|")
     screen_cmd.add_argument("--rows", help=".npy file of row ids per token, for --cap")
     screen_cmd.add_argument("--cap", type=int, help="flag units with more events than this in one row")
+    screen_cmd.add_argument("--docs", help=".npy file of document ids per token, to flag one-document tails")
     screen_cmd.add_argument("--top", type=int, default=20)
     args = parser.parse_args()
 
@@ -360,12 +381,15 @@ def main() -> None:
         write_json(args.json, results)
     else:
         rows = None if args.rows is None else np.load(args.rows)
-        screen = tail_screen(acts, args.absolute, args.relative, args.cap, rows)
+        docs = None if args.docs is None else np.load(args.docs)
+        screen = tail_screen(acts, args.absolute, args.relative, args.cap, rows, docs)
         print(
             f"{acts.shape[0]} tokens, {acts.shape[1]} units; |a| >= {args.absolute:g} or >= {args.relative:g} x median"
         )
         for unit in np.argsort(-screen.count_relative, kind="stable")[: args.top]:
             flag = " over cap" if screen.over_cap[unit] else ""
+            if screen.documents is not None:
+                flag += f", {screen.documents[unit]} documents, top one {screen.top_document_share[unit]:.0%}"
             print(
                 f"unit {unit}: {screen.count_absolute[unit]} absolute, {screen.count_relative[unit]} relative, "
                 f"median |a| {screen.median_abs[unit]:.3g}, max |a| {screen.max_abs[unit]:.3g}{flag}"
