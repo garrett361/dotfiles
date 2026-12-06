@@ -26,8 +26,10 @@ events reverted, 1 that they lasted. `drop_persistence(values, steps, k, pre, po
 keep each unit's residual power spectrum, hence its autocorrelation (`phase_surrogate`: random Fourier phases, added
 back to the fitted trend). Autocorrelated noise with no events reads as a lasting step (residual lag-1 autocorrelation
 0.45 gave a profile near 0.8 in the self-test), so report the residuals' lag-1 autocorrelation and the profile minus
-that null. The correction is approximate: noise with no events read 0.0 to 0.1 after it in tests (Gaussian, heavy-tailed
-and autocorrelated). Events inflate the residuals' autocorrelation, which makes it conservative.
+that null. The correction is approximate: noise with no events read up to about 0.1 after it in tests (Gaussian,
+heavy-tailed and autocorrelated). Events inflate the residuals' autocorrelation, so the null grows with event depth and
+large events are understated; with residual autocorrelation well above 0, a corrected profile near or below 0 means not
+distinguishable from noise drops, never events that reverted.
 
 Trajectory. `function_space(values, weights)` turns each checkpoint into the vector `sqrt(w[u] / sum w) value[u, c]`, so
 squared distances are weighted mean squared changes. `speed_split(values, steps, weights, degree)` gives the speed per
@@ -178,15 +180,20 @@ def drop_persistence(
     weights: np.ndarray | None = None,
     null_draws: int = 4,
     seed: int = 0,
+    leave_one_out: bool = False,
 ) -> dict[str, Any]:
-    """Persistence of every drop beyond k, beside the same pipeline run on phase surrogates of the residuals."""
+    """Persistence of every drop beyond k, beside the same pipeline run on phase surrogates of the residuals.
+
+    With residual lag-1 autocorrelation well above 0, events less persistent than the noise's own apparent persistence
+    (the raw surrogate profile) cannot be told apart from noise drops, and the corrected profile can go negative; read
+    a corrected profile near or below 0 as not distinguishable, never as events that reverted."""
     values = np.asarray(values, dtype=np.float64)
 
     def pipeline(curves: np.ndarray) -> dict[str, Any]:
-        drops, rises = jumps(smooth_residual(curves, steps, degree, weights), k)
+        drops, rises = jumps(smooth_residual(curves, steps, degree, weights, leave_one_out), k)
         return persistence(curves, steps, drops, ~(drops | rises).any(axis=1), pre, post)
 
-    residuals = smooth_residual(values, steps, degree, weights)
+    residuals = smooth_residual(values, steps, degree, weights, leave_one_out)
     trend = values - residuals
     rng = np.random.default_rng(seed)
     observed = pipeline(values)
@@ -359,7 +366,9 @@ def main() -> None:
         "units": len(values),
         "checkpoints": len(steps),
         "asymmetry": asymmetry(drops, rises, args.k),
-        "persistence of drops": drop_persistence(values, steps, args.k, args.pre, args.post, args.degree, weights),
+        "persistence of drops": drop_persistence(
+            values, steps, args.k, args.pre, args.post, args.degree, weights, leave_one_out=args.leave_one_out
+        ),
         "speed split": speed_split(values, steps, weights, args.degree),
         "group steps": group_steps(values, steps, groups, weights, args.degree),
         "pca explained": pca_explained(vectors)[:5],
