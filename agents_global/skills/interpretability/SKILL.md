@@ -9,8 +9,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 
 ## Representations
 
-- How many directions does an activation cloud, or a linear readout of it, use, even over more tokens than fit in memory? `effective-dimensionality.md`, `scripts/effdim.py`, `scripts/moments.py`.
-- Did that change between checkpoints, or is it limited by sample size? `scripts/effdim.py --compare`, `--curve`.
+- How many directions does an activation cloud, or a linear readout of it, use (even over more tokens than fit in memory), did that change between checkpoints, and is it limited by sample size? `effective-dimensionality.md`, `scripts/effdim.py` (`--compare`, `--curve`), `scripts/moments.py`.
 - Does a low effective dimension mean capacity is unused? `effective-dimensionality.md`.
 - Is a weight, or a product of low-rank factors, low rank compared with its random init, the difference of two weights noise, or a cloud dominated by an offset or massive channels? `geometry.md`, `scripts/spectra.py`.
 - Which layers represent the same tokens alike? `cka.md`, `scripts/cka.py`.
@@ -27,15 +26,13 @@ Read only the file a line names; each script's module docstring documents it. Ru
 ## Interventions and attribution
 
 - Capture, ablate, scale, patch or freeze an activation? `hooks.md`, `scripts/hooks.py`.
-- A hook does nothing, or results differ from the production path? `hooks.md` (fused kernels, sharded tensors).
-- Sweep many units cheaply on a late sublayer? `hooks.md` (recomputing only the tail).
+- A hook does nothing or differs from the production path, or many units must be swept cheaply on a late sublayer? `hooks.md` (fused kernels, sharded tensors, recomputing only the tail).
 - Which ablation (zero, mean, median, resample), against what baseline, scored how? `ablations.md`.
 - How much of an effect is direct vs through a norm or other factors? `routes.md`, `scripts/routes.py`.
 - What did an intervention do to outputs (loss, entropy, top-1, KL, temperature)? `outputs.md`, `scripts/outputs.py`.
 
-## Training dynamics
+## Training dynamics (overview and shared rules: `training-dynamics.md`)
 
-- Which training-dynamics method fits the question? `training-dynamics.md`.
 - Is a parameter family's update signal or noise, and do its weights random-walk, drift or stay held? `update-noise.md`, `scripts/update_noise.py`.
 - Does a logged series oscillate, locked to the step index or free-running, and which metrics carry it? `periodicity.md`, `scripts/periodicity.py`.
 - Are there sharp events in per-document curves, how much motion is net drift, and did a group's rate change suddenly? `trajectories.md`, `scripts/trajectories.py`.
@@ -45,9 +42,8 @@ Read only the file a line names; each script's module docstring documents it. Ru
 
 ## Setup and statistics
 
-- Read a few tensors from a checkpoint, check a loader, or build a seeded probe set? `workflows.md`.
-- Interval on an effect over tokens of many documents, or on a paired ablation? `statistics.md`, `scripts/bootstrap.py`.
-- Interval on, or spikes in, a series over training steps? `statistics.md`, `scripts/bootstrap.py block|spikes`.
+- Read a few tensors from a checkpoint, swap parameters between checkpoints, find rows the optimizer never touched, check a loader, or build a seeded probe set? `workflows.md`.
+- Interval on an effect over tokens of many documents or on a paired ablation, or on (or spikes in) a series over training steps? `statistics.md`, `scripts/bootstrap.py` (`cluster`, `paired`, `block`, `spikes`).
 - Is the effect carried by a few documents, or is the selection circular? `statistics.md`.
 
 ## Core principles

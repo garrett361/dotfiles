@@ -12,7 +12,7 @@ Use this to measure what an intervention did to the model's next-token predictio
 
 `centered_logit_fit(z0, z1)` fits the base pass's centered logits as a multiple of the intervened pass's. Cosine near 1 with slope away from 1 means the intervention mostly rescales the logits, a temperature change; a large residual means it reshapes them. Unweighted, the long tail of unlikely tokens dominates the fit; weighted by `mean_probability(z0, z1)`, the likely tokens do. The two slopes can disagree, even on which side of 1 they fall, so use the entropy change as the summary of sharpening vs flattening and quote the slopes with their weighting named.
 
-To ask whether one model's own loss can be cut by a temperature (a calibration lever), use `heldout_temperature(logits, target, doc_ids, temperatures)`: NLL over a grid of output temperatures, best temperature chosen on even documents, saving measured on odd ones, with per-document savings for a `statistics.md` interval. Entropy minus NLL, or top-1 confidence minus accuracy, can swing by tens of millinats between checkpoints while the best temperature stays at 1 and the held-out saving at zero, so calibration metrics alone do not show a loss lever.
+To ask whether one model's own loss can be cut by a temperature (a calibration lever), use `heldout_temperature(logits, target, doc_ids, temperatures)`: NLL over a grid of output temperatures, best temperature chosen on even documents, saving measured on odd ones, with per-document savings for a `statistics.md` interval. Entropy minus NLL, or top-1 confidence minus accuracy, can swing between checkpoints while the best temperature stays at 1 and the held-out saving at zero, so calibration metrics alone do not show a loss lever.
 
 ## Null space and logit variance
 
