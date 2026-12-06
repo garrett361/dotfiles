@@ -16,7 +16,7 @@ Write one shared brief file for the round and point every agent at it; each agen
 - **Compute**: the slices the orchestrator hands each agent by message, "yours from the orchestrator's handover message until it reclaims them or <hard stop>, whichever is first". Word it by handover, never by clock time: permission checks read clock times literally and can refuse a later widening by message as escalation. The orchestrator holds, renews and releases every allocation; agents never start, renew or cancel one, and never touch other jobs. Name only the agent's own allocation, never another stream's as off limits: a later handover of that allocation by message is then refused by the permission check, which reads the brief literally.
 - **Ownership**: which branch, worktree or files each agent owns (git rules in SKILL.md).
 - **Checkpoints**: times or intervals, a three-line status (best result, current blocker, next step, including compute needed before the next checkpoint or compute it can hand back), and a progress file.
-- **Report**: the stream's terminal state (SKILL.md) with evidence; before and after numbers against the named baseline; what remains, each piece marked fundamental (with its measurement) or implementation (with the next step and expected gain).
+- **Report**: the stream's terminal state (SKILL.md) with evidence; before and after numbers against the named baseline; what remains, each piece marked fundamental (with its measurement) or implementation (with the next step and expected gain). Agents return report material as text in their final message and the orchestrator saves it: a harness may refuse a subagent's write of a report-like file, and asking the agent to write it under another name reads as a workaround.
 
 ## Per-agent brief
 

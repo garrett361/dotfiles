@@ -28,6 +28,7 @@ Release an allocation as soon as no stream has a known next use for it: when its
 - When any stream needs timing runs, keep one dedicated timing node, given to one timing agent at a time; when its time limit expires, allocate the same node again with `--nodelist`.
 - For a granted renewal, submit the successor before the running job ends with `--nodelist=<its nodes> --deadline=<hard stop> --time-min=<minutes>`: it starts on the same nodes when they free, and Slurm shortens its limit to fit the hard stop instead of dropping the job (`--deadline` alone removes a job that can no longer finish its full limit in time). Node-check it too.
 - Release with `scancel <job>`.
+- When higher-priority jobs share the partition, hold allocations through a background watchdog: it acquires up to a cap read from a file each loop (so you change the cap without restarting it), releases as many allocations as a pending higher-priority job needs within seconds, and writes the live job list to a file agents read before each `srun`. Release only on a real pending job, not on idle-pool thresholds, or it flaps and kills work minutes after starting it. Stop it by PID: `pkill -f <pattern>` also matches the shell running the command.
 
 Example: 8 machines, two development streams and one stream that needs 4-machine end-to-end runs. One allocation per stream's development machine (three), one timing node, and a 4-machine pool for the queue. When a development stream turns terminal, its machine takes single-machine queue work if any is waiting, else it is released.
 

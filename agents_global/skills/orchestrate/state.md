@@ -1,6 +1,6 @@
 # Orchestrator state
 
-Keep the round on disk before you need it: your context can be summarized or branched at any time. Keep the files in one directory outside every agent's worktree (scratch space), and name that directory in the shared brief.
+Keep the round on disk before you need it: your context can be summarized or branched at any time. Keep the files in one directory outside every agent's worktree (scratch space), and name that directory in the shared brief. Run `date -u` before writing a time into these files or a status line; estimated times drift by hours.
 
 ## Three files
 
