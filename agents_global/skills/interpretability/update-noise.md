@@ -1,0 +1,31 @@
+# Signal vs noise in a parameter family's updates
+
+Each optimizer step moves a weight by an update built from a noisy minibatch gradient. If consecutive gradients mostly agree, the updates add up and the weight travels in a direction (signal); if they mostly disagree, the weight wanders like a random walk (noise), and a weight average or a lower learning rate would remove much of what it accumulates. Use this to ask, per parameter family (routed experts, attention projections, norm gains), how much of each update is signal, whether the weights move like a random walk, drift, or are held back, and whether a weight's norm growth is learning or accumulated noise. `scripts/update_noise.py` holds every estimator; its docstring has the formulas.
+
+## Recipe
+
+1. Write down the optimizer's momentum rule from the code: `m = g + beta m` or the dampened `m = (1 - beta) g + beta m`, Nesterov or not, which gradient the logged statistics see (after clipping or a gradient clamp), and whether updates are orthogonalized or normalized.
+2. From logged per-family statistics (mean over a window), compare the momentum-gradient cosine `cos(m, g)` and the norm ratio `|m|^2 / |g|^2` with their pure-noise values `1 / sqrt(b)` and `b`, `b = 1 / (1 - beta^2)` (`update_noise.py stats --beta B --cos C --ratio R`). The norm ratio is the sensitive test: it rises linearly with the signal share `rho = |s|^2 / E|g|^2` with slope `a^2 - b`, `a = 1 / (1 - beta)`, while the cosine has no first-order term in `rho`.
+3. Invert the norm ratio for `rho` (`signal_share`). If the lag-1 cosine of consecutive gradients is available (consecutive gradients, or `g[t] = m[t] - beta m[t-1]` from consecutive buffers), pass it (`--lag1`): it separates `rho` from a lag-1 correlation of the noise. Without it the estimate assumes uncorrelated noise.
+4. Convert `rho` to a gradient noise scale with `--batch`, the family's effective batch per step (for a routed expert, the tokens routed to it): `rho = 1 / (1 + B_simple / B)`, where `B_simple = tr(Sigma) / |G|^2` is the simple noise scale of McCandlish et al. 2018, "An Empirical Model of Large-Batch Training" (their eq. 2.9; they report it differs from the curvature-weighted `B_noise` by a small factor). A family with `B` far below its noise scale learns from mostly noisy steps.
+5. As a cheap running monitor, the update-coherence ratio `C_K = |sum_k u[k]|^2 / sum_k |u[k]|^2` over the last `K` updates (`coherence_ratio`) is about `K` for directed steps, `coherence_null(beta, K)` for momentum-filtered noise (tending to `(1 + beta) / (1 - beta)`, 1 without momentum), and below it for oscillating or restored steps.
+6. Across checkpoints of one timeline in a constant-learning-rate window, flatten one family's weights per checkpoint and run `update_noise.py displacement family.npz` (keys `step_<N>`). It reports the slope of log Frobenius distance on log step gap over all pairs (0.5 random walk, 1 directed, below 0.5 held back), the cosine between consecutive non-overlapping deltas at equal spacing (0 for a random walk, 1 directed, negative when a restoring force pulls the weight back) with the restoring time it implies, and a fit of `D^2 = 2 s (1 - exp(-gap / tau)) |W|^2` whose `s` is the share of the weight's squared norm that is stationary noise.
+7. Get the null for your optimizer by simulation: `update_noise.py null --beta B --shape M N [--orthogonalize] [--nesterov] [--lr --wd]` runs the same update rule on pure-noise gradient matrices and prints every statistic above. Compare each family against it, not against the textbook values alone.
+8. For norm growth, iterate `noise_norm(r0, lrs, wd, update_rms, c)`: the weight RMS of fixed-size steps (`update_rms` per unit learning rate, from logged update norms) correlated through momentum, under decoupled weight decay, with `c = (1 + beta) / (1 - beta)` for white-noise gradients. Plot the logged RMS against it with zero free parameters, then fit `c` alone. Aligned steps would instead approach `update_rms / wd`, usually far above the data.
+
+## Reading the numbers
+
+- Norm ratio below `b` (cosine at or below the noise value): consecutive gradients anticorrelate, as in a period-2 oscillation (`periodicity.md`).
+- Exponent near 0.5 with consecutive cosines near 0: a free random walk. Exponent below 0.5 with negative consecutive cosines: the loss (or weight decay) holds the family; the restoring time says how long noise survives, and `s` how much of the weight is noise.
+- Under an optimizer with a fixed step size, every family diffuses at about the same rate per step; families differ in how hard they are pulled back, which sets their noise share.
+
+## Pitfalls
+
+- The cosine `cos(m, g)` barely moves for a small signal; a logged cosine at the noise value does not show `rho = 0`. Read the norm ratio.
+- A negative lag-1 correlation of the gradient noise lowers both statistics and can cancel a signal exactly (`masking_lag1`): without the lag-1 cosine, `rho` from the norm ratio is a lower bound whenever the gradients oscillate.
+- `rho` measures signal that stays coherent over the momentum horizon (about `1 / (1 - beta)` steps). A true gradient that rotates over hundreds of steps counts as noise here and as drift in the checkpoint statistics, so the two analyses answer different horizons.
+- Orthogonalizing or normalizing updates changes the momentum noise values (in one simulation at `beta = 0.95` the long-horizon coherence of orthogonalized pure-noise updates was about 28 against the linear 39). Take nulls from `null --orthogonalize`, not from the linear formulas.
+- Use one timeline: pairs across a restart that edits weights, a change of model form, or a fork mix two processes. Use a window of constant learning rate, or the displacement scales with the schedule, not the dynamics.
+- Decoupled weight decay is itself a restoring force with time constant about `1 / (lr wd)` steps for the weight (`1 / (2 lr wd)` for its squared norm). A restoring time near that value means decay, not the loss, holds the family.
+- Checkpoints saved on a fixed stride see the same phase of any oscillation that divides the stride; they cannot show the oscillation and can be biased by it (`periodicity.md`).
+- A per-family number averages over very different tensors; check the spread over tensors or experts before calling a family uniform.
