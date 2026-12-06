@@ -59,8 +59,8 @@ These measures describe the covariance of the cloud of tokens, not any one vecto
 - Outlier tokens (document starts, special tokens, sink positions) can dominate a pooled covariance as a massive channel does; report the measures with them excluded (`geometry.md`).
 - A dominant direction need not sit on one channel. When the top eigenvalue's share is large but no single channel's is, dropping a channel does nothing; report the top eigenvalue's share and the spectrum instead.
 - Cross-checkpoint comparisons need the same token set, the same `N`, the same centering and the same site (before or after a normalization layer changes the answer). A difference inside the paired interval is not a difference.
-- Bootstrap cost grows as the cube of the smaller of rows and channels per replicate. `effdim.py` defaults to 200 replicates; lower `--n` for very wide sites and say how many you used.
-- Per-channel standardization is itself unstable for heavy-tailed channels, since a few extreme rows set the standard deviation; also report robust scaling (divide each channel by its median absolute deviation, MAD) before running `effdim.py`.
+- Bootstrap cost grows as the cube of the smaller of rows and channels per replicate. `effdim.py` defaults to 200 replicates; for very wide sites lower `--n` or run the eigensolves on a GPU, and say how many replicates you used.
+- Per-channel standardization is itself unstable for heavy-tailed channels, since a few extreme rows set the standard deviation; also report robust scaling (divide each channel by its median absolute deviation, MAD) before running `effdim.py`. The MAD needs the rows, so from sums report only the standardized variant and say so.
 - Save float32 (`statistics.md`).
 - When stacking heads, streams or layers as extra rows, center within each group first, or the offsets between groups dominate the pooled spectrum. Concatenating them along the channel axis needs no per-group centering, since global centering already centers each block.
 - Name the token selection rule (documents, positions, masks, any activation threshold) beside every dimensionality number; a selected subset has its own spectrum.
