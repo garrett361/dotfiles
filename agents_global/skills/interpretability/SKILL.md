@@ -38,6 +38,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 - Which training-dynamics method fits the question? `training-dynamics.md`.
 - Is a parameter family's update signal or noise, and do its weights random-walk, drift or stay held? `update-noise.md`, `scripts/update_noise.py`.
 - Does a logged series oscillate, locked to the step index or free-running, and which metrics carry it? `periodicity.md`, `scripts/periodicity.py`.
+- Are there sharp events in per-document curves, how much motion is net drift, and did training turn? `trajectories.md`, `scripts/trajectories.py`.
 - What do the attempts of a resumed run show as a paired experiment, and how noisy is a checkpoint comparison? `forks.md`, `scripts/forks.py`.
 
 ## Setup and statistics

@@ -7,6 +7,7 @@ Training dynamics asks what the optimizer and the data are doing to a model over
 - Is a parameter family's update signal or noise, do its weights random-walk, drift or stay held back, and is its norm growth learning or accumulated noise? `update-noise.md`, `scripts/update_noise.py`.
 - Does a logged series oscillate at a period, is the oscillation locked to the step index or free-running, and which sparsely logged quantities carry it? `periodicity.md`, `scripts/periodicity.py`.
 - What do the attempts of a resumed run show as a paired experiment, and how noisy is a comparison between checkpoints or timelines? `forks.md`, `scripts/forks.py`.
+- Is a smooth learning curve a sum of sharp per-unit events, how long do they last, how much of the motion is net drift, and did training turn? `trajectories.md`, `scripts/trajectories.py`.
 - Is the difference of two weights (raw minus a weight average, two checkpoints) isotropic noise? `geometry.md` (`spectra.py diff`).
 - Intervals and spikes on a single step series: `statistics.md` (block bootstrap, `bootstrap.py spikes`).
 
