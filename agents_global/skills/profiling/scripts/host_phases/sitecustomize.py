@@ -131,9 +131,18 @@ def _start():
             patch(module_name, qualnames, wrap)
 
     class PatchOnImport(importlib.abc.MetaPathFinder):
+        resolving = threading.local()
+
         def find_spec(self, fullname, path, target=None):
-            if fullname not in pending:
+            if fullname not in pending or getattr(self.resolving, "name", None) == fullname:
                 return None
+            self.resolving.name = fullname
+            try:
+                return self._find_spec(fullname, path, target)
+            finally:
+                self.resolving.name = None
+
+        def _find_spec(self, fullname, path, target):
             for finder in sys.meta_path:
                 if finder is self:
                     continue

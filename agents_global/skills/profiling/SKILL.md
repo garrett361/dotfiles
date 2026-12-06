@@ -144,6 +144,10 @@ Runs, host and compiler:
 - Did a run compile in any JIT cache (Inductor, Triton, DeepGEMM, quack, CuTe DSL, torch extensions, KDA, TileLang)
   after step 1, including a warm start that wrote no listings? `scripts/compile_events.py --bundle <compile cache
   bundle> --start <job start epoch>` reads the bundle's members as listings (on a compute node).
+- Did two code versions load bit-identical state from one checkpoint (model, optimizer, dataloader, progress) on
+  every rank, a zero-effect gate for a checkpoint-load change? `scripts/state_hashes/` on PYTHONPATH (hashes the
+  arguments of a named load function after it returns; chains gil_probe, host_phases and the stack sampler), then
+  `scripts/state_hash_diff.py`. It hashes every byte, so keep it out of timing runs.
 - Does a prime-rl model change move logprobs, step time or peak memory on real weights, and which class did a
   module become? `scripts/prime_rl_logprob_ab.py`.
 
