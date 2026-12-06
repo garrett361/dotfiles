@@ -4,12 +4,13 @@
 # ///
 """Periodic oscillations in a logged training series: statistics, an order-destroying null, phase and cadence checks.
 
-`alternation_residual(x)` is `x[t] - (x[t-1] + x[t+1]) / 2`, which removes any trend smooth over three steps and keeps
-a period-2 alternation; `detrend(x, window)` subtracts a centered moving average of `window` steps (several periods
-long) for longer periods. `diff_autocorr(x)` is the lag-1 autocorrelation of first differences: -0.5 for white-noise
-changes, -1 for a pure up-down alternation. `power_ratio(x, period)` is the periodogram power at frequency `1 /
-period` over the median periodogram power at neighbouring frequencies (0.05 to 0.15 cycles per step away); the target
-power comes from an exact discrete Fourier transform, so periods that do not fall on a bin are allowed.
+`alternation_residual(x)` is `x[t] - (x[t-1] + x[t+1]) / 2`, which removes any trend smooth over three steps and keeps a
+period-2 alternation; `detrend(x, window)` subtracts a centered moving average of `window` steps (several periods long)
+for longer periods. `diff_autocorr(x)` is the lag-1 autocorrelation of first differences: -0.5 when the values are white
+noise around a smooth trend, near 0 for a random walk, -1 for a pure up-down alternation. `power_ratio(x, period)` is
+the periodogram power at frequency `1 / period` over the median periodogram power at neighbouring frequencies (0.05 to
+0.15 cycles per step away); the target power comes from an exact discrete Fourier transform, so periods that do not fall
+on a bin are allowed.
 
 `within_block_null(x, stat, block)` recomputes `stat` on copies of `x` whose values are permuted within non-overlapping
 blocks of `block` steps: it keeps the slow trend and the marginal distribution and destroys step order. A
@@ -23,14 +24,16 @@ windows) to a free-running dynamic. `local_phase(r, half)` is the oscillation's 
 <= half} (-1)^j r[t + j]`, which has the sign of the alternation at `t`.
 
 `carrier_correlation(phase, phase_steps, values, value_steps, offsets)` finds which sparsely logged quantities carry an
-oscillation seen in an every-step series: the correlation of each quantity's detrended values with `phase` at its
-logged steps, the same with the phase read one step later (a real carrier flips sign), and correlations at the given
-far offsets (beyond the phase's coherence time) as the null. `cadence(steps, period)` gives a metric's logging stride
-and how many of its samples fall on each residue modulo `period`; a stride that the period divides sees one phase only.
+oscillation seen in an every-step series: the correlation of each quantity's detrended values with `phase` at its logged
+steps, and correlations at the given far offsets (beyond the phase's coherence time) as the null. Reading the phase one
+step later flips every correlation's sign automatically (the phase is an alternating filter), so it is no check; use the
+far-offset null and a bystander quantity expected not to carry the oscillation. `cadence(steps, period)` gives a
+metric's logging stride and how many of its samples fall on each residue modulo `period`; a stride that the period
+divides sees one phase only.
 
-The CLI `scan` prints the statistics, nulls, phase summary and cadence of one series; `carrier` prints the carrier
-correlations of the columns of a sparse array; `--json OUT` saves them; `--self-test` checks every function on
-synthetic series with a planted oscillation.
+The CLI `scan` prints the statistics, nulls and cadence of one series, and the phase summary only when a statistic falls
+outside its null; `carrier` prints the carrier correlations of the columns of a sparse array; `--json OUT` saves them;
+`--self-test` checks every function on synthetic series with a planted oscillation.
 
 Usage:
   uv run --script periodicity.py scan SERIES.npy --steps STEPS.npy [--period 2] [--block 10] [--window 200]
@@ -44,7 +47,7 @@ from typing import Any
 
 import numpy as np
 
-from bootstrap import write_json
+from bootstrap import json_parent, write_json
 
 
 def alternation_residual(x: np.ndarray) -> np.ndarray:
@@ -143,7 +146,7 @@ def carrier_correlation(
     offsets: np.ndarray,
     trend: int = 9,
 ) -> dict[str, np.ndarray]:
-    """Correlation of each detrended column of values with the phase at its steps, one step later, and at offsets."""
+    """Correlation of each detrended column of values with the phase at its steps, and at far offsets as the null."""
     lookup = dict(zip(np.asarray(phase_steps).tolist(), np.asarray(phase, dtype=np.float64).tolist()))
     columns = np.asarray(values, dtype=np.float64).reshape(len(value_steps), -1)
     detrended = np.stack([detrend(columns[:, c], trend) for c in range(columns.shape[1])], axis=1)
@@ -152,7 +155,7 @@ def carrier_correlation(
         phase_at = np.array([lookup.get(s + offset, np.nan) for s in np.asarray(value_steps).tolist()])
         return np.array([_corr(detrended[:, c], phase_at) for c in range(columns.shape[1])])
 
-    return {"corr": at(0), "corr one step later": at(1), "null": np.stack([at(int(o)) for o in offsets])}
+    return {"corr": at(0), "null": np.stack([at(int(o)) for o in offsets])}
 
 
 def cadence(steps: np.ndarray, period: int = 2) -> dict[str, Any]:
@@ -183,7 +186,11 @@ def scan(x: np.ndarray, steps: np.ndarray, period: int, block: int, window: int,
             "null 2.5%": np.quantile(null, 0.025),
             "null 97.5%": np.quantile(null, 0.975),
         }
+    rejected = results["power ratio"]["observed"] > results["power ratio"]["null 97.5%"]
     if period == 2:
+        rejected |= results["diff autocorr"]["observed"] < results["diff autocorr"]["null 2.5%"]
+    results["oscillation beyond null"] = bool(rejected)
+    if period == 2 and rejected:
         results["phase"] = phase_summary(parity_amplitudes(residual(x), steps, window))
     return results
 
@@ -238,10 +245,10 @@ def self_test() -> None:
     found = carrier_correlation(
         phase, steps, np.stack([carrier, bystander], 1), sparse_steps, np.arange(1000, 3000, 200)
     )
-    assert found["corr"][0] > 0.5 and found["corr one step later"][0] < -0.5 and abs(found["corr"][1]) < 0.3, found
+    assert found["corr"][0] > 0.5 and abs(found["corr"][1]) < 0.3, found
     assert np.abs(found["null"]).max() < found["corr"][0] / 2, found["null"]
     print(
-        f"carrier correlation {found['corr'][0]:.2f}, one step later {found['corr one step later'][0]:.2f}, bystander"
+        f"carrier correlation {found['corr'][0]:.2f}, bystander"
         f" {found['corr'][1]:.2f}, null max |r| {np.abs(found['null']).max():.2f}"
     )
 
@@ -258,7 +265,8 @@ def self_test() -> None:
     assert power_ratio(detrend(seven, 71), period) > 50 and power_ratio(detrend(white, 71), period) < 5
     results = scan(x, steps, 2, 10, 200, 51, 20)
     assert results["diff autocorr"]["observed"] < results["diff autocorr"]["null 2.5%"]
-    assert results["power ratio"]["observed"] > results["power ratio"]["null 97.5%"]
+    assert results["power ratio"]["observed"] > results["power ratio"]["null 97.5%"] and "phase" in results
+    assert "phase" not in scan(white, steps, 2, 10, 200, 51, 20)
     print("power_ratio finds a period-7 sine off the frequency grid; scan puts both statistics outside their nulls")
     print("self-test passed")
 
@@ -269,7 +277,8 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
-    scan_cmd = sub.add_parser("scan")
+    common = json_parent()
+    scan_cmd = sub.add_parser("scan", parents=[common])
     scan_cmd.add_argument("series", help=".npy file, one value per logged step")
     scan_cmd.add_argument("--steps", required=True, help=".npy file of the step of each value (deduplicated, sorted)")
     scan_cmd.add_argument("--period", type=int, default=2)
@@ -277,7 +286,7 @@ def main() -> None:
     scan_cmd.add_argument("--window", type=int, default=200, help="window of the parity phase check, in steps")
     scan_cmd.add_argument("--trend", type=int, default=51, help="odd moving-average window for periods above 2")
     scan_cmd.add_argument("--n", type=int, default=200, help="null draws")
-    carrier_cmd = sub.add_parser("carrier")
+    carrier_cmd = sub.add_parser("carrier", parents=[common])
     carrier_cmd.add_argument("dense", help=".npy every-step series that shows the oscillation")
     carrier_cmd.add_argument("dense_steps", help=".npy steps of DENSE (consecutive)")
     carrier_cmd.add_argument("sparse", help=".npy sparsely logged quantities, steps x quantities")

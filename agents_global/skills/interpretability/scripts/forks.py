@@ -33,18 +33,19 @@ Usage:
 """
 
 import argparse
+import itertools
 from typing import Any
 
 import numpy as np
 
-from bootstrap import block_bootstrap, write_json
+from bootstrap import block_bootstrap, json_parent, write_json
 
 
 def split_attempts(steps: np.ndarray, values: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
     """Split a log written in order into attempts at every step that does not increase."""
     steps, values = np.asarray(steps), np.asarray(values)
     starts = np.concatenate([[0], np.flatnonzero(np.diff(steps) <= 0) + 1, [len(steps)]])
-    return [(steps[a:b], values[a:b]) for a, b in zip(starts[:-1], starts[1:])]
+    return [(steps[a:b], values[a:b]) for a, b in itertools.pairwise(starts)]
 
 
 def align(
@@ -172,6 +173,10 @@ def self_test() -> None:
         f" {state_part['shared share']:.2f}; its agreement by window {curve[:3].mean():.2f} -> {curve[-10:].mean():.2f}"
     )
 
+    common_part, own = rng.normal(size=20000), 0.5 * rng.normal(size=(2, 20000))
+    planted = variance_split(common_part + own[0], common_part + own[1])
+    assert abs(planted["sd independent"] - 0.5) < 0.01 and abs(planted["shared share"] - 0.8) < 0.01, planted
+    print(f"variance_split: shared sd 1, own sd 0.5 recovered as shared share {planted['shared share']:.3f}")
     noise = paired_noise(residual(va, "detrend:51"), residual(vb, "detrend:51"))
     assert noise["rms a - b"] < 0.5 * noise["rms a"], noise
     result = compare(va, vb, "detrend:51", window=200, block=50, n=200)
@@ -197,10 +202,11 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
-    split_cmd = sub.add_parser("split")
+    common = json_parent()
+    split_cmd = sub.add_parser("split", parents=[common])
     split_cmd.add_argument("steps", help=".npy steps in logging order, attempts concatenated")
     split_cmd.add_argument("values", help=".npy values, same length")
-    compare_cmd = sub.add_parser("compare")
+    compare_cmd = sub.add_parser("compare", parents=[common])
     for name in ("a", "a_steps", "b", "b_steps"):
         compare_cmd.add_argument(name, help=f".npy {name.replace('_', ' ')} (values may be steps x units)")
     compare_cmd.add_argument("--residual", default="detrend:51", help="alternation, detrend:W or second-difference")

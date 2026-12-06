@@ -27,11 +27,12 @@ document-clustered ratio-estimator standard error `sqrt(n/(n-1) sum_i (d_i - Del
 document i's summed difference, `w_i` its token count, `n` the number of documents and `N` the token count.
 
 `PoissonBootstrap(clusters, n, seed)` draws one Poisson(1) weight per cluster and replicate once; `.ratio(num, den)`
-gives the interval of `sum num / sum den` (a mean when `den` is omitted) and `.replicates(num, den)` the raw
-replicates. Every statistic computed from one instance shares the same draws, so differences and ratios of paired
-statistics (alt vs base on the same tokens) get correct intervals from replicate-wise arithmetic. A replicate in which
-every cluster with a nonzero `den` draws weight 0 is NaN; `.ratio` raises when any are, which happens for subgroups
-spanning fewer than about 20 clusters: report their per-cluster values instead.
+gives the interval of `sum num / sum den` (a mean when `den` is omitted) and `.replicates(num, den)` the raw replicates.
+Every statistic computed from one instance shares the same draws, so differences and ratios of paired statistics (alt vs
+base on the same tokens) get correct intervals from replicate-wise arithmetic. A replicate in which every cluster with a
+nonzero `den` draws weight 0 is NaN; `.ratio` raises when any are. For a subgroup of `k` clusters a replicate is NaN
+with probability `exp(-k)`, so at least one of `n` is with probability `1 - (1 - exp(-k))^n` (about 9% at `k = 10`, `n =
+2000`, and near certain at `k <= 6`): report per-cluster values for such subgroups.
 
 `wilson_interval(k, n, ci)` is the Wilson score interval for a prevalence `k / n`, sensible at `k = 0` and small `n`.
 `dedupe_steps(steps, values)` keeps the last value logged for each step (a resumed run logs some steps twice), and
@@ -291,11 +292,13 @@ def load_finite(path: str) -> np.ndarray:
 
 
 def jsonable(obj: Any) -> Any:
-    """Convert numpy values, named tuples and nested containers to plain JSON types."""
+    """Convert numpy values, named tuples and nested containers to plain JSON types, non-finite floats to None."""
     if isinstance(obj, np.ndarray):
-        return obj.tolist()
+        return jsonable(obj.tolist())
     if isinstance(obj, np.generic):
-        return obj.item()
+        return jsonable(obj.item())
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
     if isinstance(obj, tuple) and hasattr(obj, "_asdict"):
         return jsonable(obj._asdict())
     if isinstance(obj, dict):
@@ -309,7 +312,14 @@ def write_json(path: str | None, results: dict[str, Any]) -> None:
     """Write a CLI's printed numbers to `path` as JSON, so a checker recomputes from a file, not from printed text."""
     if path is not None:
         with open(path, "w") as f:
-            json.dump(jsonable(results), f, indent=1)
+            json.dump(jsonable(results), f, indent=1, allow_nan=False)
+
+
+def json_parent() -> argparse.ArgumentParser:
+    """A parent parser that gives a subcommand `--json OUT` without overriding the same option given before it."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", default=argparse.SUPPRESS, help="also write the printed numbers to this JSON file")
+    return common
 
 
 def format_estimate(name: str, estimate: Estimate, ci: float) -> str:
@@ -402,6 +412,7 @@ def self_test() -> None:
         "pairs": [[1, 2, 0.25]],
     }
     assert json.loads(json.dumps(jsonable(record)))["counts"] == [0, 1, 2]
+    assert jsonable({"gap": float("nan"), "tau": np.array([np.inf, 1.0])}) == {"gap": None, "tau": [None, 1.0]}
     print("jsonable: estimates, arrays, numpy scalars and tuples become plain JSON")
 
     assert wilson_interval(0, 10)[0] < 1e-12 and abs(wilson_interval(0, 10)[1] - 0.2775) < 1e-4
@@ -430,7 +441,8 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
-    paired_cmd = sub.add_parser("paired")
+    common = json_parent()
+    paired_cmd = sub.add_parser("paired", parents=[common])
     paired_cmd.add_argument("base", help=".npy file of per-token values without the intervention")
     paired_cmd.add_argument("alt", help=".npy file of per-token values with the intervention, same tokens")
     paired_cmd.add_argument("clusters", help=".npy file of cluster ids, one per token")
@@ -438,17 +450,17 @@ def main() -> None:
     paired_cmd.add_argument("--n", type=int, default=2000, help="Poisson bootstrap replicates")
     paired_cmd.add_argument("--seed", type=int, default=0)
     paired_cmd.add_argument("--ci", type=float, default=0.95)
-    spikes_cmd = sub.add_parser("spikes")
+    spikes_cmd = sub.add_parser("spikes", parents=[common])
     spikes_cmd.add_argument("values", help=".npy file of one value per logged step")
     spikes_cmd.add_argument("--steps", required=True, help=".npy file of the step of each value")
     spikes_cmd.add_argument("--window", type=int, default=200, help="previous steps in the median baseline")
     spikes_cmd.add_argument("--ratio", type=float, default=2.0, help="flag values at least this multiple of it")
-    wilson_cmd = sub.add_parser("wilson")
+    wilson_cmd = sub.add_parser("wilson", parents=[common])
     wilson_cmd.add_argument("k", type=float, help="count with the property")
     wilson_cmd.add_argument("n", type=float, help="total count")
     wilson_cmd.add_argument("--ci", type=float, default=0.95)
     for name in ("cluster", "block"):
-        command = sub.add_parser(name)
+        command = sub.add_parser(name, parents=[common])
         command.add_argument("values", help=".npy file of values (one per row, or one per step for block)")
         if name == "cluster":
             command.add_argument("clusters", help=".npy file of cluster ids, one per row")

@@ -36,7 +36,7 @@ from typing import Any
 
 import numpy as np
 
-from bootstrap import Estimate, percentile_interval, write_json
+from bootstrap import Estimate, json_parent, percentile_interval, write_json
 
 
 def paired_gap(
@@ -142,7 +142,8 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
-    gap_cmd = sub.add_parser("gap")
+    common = json_parent()
+    gap_cmd = sub.add_parser("gap", parents=[common])
     for name in ("rows_now", "rows_base", "ctrl_now", "ctrl_base"):
         gap_cmd.add_argument(name, help=f".npy per-document mean losses, {name.replace('_', ' at ')}")
     gap_cmd.add_argument("--n", type=int, default=2000)

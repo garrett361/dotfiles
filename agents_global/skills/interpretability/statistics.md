@@ -16,7 +16,7 @@ Tokens of one document share context, so they are not independent samples. A tok
 
 - The number of documents, not tokens, sets the interval width. With only a handful of documents no bootstrap gives a trustworthy interval: report the per-document values instead.
 - A statistic that resampling itself biases (spectral measures such as the participation ratio) needs the basic interval, `basic_interval`, rather than the percentile interval; `effective-dimensionality.md` explains why.
-- Similarity and dimensionality measures are biased at finite size (CKA of independent isotropic noise is about channels over channels plus rows, not 0), so compare each against a null baseline at the same `N`, such as shuffled rows.
+- Similarity and dimensionality measures are biased at finite size (CKA of independent isotropic noise is about `D / (D + N)` for `D` channels and `N` rows, not 0; `cka.md`), so compare each against a null baseline at the same `N`, such as shuffled rows.
 
 ## Token-pooled vs document-equal
 
@@ -35,7 +35,7 @@ An ablation scored on the same tokens as the unmodified model is a paired compar
 `PoissonBootstrap(doc_ids)` draws one Poisson(1) weight per document and replicate, once. Every statistic computed from the same instance uses the same draws, so a difference or ratio of two statistics on the same tokens (alt vs base, one category's share of another) gets its interval from replicate-wise arithmetic, keeping the pairing. It needs only per-document sums, so it is cheap for many statistics over many tokens.
 
 - A statistic built from sums (a covariance spectrum from moments, a ratio) gets its interval the same way: keep the sums per cluster, take `PoissonBootstrap(clusters).weights` (replicates x clusters), recompute the statistic from each replicate's weighted sums, and report the basic interval when resampling biases it (`effdim.py --moments`).
-- A subgroup spanning fewer than about 20 documents gets replicates in which all its documents draw weight 0; those are NaN and `.ratio` raises. Report per-document values for such subgroups.
+- In a subgroup of `k` documents, a replicate in which all of them draw weight 0 is NaN (probability `exp(-k)` each), and `.ratio` raises if any of the `n` replicates is: about a 9% chance at `k = 10` with 2000 replicates, near certain at `k <= 6`. Report per-document values for such subgroups.
 - If per-document sums are too large to keep (a Gram per document), assign whole documents at random to about 100 buckets (`scripts/moments.py` `bucket_ids`) and use the buckets as clusters.
 
 ## Prevalence

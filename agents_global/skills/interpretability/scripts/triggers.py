@@ -47,7 +47,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from bootstrap import write_json
+from bootstrap import json_parent, write_json
 
 
 class Span(NamedTuple):
@@ -312,7 +312,8 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
-    spans_cmd = sub.add_parser("spans")
+    common = json_parent()
+    spans_cmd = sub.add_parser("spans", parents=[common])
     spans_cmd.add_argument("acts", help=".npy file, one activation per token")
     spans_cmd.add_argument("pieces", help=".json list of decoded tokens, one string per token")
     spans_cmd.add_argument("doc_ids", help=".npy file, one document id per token")
@@ -320,7 +321,7 @@ def main() -> None:
     spans_cmd.add_argument("--before", type=int, default=5)
     spans_cmd.add_argument("--after", type=int, default=5)
     spans_cmd.add_argument("--threshold", type=float, help="also print the share at or above this activation")
-    screen_cmd = sub.add_parser("screen")
+    screen_cmd = sub.add_parser("screen", parents=[common])
     screen_cmd.add_argument("acts", help=".npy file, tokens x units")
     screen_cmd.add_argument("--absolute", type=float, required=True, help="absolute |activation| threshold")
     screen_cmd.add_argument("--relative", type=float, required=True, help="multiple of each unit's median |activation|")

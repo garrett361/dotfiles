@@ -14,14 +14,19 @@ rho) beta c`, the norm ratio `|m|^2 / |g|^2 = rho a^2 + (1 - rho) b (1 + 2 beta 
 0`, `c = 0`) gives cosine `1 / sqrt(b)` and norm ratio `b` (`noise_values`). The cosine has no first-order term in `rho`
 (`(a^2 / b - 1) / 2 = a - 1`), so it is blind to a small signal; the norm ratio is linear in `rho` with slope `a^2 - b`.
 Both depend on `rho` and `c` only through `rho (a - 1) + (1 - rho) beta c`, so a negative `c` (an oscillation) can
-cancel a signal exactly: `masking_lag1(beta, rho)` is the `c` that does.
+cancel a signal in the norm ratio exactly: `masking_lag1(beta, rho)` is the `c` that does. The two statistics carry the
+same information: with `X = rho (a - 1) + (1 - rho) beta c`, the norm ratio is `b (1 + 2 X)` and `b cos^2 = (1 + X)^2 /
+(1 + 2 X) >= 1`, so the cosine never falls below its noise value under this model and rises for a signal and for
+anticorrelated noise alike. A logged cosine below `1 / sqrt(b)` points to measurement noise or a different momentum or
+logging convention; the norm ratio rises for a signal and falls for anticorrelated noise.
 
 `signal_share(norm_ratio, beta, lag1_cos=None)` inverts the norm ratio: with the lag-1 cosine of consecutive gradients
 `cos(g[t], g[t-1]) = rho + (1 - rho) c` it solves for both, `rho = (R - b (1 + 2 beta lag1_cos)) / (a^2 - b (1 + 2
 beta))`; without it, it assumes `c = 0` and the result is only a lower bound when consecutive gradients anticorrelate.
-`noise_scale(rho, batch)` converts `rho` to the simple gradient noise scale of McCandlish et al. 2018, `B_simple =
-tr(Sigma) / |G|^2`, through `rho = 1 / (1 + B_simple / batch)`, where `batch` is the family's effective batch (for a
-routed expert, the tokens routed to it per step).
+With `dampened=True` the norm ratio is first divided by `(1 - beta)^2`, for buffers `m = (1 - beta) g + beta m` (an Adam
+first moment, an interpolating momentum). `noise_scale(rho, batch)` converts `rho` to the simple gradient noise scale of
+McCandlish et al. 2018, `B_simple = tr(Sigma) / |G|^2`, through `rho = 1 / (1 + B_simple / batch)`, where `batch` is the
+family's effective batch (for a routed expert, the tokens routed to it per step).
 
 `coherence_ratio(updates)` is `|sum_k u[k]|^2 / sum_k |u[k]|^2` over `K` consecutive updates: about `K` for directed
 steps, `coherence_null(beta, K) = 1 + (2 / K) sum_{j<K} (K - j) beta^j` for momentum-filtered noise (it tends to `(1 +
@@ -29,11 +34,13 @@ beta) / (1 - beta)`; 1 without momentum), below that for oscillating or restored
 
 Across checkpoints of one timeline, `pair_distances(steps, flats)` gives every pair's gap and Frobenius distance,
 `displacement_exponent(gaps, distances)` the log-log slope (0.5 random walk, 1 directed, below 0.5 confined),
-`consecutive_cosines(steps, flats)` the cosine between consecutive non-overlapping deltas (0 random walk, plus about
-`beta b / K` from momentum overlap at a gap of `K` steps, 1 directed, negative restored), `restoring_time(cos, gap)`
-inverts it under one restoring timescale `tau` (`cos = -(1 - exp(-gap / tau)) / 2`), and `restoring_fit(gaps,
-distances, norm)` fits `D^2 = 2 s (1 - exp(-gap / tau)) |W|^2`, whose `s` is the stationary noise share of the weight's
-squared norm (`tau` is infinite when no restoring is visible within 100 times the longest gap).
+`consecutive_cosines(steps, flats)` the cosine between consecutive non-overlapping deltas (0 random walk plus
+`momentum_overlap_cosine(beta, K) = beta (1 - beta^K)^2 / ((1 - beta)^2 K C_K)` from momentum overlap at a gap of `K`
+steps, `C_K = coherence_null(beta, K)`, about `beta b / K` for large `K`; 1 directed; negative restored),
+`restoring_time(cos, gap)` inverts it under one restoring timescale `tau` (`cos = -(1 - exp(-gap / tau)) / 2`), and
+`restoring_fit(gaps, distances, norm)` fits `D^2 = 2 s (1 - exp(-gap / tau)) |W|^2`, whose `s` is the stationary noise
+share of the weight's squared norm (`tau` is reported as infinite and `s` as NaN when the best `tau` exceeds three times
+the longest gap, where no restoring is identified; `s` is capped at 1).
 
 `noise_norm(r0, lrs, wd, update_rms, c)` iterates `r^2[t+1] = (1 - lr wd)^2 r^2[t] + c (update_rms lr)^2`, the weight
 RMS of a random walk of fixed-size steps (`update_rms` per unit lr) correlated through momentum (`c = (1 + beta) / (1 -
@@ -48,7 +55,7 @@ an `.npz` of flattened checkpoints keyed `step_<N>`) and `null` (statistics of a
 saves them; `--self-test` checks every function on synthetic sequences of known `rho`, `beta` and `c`.
 
 Usage:
-  uv run --script update_noise.py stats --beta 0.95 --cos 0.312 --ratio 10.1 [--lag1 -0.05] [--batch 4096]
+  uv run --script update_noise.py stats --beta 0.95 --cos 0.312 --ratio 10.1 [--lag1 -0.05] [--batch 4096] [--dampened]
   uv run --script update_noise.py displacement family.npz [--json out.json]
   uv run --script update_noise.py null --beta 0.95 --shape 64 64 --steps 4000 [--orthogonalize]
   uv run --script update_noise.py --self-test
@@ -60,7 +67,7 @@ from typing import Any
 
 import numpy as np
 
-from bootstrap import write_json
+from bootstrap import json_parent, write_json
 
 
 def momentum_constants(beta: float) -> tuple[float, float]:
@@ -87,9 +94,13 @@ def masking_lag1(beta: float, rho: float) -> float:
     return -rho * (a - 1) / ((1 - rho) * beta)
 
 
-def signal_share(norm_ratio: float, beta: float, lag1_cos: float | None = None) -> dict[str, float]:
+def signal_share(
+    norm_ratio: float, beta: float, lag1_cos: float | None = None, dampened: bool = False
+) -> dict[str, float]:
     """Signal share from |m|^2 / |g|^2, and the noise lag-1 correlation when cos(g[t], g[t-1]) is given."""
     a, b = momentum_constants(beta)
+    if dampened:
+        norm_ratio /= (1 - beta) ** 2
     if lag1_cos is None:
         return {"rho": (norm_ratio - b) / (a**2 - b), "lag1": 0.0}
     rho = (norm_ratio - b * (1 + 2 * beta * lag1_cos)) / (a**2 - b * (1 + 2 * beta))
@@ -111,6 +122,11 @@ def coherence_null(beta: float, k: int) -> float:
     """Expected coherence ratio of K consecutive momentum-filtered white-noise updates."""
     lags = np.arange(1, k)
     return float(1 + 2 / k * np.sum((k - lags) * beta**lags))
+
+
+def momentum_overlap_cosine(beta: float, k: int) -> float:
+    """Cosine of consecutive K-step sums of momentum-filtered white-noise updates."""
+    return float(beta * (1 - beta**k) ** 2 / ((1 - beta) ** 2 * k * coherence_null(beta, k)))
 
 
 def pair_distances(steps: np.ndarray, flats: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -153,9 +169,9 @@ def restoring_fit(gaps: np.ndarray, distances: np.ndarray, norm: float) -> dict[
         error = float(np.sum(np.square(target - share * shape)))
         best = min(best, (error, tau, share))
     residual = float(np.sqrt(best[0] / np.sum(target**2)))
-    if best[1] == grid[-1]:
+    if best[1] > 3 * gaps.max():
         return {"tau": float("inf"), "noise share": float("nan"), "relative residual": residual}
-    return {"tau": float(best[1]), "noise share": best[2], "relative residual": residual}
+    return {"tau": float(best[1]), "noise share": min(best[2], 1.0), "relative residual": residual}
 
 
 def noise_norm(r0: float, lrs: np.ndarray, wd: float, update_rms: float, c: float) -> np.ndarray:
@@ -224,12 +240,13 @@ def displacement_report(steps: np.ndarray, flats: np.ndarray) -> dict[str, Any]:
         "checkpoints": len(steps),
         "pairs": len(gaps),
         "exponent": displacement_exponent(gaps, distances),
-        "restoring fit": restoring_fit(gaps, distances, float(np.linalg.norm(flats[-1]))),
+        "restoring fit": restoring_fit(gaps, distances, float(np.sqrt(np.mean(np.sum(np.square(flats), axis=1))))),
     }
     if len(steps) > 2 and len(set(np.diff(steps).tolist())) == 1:
         cosines = consecutive_cosines(steps, flats)
         report["consecutive cosine"] = float(cosines.mean())
-        report["restoring time from cosine"] = restoring_time(float(cosines.mean()), float(steps[1] - steps[0]))
+        tau = restoring_time(float(cosines.mean()), float(steps[1] - steps[0]))
+        report["restoring time from cosine"] = tau if tau <= 3 * (steps[-1] - steps[0]) else float("inf")
     return report
 
 
@@ -257,6 +274,12 @@ def self_test() -> None:
     print(
         f"rho 0.01: cosine moves {cos_change:+.1%}, norm ratio {ratio_change:+.1%} (no first-order term in the cosine)"
     )
+    anticorrelated = predicted(beta, 0.0, -0.3)
+    assert anticorrelated["cos"] > noise_values(beta)["cos"] and anticorrelated["norm ratio"] < b, anticorrelated
+    for x in np.linspace(-0.45, 2, 50):
+        assert predicted(beta, 0.0, x / beta)["cos"] >= noise_values(beta)["cos"] - 1e-12
+    dampened = signal_share((1 - beta) ** 2 * predicted(beta, 0.05)["norm ratio"], beta, dampened=True)
+    assert abs(dampened["rho"] - 0.05) < 1e-12, dampened
     masked = predicted(beta, 0.02, masking_lag1(beta, 0.02))
     assert abs(masked["norm ratio"] - b) < 1e-9 and abs(masked["cos"] - noise_values(beta)["cos"]) < 1e-9
     assert signal_share(masked["norm ratio"], beta)["rho"] < 1e-9
@@ -270,11 +293,21 @@ def self_test() -> None:
     ratios = [coherence_ratio(updates[i : i + k]) for i in range(0, len(updates) - k + 1, k)]
     assert abs(np.mean(ratios) / coherence_null(beta, k) - 1) < 0.15, (np.mean(ratios), coherence_null(beta, k))
     assert abs(coherence_ratio(np.ones((k, 5))) - k) < 1e-9 and coherence_null(0.0, k) == 1
+    lag = np.abs(np.subtract.outer(np.arange(20), np.arange(20)))
+    autocov = beta**lag
+    assert (
+        abs(coherence_null(beta, 10) - autocov[:10, :10].sum() / 10) < 1e-12
+        and abs(coherence_null(0.9, 10) - 7.276) < 1e-3
+    )
+    overlap = autocov[:10, 10:].sum() / autocov[:10, :10].sum()
+    assert abs(momentum_overlap_cosine(beta, 10) - overlap) < 1e-12
     print(f"coherence ratio over {k} noise updates {np.mean(ratios):.1f} vs null {coherence_null(beta, k):.1f}")
 
     steps = np.arange(0, 3001, 250)
     walk = np.cumsum(rng.normal(size=(3001, 2000)), axis=0)[steps]
     drift = np.outer(steps, rng.normal(size=2000)) + 0.01 * walk
+    walk_fit = restoring_fit(*pair_distances(steps, walk), float(np.linalg.norm(walk[-1])))
+    assert walk_fit["tau"] == float("inf") and np.isnan(walk_fit["noise share"]), walk_fit
     tau = 800.0
     restored = np.zeros((3001, 2000))
     restored[0] = rng.normal(size=2000) / np.sqrt(1 - np.exp(-2 / tau))
@@ -315,15 +348,17 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     sub = parser.add_subparsers(dest="command")
-    stats_cmd = sub.add_parser("stats")
+    common = json_parent()
+    stats_cmd = sub.add_parser("stats", parents=[common])
     stats_cmd.add_argument("--beta", type=float, required=True, help="momentum coefficient of m = g + beta m")
     stats_cmd.add_argument("--cos", type=float, help="logged mean cos(m, g)")
     stats_cmd.add_argument("--ratio", type=float, help="logged mean |m|^2 / |g|^2")
     stats_cmd.add_argument("--lag1", type=float, help="mean cos(g[t], g[t-1]) of consecutive gradients")
     stats_cmd.add_argument("--batch", type=float, help="the family's effective batch per step, for the noise scale")
-    disp_cmd = sub.add_parser("displacement")
+    stats_cmd.add_argument("--dampened", action="store_true", help="the buffer is m = (1 - beta) g + beta m")
+    disp_cmd = sub.add_parser("displacement", parents=[common])
     disp_cmd.add_argument("checkpoints", help=".npz of flattened weights of one family, keyed step_<N>")
-    null_cmd = sub.add_parser("null")
+    null_cmd = sub.add_parser("null", parents=[common])
     null_cmd.add_argument("--beta", type=float, required=True)
     null_cmd.add_argument("--shape", type=int, nargs=2, default=(64, 64))
     null_cmd.add_argument("--steps", type=int, default=4000)
@@ -343,9 +378,10 @@ def main() -> None:
     if args.command == "stats":
         results = {"beta": args.beta, "noise": noise_values(args.beta)}
         noise = results["noise"]
-        print(f"pure noise at beta {args.beta}: cos {noise['cos']:.4f}, norm ratio {noise['norm ratio']:.3f}")
+        ratio_noise = noise["norm ratio"] * ((1 - args.beta) ** 2 if args.dampened else 1)
+        print(f"pure noise at beta {args.beta}: cos {noise['cos']:.4f}, logged norm ratio {ratio_noise:.4g}")
         if args.ratio is not None:
-            results["signal"] = signal_share(args.ratio, args.beta, args.lag1)
+            results["signal"] = signal_share(args.ratio, args.beta, args.lag1, args.dampened)
             note = (
                 "" if args.lag1 is not None else " (assumes uncorrelated noise: a lower bound if gradients alternate)"
             )
