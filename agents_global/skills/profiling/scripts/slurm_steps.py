@@ -12,7 +12,9 @@ heredoc, is matched on its first line), `--after`/`--before` (unix times) keep s
 `--mark NAME=UNIX_TIME` (repeatable) adds a point event, e.g. the batch script's first line from a file's mtime, or a
 process start computed from an application log. `--emit PREFIX` also prints one `PREFIX event=<name> start=.. end=..
 elapsed=.. gap=..` line per row (steps named `stepN_<name>` in time order, marks by name) followed by `--tags "k=v
-..."`, so phase_timers.py can take medians over several launches (e.g. `--by arm,event`).
+..."`, so phase_timers.py can take medians over several launches (e.g. `--by arm,event`); `--wide` prints all rows
+as one line instead (`<event>_start=.. <event>_elapsed=.. <event>_gap=..`), for phase_timers.py `--derive` across
+events (e.g. `--derive spawn=worker_create_start-step2_bash_start`).
 
 Usage: uv run --script slurm_steps.py JOBID [--origin UNIX_TIME] [--match REGEX] [--after T] [--before T]
        [--mark script_start=1796537192.8] [--csv out.csv] [--emit LAUNCH --tags "arm=b round=1"]
@@ -42,6 +44,7 @@ def main():
     parser.add_argument("--csv")
     parser.add_argument("--emit")
     parser.add_argument("--tags", default="")
+    parser.add_argument("--wide", action="store_true")
     args = parser.parse_args()
 
     fields = "JobID,JobName,Start,End,NNodes,State,SubmitLine"
@@ -92,11 +95,18 @@ def main():
             else:
                 event = f"step{steps_seen}_{step_name}"
                 steps_seen += 1
-            fields = f"start={begin - origin:.1f}" + ("" if end is None else f" end={end - origin:.1f} elapsed={elapsed:.1f}")
-            emitted.append(f"{args.emit} event={event} {fields} gap={gap:.1f} {args.tags}".rstrip())
+            values = {"start": begin - origin, "gap": gap}
+            if end is not None:
+                values.update(end=end - origin, elapsed=elapsed)
+            emitted.append((event, values))
         previous_end = max(previous_end, end if end is not None else begin)
-    for line in emitted:
-        print(line)
+    if args.emit and args.wide:
+        fields = " ".join(f"{event}_{key}={value:.2f}" for event, values in emitted for key, value in values.items())
+        print(f"{args.emit} {args.tags} {fields}")
+    elif args.emit:
+        for event, values in emitted:
+            fields = " ".join(f"{key}={value:.2f}" for key, value in values.items())
+            print(f"{args.emit} event={event} {fields} {args.tags}".rstrip())
     if args.csv:
         with open(args.csv, "w", newline="") as f:
             writer = csv.writer(f)
