@@ -10,6 +10,16 @@ the squared singular values, the top singular value's share of the squared Frobe
 `random_init_baseline(m, n)`: the participation ratio of an iid Gaussian matrix of the same shape, `mn / (m + n + 1)`
 as a ratio of expected traces, about `mn / (m + n)`.
 
+`sweep_stats(w, iters=50)` is the cheap version for sweeps over many matrices or checkpoints: the participation ratio
+`tr(G)^2 / ||G||_F^2` of the float32 Gram `G` of the shorter side, and the stable rank and top-1 share from its top
+eigenvalue by power iteration, with no eigensolve.
+
+`difference_stats(a, b, frac=0.05)` asks whether `D = a - b` (raw minus a weight average, two checkpoints, two forks)
+is isotropic noise: the participation ratio and stable rank of `D` over those of a Gaussian matrix of the same shape
+(near 1 for noise; the Gaussian stable rank is about `mn / (sqrt(m) + sqrt(n))^2`), and the share of `||D||^2` inside
+the top `k = frac min(m, n)` right and left singular subspaces of `a` beside `k / n` and `k / m`, its values for
+isotropic noise; a larger share means `D` rescales or rotates the weight's dominant directions.
+
 For a product of low-rank factors `W = U V^T` (`U` [m, r], `V` [n, r]), `lowrank_spectrum(u, v)` gives the same
 statistics without forming `W`: with QR factors `U = Q_u R_u` and `V = Q_v R_v`, the singular values of `W` are those of
 the `r x r` core `R_u R_v^T` (`lowrank_singular_values`). `lowrank_pr(u, v)` gives the participation ratio alone as
@@ -30,12 +40,14 @@ by every row), the mean per-row excess kurtosis across channels before and after
 with them masked.
 
 The CLI reads a `.npy` file, or an array of an `.npz` file named by `--key`: `weight` prints `weight_spectrum`,
-`lowrank` reads U and V (`--factor-key` names V inside an `.npz` FACTOR) and prints `lowrank_spectrum`, `cloud` prints
-`cloud_geometry` and `outlier_channels`, `rows` prints `row_pairs`. `--self-test` checks each against synthetic data
+`weight --fast` prints `sweep_stats` instead, `lowrank` reads U and V (`--factor-key` names V inside an `.npz` FACTOR)
+and prints `lowrank_spectrum`, `diff` reads A and B and prints `difference_stats`, `cloud` prints `cloud_geometry` and
+`outlier_channels`, `rows` prints `row_pairs`. `--self-test` checks each against synthetic data
 with known answers.
 
 Usage:
-  uv run --script spectra.py weight W.npy
+  uv run --script spectra.py weight W.npy [--fast]
+  uv run --script spectra.py diff RAW.npy AVERAGE.npy [--frac 0.05]
   uv run --script spectra.py lowrank U.npy V.npy
   uv run --script spectra.py cloud acts.npy [--top-k 4]
   uv run --script spectra.py rows W.npz --key router
@@ -86,6 +98,51 @@ def weight_spectrum(w: np.ndarray) -> dict[str, Any]:
     """Spectrum statistics of a 2-D weight matrix."""
     m, n = np.shape(w)
     return spectrum_stats(singular_values(w), (m, n))
+
+
+def sweep_stats(w: np.ndarray, iters: int = 50, seed: int = 0) -> dict[str, Any]:
+    """Participation ratio from traces, and stable rank and top-1 share from power iteration, of a 2-D matrix."""
+    w = np.asarray(w, dtype=np.float32)
+    gram = w @ w.T if w.shape[0] <= w.shape[1] else w.T @ w
+    trace = float(np.trace(gram, dtype=np.float64))
+    vector = np.random.default_rng(seed).normal(size=len(gram)).astype(np.float32)
+    for _ in range(iters):
+        vector = gram @ vector
+        vector /= np.linalg.norm(vector)
+    top = float(vector @ gram @ vector)
+    return {
+        "shape": w.shape,
+        "participation ratio": trace**2 / float(np.sum(np.square(gram, dtype=np.float64))),
+        "stable rank": trace / top,
+        "top-1 energy share": top / trace,
+        "random Gaussian participation ratio": random_init_baseline(*w.shape),
+    }
+
+
+def gaussian_stable_rank(m: int, n: int) -> float:
+    """Stable rank of an m x n iid Gaussian matrix, mn / (sqrt(m) + sqrt(n))^2 from its largest singular value."""
+    return m * n / (np.sqrt(m) + np.sqrt(n)) ** 2
+
+
+def difference_stats(a: np.ndarray, b: np.ndarray, frac: float = 0.05) -> dict[str, Any]:
+    """Rank of D = a - b against a same-shape Gaussian, and D's energy share in a's top singular subspaces."""
+    a, d = np.asarray(a, dtype=np.float64), np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64)
+    m, n = d.shape
+    k = max(1, round(frac * min(m, n)))
+    left, _, right_t = np.linalg.svd(a, full_matrices=False)
+    energy = float(np.square(d).sum())
+    stats = weight_spectrum(d)
+    return {
+        "shape": (m, n),
+        "k": k,
+        "D / a frobenius": float(np.sqrt(energy / np.square(a).sum())),
+        "participation ratio / Gaussian": stats["participation ratio"] / random_init_baseline(m, n),
+        "stable rank / Gaussian": stats["stable rank"] / gaussian_stable_rank(m, n),
+        "right top-k share": float(np.square(d @ right_t[:k].T).sum() / energy),
+        "right top-k share if isotropic": k / n,
+        "left top-k share": float(np.square(left[:, :k].T @ d).sum() / energy),
+        "left top-k share if isotropic": k / m,
+    }
 
 
 def lowrank_singular_values(u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -226,6 +283,29 @@ def self_test() -> None:
     ratio = gaussian["participation ratio"] / gaussian["random Gaussian participation ratio"]
     assert abs(ratio - 1) < 0.03, gaussian
     print(f"400 x 100 Gaussian: PR {gaussian['participation ratio']:.1f}, baseline mn/(m+n+1) {400 * 100 / 501:.1f}")
+    noise = rng.normal(size=(400, 100))
+    for matrix in (tall, noise):
+        fast, full = sweep_stats(matrix, iters=100), weight_spectrum(matrix)
+        for name in ("participation ratio", "stable rank", "top-1 energy share"):
+            assert abs(fast[name] / full[name] - 1) < 0.02, (name, fast[name], full[name])
+    print("sweep_stats: traces and power iteration match the full eigensolve on a spiked and a Gaussian matrix")
+
+    weight = rng.normal(size=(300, 120)) + 5 * random_orthonormal(rng, 300, 4) @ random_orthonormal(rng, 120, 4).T
+    isotropic_diff = difference_stats(weight, weight - 0.1 * rng.normal(size=weight.shape))
+    for name in ("participation ratio / Gaussian", "stable rank / Gaussian"):
+        assert abs(isotropic_diff[name] - 1) < 0.1, (name, isotropic_diff)
+    for side in ("right", "left"):
+        expected = isotropic_diff[f"{side} top-k share if isotropic"]
+        assert abs(isotropic_diff[f"{side} top-k share"] / expected - 1) < 0.35, (side, isotropic_diff)
+    left_top, _, right_top = np.linalg.svd(weight, full_matrices=False)
+    rescaled = difference_stats(weight, weight - 0.1 * left_top[:, :2] @ right_top[:2])
+    assert rescaled["right top-k share"] > 0.99 and rescaled["participation ratio / Gaussian"] < 0.1, rescaled
+    k_share = isotropic_diff["right top-k share if isotropic"]
+    print(
+        f"difference_stats: Gaussian D has PR / Gaussian {isotropic_diff['participation ratio / Gaussian']:.2f},"
+        f" top-k share {isotropic_diff['right top-k share']:.3f} (isotropic {k_share:.3f}); a rescaled top direction"
+        " puts all its energy in the top-k subspace"
+    )
 
     rows, offset = 4000, 20.0
     isotropic = rng.normal(size=(rows, d))
@@ -275,12 +355,14 @@ def self_test() -> None:
 def main() -> None:
     """Parse arguments and print the requested statistics."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", nargs="?", choices=("weight", "lowrank", "cloud", "rows"))
-    parser.add_argument("array", nargs="?", help=".npy or .npz file holding a 2-D array (U for lowrank)")
-    parser.add_argument("factor", nargs="?", help="V for lowrank, W = U V^T")
+    parser.add_argument("mode", nargs="?", choices=("weight", "lowrank", "diff", "cloud", "rows"))
+    parser.add_argument("array", nargs="?", help=".npy or .npz file holding a 2-D array (U for lowrank, A for diff)")
+    parser.add_argument("factor", nargs="?", help="V for lowrank (W = U V^T), B for diff (D = A - B)")
     parser.add_argument("--key", help="array name inside an .npz file")
     parser.add_argument("--factor-key", help="array name inside an .npz FACTOR file")
     parser.add_argument("--top-k", type=int, default=4, help="outlier channels to report and mask (cloud)")
+    parser.add_argument("--fast", action="store_true", help="weight: traces and power iteration, no eigensolve")
+    parser.add_argument("--frac", type=float, default=0.05, help="diff: top singular subspace as a share of rank")
     parser.add_argument("--json", help="also write the printed numbers to this JSON file")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -295,8 +377,13 @@ def main() -> None:
         raise ValueError(f"expected a 2-D array, got shape {x.shape}: reshape or slice it first")
     results: dict[str, Any] = {"mode": args.mode, "shape": x.shape}
     if args.mode == "weight":
-        results["weight"] = weight_spectrum(x)
+        results["weight"] = sweep_stats(x) if args.fast else weight_spectrum(x)
         print_stats(f"weight {x.shape}", results["weight"])
+    elif args.mode == "diff":
+        if args.factor is None:
+            parser.error("diff needs A and B")
+        results["diff"] = difference_stats(x, load(args.factor, args.factor_key), args.frac)
+        print_stats(f"D = A - B, {x.shape}", results["diff"])
     elif args.mode == "lowrank":
         if args.factor is None:
             parser.error("lowrank needs U and V")
