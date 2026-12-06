@@ -48,11 +48,12 @@ Quantities tracked over training steps or checkpoints (a unit's mean activation 
 
 ## Spikes in step series
 
-A resumed run logs some steps twice: keep the last value per step first (`dedupe_steps`). Then flag spikes against a causal baseline, the median of the previous `window` values (`rolling_median_spikes`, or `bootstrap.py spikes`), never a centered or global median, which lets the spike and later steps set their own baseline. State the window and the ratio, and report how many steps had too little history to be scored.
+A resumed run logs some steps twice: keep the last value per step first (`dedupe_steps`), after setting the attempts aside as a paired comparison (`forks.md`). Then flag spikes against a causal baseline, the median of the previous `window` values (`rolling_median_spikes`, or `bootstrap.py spikes`), never a centered or global median, which lets the spike and later steps set their own baseline. State the window and the ratio, and report how many steps had too little history to be scored.
 
 ## Pitfalls
 
 - An interval whose edge sits near zero can include or exclude zero depending on the bootstrap seed. Rerun with two or three seeds and more replicates; if the conclusion changes, report it as unresolved rather than picking the seed that excluded zero. Random choices in the experiment itself (which random units form the baseline) need their own repeats, separate from bootstrap seeds.
 - Two disjoint halves that agree are one draw of the sampling spread: their difference has about twice the full sample's standard error. That makes them a stability check, not an interval.
 - Selecting tokens or units by the quantity you then report is circular. Tokens chosen because unit `u` is high there will show `u` high there, and regression to the mean will make it look lower when measured again. Select on one split of documents and measure on a held-out split, or select by an independent criterion (token identity, a label) and then measure the unit.
+- A change between two checkpoints carries checkpoint noise (where the iterate happened to be) on top of the document interval; `forks.md` estimates it.
 - A float16 array overflows to infinity above 65504, which turns heavy-tailed activations or summed losses into `inf` and every statistic on them into `inf` or NaN. Save float32 (or `log10|a|`). The `bootstrap.py` CLI refuses non-finite inputs.

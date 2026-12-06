@@ -12,7 +12,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 - How many directions does an activation cloud, or a linear readout of it, use, even over more tokens than fit in memory? `effective-dimensionality.md`, `scripts/effdim.py`, `scripts/moments.py`.
 - Did that change between checkpoints, or is it limited by sample size? `scripts/effdim.py --compare`, `--curve`.
 - Does a low effective dimension mean capacity is unused? `effective-dimensionality.md`.
-- Is a weight, or a product of low-rank factors, low rank compared with its random init, or a cloud dominated by an offset or massive channels? `geometry.md`, `scripts/spectra.py`.
+- Is a weight, or a product of low-rank factors, low rank compared with its random init, the difference of two weights noise, or a cloud dominated by an offset or massive channels? `geometry.md`, `scripts/spectra.py`.
 - Which layers represent the same tokens alike? `cka.md`, `scripts/cka.py`.
 - What does an intermediate layer already predict? `lenses.md`, `scripts/lens.py`.
 
@@ -32,6 +32,13 @@ Read only the file a line names; each script's module docstring documents it. Ru
 - Which ablation (zero, mean, median, resample), against what baseline, scored how? `ablations.md`.
 - How much of an effect is direct vs through a norm or other factors? `routes.md`, `scripts/routes.py`.
 - What did an intervention do to outputs (loss, entropy, top-1, KL, temperature)? `outputs.md`, `scripts/outputs.py`.
+
+## Training dynamics
+
+- Which training-dynamics method fits the question? `training-dynamics.md`.
+- Is a parameter family's update signal or noise, and do its weights random-walk, drift or stay held? `update-noise.md`, `scripts/update_noise.py`.
+- Does a logged series oscillate, locked to the step index or free-running, and which metrics carry it? `periodicity.md`, `scripts/periodicity.py`.
+- What do the attempts of a resumed run show as a paired experiment, and how noisy is a checkpoint comparison? `forks.md`, `scripts/forks.py`.
 
 ## Setup and statistics
 

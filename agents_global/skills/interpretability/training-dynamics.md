@@ -1,0 +1,18 @@
+# Training dynamics
+
+Training dynamics asks what the optimizer and the data are doing to a model over steps and checkpoints, rather than what a fixed checkpoint computes: whether updates carry signal or noise, whether logged series oscillate, and what forks of a run show. Use this page to pick the method; each linked doc has the recipe, a script with a self-test, and its pitfalls.
+
+## Which doc
+
+- Is a parameter family's update signal or noise, do its weights random-walk, drift or stay held back, and is its norm growth learning or accumulated noise? `update-noise.md`, `scripts/update_noise.py`.
+- Does a logged series oscillate at a period, is the oscillation locked to the step index or free-running, and which sparsely logged quantities carry it? `periodicity.md`, `scripts/periodicity.py`.
+- What do the attempts of a resumed run show as a paired experiment, and how noisy is a comparison between checkpoints or timelines? `forks.md`, `scripts/forks.py`.
+- Is the difference of two weights (raw minus a weight average, two checkpoints) isotropic noise? `geometry.md` (`spectra.py diff`).
+- Intervals and spikes on a single step series: `statistics.md` (block bootstrap, `bootstrap.py spikes`).
+
+## Common ground
+
+- Write down the optimizer's update rule, learning-rate schedule, logging cadence and every restart or change of model form before reading any statistic; most surprises come from one of these.
+- Use one timeline in a constant-learning-rate window unless the question is about the schedule or a fork; label every point by its timeline.
+- Every statistic gets a null with the same cadence and length: a simulation of the optimizer on noise (`update_noise.py null`), an order-destroying permutation (`periodicity.py`), or the other attempt of a fork (`forks.py`).
+- Confirming an expected behavior (a random walk where the optimizer predicts one, a known oscillation, an exponent of 0.5) is a valid result and a check that the method works; report it with its null like any other.
