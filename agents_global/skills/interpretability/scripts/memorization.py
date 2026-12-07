@@ -17,11 +17,11 @@ from lag 0. It assumes updates linear in the buffer; orthogonalized or normalize
 nonlinearly, so read the curve as a guide there. A memorization gap that builds up over lags like this share is the
 momentum tail of that batch.
 
-For exposure events found in eval histories (a held-out document's loss dropping in one interval, `trajectories.md`),
-`ngram_share(document, segment, n)` is the share of the document's distinct `n`-grams of token ids that a training
-segment contains, `best_share(document, segments, n)` its maximum over segments, and `sign_test(a, b)` the two-sided
-binomial p-value that paired values `a` exceed `b` no more often than chance (ties dropped): best shares in the drop
-interval against a control interval, one pair per document.
+For exposure events found in eval histories (a held-out document's loss dropping in one interval,
+`eval-contamination.md`), `ngram_share(document, segment, n)` is the share of the document's distinct `n`-grams of token
+ids that a training segment contains, `best_share(document, segments, n)` its maximum over segments, and `sign_test(a,
+b)` the two-sided binomial p-value that paired values `a` exceed `b` no more often than chance (ties dropped): best
+shares in the drop interval against a control interval, one pair per document.
 
 The CLI `gap` reads four `.npy` files of per-document mean losses and prints the paired gap; `--json OUT` saves it;
 `--self-test` checks every function on synthetic data with a planted memorization effect and a near-duplicate.

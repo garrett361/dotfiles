@@ -38,6 +38,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 - Are there sharp events in per-document curves, how much motion is net drift, and did a group's rate change suddenly? `trajectories.md`, `scripts/trajectories.py`.
 - Which parameter families and depths carry a weight average's (EMA's) gain over the raw checkpoint? `weight-averages.md`, `scripts/weight_average.py`.
 - How much has a checkpoint memorized its recent training rows, and how fast does it forget? `memorization.md`, `scripts/memorization.py`.
+- Are eval sets contaminated by training text, and how much does it bias their loss? `eval-contamination.md`, `scripts/contamination.py`.
 - What do the attempts of a resumed run show as a paired experiment, and how noisy is a checkpoint comparison? `forks.md`, `scripts/forks.py`.
 
 ## Setup and statistics

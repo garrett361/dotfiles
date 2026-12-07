@@ -1,6 +1,6 @@
 # Memorization of training data across checkpoints
 
-A model's loss on the exact rows it just trained on is lower than on fresh rows of the same mix, and that advantage fades as training moves on. Use this to measure how much a checkpoint has memorized rows it saw, how fast that builds up and decays with the number of steps since the rows were trained, and to explain sharp loss drops of held-out documents by exposure to near-duplicates in the training data. `scripts/memorization.py` holds the statistics. Background: forgetting of memorized examples over training ([Jagielski et al. 2022, arXiv:2207.00099](https://arxiv.org/abs/2207.00099)), memorization dynamics of language models ([Tirumala et al. 2022, arXiv:2205.10770](https://arxiv.org/abs/2205.10770)) and near-duplicates in training data ([Lee et al. 2021, arXiv:2107.06499](https://arxiv.org/abs/2107.06499)).
+A model's loss on the exact rows it just trained on is lower than on fresh rows of the same mix, and that advantage fades as training moves on. Use this to measure how much a checkpoint has memorized rows it saw, how fast that builds up and decays with the number of steps since the rows were trained, and (with `eval-contamination.md`) to explain sharp loss drops of held-out documents by exposure to near-duplicates in the training data. `scripts/memorization.py` holds the statistics. Background: forgetting of memorized examples over training ([Jagielski et al. 2022, arXiv:2207.00099](https://arxiv.org/abs/2207.00099)), memorization dynamics of language models ([Tirumala et al. 2022, arXiv:2205.10770](https://arxiv.org/abs/2205.10770)) and near-duplicates in training data ([Lee et al. 2021, arXiv:2107.06499](https://arxiv.org/abs/2107.06499)).
 
 ## Recipe: rows of known steps
 
@@ -11,11 +11,7 @@ A model's loss on the exact rows it just trained on is lower than on fresh rows 
 5. Check the built-in null: for a checkpoint before the rows' step the gap must be zero within its interval. Score the rows of several steps at several checkpoints to get the gap against lag (steps since training), and compare its build-up with the share of the batch's gradient that momentum has applied by each lag (`momentum_applied_share`, exact for updates linear in the momentum buffer, a guide for orthogonalized or normalized updates).
 6. If the run keeps weight averages, score an average and the raw checkpoint of the same step on the same rows: the average's gap relative to never-seen rows shows how much of the recency-specific memorization averaging removes.
 
-## Recipe: exposure dips in eval histories
-
-1. Flag held-out documents whose loss drops sharply in one checkpoint interval and partly stays down afterwards (`trajectories.md`, jumps and out-of-sample persistence).
-2. Replay the training rows of that interval and of a control interval of equal length, read only segments from the document's own source, and score each segment by the share of the document's distinct long n-grams it contains (`ngram_share`, `best_share`; 13-token n-grams are long enough to make chance matches rare).
-3. Report the best share in the drop interval against the control interval for every flagged document, with a sign test across documents (`sign_test`).
+Sharp loss drops of held-out documents from near-duplicates in the training data are eval contamination: `eval-contamination.md` detects, confirms and sizes them (`ngram_share` and `best_share` here score a handful of segments; `contamination.py` scans a whole interval).
 
 ## Pitfalls
 

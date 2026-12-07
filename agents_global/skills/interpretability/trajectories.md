@@ -11,7 +11,7 @@ A smooth aggregate learning curve can hide sharp changes in individual units (a 
 5. Jump rates themselves have no model-free null: the Gaussian tail rate `P(z > k)` that `asymmetry` prints is a reference only, and heavy-tailed noise exceeds it several-fold. Rest claims about events on the asymmetry and on persistence, not on counts.
 6. For the trajectory as a whole, treat each checkpoint as the vector of `sqrt(weight)`-scaled unit values (`function_space`) and split the speed per interval into the share along the overall direction (`speed_split`, the drift share of the squared motion) and the ratio of the units' own smooth fits' squared speed to it (which can exceed 1 where the fits move more than the data).
 7. For shared changes of rate (a phase-transition-like period), pool each group's units into one curve and read each interval's change beyond a log-step trend in robust standard deviations (`group_steps`, with `groups` in the `.npz`). Show a positive control on the same plot (a known schedule change or restart must stand out) and state the detection limit in standard deviations and in the value's units.
-8. If a mechanism is proposed for events (for example exposure to a near-duplicate in the training data), test it directly on a sample of events against control intervals.
+8. If a mechanism is proposed for events (for example exposure to a near-duplicate in the training data, `eval-contamination.md`), test it directly on a sample of events against control intervals.
 
 ## Pitfalls
 

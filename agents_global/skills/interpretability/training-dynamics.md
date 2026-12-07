@@ -8,7 +8,8 @@ Training dynamics asks what the optimizer and the data are doing to a model over
 - Does a logged series oscillate at a period, is the oscillation locked to the step index or free-running, and which sparsely logged quantities carry it? `periodicity.md`, `scripts/periodicity.py`.
 - What do the attempts of a resumed run show as a paired experiment, and how noisy is a comparison between checkpoints or timelines? `forks.md`, `scripts/forks.py`.
 - Is a smooth learning curve a sum of sharp per-unit events, how long do they last, how much of the motion is net drift, and did the rate change suddenly for whole groups? `trajectories.md`, `scripts/trajectories.py`.
-- How much has a checkpoint memorized rows it trained on, how fast does that fade, and do held-out loss drops come from near-duplicates in the training data? `memorization.md`, `scripts/memorization.py`.
+- How much has a checkpoint memorized rows it trained on, and how fast does that fade? `memorization.md`, `scripts/memorization.py`.
+- Do held-out loss drops come from copies of eval documents in the training data, and how much do they bias an eval set's loss? `eval-contamination.md`, `scripts/contamination.py`.
 - Which parameter families and depths carry a weight average's (EMA's) gain over the raw checkpoint? `weight-averages.md`, `scripts/weight_average.py`.
 - Is the difference of two weights (raw minus a weight average, two checkpoints) isotropic noise? `geometry.md` (`spectra.py diff`).
 - Intervals and spikes on a single step series: `statistics.md` (block bootstrap, `bootstrap.py spikes`).
