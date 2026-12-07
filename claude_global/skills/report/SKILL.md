@@ -12,7 +12,7 @@ For reports on what is in a dataset, also read `data.md`.
 ## Order
 
 - Open with summary cards: three or four, each a short label, the answer in a few words, and one or two supporting lines. A reader who stops after the cards should know the conclusion. State each comparison in words a reader can act on without arithmetic ("7% slower than X", not "1.07x"); keep the ratio in the table.
-- Lead every section with its main point in the first sentence, then give the evidence. Never build up to a conclusion. Rarely put more than one sentence of lead-in before a section's chart or table, and keep the text after it to a few lines; explanation the reader does not need for the result goes to the appendix or a collapsed block.
+- Lead every section with its main point in one plain sentence a newcomer can follow, with few or no numbers, then give the evidence. Never build up to a conclusion. Caveats about one sample or a borderline value go to the figure notes, not the lead. Rarely put more than one sentence of lead-in before a section's chart or table, and keep the text after it to a few lines; explanation the reader does not need for the result goes to the appendix or a collapsed block.
 - When it matters, state the scope up front (what the numbers do and do not cover, including what each headline parameter means in practice, such as the data a sequence length holds), and close with what was not tested yet.
 - Get the reader to the charts and tables fast. Side investigations, no-go explanations, per-run tables and history each get one line in a table or a bullet with a link to their source, never their own multi-paragraph or multi-table section, unless the user asks for one.
 - Split the page into a main body and an appendix after a labeled divider. In the main body every element states a finding or shows the evidence for one. When the report reaches a conclusion or proposal, close the main body with a short "What would change the picture" section: each measurement or decision that would overturn or reorder it, the next step, and what it would change. Supporting material (method, robustness checks, history, how to reproduce, open questions) goes in the appendix.
@@ -22,6 +22,7 @@ For reports on what is in a dataset, also read `data.md`.
 ## Show, then tell
 
 - Assume every draft is too prose-heavy, and plan the figures before the text. For each finding, first ask which visual carries it (a chart of the measured series over steps or sizes, a breakdown bar, a heatmap, a timeline, a mechanism diagram); the runs' own metric files usually hold the data. Text is the lead line and the caption. On every revision, replace prose with a visual before adding anything.
+- Above each chart, say in one line what one point or bar is (what was measured, on what, against what), so a reader can read the chart without the method section.
 - Draw a diagram for each mechanism the report explains. Use a table only for values a chart cannot carry, and prose last.
 - Show a mechanism as cartoons in sequence: one panel per state, with each arrow labeled by the change between them.
 - When the answer depends on a few quantities, map the decision space: put them on the axes, shade the regions (works, fails, does not fit), draw the boundary from a simple model, and place each concrete design as a point, with an arrow where a design moves.
