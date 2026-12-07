@@ -60,6 +60,6 @@ Read only the file a line names; each script's module docstring documents it. Ru
 
 - This file is a one-screen index: a plain question and its file pointer per line. Every feature gets one line; every doc and script appears on at least one. Details go in the doc or docstring; past one screen, cut or regroup first.
 - Public and generic PyTorch: never name or specialize to a codebase, trainer, launcher, config or model class, or include a studied model's specifics (names, indices, steps, hosts, users, real numbers). Use placeholders and toy examples.
-- Scripts: numpy ones declare dependencies inline; each keeps a CPU `--self-test` and passes `ruff` at line length 120.
+- Scripts: numpy ones declare dependencies inline; each keeps a CPU `--self-test` and passes `ruff check --line-length 120 --extend-select E501` and `ruff format --line-length 120 --check`.
 - Docs are flat and tightly scoped: first a short plain-language opening a newcomer can read in seconds (what the technique is and when to use it, minimal jargon, any unavoidable term defined, the papers it rests on as arXiv or DOI hyperlinks), then the recipe, then pitfalls.
 - When this skill is missing, wrong, ambiguous or stale, propose an edit (wording plus what exposed it) at a break or in your final report; edit after user approval. Edits must help any agent on any model; a cut or correction beats an addition.
