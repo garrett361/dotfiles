@@ -1,6 +1,6 @@
 # Spectra and geometry
 
-Use this when you want to know how many directions a weight matrix (or a product of low-rank factors) uses, whether the difference of two weights is noise, whether an activation cloud is dominated by a shared offset or a few massive channels, or how a set of rows (router rows, expert or unembedding vectors) sits relative to each other. For the covariance-based effective dimensionality of activations with bootstrap intervals, use `effective-dimensionality.md`.
+Use this when you want to know how many directions a weight matrix (or a product of low-rank factors) uses, whether the difference of two weights is noise, whether an activation cloud is dominated by a shared offset or a few massive channels, or how a set of rows (router rows, expert or unembedding vectors) sits relative to each other. For the covariance-based effective dimensionality of activations with bootstrap intervals, use `effective-dimensionality.md`. Background: weight spectra against random-matrix baselines ([Martin and Mahoney 2018, arXiv:1810.01075](https://arxiv.org/abs/1810.01075)) and massive activations ([Sun et al. 2024, arXiv:2402.17762](https://arxiv.org/abs/2402.17762)).
 
 ## Recipe
 

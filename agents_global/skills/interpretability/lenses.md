@@ -1,6 +1,6 @@
 # Logit and Jacobian lenses
 
-A lens reads an intermediate layer's residual stream as if it were the last layer's, showing what the model would predict if it stopped there. The logit lens applies the final normalization and output head directly; the Jacobian lens first maps the residual through a fitted linear approximation of the remaining layers, which reads early layers better. Use this when you want to read what an intermediate layer already predicts, or to find the depth at which the final prediction forms.
+A lens reads an intermediate layer's residual stream as if it were the last layer's, showing what the model would predict if it stopped there. The logit lens applies the final normalization and output head directly; the Jacobian lens first maps the residual through a fitted linear approximation of the remaining layers, which reads early layers better. Use this when you want to read what an intermediate layer already predicts, or to find the depth at which the final prediction forms. Background: the logit lens (nostalgebraist 2020, a blog post, not on arXiv) and the tuned lens, which learns a map per layer ([Belrose et al. 2023, arXiv:2303.08112](https://arxiv.org/abs/2303.08112)).
 
 ## Recipe
 

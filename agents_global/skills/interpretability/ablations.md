@@ -1,6 +1,6 @@
 # Ablations
 
-Use this when removing a unit, head or channel to test whether the model needs it: which replacement value to use, what to compare against, and how to score the result. `hooks.md` covers the mechanics (`ablate_units`, `AblationSpec`, `positions`, `donor_patch`); `routes.md` covers splitting an effect into the paths it takes.
+Use this when removing a unit, head or channel to test whether the model needs it: which replacement value to use, what to compare against, and how to score the result. `hooks.md` covers the mechanics (`ablate_units`, `AblationSpec`, `positions`, `donor_patch`); `routes.md` covers splitting an effect into the paths it takes. Background: how the replacement and the metric change the result ([Zhang and Nanda 2023, arXiv:2309.16042](https://arxiv.org/abs/2309.16042)), and later layers compensating for an ablation ([McGrath et al. 2023, arXiv:2307.15771](https://arxiv.org/abs/2307.15771)).
 
 ## Recipe
 

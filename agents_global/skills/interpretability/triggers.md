@@ -1,6 +1,6 @@
 # Mining what activates a unit
 
-Use this when you have a unit's per-token activations and want to say what text it responds to. The trap is circular evidence: tokens chosen because the unit is high always look like they excite it, so every test here defines its tokens from the text itself (a pattern, a repeat, a changed context) and then reads the unit.
+Use this when you have a unit's per-token activations and want to say what text it responds to. The trap is circular evidence: tokens chosen because the unit is high always look like they excite it, so every test here defines its tokens from the text itself (a pattern, a repeat, a changed context) and then reads the unit. Background: [Bolukbasi et al. 2021, arXiv:2104.07143](https://arxiv.org/abs/2104.07143) show how a unit's top-activating text can suggest a simple concept the unit does not encode.
 
 ## Recipe
 

@@ -1,6 +1,6 @@
 # Statistics for interpretability findings
 
-Use this when putting an interval on an effect measured over tokens, documents or training steps, or when deciding whether an effect is real or carried by a few documents.
+Use this when putting an interval on an effect measured over tokens, documents or training steps, or when deciding whether an effect is real or carried by a few documents. Background: the bootstrap ([Efron 1979, doi:10.1214/aos/1176344552](https://doi.org/10.1214/aos/1176344552)), the block bootstrap for dependent series ([Künsch 1989, doi:10.1214/aos/1176347265](https://doi.org/10.1214/aos/1176347265)) and the Wilson score interval ([Wilson 1927, doi:10.1080/01621459.1927.10502953](https://doi.org/10.1080/01621459.1927.10502953)).
 
 ## Recipe
 

@@ -1,6 +1,6 @@
 # Mixture-of-experts routing
 
-A mixture-of-experts layer holds many parallel MLPs (experts) and a small router that sends each token to a few of them (its top k). Use this when you want to describe how a mixture-of-experts layer routes tokens (load balance, dead experts, specialization by data domain or token identity, experts that fire together) or to test what routing contributes by intervening on the router.
+A mixture-of-experts layer holds many parallel MLPs (experts) and a small router that sends each token to a few of them (its top k). Use this when you want to describe how a mixture-of-experts layer routes tokens (load balance, dead experts, specialization by data domain or token identity, experts that fire together) or to test what routing contributes by intervening on the router. Background: the sparsely gated layer ([Shazeer et al. 2017, arXiv:1701.06538](https://arxiv.org/abs/1701.06538)), load balancing ([Fedus et al. 2021, arXiv:2101.03961](https://arxiv.org/abs/2101.03961)) and a load-balancing bias used only for selection ([Wang et al. 2024, arXiv:2408.15664](https://arxiv.org/abs/2408.15664)).
 
 ## Recipe
 

@@ -1,6 +1,6 @@
 # Attention heads
 
-An attention head lets each token read from earlier tokens, weighting them by an attention pattern. Use this to describe where each head looks: nearby tokens, the previous token, far back, or a sink (a fixed position, here the first token, that heads attend to when they have nothing useful to read). It also finds copy heads (induction heads), which spot an earlier occurrence of the current token and predict the token that followed it, and describes the memory of linear-attention layers, which keep a fixed-size running state instead of attending to every earlier token.
+An attention head lets each token read from earlier tokens, weighting them by an attention pattern. Use this to describe where each head looks: nearby tokens, the previous token, far back, or a sink (a fixed position, here the first token, that heads attend to when they have nothing useful to read). It also finds copy heads (induction heads), which spot an earlier occurrence of the current token and predict the token that followed it, and describes the memory of linear-attention layers, which keep a fixed-size running state instead of attending to every earlier token. Background: induction heads ([Olsson et al. 2022, arXiv:2209.11895](https://arxiv.org/abs/2209.11895)), attention sinks ([Xiao et al. 2023, arXiv:2309.17453](https://arxiv.org/abs/2309.17453)) and linear attention ([Katharopoulos et al. 2020, arXiv:2006.16236](https://arxiv.org/abs/2006.16236)).
 
 ## Pattern statistics
 

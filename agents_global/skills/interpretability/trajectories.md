@@ -1,6 +1,6 @@
 # Events and shared changes in training trajectories
 
-A smooth aggregate learning curve can hide sharp changes in individual units (a document's loss dropping in one checkpoint interval) and changes of direction in what the model is learning. Use this when you have one value per unit per checkpoint (per-document losses at every checkpoint, per-probe scores) and want to know whether the smooth curve is a sum of sharp events, how long such events last, how much of the model's motion between checkpoints is net progress rather than churn that is walked back, and whether some period of training changed rate for many units at once. `scripts/trajectories.py` holds the steps.
+A smooth aggregate learning curve can hide sharp changes in individual units (a document's loss dropping in one checkpoint interval) and changes of direction in what the model is learning. Use this when you have one value per unit per checkpoint (per-document losses at every checkpoint, per-probe scores) and want to know whether the smooth curve is a sum of sharp events, how long such events last, how much of the model's motion between checkpoints is net progress rather than churn that is walked back, and whether some period of training changed rate for many units at once. `scripts/trajectories.py` holds the steps. Background: why principal components of any random walk, training trajectories included, look alike ([Antognini and Sohl-Dickstein 2018, arXiv:1806.08805](https://arxiv.org/abs/1806.08805)).
 
 ## Recipe
 

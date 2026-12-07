@@ -1,6 +1,6 @@
 # Output-side measurements
 
-Use this to measure what an intervention did to the model's next-token predictions: the loss, how spread out the predictions are (entropy), how often the top prediction changes (top-1), and how far the whole distribution moved (KL divergence). It also tests whether the change only sharpens or flattens the predictions (a temperature change), whether a direction written into the final hidden state is invisible to the output head, and whether predictions shift toward common tokens.
+Use this to measure what an intervention did to the model's next-token predictions: the loss, how spread out the predictions are (entropy), how often the top prediction changes (top-1), and how far the whole distribution moved (KL divergence). It also tests whether the change only sharpens or flattens the predictions (a temperature change), whether a direction written into the final hidden state is invisible to the output head, and whether predictions shift toward common tokens. Background: temperature scaling for calibration ([Guo et al. 2017, arXiv:1706.04599](https://arxiv.org/abs/1706.04599)).
 
 ## Recipe
 

@@ -1,6 +1,6 @@
 # Periodicity in logged training series
 
-A training metric can oscillate with a fixed period, most often 2 (up on one step, down on the next), from the optimizer bouncing across a sharp direction, from data interleaving, or from the logging itself. Use this to decide whether a per-step series (a gradient norm, a logit statistic, the loss) really oscillates at a given period, whether the oscillation is a free-running dynamic or an artifact locked to the step index, and which sparsely logged quantities carry it. `scripts/periodicity.py` holds the statistics and nulls.
+A training metric can oscillate with a fixed period, most often 2 (up on one step, down on the next), from the optimizer bouncing across a sharp direction (the edge of stability: [Cohen et al. 2021, arXiv:2103.00065](https://arxiv.org/abs/2103.00065) for gradient descent, [Cohen et al. 2022, arXiv:2207.14484](https://arxiv.org/abs/2207.14484) for Adam), from data interleaving, or from the logging itself. Use this to decide whether a per-step series (a gradient norm, a logit statistic, the loss) really oscillates at a given period, whether the oscillation is a free-running dynamic or an artifact locked to the step index, and which sparsely logged quantities carry it. `scripts/periodicity.py` holds the statistics and nulls.
 
 ## Recipe
 

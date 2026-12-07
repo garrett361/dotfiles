@@ -1,6 +1,6 @@
 # Memorization of training data across checkpoints
 
-A model's loss on the exact rows it just trained on is lower than on fresh rows of the same mix, and that advantage fades as training moves on. Use this to measure how much a checkpoint has memorized rows it saw, how fast that builds up and decays with the number of steps since the rows were trained, and to explain sharp loss drops of held-out documents by exposure to near-duplicates in the training data. `scripts/memorization.py` holds the statistics.
+A model's loss on the exact rows it just trained on is lower than on fresh rows of the same mix, and that advantage fades as training moves on. Use this to measure how much a checkpoint has memorized rows it saw, how fast that builds up and decays with the number of steps since the rows were trained, and to explain sharp loss drops of held-out documents by exposure to near-duplicates in the training data. `scripts/memorization.py` holds the statistics. Background: forgetting of memorized examples over training ([Jagielski et al. 2022, arXiv:2207.00099](https://arxiv.org/abs/2207.00099)), memorization dynamics of language models ([Tirumala et al. 2022, arXiv:2205.10770](https://arxiv.org/abs/2205.10770)) and near-duplicates in training data ([Lee et al. 2021, arXiv:2107.06499](https://arxiv.org/abs/2107.06499)).
 
 ## Recipe: rows of known steps
 

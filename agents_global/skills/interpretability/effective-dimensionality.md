@@ -1,6 +1,6 @@
 # Effective dimensionality
 
-Use this when you have activation vectors from one site (a residual stream after layer `L`, an MLP's hidden activation, an attention output) and want one number for how many directions they spread over, or want to compare that number across checkpoints, layers or inputs.
+Use this when you have activation vectors from one site (a residual stream after layer `L`, an MLP's hidden activation, an attention output) and want one number for how many directions they spread over, or want to compare that number across checkpoints, layers or inputs. Background: the participation ratio as a dimensionality measure ([Gao et al. 2017, doi:10.1101/214262](https://doi.org/10.1101/214262)), the entropy effective rank (Roy and Vetterli 2007, not on arXiv) and the stable rank ([Rudelson and Vershynin 2007, arXiv:math/0503442](https://arxiv.org/abs/math/0503442)).
 
 ## The three measures
 

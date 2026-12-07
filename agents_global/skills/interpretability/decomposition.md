@@ -1,6 +1,6 @@
 # Decomposing a channel into its writers
 
-Use this when a residual-stream channel takes unusual values and you want to know which components wrote it, or which upstream writes drive one MLP neuron.
+Use this when a residual-stream channel takes unusual values and you want to know which components wrote it, or which upstream writes drive one MLP neuron. Background: the residual stream as the sum of every earlier component's write (Elhage et al. 2021, "A Mathematical Framework for Transformer Circuits", not on arXiv), and massive channels that stay nearly constant and act as biases ([Sun et al. 2024, arXiv:2402.17762](https://arxiv.org/abs/2402.17762)).
 
 ## Recipe
 
