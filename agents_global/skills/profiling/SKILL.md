@@ -111,7 +111,8 @@ End to end, from traces:
   `scripts/trace_events.py` (`--include-python` on a `with_stack=True` trace).
 - Host gaps, stream overlap and NCCL across a whole step, with no code change? `tools/nsight-systems.md`.
 - Is a collective slower than its links allow, which NIC does each rank use, did a torch or NCCL upgrade change
-  collective rates, and which NCCL version actually loaded? `tools/nccl.md`.
+  collective rates, and which NCCL version actually loaded? How much device memory does each communicator hold, and should
+  two process groups share one or split? `tools/nccl.md`.
 
 Runs, host and compiler:
 - How do arms compare on step time, memory, loss (prime-rl run dirs or any `.jsonl` with a step key)?
