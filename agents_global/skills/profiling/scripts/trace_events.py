@@ -23,7 +23,9 @@ Library (imported by the other trace scripts):
   recent host event on its thread that started at or before the launch and whose name matches `pattern`.
 
 CLI: print every host range on the busiest host thread inside a window, indented by nesting, to learn a
-trace's annotation structure before writing category or label regexes. `--list-annotations REGEX` instead
+trace's annotation structure before writing category or label regexes. `--to-end` runs the window to the trace's last
+host event instead (e.g. everything after the optimizer step: metric reductions, logging), and `--dims` appends each
+range's first 3 `Input Dims`, to tell apart calls of one op (e.g. which `c10d::allreduce_` reduces which tensor). `--list-annotations REGEX` instead
 prints every distinct CPU-side (`user_annotation`) and GPU-side (`gpu_user_annotation`) annotation name matching
 the regex, with its count, which finds anchor names (e.g. for `timeline_figure.py --anchor-annotation`) that do
 not run on the busiest thread, such as backward hooks on autograd's thread. `--include-python` also prints the
@@ -33,7 +35,7 @@ op down to the Python function or the launch call.
 Usage:
   uv run --script trace_events.py <trace.json.gz> --from-annotation "FSDP::pre_backward (model.layers.12)" \\
     [--from-index -1] [--to-annotation "FSDP::post_backward_reduce (model.layers.12) [pg=16]"] \\
-    [--name-filter REGEX] [--min-us 0] [--max-depth 6] [--include-python]
+    [--to-end] [--name-filter REGEX] [--min-us 0] [--max-depth 6] [--dims] [--include-python]
   uv run --script trace_events.py <trace.json.gz> --list-annotations "layers\\.4\\b"
 """
 
@@ -220,6 +222,8 @@ def main():
     )
     parser.add_argument("--from-index", type=int, default=-1, help="which occurrence opens the window")
     parser.add_argument("--to-annotation", default=None, help="first later annotation with this name closes it")
+    parser.add_argument("--to-end", action="store_true", help="run the window to the trace's last host event")
+    parser.add_argument("--dims", action="store_true", help="append each range's first 3 Input Dims")
     parser.add_argument("--name-filter", default=None, help="only print ranges whose name matches this regex")
     parser.add_argument("--min-us", type=float, default=0.0, help="only print ranges at least this long")
     parser.add_argument("--max-depth", type=int, default=6)
@@ -252,6 +256,8 @@ def main():
         closers = [e for e in trace.annotations("") if is_marker(e["name"], args.to_annotation) and e["ts"] > lo]
         closer = pick(closers, 0, f"CPU-side user_annotation `{args.to_annotation}` after the opening one")
         hi = closer["ts"] + closer["dur"]
+    if args.to_end:
+        hi = max(e["ts"] + e.get("dur", 0) for e in trace.host)
     key = trace.busiest_thread(lo, hi)
     name_filter = re.compile(args.name_filter) if args.name_filter else None
     stack = []
@@ -266,7 +272,8 @@ def main():
             continue
         if name_filter and not name_filter.search(e["name"]):
             continue
-        print(f"{(e['ts'] - lo) / 1e3:10.3f} ms {e.get('dur', 0) / 1e3:9.3f} ms {'  ' * depth}{e['name'][:120]}")
+        dims = f" {e.get('args', {}).get('Input Dims', [])[:3]}" if args.dims else ""
+        print(f"{(e['ts'] - lo) / 1e3:10.3f} ms {e.get('dur', 0) / 1e3:9.3f} ms {'  ' * depth}{e['name'][:120]}{dims}")
 
 
 if __name__ == "__main__":
