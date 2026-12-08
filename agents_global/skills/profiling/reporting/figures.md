@@ -55,7 +55,8 @@ trace. The figure explains the mechanism; the untraced numbers are the claim.
 
 - Add the PNG to the PR branch in its own commit, then remove it in the next commit, so a squash merge
   leaves it out of `main`. Reference it by a raw GitHub URL pinned to the adding commit's full SHA, as #3638
-  did: `https://raw.githubusercontent.com/<org>/<repo>/<sha>/<path>.png`. No manual upload step for the user,
+  did: `https://raw.githubusercontent.com/<org>/<repo>/<sha>/<path>.png`. In a private repo that URL 404s for
+  viewers; use `https://github.com/<org>/<repo>/blob/<sha>/<path>.png?raw=true` instead. No manual upload step for the user,
   and no amending (the URL stays valid as long as the adding commit is in the pushed history).
 - GitHub renders only images hosted on GitHub, so the image shows once those commits are pushed. Pushing
   needs the user's explicit approval; until then, write the URL into `PR.md` and say it goes live on push.
