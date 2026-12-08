@@ -4,8 +4,9 @@
 """Split each NCCL collective's time into waiting for the last rank to arrive and the transfer itself, across ranks.
 
 An NCCL kernel's duration on one rank includes waiting for its peers, so a slow collective is either slow to
-transfer or waiting for a late rank. Given one torch.profiler trace per rank from one node (timestamps share a
-clock), this matches the Nth NCCL kernel of each (launching op without dims, kernel name, GPU stream) across ranks
+transfer or waiting for a late rank. Given one torch.profiler trace per rank from one node (timestamps are compared
+as raw `ts`, which is each host's own clock, so a trace from another node is offset by seconds to days, undetected),
+this matches the Nth NCCL kernel of each (launching op without dims, kernel name, GPU stream) across ranks
 (the stream separates collectives of different process groups that share an op name; `--no-stream-key` drops it). For each
 matched call: `arrival skew` = last rank's start minus first rank's start; `transfer` = earliest end minus last
 start (the time all ranks were present, a lower bound on the real transfer); each rank's `wait` = last start minus
