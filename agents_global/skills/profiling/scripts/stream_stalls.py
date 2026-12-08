@@ -44,6 +44,11 @@ Window: the whole trace, or from the `--annotation-index`th CPU-side `user_annot
 or `<name>#<any suffix>`) to the start of the next one matching `--end-annotation`, selected by launch time;
 `--tail-ms T` keeps only the last T ms (for a capture without annotations). `--steps N` divides the totals by N.
 
+`--cause-group` appends ` pg=<process group name>` (from the profiler's collective args) to a wait cause whose
+activity is a collective, so stalls behind collectives of different communicators that share an op name (e.g. two
+process groups over the same ranks) book apart; `--pg-labels FILE` (JSON, name to label) renames the groups there,
+e.g. when the profiler records a group under a name it had before the application renamed it.
+
 `--ops-total REGEX` adds, per pass and cause kind, the total of the stall rows whose ops label (`<op before> > <op
 after>`) matches REGEX, e.g. one path's stalls (`moe_ep::(dispatch|padded_routes)`) compared across arms.
 
@@ -123,6 +128,11 @@ def parse_args():
                    help="activity names to time and count bytes for while in flight, per pass window")
     p.add_argument("--inflight-stream", action="store_true",
                    help="append ' stream=<id>' to the text --inflight regexes match, to split one kind by stream")
+    p.add_argument("--cause-group", action="store_true",
+                   help="append ' pg=<process group name>' to a wait cause whose activity is a collective, to book "
+                        "stalls per communicator")
+    p.add_argument("--pg-labels", default=None,
+                   help="JSON file mapping process group names to labels, used by --cause-group")
     p.add_argument("--per-segment", action="store_true", help="also print totals per segment")
     p.add_argument("--ops-total", default=None,
                    help="regex: also print, per pass and cause kind, the total of the stall rows whose ops label matches")
@@ -337,6 +347,7 @@ def main():
     any_compute = merge([(a["ts"], a["ts"] + a["dur"]) for a in acts if a["kind"] == "kernel"])
     mc_starts, ac_starts = [m[0] for m in main_compute], [m[0] for m in any_compute]
 
+    pg_labels = json.loads(pathlib.Path(args.pg_labels).read_text()) if args.pg_labels else {}
     stalls = []
     prev_end = main[0]["ts"] + main[0]["dur"]
     prev_op = main[0]["op"]
@@ -356,6 +367,9 @@ def main():
                 if best is not None:
                     label = best["op"] if best["op"] != "-" else short_name(best["name"])[:40]
                     cause = f"wait:{best['kind']}:{label}"
+                    group = best.get("args", {}).get("Process Group Name")
+                    if args.cause_group and group is not None:
+                        cause += f" pg={pg_labels.get(group, group)}"
             stalls.append({"start": prev_end, "gap": gap, "host": host, "rest": rest, "cause": cause,
                            "pass": b["pass"], "segment": b["segment"], "op": f"{prev_op} > {b['op']}", "next": short_name(b["name"]),
                            "inv": b["inv"]})
