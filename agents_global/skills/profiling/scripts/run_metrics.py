@@ -7,7 +7,11 @@
 Bars: `--csv` has one row per run with columns `group`, `variant`, and one column per metric. Each `--bar
 COLUMN:TITLE` draws one panel with a bar per variant, panels side by side per group. `--noise V1,V2,...` shades the
 min-to-max band of those variants (same-code repeats) in every panel, so a bar outside the band is a real effect.
-Missing values are skipped.
+Missing values are skipped. `--whiskers` draws each bar's COLUMN_min to COLUMN_max range (as `--summarize` writes it).
+`--marker COLUMN:LABEL` (repeatable) draws, on every `--bar` panel, a marker at each variant's value of COLUMN (e.g. a
+model's lower and upper bound beside the measured bar), one shape per marker column, named in the legend. `--stack
+COL1+COL2+...:TITLE` (repeatable) draws a panel per group of horizontal stacked bars, one segment per column in order,
+with the total printed at the bar end (e.g. memory split into a baseline and its overheads).
 
 Lines: each `--lines METRIC` draws, per group, that metric over steps for every run named in the CSV's `run_dir`
 column, with `--steady LO HI` shaded. A run dir is read as prime-rl's `<run_dir>/monitors/file/metrics.jsonl`; a
@@ -49,6 +53,9 @@ Usage:
     --run "dsv4:main=runs/main" --run "dsv4:fix=runs/fix"
   uv run --script run_metrics.py --csv summary.csv --out bars.png --noise fp32-cap2,fp32-cap2-r2,fp32-main \\
     --bar "tok_s_gpu:tokens/s/GPU (higher is better)" --bar "peak_gib:peak memory GiB (lower is better)"
+  uv run --script run_metrics.py --csv arms.csv --out roof.png --whiskers --bar "tok_s:tokens/s/GPU" \
+    --marker "bound_lo:model, no overlap" --marker "bound_hi:model, full overlap"
+  uv run --script run_metrics.py --csv memory.csv --out mem.png --stack "base+comm+transient:GiB per GPU"
   uv run --script run_metrics.py --csv summary.csv --out steps.png --lines time/step --steady 5 20
   uv run --script run_metrics.py --out summary.csv --steady 5 20 --summarize "step_s=time/step" \\
     --summarize "peak_gib=perf/peak_memory" --run "qwen:A0=runs/a0/bench" --run "qwen:A1=runs/a1/bench"
@@ -78,6 +85,9 @@ def parse_args():
     parser.add_argument("--out", required=True)
     parser.add_argument("--bar", action="append", default=[], help="COLUMN:TITLE")
     parser.add_argument("--noise", default=None, help="comma-separated same-code variants for the noise band")
+    parser.add_argument("--whiskers", action="store_true", help="draw COLUMN_min to COLUMN_max on every bar")
+    parser.add_argument("--marker", action="append", default=[], help="COLUMN:LABEL, a marker per bar")
+    parser.add_argument("--stack", action="append", default=[], help="COL1+COL2+...:TITLE, stacked bars")
     parser.add_argument("--lines", action="append", default=[], help="per-step metric name in metrics.jsonl")
     parser.add_argument("--steady", type=int, nargs=2, default=None, metavar=("LO", "HI"))
     parser.add_argument("--stat", choices=("median", "mean"), default="median", help="summary statistic per run")
@@ -164,12 +174,44 @@ def number(value):
     return float(value) if value not in ("", None) else None
 
 
+MARKERS = ["v", "^", "D", "o", "s", "P"]
+
+
+def draw_stack(ax, rows, group, spec):
+    """One group's stacked horizontal bars: a segment per column of SPEC (COL1+COL2+...:TITLE), totals at the ends."""
+    columns, title = spec.split(":", 1)
+    columns = columns.split("+")
+    items = [r for r in rows if r["group"] == group and any(number(r.get(c)) is not None for c in columns)]
+    if not items:
+        ax.set_visible(False)
+        return
+    labels = [r["variant"] for r in items]
+    left = [0.0] * len(items)
+    for i, column in enumerate(columns):
+        widths = [number(r.get(column)) or 0.0 for r in items]
+        ax.barh(labels, widths, left=left, color=PALETTE[i % len(PALETTE)], label=column)
+        left = [a + b for a, b in zip(left, widths)]
+    high = max(left)
+    for y, total in enumerate(left):
+        ax.text(total + 0.01 * high, y, f"{total:,.3g}" if abs(total) < 100 else f"{total:,.0f}", va="center",
+                fontsize=8)
+    ax.set_xlim(0, high * 1.15 if high > 0 else 1)
+    ax.invert_yaxis()
+    ax.set_title(f"{group}: {title}", loc="left", fontsize=10)
+    ax.grid(axis="x", alpha=0.3)
+    ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(0, -0.12), ncol=len(columns), frameon=False)
+
+
 def draw_bars(rows, args):
     groups = list(dict.fromkeys(row["group"] for row in rows))
     noise = set(args.noise.split(",")) if args.noise else set()
+    panels = args.bar + args.stack
     fig, axes = plt.subplots(
-        len(args.bar), len(groups), figsize=(6.5 * len(groups), 3.2 * len(args.bar)), squeeze=False
+        len(panels), len(groups), figsize=(6.5 * len(groups), 3.2 * len(panels)), squeeze=False
     )
+    for row_index, spec in enumerate(args.stack, start=len(args.bar)):
+        for col_index, group in enumerate(groups):
+            draw_stack(axes[row_index][col_index], rows, group, spec)
     for row_index, spec in enumerate(args.bar):
         column, title = spec.split(":", 1)
         for col_index, group in enumerate(groups):
@@ -181,12 +223,32 @@ def draw_bars(rows, args):
                 continue
             labels = [v for v, _ in items]
             values = [x for _, x in items]
-            colors = ["#999999" if v in noise else PALETTE[i % len(PALETTE)] for i, v in enumerate(labels)]
+            single = bool(args.marker or args.whiskers)
+            colors = ["#999999" if v in noise else PALETTE[0 if single else i % len(PALETTE)]
+                      for i, v in enumerate(labels)]
             ax.barh(labels, values, color=colors)
+            group_rows = {r["variant"]: r for r in rows if r["group"] == group}
+            if args.whiskers:
+                spans = [(number(group_rows[v].get(f"{column}_min")), number(group_rows[v].get(f"{column}_max")))
+                         for v in labels]
+                for y, (x, (lo, hi)) in enumerate(zip(values, spans)):
+                    if lo is not None and hi is not None:
+                        ax.errorbar(x, y, xerr=[[x - lo], [hi - x]], color="#333333", capsize=3, linewidth=1)
+            marked = []
+            for m, marker_spec in enumerate(args.marker):
+                marker_column, marker_label = marker_spec.split(":", 1)
+                points = [(y, number(group_rows[v].get(marker_column))) for y, v in enumerate(labels)]
+                points = [(y, x) for y, x in points if x is not None]
+                if points:
+                    ax.scatter([x for _, x in points], [y for y, _ in points], marker=MARKERS[m % len(MARKERS)],
+                               color="#000000", s=28, zorder=3, label=marker_label)
+                    marked += [x for _, x in points]
+            if marked:
+                ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(0, -0.12), ncol=len(args.marker), frameon=False)
             band = [x for v, x in items if v in noise]
             if len(band) > 1:
                 ax.axvspan(min(band), max(band), color="#cc0000", alpha=0.12, linewidth=0)
-            low, high = min(values), max(values)
+            low, high = min(values + marked), max(values + marked)
             if low > 0 and (high - low) < 0.2 * low:
                 spread = high - low + 1e-9
                 ax.set_xlim(low - 0.6 * spread - 0.01 * low, high + 0.35 * spread + 0.01 * low)
@@ -196,8 +258,11 @@ def draw_bars(rows, args):
                 ax.set_xlim(min(low, 0), high * 1.15 if high > 0 else 1)
             x_lo, x_hi = ax.get_xlim()
             for y, x in enumerate(values):
-                ax.text(x + 0.01 * (x_hi - x_lo), y, f"{x:,.3g}" if abs(x) < 100 else f"{x:,.0f}", va="center",
-                        fontsize=8)
+                text = f"{x:,.3g}" if abs(x) < 100 else f"{x:,.0f}"
+                if single:
+                    ax.text(x_lo + 0.01 * (x_hi - x_lo), y, text, va="center", fontsize=8, color="#ffffff")
+                else:
+                    ax.text(x + 0.01 * (x_hi - x_lo), y, text, va="center", fontsize=8)
             ax.invert_yaxis()
             ax.set_title(f"{group}: {title}", loc="left", fontsize=10)
             ax.grid(axis="x", alpha=0.3)
