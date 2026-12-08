@@ -18,6 +18,10 @@ counts differ. `--comm REGEX` replaces the NCCL kernel set with the kernels whos
 collectives that wait for their peers inside the kernel, e.g. `'nccl|deep_ep::intranode'` for DeepEP's dispatch and
 combine kernels next to NCCL.
 
+Each trace's rank comes from its `distributedInfo.rank` (torch.profiler records it for a distributed job). A trace
+without one takes the last match of `--rank-regex` in its file name (default: the trailing integer). Two traces with
+the same rank stop the script.
+
 Traces are loaded one at a time and reduced to their NCCL kernels, so memory stays near one trace's size.
 
 Usage:
@@ -40,7 +44,10 @@ from trace_events import is_marker, pick, read_trace
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("traces", help="glob of per-rank traces; rank = trailing integer in the file name")
+    p.add_argument("traces", help="glob of per-rank traces")
+    p.add_argument("--rank-regex", default=r"\d+",
+                   help="for traces without distributedInfo.rank: the last match in the file name is the rank "
+                        "(its first group if it has one)")
     p.add_argument("--annotation", default="forward")
     p.add_argument("--annotation-index", type=int, default=-1)
     p.add_argument("--annotation-span", type=int, default=1)
@@ -56,8 +63,14 @@ def parse_args():
     return p.parse_args()
 
 
-def rank_of(path):
-    return int(re.findall(r"(\d+)", Path(path).name)[-1])
+def trace_rank(trace, path, rank_regex):
+    info = trace.get("distributedInfo") or {}
+    if "rank" in info:
+        return int(info["rank"])
+    found = re.findall(rank_regex, Path(path).name)
+    if not found:
+        sys.exit(f"{path}: no distributedInfo.rank and no match for --rank-regex `{rank_regex}` in the file name")
+    return int(found[-1])
 
 
 def drop_dims(site):
@@ -65,7 +78,10 @@ def drop_dims(site):
 
 
 def load_rank(path, args):
-    xs = [e for e in read_trace(path)["traceEvents"] if e.get("ph") == "X"]
+    trace = read_trace(path)
+    rank = trace_rank(trace, path, args.rank_regex)
+    xs = [e for e in trace["traceEvents"] if e.get("ph") == "X"]
+    del trace
     is_collective = re.compile(args.comm).search if args.comm else is_comm
     collectives = sorted((e for e in xs if e.get("cat") in GPU_CATS and is_collective(e["name"])), key=lambda e: e["ts"])
     sites = call_sites(xs, collectives)
@@ -80,17 +96,20 @@ def load_rank(path, args):
         site = drop_dims(sites.get(e["args"].get("correlation"), "<no enclosing cpu_op>"))
         key = (site, e["name"]) if args.no_stream_key else (site, e["name"], e["tid"])
         calls[key].append((e["ts"], e["ts"] + e["dur"], sites.get(e["args"].get("correlation"), "")))
-    return calls, window
+    return rank, calls, window
 
 
 def main():
     args = parse_args()
-    paths = sorted(glob.glob(args.traces), key=rank_of)
+    paths = sorted(glob.glob(args.traces))
     if len(paths) < 2:
         sys.exit(f"need at least two per-rank traces, matched {len(paths)}")
-    per_rank, windows = {}, {}
+    per_rank, windows, sources = {}, {}, {}
     for path in paths:
-        per_rank[rank_of(path)], windows[rank_of(path)] = load_rank(path, args)
+        rank, calls, window = load_rank(path, args)
+        if rank in sources:
+            sys.exit(f"rank {rank} appears in both {sources[rank]} and {path}")
+        sources[rank], per_rank[rank], windows[rank] = path, calls, window
     ranks = sorted(per_rank)
     window = windows[ranks[0]]
     keys = set().union(*(per_rank[r].keys() for r in ranks))
