@@ -34,6 +34,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 ## Training dynamics (overview and shared rules: `training-dynamics.md`)
 
 - Is a parameter family's update signal or noise, and do its weights random-walk, drift or stay held? `update-noise.md`, `scripts/update_noise.py`.
+- Do one named parameter's consecutive gradients (across layers) agree, alternate or are independent, as one number from the momentum and gradient norms? `lag-correlation.md`, `scripts/update_noise.py` (`lagcorr`).
 - Does a logged series oscillate, locked to the step index or free-running, and which metrics carry it? `periodicity.md`, `scripts/periodicity.py`.
 - Are there sharp events in per-document curves, how much motion is net drift, and did a group's rate change suddenly? `trajectories.md`, `scripts/trajectories.py`.
 - Which parameter families and depths carry a weight average's (EMA's) gain over the raw checkpoint? `weight-averages.md`, `scripts/weight_average.py`.
@@ -60,6 +61,6 @@ Read only the file a line names; each script's module docstring documents it. Ru
 
 - This file is a one-screen index: a plain question and its file pointer per line. Every feature gets one line; every doc and script appears on at least one. Details go in the doc or docstring; past one screen, cut or regroup first.
 - Public and generic PyTorch: never name or specialize to a codebase, trainer, launcher, config or model class, or include a studied model's specifics (names, indices, steps, hosts, users, real numbers). Use placeholders and toy examples.
-- Scripts: numpy ones declare dependencies inline; each keeps a CPU `--self-test` and passes `ruff check --line-length 120 --extend-select E501` and `ruff format --line-length 120 --check`.
+- Scripts: numpy ones declare dependencies inline; each keeps a CPU `--self-test` and, run from `scripts/`, passes `ruff check --line-length 120 --extend-select E501` and `ruff format --line-length 120 --check`.
 - Docs are flat and tightly scoped: first a short plain-language opening a newcomer can read in seconds (what the technique is and when to use it, minimal jargon, any unavoidable term defined, the papers it rests on as arXiv or DOI hyperlinks), then the recipe, then pitfalls.
 - When this skill is missing, wrong, ambiguous or stale, propose an edit (wording plus what exposed it) at a break or in your final report; edit after user approval. Edits must help any agent on any model; a cut or correction beats an addition.

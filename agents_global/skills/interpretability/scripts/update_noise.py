@@ -28,6 +28,26 @@ first moment, an interpolating momentum). `noise_scale(rho, batch)` converts `rh
 McCandlish et al. 2018, `B_simple = tr(Sigma) / |G|^2`, through `rho = 1 / (1 + B_simple / batch)`, where `batch` is the
 family's effective batch (for a routed expert, the tokens routed to it per step).
 
+The model-free form of the same statistic is the momentum-weighted lag correlation `S = sum_{k>=1} beta^k rho_k` of
+steady gradients with lag-k correlation `rho_k = E<g[t], g[t-k]> / E|g|^2`: `|m|^2 / |g|^2 = (1 + 2 S) ratio_noise`,
+with `ratio_noise = noise_ratio(beta, buffer)` (`1 / (1 - beta^2)` for `buffer="heavy_ball"`, `m = beta m + g`, and `(1
+- beta) / (1 + beta)` for `buffer="ema"`, `m = beta m + (1 - beta) g`), and `cos(m, g) = cos_from_s(S, beta) = sqrt(1 -
+beta^2) (1 + S) / sqrt(1 + 2 S)` (the signal-plus-noise model above is `S = rho (a - 1) + (1 - rho) beta c`).
+`s_from_ratio(ratio, beta, buffer)` inverts the ratio; `lag_corr_from_ratio(ratio, beta, buffer)` gives the per-reading
+`lag_corr = ln(ratio / ratio_noise) / ln((1 + beta) / (1 - beta))`, which is +1 for identical gradients, 0 for
+independent ones and -1 for perfect alternation (`lag_corr_from_s` from `S`). The ratio of expectations is what the
+identity holds for, so `pooled_lag_corr(m_sq, g_sq, beta, buffer)` takes it as `sum m_sq / sum g_sq` over a window's
+readings and one group's tensors (one named parameter across layers), and raises unless those tensors share one beta and
+one buffer (either may be given per tensor); the mean of per-reading values is biased whenever per-step gradient norms
+fluctuate.
+`s_direct(grads, beta, max_lag)` sums `beta^k rho_k` directly from a gradient sequence. `gradient_stream(steps, dim,
+lag1, growth)` draws an AR(1) gradient stream with lag-k correlation `lag1^k` (1 identical, 0 independent, -1
+alternating; `S = beta lag1 / (1 - beta lag1)`) whose norm changes by a factor `exp(growth)` per step, and
+`momentum_ratios(grads, beta, buffer)` runs the buffer over it and returns each step's ratio and cosine.
+`displacement_null_exponent(beta, lag1, lag2)` is the two-lag displacement exponent of linear momentum on independent
+gradients, `0.5 ln(T2 C_T2 / (T1 C_T1)) / ln(T2 / T1)` with `C_T = coherence_null(beta, T)`: above 0.5 until both lags
+are many times `1 / (1 - beta)`.
+
 `coherence_ratio(updates)` is `|sum_k u[k]|^2 / sum_k |u[k]|^2` over `K` consecutive updates: about `K` for directed
 steps, `coherence_null(beta, K) = 1 + (2 / K) sum_{j<K} (K - j) beta^j` for momentum-filtered noise (it tends to `(1 +
 beta) / (1 - beta)`; 1 without momentum), below that for oscillating or restored steps.
@@ -53,12 +73,15 @@ beta)` for white-noise gradients) under decoupled weight decay; aligned steps in
 `c` (optionally orthogonalizing each update, Nesterov, weight decay) and returns the weights and logged statistics: the
 null for any of the statistics above under the optimizer's own update rule.
 
-The CLI prints `stats` (noise values, `rho` and noise scale from a logged cosine and norm ratio), `displacement` (from
-an `.npz` of flattened checkpoints keyed `step_<N>`) and `null` (statistics of a simulated pure-noise run); `--json OUT`
-saves them; `--self-test` checks every function on synthetic sequences of known `rho`, `beta` and `c`.
+The CLI prints `stats` (noise values, `rho` and noise scale from a logged cosine and norm ratio), `lagcorr` (the pooled
+lag correlation of one group's squared norms in an `.npz` with arrays `m_sq` and `g_sq` of shape `(readings,)` or
+`(readings, tensors)`, or the mean per-reading value of logged ratios, with a block bootstrap interval), `displacement`
+(from an `.npz` of flattened checkpoints keyed `step_<N>`) and `null` (statistics of a simulated pure-noise run);
+`--json OUT` saves them; `--self-test` checks every function on synthetic sequences of known `rho`, `beta` and `c`.
 
 Usage:
   uv run --script update_noise.py stats --beta 0.95 --cos 0.312 --ratio 10.1 [--lag1 -0.05] [--batch 4096] [--dampened]
+  uv run --script update_noise.py lagcorr --beta 0.95 (--norms norms.npz | --ratio 9.6 10.4 ...) [--every 1]
   uv run --script update_noise.py displacement family.npz [--json out.json]
   uv run --script update_noise.py null --beta 0.95 --shape 64 64 --steps 4000 [--orthogonalize]
   uv run --script update_noise.py --self-test
@@ -66,11 +89,13 @@ Usage:
 
 import argparse
 import itertools
+import math
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 
-from bootstrap import json_parent, write_json
+from bootstrap import block_bootstrap, json_parent, write_json
 
 
 def momentum_constants(beta: float) -> tuple[float, float]:
@@ -113,6 +138,96 @@ def signal_share(
 def noise_scale(rho: float, batch: float) -> float:
     """McCandlish et al. 2018 simple noise scale tr(Sigma) / |G|^2 from rho = 1 / (1 + B_simple / batch)."""
     return batch * (1 / rho - 1) if rho > 0 else float("inf")
+
+
+def noise_ratio(beta: float, buffer: str = "heavy_ball") -> float:
+    """|m|^2 / |g|^2 of independent gradients: for m = beta m + g ("heavy_ball"), m = beta m + (1 - beta) g ("ema")."""
+    if buffer == "heavy_ball":
+        return 1 / (1 - beta**2)
+    if buffer == "ema":
+        return (1 - beta) / (1 + beta)
+    raise ValueError(f"buffer must be 'heavy_ball' or 'ema', got {buffer!r}")
+
+
+def s_from_ratio(ratio: np.ndarray | float, beta: float, buffer: str = "heavy_ball") -> np.ndarray:
+    """Momentum-weighted lag correlation S = sum_{k>=1} beta^k rho_k from |m|^2 / |g|^2 = (1 + 2 S) ratio_noise."""
+    return (np.asarray(ratio, dtype=np.float64) / noise_ratio(beta, buffer) - 1) / 2
+
+
+def lag_corr_from_s(s: np.ndarray | float, beta: float) -> np.ndarray:
+    """ln(1 + 2 S) / ln((1 + beta) / (1 - beta)): +1 identical, 0 independent, -1 alternating gradients."""
+    return np.log1p(2 * np.asarray(s, dtype=np.float64)) / np.log((1 + beta) / (1 - beta))
+
+
+def lag_corr_from_ratio(ratio: np.ndarray | float, beta: float, buffer: str = "heavy_ball") -> np.ndarray:
+    """Per-reading lag correlation ln(ratio / ratio_noise) / ln((1 + beta) / (1 - beta)) from |m|^2 / |g|^2."""
+    return np.log(np.asarray(ratio, dtype=np.float64) / noise_ratio(beta, buffer)) / np.log((1 + beta) / (1 - beta))
+
+
+def pooled_lag_corr(
+    m_sq: np.ndarray, g_sq: np.ndarray, beta: float | Sequence[float], buffer: str | Sequence[str] = "heavy_ball"
+) -> float:
+    """Lag correlation from sum m_sq / sum g_sq over one group's (readings,) or (readings, tensors) norms."""
+    m_sq, g_sq = np.asarray(m_sq, dtype=np.float64), np.asarray(g_sq, dtype=np.float64)
+    if m_sq.shape != g_sq.shape or m_sq.ndim not in (1, 2):
+        raise ValueError(
+            f"m_sq and g_sq need one shape, (readings,) or (readings, tensors): {m_sq.shape}, {g_sq.shape}"
+        )
+    betas = np.atleast_1d(np.asarray(beta, dtype=np.float64)).tolist()
+    buffers = [buffer] if isinstance(buffer, str) else list(buffer)
+    tensors = 1 if m_sq.ndim == 1 else m_sq.shape[1]
+    if len(set(betas)) != 1 or len(set(buffers)) != 1 or {len(betas), len(buffers)} - {1, tensors}:
+        raise ValueError(
+            f"a group of {tensors} tensors needs one beta and one buffer, once or per tensor: {betas}, {buffers}"
+        )
+    return float(lag_corr_from_ratio(m_sq.sum() / g_sq.sum(), betas[0], buffers[0]))
+
+
+def cos_from_s(s: np.ndarray | float, beta: float) -> np.ndarray:
+    """Steady-state cos(m, g) = sqrt(1 - beta^2) (1 + S) / sqrt(1 + 2 S), the same for either buffer."""
+    s = np.asarray(s, dtype=np.float64)
+    return np.sqrt(1 - beta**2) * (1 + s) / np.sqrt(1 + 2 * s)
+
+
+def s_direct(grads: np.ndarray, beta: float, max_lag: int) -> float:
+    """sum_{k<=max_lag} beta^k rho_k of gradients (first axis steps), rho_k = mean <g[t], g[t-k]> / mean |g|^2."""
+    flat = np.asarray(grads, dtype=np.float64).reshape(len(grads), -1)
+    power = np.mean(np.sum(np.square(flat), axis=1))
+    lags = np.arange(1, max_lag + 1)
+    rho = np.array([np.mean(np.sum(flat[k:] * flat[:-k], axis=1)) for k in lags]) / power
+    return float(np.sum(beta**lags * rho))
+
+
+def gradient_stream(steps: int, dim: int, lag1: float, growth: float = 0.0, seed: int = 0) -> np.ndarray:
+    """AR(1) gradients, lag-k correlation lag1^k (1 identical, 0 independent, -1 alternating), scaled exp(growth t)."""
+    rng = np.random.default_rng(seed)
+    grads = np.empty((steps, dim))
+    grads[0] = rng.normal(size=dim)
+    for t in range(1, steps):
+        grads[t] = lag1 * grads[t - 1] + np.sqrt(1 - lag1**2) * rng.normal(size=dim)
+    return grads * np.exp(growth * np.arange(steps))[:, None]
+
+
+def momentum_ratios(grads: np.ndarray, beta: float, buffer: str = "heavy_ball") -> dict[str, np.ndarray]:
+    """Per-step |m|^2 / |g|^2 and cos(m, g) of a momentum buffer run over a gradient sequence (first axis steps)."""
+    if buffer not in ("heavy_ball", "ema"):
+        raise ValueError(f"buffer must be 'heavy_ball' or 'ema', got {buffer!r}")
+    gain = 1.0 if buffer == "heavy_ball" else 1 - beta
+    flat = np.asarray(grads, dtype=np.float64).reshape(len(grads), -1)
+    m = np.zeros(flat.shape[1])
+    ratio, cos = np.empty(len(flat)), np.empty(len(flat))
+    for t, g in enumerate(flat):
+        m = beta * m + gain * g
+        ratio[t] = (m @ m) / (g @ g)
+        cos[t] = (m @ g) / np.sqrt((m @ m) * (g @ g))
+    return {"ratio": ratio, "cos": cos}
+
+
+def displacement_null_exponent(beta: float, lag1: int, lag2: int) -> float:
+    """ln(D(T2) / D(T1)) / ln(T2 / T1) of linear momentum on independent gradients, D^2(T) proportional to T C_T."""
+    return float(
+        0.5 * np.log(lag2 * coherence_null(beta, lag2) / (lag1 * coherence_null(beta, lag1))) / np.log(lag2 / lag1)
+    )
 
 
 def coherence_ratio(updates: np.ndarray) -> float:
@@ -260,6 +375,135 @@ def displacement_report(steps: np.ndarray, flats: np.ndarray, beta: float | None
     return report
 
 
+def lag_corr_self_test() -> None:
+    """Check the lag correlation, its closed forms and biases on AR(1) streams and a noisy quadratic valley."""
+    beta, steps, dim = 0.9, 3000, 256
+    burn = slice(int(10 / (1 - beta)), None)
+    log_r_max = np.log((1 + beta) / (1 - beta))
+    for lag1, expected in ((1.0, 1.0), (0.0, 0.0), (-1.0, -1.0)):
+        grads = gradient_stream(steps, dim, lag1, seed=5)
+        for buffer in ("heavy_ball", "ema"):
+            value = float(lag_corr_from_ratio(momentum_ratios(grads, beta, buffer)["ratio"][burn], beta, buffer).mean())
+            assert abs(value - expected) < 0.02, (lag1, buffer, value)
+    assert abs(lag_corr_from_s(beta / (1 - beta), beta) - 1) < 1e-12
+    assert abs(lag_corr_from_s(-beta / (1 + beta), beta) + 1) < 1e-12
+    print(f"lag correlation at beta {beta}: identical +1, independent 0, alternating -1, for both buffers")
+
+    for lag1 in (0.5, -0.5):
+        grads = gradient_stream(steps, dim, lag1, seed=6)
+        run = momentum_ratios(grads, beta)
+        s_closed = beta * lag1 / (1 - beta * lag1)
+        ratio_closed = (1 + 2 * s_closed) * noise_ratio(beta)
+        assert abs(run["ratio"][burn].mean() / ratio_closed - 1) < 0.03, (lag1, run["ratio"][burn].mean())
+        s_ratio = float(s_from_ratio(run["ratio"][burn].mean(), beta))
+        s_lags = s_direct(grads[burn], beta, int(10 / (1 - beta)))
+        assert abs(s_ratio - s_closed) < 0.03 and abs(s_lags - s_closed) < 0.03, (lag1, s_ratio, s_lags, s_closed)
+        assert abs(run["cos"][burn].mean() - cos_from_s(s_closed, beta)) < 0.01, (lag1, run["cos"][burn].mean())
+        print(
+            f"AR(1) lag-1 {lag1:+.1f}: S closed form {s_closed:+.3f}, from ratio {s_ratio:+.3f}, direct {s_lags:+.3f}"
+        )
+
+    a, _ = momentum_constants(beta)
+    for rho, c in ((0.05, 0.0), (0.0, -0.3), (0.05, -0.2)):
+        model = predicted(beta, rho, c)
+        s_model = rho * (a - 1) + (1 - rho) * beta * c
+        assert abs(s_from_ratio(model["norm ratio"], beta) - s_model) < 1e-12
+        assert abs(cos_from_s(s_model, beta) - model["cos"]) < 1e-12
+    s_grid = np.linspace(-beta / (1 + beta), beta / (1 - beta), 50)
+    cos_gain = np.square(cos_from_s(s_grid, beta) / cos_from_s(0.0, beta))
+    assert np.allclose(cos_gain, 1 + s_grid**2 / (1 + 2 * s_grid))
+
+    noise_grads = gradient_stream(4000, 8, 0.0, seed=7)[burn]
+    noise_run = momentum_ratios(noise_grads, beta)
+    m_sq = noise_run["ratio"] * np.sum(np.square(noise_grads), axis=1)
+    pooled = pooled_lag_corr(m_sq, np.sum(np.square(noise_grads), axis=1), beta)
+    ratio_mean = float(lag_corr_from_ratio(noise_run["ratio"].mean(), beta))
+    assert abs(pooled) < 0.03 < ratio_mean, (pooled, ratio_mean)
+    print(f"8-element independent stream: pooled lag_corr {pooled:+.3f}, metric of the mean ratio {ratio_mean:+.3f}")
+
+    group_m_sq = np.column_stack([m_sq, 2 * m_sq])
+    group_g_sq = np.column_stack([np.sum(np.square(noise_grads), axis=1)] * 2)
+    assert pooled_lag_corr(group_m_sq, group_g_sq, [beta, beta], ["heavy_ball"] * 2) == pooled_lag_corr(
+        group_m_sq, group_g_sq, beta
+    )
+    for betas, buffers in (([beta, 0.95], "heavy_ball"), (beta, ["heavy_ball", "ema"]), ([beta] * 3, "heavy_ball")):
+        try:
+            pooled_lag_corr(group_m_sq, group_g_sq, betas, buffers)
+        except ValueError:
+            continue
+        raise AssertionError(f"a group with betas {betas} and buffers {buffers} did not raise")
+    print("a group of tensors with mixed betas or buffers, or a per-tensor list of the wrong length, raises")
+
+    sigma = 1.0
+    scales = np.exp(sigma * np.random.default_rng(11).normal(size=20000))
+    fixed = scales[:, None] * np.ones((1, 4))
+    fixed_run = momentum_ratios(fixed, beta)
+    g_sq = np.sum(np.square(fixed), axis=1)
+    pooled = pooled_lag_corr((fixed_run["ratio"] * g_sq)[burn], g_sq[burn], beta)
+    closed = float(lag_corr_from_s(np.exp(-(sigma**2)) * beta / (1 - beta), beta))
+    log_mean = float(lag_corr_from_ratio(fixed_run["ratio"][burn], beta).mean())
+    assert abs(pooled - closed) < 0.05 and log_mean > closed + 0.3, (pooled, closed, log_mean)
+    print(
+        f"fixed direction, lognormal norms (sigma {sigma}): closed form {closed:+.3f}, pooled {pooled:+.3f},"
+        f" mean of per-step lag_corr {log_mean:+.3f}"
+    )
+
+    growth = 0.01
+    for sign in (1, -1):
+        drifting = momentum_ratios(gradient_stream(1500, dim, 0.0, sign * growth, seed=8), beta)
+        expected_ratio = 1 / (1 - beta**2 * np.exp(-2 * sign * growth))
+        assert abs(drifting["ratio"][burn].mean() / expected_ratio - 1) < 0.03
+        value = float(lag_corr_from_ratio(drifting["ratio"][burn], beta).mean())
+        assert sign * value < -0.01, (sign, value)
+        print(f"independent gradients, norm growing {sign * growth:+.3f} per step: lag_corr {value:+.3f}")
+
+    grads = gradient_stream(400, dim, 0.0, seed=9)
+    spike, factor = 300, 30.0
+    grads[spike] *= factor
+    spiked = lag_corr_from_ratio(momentum_ratios(grads, beta)["ratio"], beta)
+    spike_value = np.log((1 + beta**2 * noise_ratio(beta) / factor**2) * (1 - beta**2)) / log_r_max
+    assert abs(spiked[spike] - spike_value) < 0.02 and spiked[spike + 1] > 1, (spiked[spike], spiked[spike + 1])
+    print(f"one-step {factor:.0f}x gradient spike: that step {spiked[spike]:+.2f}, the next {spiked[spike + 1]:+.2f}")
+
+    rng = np.random.default_rng(12)
+    valley = {}
+    for eta_h in (0.1 * (1 - beta) ** 2, 4 * (1 - beta) ** 2, 1.8 * (1 + beta)):
+        w, m, m_sq, g_sq = np.zeros(128), np.zeros(128), 0.0, 0.0
+        for t in range(6000):
+            g = eta_h * w + rng.normal(size=128)
+            m = beta * m + g
+            w -= m
+            if t >= 1000:
+                m_sq, g_sq = m_sq + m @ m, g_sq + g @ g
+        valley[eta_h] = pooled_lag_corr(np.array([m_sq]), np.array([g_sq]), beta)
+    for eta_h in list(valley)[:2]:
+        linear = -beta * eta_h / ((1 - beta**2) * log_r_max)
+        assert abs(valley[eta_h] - linear) < 0.01, (eta_h, valley[eta_h], linear)
+    edge = list(valley.values())[2]
+    assert edge < -0.9, valley
+    print(
+        "noisy quadratic valley: lag_corr "
+        + ", ".join(f"{v:+.3f} at eta h {k:.3g}" for k, v in valley.items())
+        + " (linear in eta h when small, toward -1 at the limit 2 (1 + beta))"
+    )
+
+    rng = np.random.default_rng(10)
+    m, weights = np.zeros(512), np.zeros((20001, 512))
+    for t in range(20000):
+        m = beta * m + rng.normal(size=512)
+        weights[t + 1] = weights[t] + m
+    for lag1, lag2 in ((20, 40), (400, 800)):
+        starts = np.arange(0, 20001 - lag2, 10)
+        rms = [
+            np.sqrt(np.mean(np.sum(np.square(weights[starts + lag] - weights[starts]), axis=1))) for lag in (lag1, lag2)
+        ]
+        measured = float(np.log(rms[1] / rms[0]) / np.log(lag2 / lag1))
+        null = displacement_null_exponent(beta, lag1, lag2)
+        assert abs(measured - null) < 0.03, (lag1, lag2, measured, null)
+        print(f"momentum walk exponent at lags {lag1}-{lag2}: simulated {measured:.3f}, closed form {null:.3f}")
+    assert displacement_null_exponent(beta, 20, 40) > 0.6 and displacement_null_exponent(beta, 400, 800) < 0.52
+
+
 def self_test() -> None:
     """Check every estimator on synthetic signal-plus-noise sequences of known rho, beta and lag-1 correlation."""
     beta = 0.9
@@ -362,6 +606,7 @@ def self_test() -> None:
     report = displacement_report(np.arange(0, 1501, 100), flats)
     assert 0.4 < report["exponent"] < 0.6, report
     print(f"orthogonalized pure-noise updates: displacement exponent {report['exponent']:.2f}")
+    lag_corr_self_test()
     print("self-test passed")
 
 
@@ -379,6 +624,15 @@ def main() -> None:
     stats_cmd.add_argument("--lag1", type=float, help="mean cos(g[t], g[t-1]) of consecutive gradients")
     stats_cmd.add_argument("--batch", type=float, help="the family's effective batch per step, for the noise scale")
     stats_cmd.add_argument("--dampened", action="store_true", help="the buffer is m = (1 - beta) g + beta m")
+    lag_cmd = sub.add_parser("lagcorr", parents=[common])
+    lag_cmd.add_argument("--beta", type=float, required=True, help="momentum coefficient of the buffer")
+    lag_source = lag_cmd.add_mutually_exclusive_group(required=True)
+    lag_source.add_argument("--ratio", type=float, nargs="+", help="logged |m|^2 / |g|^2, one per reading")
+    lag_source.add_argument(
+        "--norms", help=".npz with one group's m_sq and g_sq, shape (readings,) or (readings, tensors)"
+    )
+    lag_cmd.add_argument("--every", type=int, default=1, help="optimizer steps between consecutive readings")
+    lag_cmd.add_argument("--dampened", action="store_true", help="the buffer is m = (1 - beta) g + beta m")
     disp_cmd = sub.add_parser("displacement", parents=[common])
     disp_cmd.add_argument("checkpoints", help=".npz of flattened weights of one family, keyed step_<N>")
     disp_cmd.add_argument("--beta", type=float, help="momentum coefficient, to remove its overlap from the cosines")
@@ -420,6 +674,48 @@ def main() -> None:
                 + ("" if args.cos is None else f", logged {args.cos:.4f}")
             )
         results["logged cos"] = args.cos
+    elif args.command == "lagcorr":
+        buffer = "ema" if args.dampened else "heavy_ball"
+        if args.every < 1:
+            parser.error("--every must be at least 1")
+        if args.norms is not None:
+            with np.load(args.norms) as archive:
+                m_sq, g_sq = archive["m_sq"], archive["g_sq"]
+            if m_sq.ndim == 2:
+                m_sq, g_sq = m_sq.sum(axis=1), g_sq.sum(axis=1)
+            series = np.column_stack([m_sq, g_sq]).astype(np.float64)
+
+            def stat(rows: np.ndarray) -> float:
+                return pooled_lag_corr(rows[:, 0], rows[:, 1], args.beta, buffer)
+
+            name = "pooled lag_corr (sum m_sq / sum g_sq)"
+        else:
+            series = np.array(args.ratio, dtype=np.float64)
+
+            def stat(rows: np.ndarray) -> float:
+                return float(lag_corr_from_ratio(rows, args.beta, buffer).mean())
+
+            name = "mean per-reading lag_corr (biased if per-step gradient norms fluctuate; prefer --norms)"
+        if not np.all(series > 0):
+            parser.error("ratios and squared norms must be positive")
+        value = stat(series)
+        s = float((((1 + args.beta) / (1 - args.beta)) ** value - 1) / 2)
+        block = max(1, math.ceil(3 / (1 - args.beta) / args.every))
+        results = {"readings": len(series), "lag_corr": value, "estimator": name, "S": s, "block": block}
+        results["predicted cos"] = float(cos_from_s(s, args.beta))
+        results["noise cos"] = float(cos_from_s(0.0, args.beta))
+        print(f"{name} over {len(series)} readings: {value:+.4f} (S {s:+.4g})")
+        if len(series) >= 2 * block:
+            interval = block_bootstrap(series, block, stat)
+            results["interval"] = [interval.low, interval.high]
+            print(
+                f"95% percentile interval [{interval.low:+.4f}, {interval.high:+.4f}], block bootstrap, block {block}"
+            )
+        else:
+            print(f"no interval: {len(series)} readings, fewer than two blocks of {block}")
+        print(
+            f"cos(m, g) predicted from S {results['predicted cos']:.4f}, independent noise {results['noise cos']:.4f}"
+        )
     elif args.command == "displacement":
         with np.load(args.checkpoints) as archive:
             keyed = sorted((int(name.removeprefix("step_")), archive[name].ravel()) for name in archive.files)
