@@ -8,8 +8,9 @@ Bars: `--csv` has one row per run with columns `group`, `variant`, and one colum
 COLUMN:TITLE` draws one panel with a bar per variant, panels side by side per group. `--noise V1,V2,...` shades the
 min-to-max band of those variants (same-code repeats) in every panel, so a bar outside the band is a real effect.
 Missing values are skipped. `--whiskers` draws each bar's COLUMN_min to COLUMN_max range (as `--summarize` writes it).
-`--marker COLUMN:LABEL` (repeatable) draws, on every `--bar` panel, a marker at each variant's value of COLUMN (e.g. a
-model's lower and upper bound beside the measured bar), one shape per marker column, named in the legend. `--stack
+`--marker [BAR@]COLUMN:LABEL` (repeatable) draws a marker at each variant's value of COLUMN (e.g. a model's lower and
+upper bound beside the measured bar), one shape per marker column, named in the legend, on the panels of `--bar` column
+BAR (every `--bar` panel without it). `--stack
 COL1+COL2+...:TITLE` (repeatable) draws a panel per group of horizontal stacked bars, one segment per column in order,
 with the total printed at the bar end (e.g. memory split into a baseline and its overheads).
 
@@ -86,7 +87,7 @@ def parse_args():
     parser.add_argument("--bar", action="append", default=[], help="COLUMN:TITLE")
     parser.add_argument("--noise", default=None, help="comma-separated same-code variants for the noise band")
     parser.add_argument("--whiskers", action="store_true", help="draw COLUMN_min to COLUMN_max on every bar")
-    parser.add_argument("--marker", action="append", default=[], help="COLUMN:LABEL, a marker per bar")
+    parser.add_argument("--marker", action="append", default=[], help="[BAR@]COLUMN:LABEL, a marker per bar")
     parser.add_argument("--stack", action="append", default=[], help="COL1+COL2+...:TITLE, stacked bars")
     parser.add_argument("--lines", action="append", default=[], help="per-step metric name in metrics.jsonl")
     parser.add_argument("--steady", type=int, nargs=2, default=None, metavar=("LO", "HI"))
@@ -237,6 +238,10 @@ def draw_bars(rows, args):
             marked = []
             for m, marker_spec in enumerate(args.marker):
                 marker_column, marker_label = marker_spec.split(":", 1)
+                if "@" in marker_column:
+                    bar_column, marker_column = marker_column.split("@", 1)
+                    if bar_column != column:
+                        continue
                 points = [(y, number(group_rows[v].get(marker_column))) for y, v in enumerate(labels)]
                 points = [(y, x) for y, x in points if x is not None]
                 if points:
@@ -244,7 +249,7 @@ def draw_bars(rows, args):
                                color="#000000", s=28, zorder=3, label=marker_label)
                     marked += [x for _, x in points]
             if marked:
-                ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(0, -0.12), ncol=len(args.marker), frameon=False)
+                ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(0, -0.12), ncol=4, frameon=False)
             band = [x for v, x in items if v in noise]
             if len(band) > 1:
                 ax.axvspan(min(band), max(band), color="#cc0000", alpha=0.12, linewidth=0)
