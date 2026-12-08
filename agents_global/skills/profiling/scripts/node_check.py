@@ -5,7 +5,8 @@ thermals and shared links are loaded as in training. Bandwidths are GB/s, 1 GB =
 separated, default all):
 - `gpu`: per GPU, BF16 GEMM TFLOP/s (M=N=K=8192; `bf16_short` is the median of 50 calls after warmup,
   `bf16_sustained` the median of 50-call blocks over the second half of a `--sustain-s` run, default 15 s, kept
-  continuously busy, which is what a power cap lets a long GEMM run at), FP8 GEMM TFLOP/s (`torch._scaled_mm`,
+  continuously busy, which is what a power cap lets a long GEMM run at; use 120 s or more for nodes that will time
+  runs, since 15 s misses GPUs whose cooling falls behind after minutes), FP8 GEMM TFLOP/s (`torch._scaled_mm`,
   e4m3, tensorwise scales, short only), HBM bandwidth on 2 GiB buffers (`hbm_copy` counts read plus write, `hbm_fill`
   write only, `hbm_read` a float32 sum, read only; median of 30), and pinned host copies (`h2d`, `d2h`, 1 GiB, one
   GPU at a time, since eight at once share host memory bandwidth and halve each GPU's figure). During
@@ -613,7 +614,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", help="JSONL results file (rank 0 writes it)")
     parser.add_argument("--checks", default="gpu,p2p,comm,health")
-    parser.add_argument("--sustain-s", type=float, default=15.0)
+    parser.add_argument("--sustain-s", type=float, default=15.0,
+                        help="seconds of continuous GEMMs for bf16_sustained and the clocks (120+ for timing nodes)")
     parser.add_argument("--summarize", nargs="+", metavar="FILE", help="print the fleet table over result files")
     args = parser.parse_args()
     if args.summarize:

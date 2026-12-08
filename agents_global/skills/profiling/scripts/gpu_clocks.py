@@ -24,14 +24,22 @@ the S seconds before the trace's first GPU event, e.g. the timed steps a bench r
 traced step shorter than a few sampling intervals gives few samples, and a 100 ms log cannot attribute clocks to
 individual kernels.
 
+`--steps FIRST LAST` with `--steps-log LABEL=LOG` (repeatable) windows the log labeled LABEL on a training run's steps:
+from the end of step FIRST-1 to the end of step LAST, read from the run's log lines that match `--step-regex` (an
+HH:MM:SS time, then the step number; the default matches prime-rl and prime-pt `Step N |` lines, which print at each
+step's end, local time, 1 s resolution). The start is rounded up a second, so the window holds only steady steps:
+throttle shares over a whole log include compile and warmup and can understate throttling in the steady window.
+
 Usage: uv run --script gpu_clocks.py [LABEL=]log.csv [...] [--busy-watts 200] [--per-gpu] [--decimals 0]
        [--start T] [--end T] [--with-reason BIT] [--trace LABEL=TRACE [--before-trace-s S]]
+       [--steps FIRST LAST --steps-log LABEL=LOG [--step-regex REGEX]]
 """
 
 import argparse
 import csv
 import gzip
 import json
+import re
 import statistics
 from datetime import datetime, timedelta
 
@@ -128,6 +136,29 @@ def trace_window(path, before_s):
     return (start - timedelta(seconds=before_s), start) if before_s is not None else (start, end)
 
 
+def steps_window(path, first, last, step_regex):
+    """Times of day [end of step first-1 plus 1 s, end of step last] from a run log's step lines."""
+    ends = {}
+    with open(path, errors="replace") as f:
+        for line in f:
+            m = re.search(step_regex, line)
+            if m:
+                ends[int(m[2])] = datetime.strptime(m[1], "%H:%M:%S")
+    missing = [step for step in (first - 1, last) if step not in ends]
+    if missing:
+        raise SystemExit(f"{path}: no line matching --step-regex for step(s) {missing} "
+                         "(the window starts at the end of step FIRST-1)")
+    return (ends[first - 1] + timedelta(seconds=1)).time(), ends[last].time()
+
+
+def in_time_of_day(time, start, end):
+    if time is None:
+        return False
+    if start <= end:
+        return start <= time.time() <= end
+    return time.time() >= start or time.time() <= end
+
+
 def interval_s(samples):
     gaps = []
     for gpu in {s["gpu"] for s in samples}:
@@ -178,8 +209,18 @@ def main():
                         help="window the log labeled LABEL on this torch.profiler trace's GPU time span")
     parser.add_argument("--before-trace-s", type=float, default=None,
                         help="with --trace: keep the S seconds before the trace's first GPU event instead")
+    parser.add_argument("--steps", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        help="with --steps-log: keep samples from the end of step FIRST-1 to the end of step LAST")
+    parser.add_argument("--steps-log", action="append", default=[], metavar="LABEL=LOG",
+                        help="window the clock log labeled LABEL on --steps, from this run log's step lines")
+    parser.add_argument("--step-regex", default=r"(\d\d:\d\d:\d\d)\D.*?Step (\d+) \|",
+                        help="regex matching a step's end line: group 1 its HH:MM:SS time, group 2 its step number")
     args = parser.parse_args()
+    if args.steps_log and not args.steps:
+        parser.error("--steps-log needs --steps FIRST LAST")
     windows = {label: trace_window(path, args.before_trace_s) for label, _, path in (t.partition("=") for t in args.trace)}
+    step_windows = {label: steps_window(path, *args.steps, args.step_regex)
+                    for label, _, path in (t.partition("=") for t in args.steps_log)}
 
     print(
         "| log | samples | busy samples | busy GPU-s | SM MHz median | p20 | p80 | power W median | max temp C "
@@ -193,6 +234,10 @@ def main():
             start, end = windows[label]
             samples = [s for s in samples if s["time"] is not None and start <= s["time"] <= end]
             label = f"{label} ({start:%H:%M:%S.%f}"[:-3] + f" to {end:%H:%M:%S.%f}"[:-3] + ")"
+        if label in step_windows:
+            start, end = step_windows[label]
+            samples = [s for s in samples if in_time_of_day(s["time"], start, end)]
+            label = f"{label} (steps {args.steps[0]}-{args.steps[1]}: {start:%H:%M:%S} to {end:%H:%M:%S})"
         groups = [(label, samples)]
         if args.per_gpu:
             groups = [(f"{label} GPU {gpu}", [s for s in samples if s["gpu"] == gpu])

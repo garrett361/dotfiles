@@ -250,8 +250,10 @@ An op-level win that disappears end to end is a finding, not noise: go to layer 
   lists the other ops) before comparing. For a change that is not exact, also run both arms at learning rate 0: each
   step then compares the same weights, which separates the change's per-step error from the trajectories drifting
   apart (an MoE trainer A/B stayed within 1.6e-5 in loss per step at learning rate 0 but drifted 1.4e-4 by step 5).
-- Run arms on the same hardware class, on nodes that pass `scripts/node_check.py`, serially or in parallel as the user
-  asks (ask if unclear); never share GPUs between a timing run and anything else.
+- Run arms on the same hardware class, on nodes that pass `scripts/node_check.py` with `--sustain-s 120` or longer (the
+  15 s default never showed a GPU in thermal slowdown), serially or in parallel as the user asks (ask if unclear); never
+  share GPUs between a timing run and anything else. A pass does not clear the run's own load: a GPU that passed 120 s
+  of GEMMs throttled under long FA3 load, so the clock log below still decides.
 - Time the op in its production calling convention (the same operand kinds, offsets, capacity bounds and flags
   the real caller passes), not only with plain tensors; a per-launch win measured one way can be a regression the
   other way (record-and-replay recipe: `tools/do-bench.md`). Confirm every op-level result end to end, where the gain
@@ -261,7 +263,12 @@ An op-level win that disappears end to end is a finding, not noise: go to layer 
   random inputs and 62 ms on real ones, and random inputs misjudged a MoE grouped GEMM by 4 to 21%
   ([Together AI, 2026](https://www.together.ai/blog/road-to-together-compiler)). A bench with forced balanced routing
   is synthetic input too: say so next to its numbers.
-- Log SM clocks and power during every timing run (`gpu_clocks.py`), so throttling is ruled in or out by a table.
+- Log per-GPU SM clocks and power during every timing run and summarize them over the steady steps only
+  (`gpu_clocks.py --per-gpu --steps FIRST LAST --steps-log ...`, or `--start`/`--end`): whole-log shares include compile
+  and warmup and understate throttling (one GPU: 57% SW thermal over the whole log, 72% over steps 6-20). A GPU in SW
+  thermal slowdown (`0x20`) in the steady window is a confound to rule out: rerun without its node, or report the
+  slowest GPU's clock next to the result. In collective-heavy runs every rank waits for the slowest GPU: one GPU at
+  1,450-1,560 MHz against a 1,650-1,700 MHz median made context-parallel attention overhead read about 3x its real size.
 - Compare memory between runs on the allocator's allocated peak (`max_memory_allocated()`, prime-pt's `<allocated peak metric>`), not on reserved-based peaks (`max_memory_reserved()`, `perf/peak_memory`): those carry the reserved high-water mark and memory outside the allocator, which vary run to run. A 3.4 GiB gap between two L12 runs was a one-step transient that raised the reserved high-water mark plus 0.8 GiB of outside-allocator memory; their allocated peaks differed by 11 MiB. NCCL communicators hold outside-allocator memory too: `scripts/nccl_comms.py` counts each rank's communicators and their sizes from `NCCL_DEBUG=INFO` logs, so arms or ranks that create different ones show up.
 - Host CPU clocks bias arms with different host waits. Under the `powersave` cpufreq governor
   (`/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`), a thread that sleeps in a blocking wait wakes on a slow or
