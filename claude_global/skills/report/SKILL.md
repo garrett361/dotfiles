@@ -43,6 +43,7 @@ For reports on what is in a dataset, also read `data.md`.
 - Put qualifiers (one run, modeled, within noise) in a tag, a parenthesis or the collapsed table, not as extra clauses in the main sentence.
 - Avoid jargon, including the project's internal names (code names, model-size and run labels, option labels, design letters, version tags): name a thing by what it does. When a term is unavoidable, define it inline at first use. This includes tables: a reader should understand each row on its own, in plain language, without reading the methods.
 - A simple model that yields a rule of thumb is worth including: name the few quantities, write the formulas in a code-style block, plug in the numbers, and end with the rule.
+- Work any mathematical analysis out in general named quantities first (derivation, special cases, bounds, normalizations all in symbols) and specialize to concrete numbers only at the end, in one line that plugs in the values.
 - Give every number its unit and say whether it is measured or derived. Keep the same name for the same thing everywhere.
 - Put every count in context by saying what it is out of. Write "9 of the 25 code documents in the sample (147 documents in all)", not "nine documents".
 - When the report maximizes one quantity, state every effect in its unit throughout the main line of the report. A component's own units (an optimizer's time, a kernel's speedup) belong where that component is explained in detail.
