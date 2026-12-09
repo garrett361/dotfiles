@@ -41,9 +41,12 @@ whole gap (what the host was inside). Gap details and all spanning CPU events ar
 marks the end of the step when it falls inside the window.
 
 Communication row (`--comm-kernel REGEX`): each panel gets a second row with that GPU's kernels matching the
-regex launched inside the `--step-index`th `--comm-step-marker` range (default `backward`), labeled by the host
+regex launched inside the `--step-index`th `--comm-step-marker` range (default `backward`; `--comm-span next` runs it
+to the next marker of that name instead, e.g. to cover a forward that has no range of its own), labeled by the host
 range enclosing their launch (`--launch-annotation`) through ordered `--comm-label LABEL:REGEX:COLOR` rules.
-`--wait-annotation REGEX` shades the GPU stalls those host waits cause on the main stream (computed as in
+`--comm-rows stream` draws one such row per stream instead, each named by the labels and process groups it carries
+and whether it is the compute stream (e.g. two process groups on their own NCCL streams, or one communicator carrying
+both). `--wait-annotation REGEX` shades the GPU stalls those host waits cause on the main stream (computed as in
 comm_waits.py over the same range), labeled with what was popped. `--anchor-comm-owner NAME` aligns arms at the
 GPU start of the first communication kernel launched inside a host range named exactly NAME (e.g. a layer's
 expert reduce-scatter).
@@ -126,12 +129,16 @@ def parse_args():
     parser.add_argument("--launch-annotation", default=r"^FSDP::post_backward_reduce")
     parser.add_argument("--wait-annotation", default=None, help="shade GPU stalls caused by these host waits")
     parser.add_argument("--comm-step-marker", default="backward", help="host range the comm analysis covers")
+    parser.add_argument("--comm-span", choices=("event", "next"), default="event",
+                        help="comm analysis window: the marker's own range, or from it to the next same-named marker")
     parser.add_argument("--match-us", type=float, default=200.0)
     parser.add_argument("--exclude-compute", default=r"^nccl")
     parser.add_argument("--main-exclude", default=None,
                         help="ignore kernels matching this when picking the main stream (e.g. ^nccl)")
     parser.add_argument("--anchor-comm-owner", default=None, help="align at the comm kernel launched in this range")
     parser.add_argument("--comm-row-label", default="reduce-scatter", help="y-axis label of the communication row")
+    parser.add_argument("--comm-rows", choices=["single", "stream"], default="single",
+                        help="one communication row, or one per stream named by the comm labels it carries")
     parser.add_argument("--comm-legend-suffix", default=" reduce-scatter", help="appended to comm labels in the legend")
     return parser.parse_args()
 
@@ -221,6 +228,7 @@ def assign_segments(stream, host, segments):
 def comm_analysis(step, args):
     options = SimpleNamespace(
         step_marker=args.comm_step_marker,
+        span=args.comm_span,
         step_index=args.step_index,
         wait_annotation=args.wait_annotation or r"(?!)",
         comm_kernel=args.comm_kernel,
@@ -252,31 +260,46 @@ def kernel_label(kernel, categories, phases):
     return label, color
 
 
-def draw_comm_row(ax, comm, anchor_ts, lo, hi, comm_labels, row_label="reduce-scatter"):
-    """Second row (y 1.25 to 2.25) with labeled communication kernels, plus shaded stalls on the main row."""
+def draw_comm_row(ax, comm, anchor_ts, lo, hi, comm_labels, row_label="reduce-scatter", per_stream=False):
+    """Communication rows above the main row (the first at y 1.25 to 2.25; one per stream with `per_stream`, each named
+    by the labels of the kernels it carries), with labeled communication kernels, plus shaded stalls on the main row."""
     colors = {label: color for label, _, color in comm_labels}
-    for c in comm["comms"]:
+    visible = [c for c in comm["comms"] if (c["end"] - anchor_ts) / 1e3 >= lo and (c["start"] - anchor_ts) / 1e3 <= hi]
+    streams = list(dict.fromkeys(c["stream"] for c in visible)) if per_stream else [None]
+    rows = {stream: 1.25 * (i + 1) for i, stream in enumerate(streams)}
+    for c in visible:
         t0, t1 = (c["start"] - anchor_ts) / 1e3, (c["end"] - anchor_ts) / 1e3
-        if t1 < lo or t0 > hi:
-            continue
+        y = rows[c["stream"] if per_stream else None]
         color = colors.get(c["label"], OTHER[2])
-        ax.broken_barh([(t0, t1 - t0)], (1.25, 1), facecolors=color, edgecolor="white", linewidth=0.5)
+        ax.broken_barh([(t0, t1 - t0)], (y, 1), facecolors=color, edgecolor="white", linewidth=0.5)
         if t1 - t0 > 0.03 * (hi - lo):
             layer = re.search(r"layers\.(\d+)", c["owner"])
             text = c["label"] + (f" L{layer.group(1)}" if layer else "")
-            ax.text((max(t0, lo) + min(t1, hi)) / 2, 1.75, text, ha="center", va="center", fontsize=8, clip_on=True)
+            ax.text((max(t0, lo) + min(t1, hi)) / 2, y + 0.5, text, ha="center", va="center", fontsize=8,
+                    clip_on=True)
     for w in comm["waits"]:
         if not w["matched"]:
             continue
         x0, x1 = (w["gpu_start"] - anchor_ts) / 1e3, (w["gpu_end"] - anchor_ts) / 1e3
         if x1 < lo or x0 > hi:
             continue
-        ax.axvspan(x0, x1, ymin=0, ymax=1 / 2.35, color="#cc0000", alpha=0.25, linewidth=0)
+        ax.axvspan(x0, x1, ymin=0, ymax=1 / (1.25 * len(rows) + 1.1), color="#cc0000", alpha=0.25, linewidth=0)
         ax.text((x0 + x1) / 2, -0.25, f"stall {x1 - x0:.1f} ms\nwaits on {w['popped_label']}", ha="center",
                 va="top", fontsize=8, color="#cc0000", clip_on=False)
-    ax.set_ylim(-0.1, 2.35)
-    ax.set_yticks([0.5, 1.75])
-    ax.set_yticklabels(["compute stream", row_label], fontsize=9)
+    top = 1.25 * len(rows) + 1.1
+    ax.set_ylim(-0.1, top)
+    if per_stream:
+        names = []
+        for stream in streams:
+            mine = [c for c in visible if c["stream"] == stream]
+            labels = " + ".join(dict.fromkeys(c["label"] for c in mine))
+            groups = ", ".join(dict.fromkeys(c["pg"] for c in mine if c["pg"]))
+            where = "compute stream" if stream == comm["main_stream"] else "own stream"
+            names.append(f"{labels}\n{where}" + (f", pg {groups}" if groups else ""))
+    else:
+        names = [row_label]
+    ax.set_yticks([0.5] + [y + 0.5 for y in rows.values()])
+    ax.set_yticklabels(["compute stream"] + names, fontsize=9)
 
 
 def draw_kernel(ax, t0, dur, color, edge_width, region=None, dim_alpha=1.0):
@@ -400,7 +423,7 @@ def main():
         ax.set_xlim(lo, hi)
         ax.set_yticks([])
         if comm is not None:
-            draw_comm_row(ax, comm, anchor_ts, lo, hi, comm_labels, args.comm_row_label)
+            draw_comm_row(ax, comm, anchor_ts, lo, hi, comm_labels, args.comm_row_label, args.comm_rows == "stream")
             print(f"{label}: " + ", ".join(
                 f"stall {w['stall_ms']:.2f} ms on {w['popped_label']}" for w in comm["waits"] if w["matched"]
                 and lo <= (w["gpu_start"] - anchor_ts) / 1e3 <= hi

@@ -22,7 +22,8 @@ that a larger cap avoids at the last hook can reappear there (e.g. FSDP's final 
 reduce-scatter), so compare stall plus tail across arms.
 
 The analyzed window is the `--step-index`th CPU-side `user_annotation` named `--step-marker` (default: the last
-`backward`). Kernels count if their launch falls inside it. The main stream is the stream with the most kernel time outside `--exclude-compute`.
+`backward`); `--span next` runs it to the next marker of that name instead, e.g. to cover a forward that has no range
+of its own. Kernels count if their launch falls inside it. The main stream is the stream with the most kernel time outside `--exclude-compute`.
 
 Usage:
   uv run --script comm_waits.py --trace "ep8 fp32 cap1=traces/ep8-fp32-cap1/trace_0.json.gz" [--trace ...] \\
@@ -43,6 +44,8 @@ def parse_args():
     parser.add_argument("--trace", action="append", required=True, help="LABEL=PATH")
     parser.add_argument("--step-marker", default="backward")
     parser.add_argument("--step-index", type=int, default=-1)
+    parser.add_argument("--span", choices=("event", "next"), default="event",
+                        help="window: the marker's own range, or from it to the next same-named marker")
     parser.add_argument("--wait-annotation", default=r"^FSDP::post_backward_rs_wait")
     parser.add_argument("--comm-kernel", default=r"ReduceScatter")
     parser.add_argument("--launch-annotation", default=r"^FSDP::post_backward_reduce")
@@ -98,7 +101,7 @@ def analyze_trace(trace, args, rules):
     if not -len(markers) <= args.step_index < len(markers):
         raise SystemExit(f"--step-marker {args.step_marker!r} occurs {len(markers)} times as a CPU user_annotation, "
                          f"so --step-index {args.step_index} is out of range")
-    lo, hi = trace.window(args.step_marker, args.step_index, span="event")
+    lo, hi = trace.window(args.step_marker, args.step_index, span=args.span)
     launched = [k for k in trace.kernels if k["launch"] is not None and lo <= k["launch"]["ts"] < hi]
     exclude = re.compile(args.exclude_compute)
     if not any(not exclude.search(k["name"]) for k in launched):
