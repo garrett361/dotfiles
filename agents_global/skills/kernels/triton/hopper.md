@@ -2,6 +2,8 @@
 
 Verified 2026-10-21/22 on H200 (sm90a) with Triton 3.8.0 and torch 2.14.1+cu130, on persistent grouped GEMM kernels (BF16 inputs, FP32 accumulation, WGMMA, the Hopper warpgroup MMA). Many of these regressions are silent: the kernel stays correct and only gets slower, so inspect the compiled kernel after every structural change, before timing it.
 
+For sparse tiles, report useful and issued tensor-core FLOPs at the same input shape. Count valid interactions for useful work and include padded tile lanes for issued work. Sweep tile width and time the full operation, including index construction and reduction.
+
 ## Inspect the compiled kernel
 
 - After one launch, `fn.device_caches[device][0]` (with `fn` the `@triton.jit` function and `device` the CUDA device index) maps each specialization key to a compiled kernel `ck`: `ck.asm["ttgir"]` (Triton GPU IR), `ck.asm["ptx"]`, `ck.n_regs`, `ck.n_spills`, `ck.metadata.shared` (bytes of shared memory), `ck.metadata.num_warps`. Loop over `fn.device_caches.values()` and `dc[0].items()` to dump every specialization, from a script in the investigation's `inputs/` (see the profiling skill).
