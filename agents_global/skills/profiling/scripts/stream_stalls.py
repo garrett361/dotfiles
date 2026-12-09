@@ -46,8 +46,15 @@ or `<name>#<any suffix>`) to the start of the next one matching `--end-annotatio
 
 `--cause-group` appends ` pg=<process group name>` (from the profiler's collective args) to a wait cause whose
 activity is a collective, so stalls behind collectives of different communicators that share an op name (e.g. two
-process groups over the same ranks) book apart; `--pg-labels FILE` (JSON, name to label) renames the groups there,
-e.g. when the profiler records a group under a name it had before the application renamed it.
+process groups over the same ranks) book apart; it also splits the main-stream communication table by process group
+name and description. `--pg-labels FILE` (JSON, name to label) renames the groups there, e.g. when the profiler
+records a group under a name it had before the application renamed it.
+
+`--queueing` adds, per side-stream collective grouped by stream, process group (name, renamed by `--pg-labels`, and
+description) and op: its count, the main-stream wait booked to it (as in the stall table), and its queueing delay, the
+time its stream was still busy with earlier work after the collective was both launched and its inputs ready (the end
+of every main-stream activity launched before it). A delay means it ran behind earlier work on its stream, e.g.
+another collective on the same communicator's NCCL stream; `queued` counts delays of at least `--min-gap-us`.
 
 `--ops-total REGEX` adds, per pass and cause kind, the total of the stall rows whose ops label (`<op before> > <op
 after>`) matches REGEX, e.g. one path's stalls (`moe_ep::(dispatch|padded_routes)`) compared across arms.
@@ -91,6 +98,7 @@ Usage:
 import argparse
 import bisect
 import csv
+import itertools
 import json
 import pathlib
 import re
@@ -134,6 +142,8 @@ def parse_args():
     p.add_argument("--pg-labels", default=None,
                    help="JSON file mapping process group names to labels, used by --cause-group")
     p.add_argument("--per-segment", action="store_true", help="also print totals per segment")
+    p.add_argument("--queueing", action="store_true",
+                   help="per side-stream collective: queueing behind the previous activity on its stream")
     p.add_argument("--ops-total", default=None,
                    help="regex: also print, per pass and cause kind, the total of the stall rows whose ops label matches")
     p.add_argument("--timeline", default=None, help="regex of the segment whose invocation to print")
@@ -355,7 +365,7 @@ def main():
         gap = b["ts"] - prev_end
         if gap >= args.min_gap_us:
             host = min(max(b["launch"]["ts"] - prev_end, 0.0), gap)
-            cause, rest = "other", gap - host
+            cause, rest, by = "other", gap - host, None
             if rest > 0:
                 j = bisect.bisect_right(side_ends, b["ts"]) - 1
                 best = None
@@ -365,6 +375,7 @@ def main():
                         break
                     j -= 1
                 if best is not None:
+                    by = best
                     label = best["op"] if best["op"] != "-" else short_name(best["name"])[:40]
                     cause = f"wait:{best['kind']}:{label}"
                     group = best.get("args", {}).get("Process Group Name")
@@ -372,7 +383,7 @@ def main():
                         cause += f" pg={pg_labels.get(group, group)}"
             stalls.append({"start": prev_end, "gap": gap, "host": host, "rest": rest, "cause": cause,
                            "pass": b["pass"], "segment": b["segment"], "op": f"{prev_op} > {b['op']}", "next": short_name(b["name"]),
-                           "inv": b["inv"]})
+                           "inv": b["inv"], "by": by})
         prev_end = max(prev_end, b["ts"] + b["dur"])
         if b["op"] != "-":
             prev_op = b["op"]
@@ -440,10 +451,54 @@ def main():
         out["during"] = {f"{ps}|{c}": {"stall_ms": t / n / 1e3, "during_ms": d / n / 1e3}
                          for (ps, c), (t, d) in dur_tot.items()}
 
+    if args.queueing:
+        def comm_key(a):
+            group = a.get("args", {}).get("Process Group Name")
+            group = pg_labels.get(group, group) if group is not None else "-"
+            return a["stream"][1], group, a.get("args", {}).get("Process Group Description", "-"), a["op"]
+
+        main_by_launch = sorted(main, key=lambda a: a["launch"]["ts"])
+        main_launches = [a["launch"]["ts"] for a in main_by_launch]
+        main_ready = list(itertools.accumulate((a["ts"] + a["dur"] for a in main_by_launch), max))
+        queue = defaultdict(lambda: {"count": 0, "queued": 0, "queue_us": 0.0, "max_us": 0.0, "waited_us": 0.0})
+        for s_ in stalls:
+            if s_["by"] is not None and s_["by"]["kind"] == "nccl":
+                queue[comm_key(s_["by"])]["waited_us"] += s_["rest"]
+        for stream in sorted({a["stream"] for a in side if a["kind"] == "nccl"}):
+            busy_until = float("-inf")
+            for a in sorted((a for a in side if a["stream"] == stream), key=lambda a: a["ts"]):
+                i = bisect.bisect_left(main_launches, a["launch"]["ts"]) - 1
+                ready = max(a["launch"]["ts"], main_ready[i] if i >= 0 else float("-inf"))
+                delay = max(0.0, min(busy_until, a["ts"]) - ready)
+                busy_until = max(busy_until, a["ts"] + a["dur"])
+                if a["kind"] != "nccl":
+                    continue
+                q = queue[comm_key(a)]
+                q["count"] += 1
+                q["queued"] += delay >= args.min_gap_us
+                q["queue_us"] += delay
+                q["max_us"] = max(q["max_us"], delay)
+        print("\n## Collectives on side streams: main-stream wait and queueing behind the stream's previous activity\n")
+        print("Queueing = how long a collective's stream was still busy with earlier work after the collective was both "
+              "launched and its inputs ready (the end of every main-stream activity launched before it).\n")
+        print("| stream | pg | pg description | op | count | wait ms | queued | queue ms | max queue us |\n"
+              "|---|---|---|---|---|---|---|---|---|")
+        out["queueing"] = {}
+        for key, q in sorted(queue.items(), key=lambda kv: -kv[1]["waited_us"]):
+            print(f"| {key[0]} | {key[1]} | {key[2]} | {key[3]} | {q['count'] / n:g} | {q['waited_us'] / n / 1e3:.2f} | "
+                  f"{q['queued'] / n:g} | {q['queue_us'] / n / 1e3:.3f} | {q['max_us']:.1f} |")
+            out["queueing"]["|".join(map(str, key))] = {
+                "count": q["count"] / n, "wait_ms": q["waited_us"] / n / 1e3, "queued": q["queued"] / n,
+                "queue_ms": q["queue_us"] / n / 1e3, "max_queue_us": q["max_us"]}
+
     main_comm = defaultdict(list)
     for a in main:
         if a["kind"] == "nccl":
-            main_comm[(a["pass"], a["op"])].append(a["dur"])
+            op = a["op"]
+            if args.cause_group:
+                group = a.get("args", {}).get("Process Group Name", "-")
+                op += f" pg={pg_labels.get(group, group)} ({a.get('args', {}).get('Process Group Description', '-')})"
+            main_comm[(a["pass"], op)].append(a["dur"])
     if main_comm:
         print("\n## Communication kernels on the main stream (ms per step; their time includes waiting for peers)\n")
         print("| pass | op | count | ms | p50 us | p90 us | max us |\n|---|---|---|---|---|---|---|")

@@ -15,6 +15,7 @@ Communication kernels (`--comm-kernel` regex) are labeled by the innermost host 
 that matches `--launch-annotation`, mapped through ordered `--comm-label LABEL:REGEX` rules (first match wins;
 unmatched ones are labeled by the range name). Each one's overlap is the fraction of its GPU interval covered by
 the union of main-stream kernels that do not match `--exclude-compute` (e.g. NCCL kernels on the compute stream).
+Each one's `--json` record also carries its stream and process group description (`pg`).
 
 `comm tail` is how long the last communication kernel runs past the last main-stream compute kernel: a wait
 that a larger cap avoids at the last hook can reappear there (e.g. FSDP's final callback waits for every
@@ -120,6 +121,7 @@ def analyze_trace(trace, args, rules):
                 "label": label_for(owner_name, rules),
                 "owner": owner_name,
                 "stream": k["tid"],
+                "pg": k.get("args", {}).get("Process Group Description"),
                 "start": k["ts"],
                 "end": k["ts"] + k["dur"],
                 "dur_ms": k["dur"] / 1e3,
