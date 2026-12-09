@@ -35,12 +35,16 @@ compliance statements) goes in verbatim, and this skill's minimal format
 governs everything the repo doesn't mandate. Check for PR-body requirements
 before drafting.
 
-1-2 sentences: first the problem the current code has and what it costs (a
-failure, a wrong result, wasted time), then what the PR changes to fix it. A
-reviewer who reads only the first sentence should know what was broken; the
-"This PR ..." clause follows in the same paragraph. Then a plain bullet
-list, only if there are necessary PR details the prose didn't cover. Never
-use section headers like `## Summary` for this part.
+1-2 sentences in plain words a reader new to this code can follow: what the PR
+does or solves and its effect, e.g. "This PR reduces the number of NCCL
+communicators `ParallelDims` creates, saving up to 2.9 GiB per GPU with no
+change in step time." For a fix, state what was broken and what it cost (a
+failure, a wrong result, wasted time) in the same plain terms. Keep private
+helpers, flags and variable names out of the first sentence; the second
+sentence or the bullets name the mechanism. A reviewer who reads only the
+first sentence should know what the PR changes and why it matters. Then a
+plain bullet list, only if there are necessary PR details the prose didn't
+cover. Never use section headers like `## Summary` for this part.
 
 Write in a direct, active voice with the PR as the subject: "This PR gives RL
 the same `pad_to_seq_len` flag that SFT supports", not "RL now has SFT's
