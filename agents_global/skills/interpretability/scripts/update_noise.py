@@ -40,6 +40,11 @@ identity holds for, so `pooled_lag_corr(m_sq, g_sq, beta, buffer)` takes it as `
 readings and one group's tensors (one named parameter across layers), and raises unless those tensors share one beta and
 one buffer (either may be given per tensor); the mean of per-reading values is biased whenever per-step gradient norms
 fluctuate.
+`pullback_cos(m_norm, g_norm, cos, beta, buffer)` gives the pull-back cosine `cos(m[t-1], g[t])` per reading from the
+logged `|m[t]|`, `|g[t]|` and `cos(m[t], g[t])`, through `beta m[t-1] = m[t] - c g[t]` (`c = 1` heavy ball, `1 - beta`
+EMA; `buffer_gain(beta, buffer)` returns `c`): `(q cos - c) / sqrt(q^2 - 2 c q cos + c^2)` with `q = |m[t]| / |g[t]|`.
+Its expectation over steady statistics has the sign of `S`, and `E[m[t-1] . g[t]] = 0` for uncorrelated gradients of
+any sizes.
 `s_direct(grads, beta, max_lag)` sums `beta^k rho_k` directly from a gradient sequence. `gradient_stream(steps, dim,
 lag1, growth)` draws an AR(1) gradient stream with lag-k correlation `lag1^k` (1 identical, 0 independent, -1
 alternating; `S = beta lag1 / (1 - beta lag1)`) whose norm changes by a factor `exp(growth)` per step, and
@@ -69,19 +74,32 @@ timescale predicts the same value from both, so disagreement means the one-times
 RMS of a random walk of fixed-size steps (`update_rms` per unit lr) correlated through momentum (`c = (1 + beta) / (1 -
 beta)` for white-noise gradients) under decoupled weight decay; aligned steps instead approach `update_rms / wd`.
 
+`two_batch_noise(small_sq, small_tokens, big_sq)` estimates `|G|^2` and `tr(Sigma)` per reading from the squared norms
+of `n` small batches' per-token mean gradients (last axis, `b_i` tokens each, 0 for a batch without tokens) and of their
+token-weighted mean over `B = sum b_i` tokens: with `E|g_b|^2 = |G|^2 + tr(Sigma) / b`, `tr(Sigma) = (mean_i |g_i|^2 -
+|g_B|^2) / (mean_i 1 / b_i - 1 / B)` and `|G|^2 = |g_B|^2 - tr(Sigma) / B` (McCandlish et al. 2018, App. A).
+Readings with fewer than two small batches holding tokens are NaN. `pooled_noise_scale(grad_sq, trace)` is `B_simple =
+sum tr(Sigma) / sum |G|^2` over readings and rows.
+`pair_distance_shares(grads, tokens)` gives each pair of small batches' pooled `|g_i - g_j|^2 / (1 / b_i + 1 / b_j)`
+over its mean across pairs (every token count positive): about 1 for every pair when the small batches are random
+samples of the data.
+
 `simulate(shape, steps, beta, rho, lag1, ...)` runs the same optimizer on synthetic gradient matrices of known `rho` and
 `c` (optionally orthogonalizing each update, Nesterov, weight decay) and returns the weights and logged statistics: the
 null for any of the statistics above under the optimizer's own update rule.
 
 The CLI prints `stats` (noise values, `rho` and noise scale from a logged cosine and norm ratio), `lagcorr` (the pooled
 lag correlation of one group's squared norms in an `.npz` with arrays `m_sq` and `g_sq` of shape `(readings,)` or
-`(readings, tensors)`, or the mean per-reading value of logged ratios, with a block bootstrap interval), `displacement`
+`(readings, tensors)`, or the mean per-reading value of logged ratios, with a block bootstrap interval), `noisescale`
+(the pooled `B_simple` of an `.npz` with `small_sq` and `small_tokens` of shape `(readings, [rows,] n)` and `big_sq` of
+shape `(readings, [rows])`, with a block bootstrap interval), `displacement`
 (from an `.npz` of flattened checkpoints keyed `step_<N>`) and `null` (statistics of a simulated pure-noise run);
 `--json OUT` saves them; `--self-test` checks every function on synthetic sequences of known `rho`, `beta` and `c`.
 
 Usage:
   uv run --script update_noise.py stats --beta 0.95 --cos 0.312 --ratio 10.1 [--lag1 -0.05] [--batch 4096] [--dampened]
   uv run --script update_noise.py lagcorr --beta 0.95 (--norms norms.npz | --ratio 9.6 10.4 ...) [--every 1]
+  uv run --script update_noise.py noisescale sums.npz [--block 10]
   uv run --script update_noise.py displacement family.npz [--json out.json]
   uv run --script update_noise.py null --beta 0.95 --shape 64 64 --steps 4000 [--orthogonalize]
   uv run --script update_noise.py --self-test
@@ -208,11 +226,30 @@ def gradient_stream(steps: int, dim: int, lag1: float, growth: float = 0.0, seed
     return grads * np.exp(growth * np.arange(steps))[:, None]
 
 
-def momentum_ratios(grads: np.ndarray, beta: float, buffer: str = "heavy_ball") -> dict[str, np.ndarray]:
-    """Per-step |m|^2 / |g|^2 and cos(m, g) of a momentum buffer run over a gradient sequence (first axis steps)."""
+def buffer_gain(beta: float, buffer: str) -> float:
+    """The gradient's weight c in m = beta m + c g: 1 for "heavy_ball", 1 - beta for "ema"."""
     if buffer not in ("heavy_ball", "ema"):
         raise ValueError(f"buffer must be 'heavy_ball' or 'ema', got {buffer!r}")
-    gain = 1.0 if buffer == "heavy_ball" else 1 - beta
+    return 1.0 if buffer == "heavy_ball" else 1 - beta
+
+
+def pullback_cos(
+    m_norm: np.ndarray | float,
+    g_norm: np.ndarray | float,
+    cos: np.ndarray | float,
+    beta: float,
+    buffer: str = "heavy_ball",
+) -> np.ndarray:
+    """cos(m[t-1], g[t]) from the logged |m[t]|, |g[t]| and cos(m[t], g[t]), through beta m[t-1] = m[t] - c g[t]."""
+    gain = buffer_gain(beta, buffer)
+    q = np.asarray(m_norm, dtype=np.float64) / np.asarray(g_norm, dtype=np.float64)
+    cos = np.asarray(cos, dtype=np.float64)
+    return (q * cos - gain) / np.sqrt(q**2 - 2 * gain * q * cos + gain**2)
+
+
+def momentum_ratios(grads: np.ndarray, beta: float, buffer: str = "heavy_ball") -> dict[str, np.ndarray]:
+    """Per-step |m|^2 / |g|^2 and cos(m, g) of a momentum buffer run over a gradient sequence (first axis steps)."""
+    gain = buffer_gain(beta, buffer)
     flat = np.asarray(grads, dtype=np.float64).reshape(len(grads), -1)
     m = np.zeros(flat.shape[1])
     ratio, cos = np.empty(len(flat)), np.empty(len(flat))
@@ -299,6 +336,43 @@ def noise_norm(r0: float, lrs: np.ndarray, wd: float, update_rms: float, c: floa
     for t, lr in enumerate(lrs):
         r2[t + 1] = (1 - lr * wd) ** 2 * r2[t] + c * (update_rms * lr) ** 2
     return np.sqrt(r2)
+
+
+def two_batch_noise(
+    small_sq: np.ndarray, small_tokens: np.ndarray, big_sq: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Unbiased |G|^2 and tr(Sigma) per reading from small batches (last axis) and their token-weighted mean."""
+    small_sq, small_tokens = np.asarray(small_sq, dtype=np.float64), np.asarray(small_tokens, dtype=np.float64)
+    big_sq = np.asarray(big_sq, dtype=np.float64)
+    has = small_tokens > 0
+    count, big_tokens = has.sum(axis=-1), np.where(has, small_tokens, 0).sum(axis=-1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean_sq = np.where(has, small_sq, 0).sum(axis=-1) / count
+        mean_inv = np.where(has, 1 / np.where(has, small_tokens, 1), 0).sum(axis=-1) / count
+        trace = (mean_sq - big_sq) / (mean_inv - 1 / big_tokens)
+        grad_sq = big_sq - trace / big_tokens
+    valid = count >= 2
+    return np.where(valid, grad_sq, np.nan), np.where(valid, trace, np.nan)
+
+
+def pooled_noise_scale(grad_sq: np.ndarray, trace: np.ndarray) -> float:
+    """B_simple = sum tr(Sigma) / sum |G|^2 over every finite entry, NaN unless the summed |G|^2 is positive."""
+    grad_sq, trace = np.asarray(grad_sq, dtype=np.float64), np.asarray(trace, dtype=np.float64)
+    ok = np.isfinite(grad_sq) & np.isfinite(trace)
+    signal = grad_sq[ok].sum()
+    return float(trace[ok].sum() / signal) if signal > 0 else float("nan")
+
+
+def pair_distance_shares(grads: np.ndarray, tokens: np.ndarray) -> np.ndarray:
+    """(n, n) pooled |g_i - g_j|^2 / (1 / b_i + 1 / b_j) over its mean across pairs, from (readings, n, elements)
+    per-token mean gradients (or a fixed sample of their elements) and (readings, n) token counts."""
+    grads, tokens = np.asarray(grads, dtype=np.float64), np.asarray(tokens, dtype=np.float64)
+    n = grads.shape[1]
+    shares = np.full((n, n), np.nan)
+    for i, j in itertools.combinations(range(n), 2):
+        distance = np.sum(np.square(grads[:, i] - grads[:, j]))
+        shares[i, j] = shares[j, i] = distance / np.sum(1 / tokens[:, i] + 1 / tokens[:, j])
+    return shares / np.nanmean(shares)
 
 
 def orthogonalize(m: np.ndarray) -> np.ndarray:
@@ -399,8 +473,21 @@ def lag_corr_self_test() -> None:
         s_lags = s_direct(grads[burn], beta, int(10 / (1 - beta)))
         assert abs(s_ratio - s_closed) < 0.03 and abs(s_lags - s_closed) < 0.03, (lag1, s_ratio, s_lags, s_closed)
         assert abs(run["cos"][burn].mean() - cos_from_s(s_closed, beta)) < 0.01, (lag1, run["cos"][burn].mean())
+        buffers = np.zeros((steps + 1, dim))
+        for t, g in enumerate(grads):
+            buffers[t + 1] = beta * buffers[t] + g
+        previous, g_norm = buffers[:-1][burn], np.linalg.norm(grads, axis=1)[burn]
+        m_norm = np.linalg.norm(buffers[1:][burn], axis=1)
+        direct = np.sum(previous * grads[burn], axis=1) / (np.linalg.norm(previous, axis=1) * g_norm)
+        assert np.allclose(pullback_cos(m_norm, g_norm, run["cos"][burn], beta), direct, atol=1e-9)
+        ema = pullback_cos((1 - beta) * m_norm, g_norm, run["cos"][burn], beta, "ema")
+        assert np.allclose(ema, direct, atol=1e-9)
+        pull = np.sum(previous * grads[burn]) / np.sqrt(np.sum(np.square(previous)) * np.sum(np.square(grads[burn])))
+        pull_closed = np.sqrt(1 - beta**2) * s_closed / (beta * np.sqrt(1 + 2 * s_closed))
+        assert abs(pull - pull_closed) < 0.02 and np.sign(pull) == np.sign(lag1), (lag1, pull, pull_closed)
         print(
-            f"AR(1) lag-1 {lag1:+.1f}: S closed form {s_closed:+.3f}, from ratio {s_ratio:+.3f}, direct {s_lags:+.3f}"
+            f"AR(1) lag-1 {lag1:+.1f}: S closed form {s_closed:+.3f}, from ratio {s_ratio:+.3f}, direct {s_lags:+.3f};"
+            f" pull-back cosine {pull:+.3f} (closed form {pull_closed:+.3f}), rebuilt exactly from logged values"
         )
 
     a, _ = momentum_constants(beta)
@@ -460,10 +547,18 @@ def lag_corr_self_test() -> None:
     grads = gradient_stream(400, dim, 0.0, seed=9)
     spike, factor = 300, 30.0
     grads[spike] *= factor
-    spiked = lag_corr_from_ratio(momentum_ratios(grads, beta)["ratio"], beta)
+    spiked_run = momentum_ratios(grads, beta)
+    spiked = lag_corr_from_ratio(spiked_run["ratio"], beta)
     spike_value = np.log((1 + beta**2 * noise_ratio(beta) / factor**2) * (1 - beta**2)) / log_r_max
     assert abs(spiked[spike] - spike_value) < 0.02 and spiked[spike + 1] > 1, (spiked[spike], spiked[spike + 1])
-    print(f"one-step {factor:.0f}x gradient spike: that step {spiked[spike]:+.2f}, the next {spiked[spike + 1]:+.2f}")
+    after = slice(spike + 1, spike + 6)
+    g_norm = np.linalg.norm(grads[after], axis=1)
+    pulls = pullback_cos(np.sqrt(spiked_run["ratio"][after]) * g_norm, g_norm, spiked_run["cos"][after], beta)
+    assert np.all(spiked[after] > 0) and np.all(np.abs(pulls) < 0.25), (spiked[after], pulls)
+    print(
+        f"one-step {factor:.0f}x gradient spike: that step {spiked[spike]:+.2f}, the next {spiked[spike + 1]:+.2f},"
+        f" pull-back cosines of the next 5 steps within {np.abs(pulls).max():.2f} of 0"
+    )
 
     rng = np.random.default_rng(12)
     valley = {}
@@ -502,6 +597,36 @@ def lag_corr_self_test() -> None:
         assert abs(measured - null) < 0.03, (lag1, lag2, measured, null)
         print(f"momentum walk exponent at lags {lag1}-{lag2}: simulated {measured:.3f}, closed form {null:.3f}")
     assert displacement_null_exponent(beta, 20, 40) > 0.6 and displacement_null_exponent(beta, 400, 800) < 0.52
+
+
+def noise_scale_self_test() -> None:
+    """Check the two-batch noise scale on small batches of unequal size, and the pair test on random and strata."""
+    assert np.allclose(two_batch_noise([[5.0, 3.0]], [[10.0, 10.0]], [3.0]), [[2.0], [20.0]])
+    assert np.allclose(two_batch_noise([[5.0, 3.0, 7.0]], [[10.0, 10.0, 0.0]], [3.0]), [[2.0], [20.0]])
+    assert np.isnan(two_batch_noise([[5.0, 3.0]], [[10.0, 0.0]], [3.0])).all()
+    rng = np.random.default_rng(13)
+    readings, n, dim, token_sd = 400, 8, 64, 3.0
+    mean = 0.5 * rng.normal(size=dim)
+    tokens = rng.integers(10, 80, size=(readings, n)).astype(np.float64)
+    true_scale = token_sd**2 * dim / np.sum(mean**2)
+
+    def estimate(offsets: np.ndarray) -> tuple[float, np.ndarray]:
+        small = mean + offsets + token_sd * rng.normal(size=(readings, n, dim)) / np.sqrt(tokens)[..., None]
+        big = np.sum(tokens[..., None] * small, axis=1) / tokens.sum(axis=1, keepdims=True)
+        grad_sq, trace = two_batch_noise(np.sum(small**2, axis=-1), tokens, np.sum(big**2, axis=-1))
+        return pooled_noise_scale(grad_sq, trace), pair_distance_shares(small, tokens)
+
+    random_scale, random_pairs = estimate(np.zeros((readings, n, dim)))
+    assert abs(random_scale / true_scale - 1) < 0.1 and np.nanmax(np.abs(random_pairs - 1)) < 0.1, random_scale
+    strata = 0.6 * rng.normal(size=(n, dim))
+    centered = strata - np.sum(tokens[..., None] * strata, axis=1, keepdims=True) / tokens.sum(axis=1)[:, None, None]
+    strata_scale, strata_pairs = estimate(centered)
+    assert strata_scale > 1.3 * true_scale and np.nanmax(strata_pairs) > 1.3 * np.nanmin(strata_pairs), strata_scale
+    print(
+        f"two-batch noise scale, unequal small batches: {random_scale:.1f} tokens vs true {true_scale:.1f}, pair shares"
+        f" {np.nanmin(random_pairs):.2f} to {np.nanmax(random_pairs):.2f}; small batches drawn from strata:"
+        f" {strata_scale:.1f}, pair shares {np.nanmin(strata_pairs):.2f} to {np.nanmax(strata_pairs):.2f}"
+    )
 
 
 def self_test() -> None:
@@ -607,6 +732,7 @@ def self_test() -> None:
     assert 0.4 < report["exponent"] < 0.6, report
     print(f"orthogonalized pure-noise updates: displacement exponent {report['exponent']:.2f}")
     lag_corr_self_test()
+    noise_scale_self_test()
     print("self-test passed")
 
 
@@ -633,6 +759,11 @@ def main() -> None:
     )
     lag_cmd.add_argument("--every", type=int, default=1, help="optimizer steps between consecutive readings")
     lag_cmd.add_argument("--dampened", action="store_true", help="the buffer is m = (1 - beta) g + beta m")
+    noise_cmd = sub.add_parser("noisescale", parents=[common])
+    noise_cmd.add_argument(
+        "sums", help=".npz with small_sq, small_tokens (readings, [rows,] n) and big_sq (readings, [rows])"
+    )
+    noise_cmd.add_argument("--block", type=int, default=1, help="readings per block of the bootstrap")
     disp_cmd = sub.add_parser("displacement", parents=[common])
     disp_cmd.add_argument("checkpoints", help=".npz of flattened weights of one family, keyed step_<N>")
     disp_cmd.add_argument("--beta", type=float, help="momentum coefficient, to remove its overlap from the cosines")
@@ -716,6 +847,31 @@ def main() -> None:
         print(
             f"cos(m, g) predicted from S {results['predicted cos']:.4f}, independent noise {results['noise cos']:.4f}"
         )
+    elif args.command == "noisescale":
+        with np.load(args.sums) as archive:
+            grad_sq, trace = two_batch_noise(archive["small_sq"], archive["small_tokens"], archive["big_sq"])
+        readings = len(grad_sq)
+        ok = np.isfinite(grad_sq) & np.isfinite(trace)
+        series = np.column_stack([np.where(ok, part, 0).reshape(readings, -1).sum(axis=1) for part in (trace, grad_sq)])
+        value = pooled_noise_scale(grad_sq, trace)
+        results = {"readings": readings, "trace": float(series[:, 0].sum()), "grad_sq": float(series[:, 1].sum())}
+        results["B_simple"] = value if np.isfinite(value) else None
+        print(f"sum tr(Sigma) {results['trace']:.6g}, sum |G|^2 {results['grad_sq']:.6g} over {readings} readings")
+        if results["B_simple"] is None:
+            print("summed |G|^2 is not positive: no noise scale")
+        else:
+            print(f"B_simple = sum tr(Sigma) / sum |G|^2: {value:.6g} tokens")
+            if readings >= 2 * args.block:
+
+                def stat(rows: np.ndarray) -> float:
+                    return float(rows[:, 0].sum() / rows[:, 1].sum())
+
+                interval = block_bootstrap(series, args.block, stat)
+                results["interval"] = [interval.low, interval.high]
+                print(
+                    f"95% percentile interval [{interval.low:.6g}, {interval.high:.6g}], block bootstrap,"
+                    f" block {args.block}"
+                )
     elif args.command == "displacement":
         with np.load(args.checkpoints) as archive:
             keyed = sorted((int(name.removeprefix("step_")), archive[name].ravel()) for name in archive.files)

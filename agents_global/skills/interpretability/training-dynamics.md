@@ -6,8 +6,9 @@ Training dynamics asks what the optimizer and the data are doing to a model over
 
 - Is a parameter family's update signal or noise, do its weights random-walk, drift or stay held back, and is its norm growth learning or accumulated noise? `update-noise.md`, `scripts/update_noise.py`.
 - Do one named parameter's consecutive gradients (across layers) agree, alternate or are independent, read per step from the momentum buffer's norm? `lag-correlation.md`, `scripts/update_noise.py` (`lagcorr`).
+- How noisy is one step's gradient (the gradient noise scale), from per-rank gradient norms before the data-parallel reduction? `noise-scale.md`, `scripts/update_noise.py` (`noisescale`).
 - Does a logged series oscillate at a period, is the oscillation locked to the step index or free-running, and which sparsely logged quantities carry it? `periodicity.md`, `scripts/periodicity.py`.
-- What do the attempts of a resumed run show as a paired experiment, and how noisy is a comparison between checkpoints or timelines? `forks.md`, `scripts/forks.py`.
+- What do the attempts of a resumed run show as a paired experiment, how noisy is a comparison between checkpoints or timelines, and how do deliberate forks measure curvature or judge an intervention? `forks.md`, `scripts/forks.py`.
 - Is a smooth learning curve a sum of sharp per-unit events, how long do they last, how much of the motion is net drift, and did the rate change suddenly for whole groups? `trajectories.md`, `scripts/trajectories.py`.
 - How much has a checkpoint memorized rows it trained on, and how fast does that fade? `memorization.md`, `scripts/memorization.py`.
 - Do held-out loss drops come from copies of eval documents in the training data, and how much do they bias an eval set's loss? `eval-contamination.md`, `scripts/contamination.py`.

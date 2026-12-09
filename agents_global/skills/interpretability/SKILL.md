@@ -34,13 +34,14 @@ Read only the file a line names; each script's module docstring documents it. Ru
 ## Training dynamics (overview and shared rules: `training-dynamics.md`)
 
 - Is a parameter family's update signal or noise, and do its weights random-walk, drift or stay held? `update-noise.md`, `scripts/update_noise.py`.
-- Do one named parameter's consecutive gradients (across layers) agree, alternate or are independent, as one number from the momentum and gradient norms? `lag-correlation.md`, `scripts/update_noise.py` (`lagcorr`).
+- Do one named parameter's consecutive gradients (across layers) agree, alternate or are independent, as one number from the momentum and gradient norms, and what lag-1 and the pull-back cosine add? `lag-correlation.md`, `scripts/update_noise.py` (`lagcorr`).
+- How noisy is one step's gradient (the gradient noise scale), measured from per-rank gradient norms? `noise-scale.md`, `scripts/update_noise.py` (`noisescale`).
 - Does a logged series oscillate, locked to the step index or free-running, and which metrics carry it? `periodicity.md`, `scripts/periodicity.py`.
 - Are there sharp events in per-document curves, how much motion is net drift, and did a group's rate change suddenly? `trajectories.md`, `scripts/trajectories.py`.
 - Which parameter families and depths carry a weight average's (EMA's) gain over the raw checkpoint? `weight-averages.md`, `scripts/weight_average.py`.
 - How much has a checkpoint memorized its recent training rows, and how fast does it forget? `memorization.md`, `scripts/memorization.py`.
 - Are eval sets contaminated by training text, and how much does it bias their loss? `eval-contamination.md`, `scripts/contamination.py`.
-- What do the attempts of a resumed run show as a paired experiment, and how noisy is a checkpoint comparison? `forks.md`, `scripts/forks.py`.
+- What do the attempts of a resumed run show as a paired experiment, how noisy is a checkpoint comparison, and how do deliberate forks measure curvature or judge an intervention? `forks.md`, `scripts/forks.py`.
 
 ## Setup and statistics
 

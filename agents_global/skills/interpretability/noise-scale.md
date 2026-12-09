@@ -1,0 +1,25 @@
+# Gradient noise scale from data-parallel gradient norms
+
+A minibatch gradient is the true gradient plus sampling noise that shrinks as the batch grows. The simple gradient noise scale `B_simple = tr(Sigma) / |G|^2` is the batch, in tokens, at which the noise's energy equals the true gradient's: `G` is the expected per-token gradient and `Sigma` the covariance of single-token gradients, so a batch of `B` tokens has noise energy `tr(Sigma) / B` and noise share `B_simple / (B + B_simple)` of its squared gradient. For SGD with the learning rate tuned per batch it approximates the critical batch, past which a larger batch saves few steps and costs extra tokens ([McCandlish et al. 2018, arXiv:1812.06162](https://arxiv.org/abs/1812.06162); their `B_noise` weights the noise by curvature, `B_simple` approximates it). Data-parallel training computes gradients at two batch sizes every step, each rank's local gradient and the reduced one, so the estimate costs a few squared norms. `update-noise.md` (step 4) infers the same quantity from momentum statistics under a model; this measures it. Functions are in `scripts/update_noise.py`.
+
+## Recipe
+
+1. Small and big batches: every rank's local gradient before the data-parallel reduction is a small batch `i` over its `b_i` loss tokens since the last reduction, and the reduced step gradient is the big batch over `B = sum_i b_i`, provided the reduction weights each rank by its tokens (it sums token losses; an equal-weight average of per-rank means needs `mean_i (1 / b_i) / n` in place of `1 / B` below). Rescale each to a per-token mean (trainers often divide by the global token count before the reduction). Under expert parallelism, a routed expert's local gradient covers only the tokens routed to it: its `b_i` is that routed count (for a gradient already summed over an expert-parallel group, the group's count), each expert is its own estimate, and an expert with no tokens in a small batch is left out of it.
+2. Estimate per reading (`two_batch_noise`). With `E|g_b|^2 = |G|^2 + tr(Sigma) / b` for a mean over `b` tokens:
+
+   ```
+   E[mean_i |g_i|^2] = |G|^2 + tr(Sigma) mean_i (1 / b_i)
+   E|g_B|^2          = |G|^2 + tr(Sigma) / B
+   tr(Sigma) = (mean_i |g_i|^2 - |g_B|^2) / (mean_i (1 / b_i) - 1 / B),    |G|^2 = |g_B|^2 - tr(Sigma) / B
+   ```
+
+   Both are unbiased, and hold for squared norms summed over a group's tensors when they share the `b_i` (one parameter across layers, as in `lag-correlation.md`).
+3. Pool as a ratio of sums: `B_simple = sum tr(Sigma) / sum |G|^2` over the group and a window of readings (`pooled_noise_scale`, or `update_noise.py noisescale sums.npz --block K` with a block bootstrap over readings), never a mean of per-reading ratios: one reading's `|G|^2` can be near 0 or negative, more so for sparse rows (embedding tables, rarely routed experts). Report a group whose summed `|G|^2` is not positive as unresolved.
+4. Validate once against an independent ground truth: capture `n` micro-batch gradients of the same steps (a fixed sample of elements is enough) and apply the same estimator, after checking that the micro-batches are random samples (pitfalls).
+
+## Pitfalls
+
+- Tokens within a sequence are not independent, so `tr(Sigma)` is a per-token scale of the sequences' covariance, valid while every small batch holds many sequences.
+- Micro-steps are not random samples when the loader assigns rows by content, such as rows packed longest documents first or balanced by cost across ranks: the micro-steps become strata. A spread `V` between the strata's mean gradients adds about `b V` to a trace estimated from small batches of `b` tokens, so a ground truth from large micro-batches is biased far more than per-rank estimates whose ranks each mix rows from every stratum. Test before trusting it: for random small batches `E|g_i - g_j|^2 = tr(Sigma) (1 / b_i + 1 / b_j)`, so the normalized pairwise distances (`pair_distance_shares`) are equal across pairs within error, and unequal pairs mean strata. Validate on a fork whose rows go to micro-steps and ranks in a seeded random order.
+- Under momentum, the true gradient at the iterate includes the step-to-step flip along sharp directions (a negative lag-1, `lag-correlation.md`): a part that momentum averages away and that carries no progress, but that counts in `|G|^2`. Its size depends on the run's own steps, so `B_simple` measured along a run can fall as that run's batch grows (with a fixed step size, as under orthogonalized or sign-like updates, a cleaner step overshoots more coherently). Forks at several batches from one checkpoint tell this from estimator bias: their first readings share the weights, so a batch dependence there is bias, and one that appears only after a few steps is the iterate. Read the trace and `|G|^2` separately, and do not use their ratio as a batch target.
+- A critical batch needs a batch sweep with the learning rate tuned per batch. At a held learning rate a larger batch lowers the noise floor (the excess loss that noise holds the weights at), so it can win per token whether or not it is past the critical batch.
