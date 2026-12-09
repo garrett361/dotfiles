@@ -17,10 +17,11 @@ graph and AOTAutograd cache hits and misses, and the structured-logging overhead
 (`structured_logging_overhead_s`, already inside the totals). `--phases a,b` adds a column per `dynamo_timed` event
 (the log's `chromium_event` begin/end pairs, summed per compile; e.g. `bytecode_tracing,build_guards`, or
 `AOTAutogradCache.inductor_load`), and `--phase-totals N` lists the N event names with the most seconds on the rank, to
-find which to pass. `--reasons` lists the recompile reason of every compile that has one.
+find which to pass. `--reasons` lists the recompile reason of every compile that has one. `--window START END` keeps
+the compiles that start between those unix times (e.g. one startup phase of a prime-pt `phases_rank<R>.jsonl`).
 
 Usage: uv run --script compile_metrics.py TRACE_DIR_OR_FILES... [--rank 0] [--top 30] [--csv out.csv] [--detail]
-       [--phases bytecode_tracing,build_guards] [--phase-totals 25] [--reasons]
+       [--phases bytecode_tracing,build_guards] [--phase-totals 25] [--reasons] [--window START END]
 """
 
 import argparse
@@ -91,6 +92,7 @@ def main():
     parser.add_argument("--phases", default="")
     parser.add_argument("--phase-totals", type=int, default=0)
     parser.add_argument("--reasons", action="store_true")
+    parser.add_argument("--window", type=float, nargs=2)
     args = parser.parse_args()
     phases = [name for name in args.phases.split(",") if name]
     files = []
@@ -139,6 +141,8 @@ def main():
                 }
             )
 
+    if args.window:
+        rows = [r for r in rows if args.window[0] <= r["start"] <= args.window[1]]
     rank = min(by_rank) if args.rank is None else args.rank
     mine = sorted((r for r in rows if r["rank"] == rank), key=lambda r: r["start"])
     t0 = mine[0]["start"] if mine else 0.0

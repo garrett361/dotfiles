@@ -8,6 +8,9 @@ are wrapped when their module is first imported. After each call returns, every 
 tensor leaf (a DTensor's local shard) is hashed with BLAKE2b over its bytes, with its dtype and shape; every other leaf
 is hashed by its repr. Other arguments (paths, steps, helper objects) are skipped.
 
+STATE_HASHES_CALLS (comma-separated 0-based call indices, default every call) hashes only those calls of each target,
+e.g. only the last of several steps when hashing every call would cost too much.
+
 Enabled only when STATE_HASHES_OUT is set and $RANK is set. Output: $STATE_HASHES_OUT/hashes_rank<RANK>_call<N>.json,
 `{argument name: {flattened key: "dtype shape hash" or "repr hash"}}`. Compare two runs with ../state_hash_diff.py.
 If GIL_PROBE_OUT, HOST_PHASES_OUT or STACK_SAMPLER_OUT is also set, the first of those siblings (gil_probe, host_phases,
@@ -30,6 +33,9 @@ def _start():
     rank = os.environ["RANK"]
     out_dir = os.environ["STATE_HASHES_OUT"]
     calls = [0]
+    only_calls = (
+        {int(call) for call in os.environ["STATE_HASHES_CALLS"].split(",")} if os.environ.get("STATE_HASHES_CALLS") else None
+    )
 
     def leaf_hash(value):
         import torch
@@ -67,6 +73,9 @@ def _start():
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             result = fn(*args, **kwargs)
+            if only_calls is not None and calls[0] not in only_calls:
+                calls[0] += 1
+                return result
             bound = signature.bind(*args, **kwargs)
             hashes = {}
             for arg_name, value in bound.arguments.items():
