@@ -44,6 +44,12 @@ Window: the whole trace, or from the `--annotation-index`th CPU-side `user_annot
 or `<name>#<any suffix>`) to the start of the next one matching `--end-annotation`, selected by launch time;
 `--tail-ms T` keeps only the last T ms (for a capture without annotations). `--steps N` divides the totals by N.
 
+Several traces (e.g. one capture per step of the same process, as prime-pt's `<kernel profile option>` writes them): pass them
+all, and the totals add up over them, per step when `--steps` is the number of traces (its default with several traces).
+Each trace is shifted onto the first one's clock by its `baseTimeNanoseconds`, its launch ids are kept apart from the
+other traces', the window (`--annotation`, `--tail-ms`) is applied to each trace on its own, and no main-stream gap spans
+two traces. Traces that overlap in time (concurrent ranks, or one trace passed twice) are refused. `--inflight`'s time between windows then includes the time between traces.
+
 `--cause-group` appends ` pg=<process group name>` (from the profiler's collective args) to a wait cause whose
 activity is a collective, so stalls behind collectives of different communicators that share an op name (e.g. two
 process groups over the same ranks) book apart; it also splits the main-stream communication table by process group
@@ -88,7 +94,7 @@ out bytes), `P_main_comm.csv` (one row per main-stream communication kernel), wi
 (one row per pass window and, with `--per-segment`, per segment window); `--json` writes the totals.
 
 Usage:
-  uv run --script stream_stalls.py <trace.json.gz> [--annotation forward --annotation-index -4]
+  uv run --script stream_stalls.py <trace.json.gz> [<trace.json.gz> ...] [--annotation forward --annotation-index -4]
     [--end-annotation '^Optimizer\\.step'] [--steps 1] [--comm '^nccl'] [--op REGEX] [--segment REGEX]
     [--recompute-op REGEX] [--side REGEX] [--min-gap-us 2] [--match-us 30] [--per-segment] [--ops-total REGEX]
     [--during REGEX] [--inflight ag:AllGather --inflight rs:ReduceScatter] [--timeline 'model\\.layers\\.12$' --timeline-index -1 --timeline-pass backward] [--csv PREFIX] [--json out.json]
@@ -114,11 +120,11 @@ DEFAULT_OP = r"^(?!aten::|c10d::|cuda::|profiler::|autograd::|torch::|Torch-Comp
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("trace")
+    p.add_argument("trace", nargs="+")
     p.add_argument("--annotation", default=None)
     p.add_argument("--annotation-index", type=int, default=-1)
     p.add_argument("--end-annotation", default=r"^Optimizer\.step")
-    p.add_argument("--steps", type=float, default=1.0)
+    p.add_argument("--steps", type=float, default=None, help="divide totals by this (default: the number of traces)")
     p.add_argument("--tail-ms", type=float, default=None,
                    help="keep only activities launched in this many ms before the last activity's end")
     p.add_argument("--device", type=int, default=0, help="nsys SQLite input: the CUDA device to analyze")
@@ -291,10 +297,34 @@ def main():
     strip_re = re.compile(args.op_strip)
     recompute_re = re.compile(args.recompute_op) if args.recompute_op else None
     side_re = re.compile(args.side) if args.side else None
-    if args.trace.endswith(".sqlite"):
-        events = load_nsys(args.trace, args.device)
-    else:
-        events = [e for e in read_trace(args.trace)["traceEvents"] if e.get("ph") == "X"]
+    events = []
+    spans = []
+    base = None
+    for index, path in enumerate(args.trace):
+        if path.endswith(".sqlite"):
+            loaded, shift = load_nsys(path, args.device), 0.0
+        else:
+            trace = read_trace(path)
+            loaded = [e for e in trace["traceEvents"] if e.get("ph") == "X"]
+            base = trace.get("baseTimeNanoseconds", 0) if base is None else base
+            shift = (trace.get("baseTimeNanoseconds", 0) - base) / 1e3
+        for e in loaded:
+            e["trace"] = index
+            e["ts"] += shift
+            if len(args.trace) > 1 and "args" in e:
+                e["args"] = dict(e["args"])
+                for key in ("correlation", "External id"):
+                    if key in e["args"]:
+                        e["args"][key] = (index, e["args"][key])
+        events += loaded
+        spans.append((min(e["ts"] for e in loaded), max(e["ts"] + e.get("dur", 0) for e in loaded), path))
+    spans.sort()
+    for (_, prev_end, prev_path), (start, _, path) in itertools.pairwise(spans):
+        if start < prev_end:
+            sys.exit(f"{path} overlaps {prev_path} in time: pass captures of one process at different steps, not "
+                     "concurrent traces (e.g. of other ranks)")
+    if args.steps is None:
+        args.steps = float(len(args.trace))
     launches = {e["args"]["correlation"]: e for e in events
                 if e.get("cat") in LAUNCH_CATEGORIES and "correlation" in e.get("args", {})}
     gpu = [e for e in events if e.get("cat") in GPU_CATS and "dur" in e]
@@ -305,26 +335,29 @@ def main():
             op = ops_by_external.get(e.get("args", {}).get("External id"))
             if op is not None:
                 proxy = {"ph": "X", "cat": "cuda_runtime", "name": "external id", "pid": op["pid"], "tid": op["tid"],
-                         "ts": op["ts"], "dur": 0, "args": {"correlation": ("external", i)}}
+                         "ts": op["ts"], "dur": 0, "trace": op["trace"], "args": {"correlation": ("external", i)}}
                 events.append(proxy)
                 launches[proxy["args"]["correlation"]] = proxy
                 e.setdefault("args", {})["correlation"] = proxy["args"]["correlation"]
-    lo, hi = float("-inf"), float("inf")
-    if args.annotation:
-        marks = sorted((e for e in events if e.get("cat") == "user_annotation" and is_marker(e["name"], args.annotation)),
-                       key=lambda e: e["ts"])
-        if not marks:
-            sys.exit(f"no user_annotation named {args.annotation}")
-        lo = marks[args.annotation_index]["ts"]
-        end_re = re.compile(args.end_annotation)
-        hi = min((e["ts"] for e in events if e.get("cat") == "user_annotation" and e["ts"] > lo
-                  and end_re.search(e["name"])), default=float("inf"))
-    if args.tail_ms is not None:
-        lo = max(lo, max(e["ts"] + e["dur"] for e in gpu) - args.tail_ms * 1e3)
+    windows_by_trace = {}
+    for index in range(len(args.trace)):
+        lo, hi = float("-inf"), float("inf")
+        if args.annotation:
+            marks = sorted((e for e in events if e["trace"] == index and e.get("cat") == "user_annotation"
+                            and is_marker(e["name"], args.annotation)), key=lambda e: e["ts"])
+            if not marks:
+                sys.exit(f"no user_annotation named {args.annotation} in {args.trace[index]}")
+            lo = marks[args.annotation_index]["ts"]
+            end_re = re.compile(args.end_annotation)
+            hi = min((e["ts"] for e in events if e["trace"] == index and e.get("cat") == "user_annotation"
+                      and e["ts"] > lo and end_re.search(e["name"])), default=float("inf"))
+        if args.tail_ms is not None:
+            lo = max(lo, max(e["ts"] + e["dur"] for e in gpu if e["trace"] == index) - args.tail_ms * 1e3)
+        windows_by_trace[index] = (lo, hi)
     acts = []
     for e in gpu:
         launch = launches.get(e.get("args", {}).get("correlation"))
-        if launch is None or not lo <= launch["ts"] < hi:
+        if launch is None or not windows_by_trace[e["trace"]][0] <= launch["ts"] < windows_by_trace[e["trace"]][1]:
             continue
         acts.append(e | {"launch": launch, "kind": kind(e["name"], comm), "stream": (e["pid"], e["tid"])})
     if not acts:
@@ -361,7 +394,11 @@ def main():
     stalls = []
     prev_end = main[0]["ts"] + main[0]["dur"]
     prev_op = main[0]["op"]
+    prev_trace = main[0]["trace"]
     for b in main[1:]:
+        if b["trace"] != prev_trace:
+            prev_end, prev_op, prev_trace = b["ts"] + b["dur"], b["op"], b["trace"]
+            continue
         gap = b["ts"] - prev_end
         if gap >= args.min_gap_us:
             host = min(max(b["launch"]["ts"] - prev_end, 0.0), gap)
@@ -403,7 +440,8 @@ def main():
             s_["during_rest"] = covered(s_["start"] + s_["host"], s_["start"] + s_["gap"], during, d_starts)
 
     n = args.steps
-    out = {"trace": args.trace, "main_stream": list(main_stream), "steps": n, "stalls": {}, "side": {}}
+    out = {"trace": args.trace if len(args.trace) > 1 else args.trace[0], "main_stream": list(main_stream), "steps": n,
+           "stalls": {}, "side": {}}
     stall_tot = defaultdict(lambda: [0, 0.0])
     for s in stalls:
         if s["host"] > 0:
@@ -412,7 +450,7 @@ def main():
         if s["rest"] > 0:
             stall_tot[(s["pass"], s["cause"], s["op"])][0] += 1
             stall_tot[(s["pass"], s["cause"], s["op"])][1] += s["rest"]
-    print(f"# {args.trace}\nmain stream {main_stream}, window launches {len(acts)}, per step = totals / {n:g}\n")
+    print(f"# {' '.join(args.trace)}\nmain stream {main_stream}, window launches {len(acts)}, per step = totals / {n:g}\n")
     print("## Main-stream stalls (ms per step), by pass, cause, and the last labeled op before > the op after\n")
     print("| pass | cause | ops | gaps | ms |\n|---|---|---|---|---|")
     for (ps, cause, op), (cnt, t) in sorted(stall_tot.items(), key=lambda kv: (kv[0][0], -kv[1][1])):
