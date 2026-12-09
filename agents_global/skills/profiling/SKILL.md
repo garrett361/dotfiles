@@ -98,11 +98,8 @@ End to end, from traces:
 - How long is one module (e.g. a MoE block) on the compute stream, wall time with its waits, when torch.compile left
   it no `record_function` range? `scripts/region_spans.py` (spans from kernel-label regexes).
 - Per layer type and pass (forward, backward, AC recompute), how much time goes to Inductor, eager ATen, custom-op and GEMM kernels, and which runs of small kernels could one fused kernel replace? `scripts/layer_inventory.py`.
-- Do host-side stream waits (e.g. FSDP's reduce-scatter cap) stall the GPU, and how much does labeled
-  communication overlap compute? `scripts/comm_waits.py`, figure via `scripts/timeline_figure.py --comm-kernel`.
-- Does the compute stream wait for side-stream transfers it should overlap (copy engines, peer copies, collectives on
-  NCCL's stream), how much of each transfer runs beside compute, per op, layer and pass, and what does one layer's
-  timeline look like? `scripts/stream_stalls.py`; how such transfers appear in traces: `tools/torch-profiler.md`.
+- Do host-side stream waits (e.g. FSDP's reduce-scatter cap) stall the GPU, and how much does labeled communication overlap compute? `scripts/comm_waits.py`, figure via `scripts/timeline_figure.py --comm-kernel` (`--comm-rows stream`: one row per stream, named by its process groups; `--comm-span next`, or `comm_waits.py --span next`: a forward that has no host range of its own).
+- Does the compute stream wait for side-stream transfers it should overlap (copy engines, peer copies, collectives on NCCL's stream), how much of each transfer runs beside compute, per op, layer and pass, and what does one layer's timeline look like? `scripts/stream_stalls.py`; how such transfers appear in traces: `tools/torch-profiler.md`. Per communicator: `--cause-group` books waits and compute-stream collectives to process groups, `--queueing` shows how long each collective queued behind earlier work on its own stream (`tools/nccl.md`). Trace at least 5 steps per arm before attributing exposed waits per communicator: the wait at a step's first all-gather alone ranged from 8 to 50 ms between runs, and a change expected to move only memory read +27 ms of stalls in a single traced step.
 - What fraction of each forward and backward window (and of each layer) has an all-gather, reduce-scatter or other
   collective or copy in flight, and how many bytes each moves per rank (a link budget)? `scripts/stream_stalls.py --inflight`.
 - Is a slow collective transferring or waiting for a late rank, and which rank arrives last? `scripts/collective_skew.py`
