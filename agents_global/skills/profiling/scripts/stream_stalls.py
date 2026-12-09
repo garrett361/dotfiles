@@ -180,6 +180,15 @@ def covered(lo, hi, merged, starts):
     return total
 
 
+def percentile(values, q):
+    """The q-th quantile (0 to 1) of ``values``, linearly interpolated between the two nearest ranks."""
+    ordered = sorted(values)
+    position = q * (len(ordered) - 1)
+    below = int(position)
+    above = min(below + 1, len(ordered) - 1)
+    return ordered[below] + (position - below) * (ordered[above] - ordered[below])
+
+
 def kind(name, comm):
     if name.startswith("Memcpy"):
         return "memcpy"
@@ -542,8 +551,8 @@ def main():
         print("| pass | op | count | ms | p50 us | p90 us | max us |\n|---|---|---|---|---|---|---|")
         for (ps, op), durs in sorted(main_comm.items(), key=lambda kv: -sum(kv[1])):
             d = sorted(durs)
-            print(f"| {ps} | {op} | {len(d) / n:.0f} | {sum(d) / n / 1e3:.2f} | {d[len(d) // 2]:.0f} | "
-                  f"{d[int(0.9 * (len(d) - 1))]:.0f} | {d[-1]:.0f} |")
+            print(f"| {ps} | {op} | {len(d) / n:.0f} | {sum(d) / n / 1e3:.2f} | {percentile(d, 0.5):.0f} | "
+                  f"{percentile(d, 0.9):.0f} | {d[-1]:.0f} |")
     if main_comm and args.per_segment:
         per_seg = defaultdict(list)
         for a in main:
@@ -552,7 +561,7 @@ def main():
         print("\n| segment | pass | count | mean us | max us |\n|---|---|---|---|---|")
         for (sg, ps), d in sorted(per_seg.items()):
             print(f"| {sg} | {ps} | {len(d)} | {sum(d) / len(d):.0f} | {max(d):.0f} |")
-    out["main_comm"] = {f"{ps}|{op}": {"count": len(d) / n, "ms": sum(d) / n / 1e3, "p50_us": sorted(d)[len(d) // 2]}
+    out["main_comm"] = {f"{ps}|{op}": {"count": len(d) / n, "ms": sum(d) / n / 1e3, "p50_us": percentile(d, 0.5)}
                         for (ps, op), d in main_comm.items()}
 
     side_tot = defaultdict(lambda: [0, 0.0, 0.0, 0.0])
@@ -638,10 +647,10 @@ def main():
                 d = sorted(durs)
                 coll, group, dtype, nin, nout, bus = m if m else ("?", "?", "?", 0, 0, 0)
                 print(f"| {lb} | {coll} | {group} | {dtype} | {nin / 1e6:.2f} | {nout / 1e6:.2f} | {bus / 1e6:.2f} | "
-                      f"{len(d) / n:g} | {d[len(d) // 2]:.0f} |")
+                      f"{len(d) / n:g} | {percentile(d, 0.5):.0f} |")
                 out["inflight"]["messages"][lb].append(
                     {"collective": coll, "group": group, "dtype": dtype, "in_bytes": nin, "out_bytes": nout,
-                     "bus_bytes": bus, "count": len(d) / n, "p50_us": d[len(d) // 2]})
+                     "bus_bytes": bus, "count": len(d) / n, "p50_us": percentile(d, 0.5)})
         if args.per_segment:
             seg_windows = inflight_windows(
                 runs(main, lambda a: (phase(a), a["segment"]) if phase(a) else None), labeled)
