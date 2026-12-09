@@ -1,6 +1,6 @@
 """Time GPU callables with triton.testing.do_bench and print a markdown table.
 
-usage: python bench_ops.py CASES.py [--only SUBSTR] [--warmup MS] [--rep MS] [--rounds N] [--csv OUT] [--memory] [--check]
+usage: python bench_ops.py CASES.py [--only SUBSTR] [--warmup MS] [--rep MS] [--rounds N [--round-csv OUT]] [--csv OUT] [--memory] [--check]
        [--check-relative] [--cudagraph] [--trace DIR [--trace-iters N]] [--distributed]
        torchrun --nproc-per-node=N bench_ops.py CASES.py --distributed [...]
 
@@ -21,6 +21,7 @@ With --rounds N (N > 1), for arms that sit at a power cap: each case's labels ar
 alternate label order (forward, then reversed), after every label has run once for --warmup ms; the median column is
 the median over rounds of each round's median, and p20 / p80 become the minimum and maximum round medians. Use it
 with a long --warmup (e.g. 4000) so every round runs at the capped steady state. Not supported with --distributed.
+With --round-csv OUT, save each round median and its Unix wall-clock timing window for alignment with GPU telemetry. Round and execution position are one-based.
 With --cudagraph, timing uses do_bench_cudagraph instead: many calls replayed from one CUDA graph, no L2 flush,
 no per-call event overhead (do_bench adds about 3 us per call, which dominates ops under ~20 us); p20/p80 then
 come from only 10 replays. The callable must be capturable (no host syncs).
@@ -64,6 +65,7 @@ import argparse
 import csv
 import importlib.util
 import sys
+import time
 
 
 def load_cases(path):
@@ -203,6 +205,7 @@ def main():
     parser.add_argument("--warmup", type=int, default=25)
     parser.add_argument("--rep", type=int, default=200)
     parser.add_argument("--rounds", type=int, default=1, help="alternating-order timing rounds per case (see usage)")
+    parser.add_argument("--round-csv", help="write individual timings from alternating rounds")
     parser.add_argument("--csv", default=None)
     parser.add_argument("--memory", action="store_true", help="also report peak MiB above the pre-call baseline")
     parser.add_argument("--check", action="store_true", help="compare each output with the case's first label")
@@ -214,6 +217,8 @@ def main():
     parser.add_argument("--trace-iters", type=int, default=10)
     parser.add_argument("--distributed", action="store_true", help="run under torchrun; see the usage docstring")
     args = parser.parse_args()
+    if args.round_csv and args.rounds < 2:
+        parser.error("--round-csv requires --rounds greater than 1")
     args.check = args.check or args.check_relative
     if args.distributed and args.cudagraph:
         parser.error("--cudagraph is not supported with --distributed")
@@ -230,6 +235,7 @@ def main():
         init_distributed()
         rank, world_size = dist.get_rank(), dist.get_world_size()
 
+    round_rows = []
     rows = []
     checks = {}
     first_labels = {}
@@ -296,13 +302,20 @@ def main():
             timed = [i for i, row in enumerate(rows) if row[0] == case_name and row[2] is None]
             medians_by_row = {i: [] for i in timed}
             for round_idx in range(args.rounds):
-                for i in timed if round_idx % 2 == 0 else timed[::-1]:
-                    fn = fns[rows[i][1]]
+                order = timed if round_idx % 2 == 0 else timed[::-1]
+                for position, i in enumerate(order, start=1):
+                    label = rows[i][1]
+                    fn = fns[label]
+                    if args.round_csv:
+                        start_ns = time.time_ns()
                     if args.cudagraph:
                         median = triton.testing.do_bench_cudagraph(fn, rep=args.rep, quantiles=[0.5])
                     else:
                         median = triton.testing.do_bench(fn, warmup=0, rep=args.rep, quantiles=[0.5])
-                    medians_by_row[i].append(median[0] if isinstance(median, (list, tuple)) else median)
+                    median_ms = median[0] if isinstance(median, (list, tuple)) else median
+                    medians_by_row[i].append(median_ms)
+                    if args.round_csv:
+                        round_rows.append((case_name, label, round_idx + 1, position, start_ns, time.time_ns(), median_ms))
             for i in timed:
                 values = sorted(medians_by_row[i])
                 rows[i] = (*rows[i][:2], values[len(values) // 2], values[0], values[-1], *rows[i][5:])
@@ -358,6 +371,11 @@ def main():
         )
     if failures:
         print("\n" + "\n".join(f"failed: {failure}" for failure in failures))
+    if args.round_csv:
+        with open(args.round_csv, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(("case", "label", "round", "position", "start_unix_ns", "end_unix_ns", "median_ms"))
+            writer.writerows(round_rows)
     if args.csv:
         with open(args.csv, "w", newline="") as f:
             writer = csv.writer(f)
