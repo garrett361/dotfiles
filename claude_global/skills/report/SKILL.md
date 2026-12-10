@@ -42,6 +42,7 @@ For reports on what is in a dataset, also read `data.md`.
 - Keep prose light: short sentences, plain words, and bullets instead of a dense paragraph. Prefer spelling out a long comma-separated list as bullets, one item per line.
 - Put qualifiers (one run, modeled, within noise) in a tag, a parenthesis or the collapsed table, not as extra clauses in the main sentence.
 - Avoid jargon, including the project's internal names (code names, model-size and run labels, option labels, design letters, version tags): name a thing by what it does. When a term is unavoidable, define it inline at first use. This includes tables: a reader should understand each row on its own, in plain language, without reading the methods.
+- Write as one team: report results for the best version the team has of each piece, never split work by who or which agent produced it ("ours", "theirs"); state provenance once in the sources.
 - A simple model that yields a rule of thumb is worth including: name the few quantities, write the formulas in a code-style block, plug in the numbers, and end with the rule.
 - Work any mathematical analysis out in general named quantities first (derivation, special cases, bounds, normalizations all in symbols) and specialize to concrete numbers only at the end, in one line that plugs in the values.
 - Give every number its unit and say whether it is measured or derived. Keep the same name for the same thing everywhere.
