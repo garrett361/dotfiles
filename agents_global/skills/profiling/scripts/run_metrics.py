@@ -28,8 +28,8 @@ two populations of a run with periodic heavier steps are summarized apart.
 
 Summary: `--summarize COLUMN=METRIC` (repeatable) writes the per-run summary CSV that the bar mode reads: one row per
 `--run GROUP:VARIANT=RUN_DIR` with the median (`--stat mean` for the mean) of METRIC over the `--steady` steps (all
-steps without it) in COLUMN, plus COLUMN_min and COLUMN_max. The mean suits all-step views, where one-time stalls
-count. It also prints the rows as a markdown table. Non-finite values (NaN, inf) are
+steps without it) in COLUMN, plus COLUMN_min and COLUMN_max (`--iqr` adds COLUMN_p25, COLUMN_p75 and COLUMN_n, the
+quartiles and the count of values). The mean suits all-step views, where one-time stalls count. It also prints the rows as a markdown table. Non-finite values (NaN, inf) are
 dropped, and a metric with no values in a run is reported on stderr. `--run` can replace `--csv` in lines mode
 too; bars need the summary CSV. `--pool` merges the `--run`s that share a GROUP:VARIANT into one row whose statistic
 is taken over all their selected values, e.g. the per-arm median of a once-per-run value (a startup phase logged at
@@ -92,6 +92,7 @@ def parse_args():
     parser.add_argument("--lines", action="append", default=[], help="per-step metric name in metrics.jsonl")
     parser.add_argument("--steady", type=int, nargs=2, default=None, metavar=("LO", "HI"))
     parser.add_argument("--stat", choices=("median", "mean"), default="median", help="summary statistic per run")
+    parser.add_argument("--iqr", action="store_true", help="with --summarize, add each column's quartiles and count")
     parser.add_argument("--pool", action="store_true", help="with --summarize, one row per GROUP:VARIANT over all its runs")
     parser.add_argument("--step-mod", default=None, metavar="M:R", help="keep only steps with step %% M == R")
     parser.add_argument("--not-step-mod", default=None, metavar="M:R", help="drop steps with step %% M == R")
@@ -137,6 +138,8 @@ def write_summary(rows, args):
     fields = ["group", "variant", "run_dir"]
     for column, _ in columns:
         fields += [column, f"{column}_min", f"{column}_max"]
+        if args.iqr:
+            fields += [f"{column}_p25", f"{column}_p75", f"{column}_n"]
     if args.pool:
         pooled = {}
         for row in rows:
@@ -159,14 +162,30 @@ def write_summary(rows, args):
             row[column] = getattr(statistics, args.stat)(values) if values else ""
             row[f"{column}_min"] = min(values) if values else ""
             row[f"{column}_max"] = max(values) if values else ""
+            if args.iqr:
+                quartiles = statistics.quantiles(values, n=4) if len(values) > 1 else values * 3
+                row[f"{column}_p25"] = quartiles[0] if values else ""
+                row[f"{column}_p75"] = quartiles[2] if values else ""
+                row[f"{column}_n"] = len(values)
     with open(args.out, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-    print("| group | variant | " + " | ".join(f"{c} ({args.stat}, min-max)" for c, _ in columns) + " |")
+    spread = "p25-p75, min-max, n" if args.iqr else "min-max"
+    print("| group | variant | " + " | ".join(f"{c} ({args.stat}, {spread})" for c, _ in columns) + " |")
     print("|---|---|" + "---|" * len(columns))
     for row in rows:
-        cells = [f"{row[c]:.4g} ({row[c + '_min']:.4g}-{row[c + '_max']:.4g})" if row[c] != "" else "" for c, _ in columns]
+        cells = [
+            (
+                f"{row[c]:.4g} ({row[c + '_p25']:.4g}-{row[c + '_p75']:.4g}, {row[c + '_min']:.4g}-{row[c + '_max']:.4g}, "
+                f"{row[c + '_n']})"
+                if args.iqr
+                else f"{row[c]:.4g} ({row[c + '_min']:.4g}-{row[c + '_max']:.4g})"
+            )
+            if row[c] != ""
+            else ""
+            for c, _ in columns
+        ]
         print(f"| {row['group']} | {row['variant']} | " + " | ".join(cells) + " |")
     print(f"wrote {args.out}")
 
