@@ -16,7 +16,8 @@ description: Personal conventions for prime-rl work that the repo's own skills d
   to the branch under test, under `benchmarks/scripts/<topic>/`. If it should not ship, delete it in a
   later commit. Never rebase or amend it away. This keeps the code behind every reported number reachable
   at a commit, which a squash merge still leaves out of `main`. Link the adding commit from the PR
-  description where the results are discussed.
+  description where the results are discussed. Harness defaults must not embed private paths or run
+  names: take output directories from an argument or environment variable.
 - `e2e.md`: workloads, run hygiene, and reporting for end-to-end A/B tests of trainer changes. Read it when the
   user asks for end-to-end tests.
 - `review.md`: how to review a prime-rl PR branch, including a follow-up on the user's earlier comments. Read it
