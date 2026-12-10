@@ -53,6 +53,9 @@ Op level:
   (GEMM bursts and idle gaps at a step cadence); `reporting/bad-nodes.md`.
 - How long does a region of my code take, per call? Copy `scripts/cuda_timer.py` into the project (meant to be copied,
   not run, like `scripts/triton_event_recorder.py`).
+- How long does one Python call (an optimizer step, a forward) take on the GPU per step and rank, in arms that cannot
+  carry the same in-code timer (a base commit against a branch)? `scripts/cuda_phases/` on PYTHONPATH (CUDA events
+  per call, no added host sync), then `scripts/run_metrics.py` or `scripts/paired_rounds.py` over its per-rank `.jsonl`.
 - Which kernels inside an op cost the time? `bench_ops.py --trace`, then `scripts/top_kernels.py --whole-trace
   --decimals 3` and `scripts/kernel_diff.py --decimals 3`.
 - A CuTe DSL op: does it re-trace or pay host overhead on every call? `tools/cute-dsl.md`, before timing it.
