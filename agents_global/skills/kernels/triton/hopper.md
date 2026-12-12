@@ -59,3 +59,8 @@ Persistent GEMMs with short reduction loops pay a pipeline refill and an unoverl
 - `tl.range(..., flatten=True)` silently refuses when the inner trip count varies per outer iteration (ragged groups such as experts): count `scf.for ` in TTGIR to see whether it fused.
 - Manual flattening: one `tl.range` over all of a program's reduction steps, the tile prologue under `if step == 0`, the epilogue under `if step == last_step`. Reset the accumulator inside the epilogue `if` (`acc = tl.zeros(...)`), never with `tl.where(done, 0, acc)`: the `tl.where` form made the pipeliner wait on every WGMMA (`pendings = 0`, 34% slower). Carry pointers across steps and reset them at tile start (recomputing them per step cost 15%), and keep cross-warp reductions out of the loop.
 - In a fused loop the epilogue's shared-memory scratch (the FP32 layout conversion) cannot reuse the live pipeline buffers. Check the sum against the 227 KB limit (232448 bytes): a 64x128x256 tile with 4 stages fit with a BF16 epilogue (229376 bytes) but not with FP32 (327680 bytes).
+
+## Triton 3.9 cache inspection and store eviction hints
+
+- Triton 3.9 stores compiled `CompiledKernel` objects under `kernel.device_caches` (a dict of device to `(cache_dict, ...)`) rather than `kernel.cache` when inspecting `n_regs`, `n_spills`, `metadata.shared`, and `asm["ptx"]` programmatically.
+- `tl.store(..., eviction_policy="evict_first")` lowers to `L1::evict_first`, not L2 bypass, so large streaming writes still evict L2-resident read operands unless the read working set fits well below L2 or non-temporal `st.global.cs` is used.
