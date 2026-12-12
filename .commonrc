@@ -232,6 +232,36 @@ if [ "$(uname -s)" != "Darwin" ]; then
     }
 fi
 
+# Prime Claude: Claude Code on a Prime Inference model picked with fzf (gemini-4-neon on top), with
+# every model alias and subagents mapped to it. Arguments pass through to claude, e.g. `pc -r`.
+# Without the team header, requests bill the personal balance.
+pc() {
+    if [ -z "$PRIME_API_KEY" ] || [ -z "$PRIME_TEAM_ID" ]; then
+        echo "pc: PRIME_API_KEY and PRIME_TEAM_ID must be set" >&2
+        return 1
+    fi
+    local default_model="google/gemini-4-neon" models model
+    models=$(curl -fsS -m 20 https://api.pinference.ai/api/v1/models \
+        -H "Authorization: Bearer $PRIME_API_KEY" -H "X-Prime-Team-Id: $PRIME_TEAM_ID" | jq -r '.data[].id')
+    if [ -z "$models" ]; then
+        echo "pc: could not list Prime Inference models" >&2
+        return 1
+    fi
+    model=$({ grep -xF "$default_model" <<< "$models"; grep -vxF "$default_model" <<< "$models"; } \
+        | fzf --header="Prime Inference model for Claude Code")
+    [ -z "$model" ] && return 0
+    (
+        unset ANTHROPIC_API_KEY
+        export ANTHROPIC_BASE_URL=https://api.pinference.ai/api
+        export ANTHROPIC_AUTH_TOKEN="$PRIME_API_KEY"
+        export ANTHROPIC_CUSTOM_HEADERS="X-Prime-Team-Id: $PRIME_TEAM_ID"
+        export ANTHROPIC_MODEL="$model" CLAUDE_CODE_SUBAGENT_MODEL="$model"
+        export ANTHROPIC_DEFAULT_OPUS_MODEL="$model" ANTHROPIC_DEFAULT_SONNET_MODEL="$model"
+        export ANTHROPIC_DEFAULT_HAIKU_MODEL="$model" ANTHROPIC_DEFAULT_FABLE_MODEL="$model"
+        claude "$@"
+    )
+}
+
 # Set in .commonprofile too, since neither alone reaches every shell type: zsh reads .zprofile only
 # when login and .zshrc only when interactive.
 [ -f "$HOME/.localrc" ] && . "$HOME/.localrc"
