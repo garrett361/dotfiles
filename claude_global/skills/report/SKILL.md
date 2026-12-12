@@ -1,13 +1,13 @@
 ---
 name: report
-description: How to organize and write a report artifact that people will read, such as a study's findings, a decision record or a technical explainer. Use when writing, restructuring or revising one, or when the user says "/report". Not for PR descriptions (use pr-description), commit messages, code comments or chat replies. Covers content and structure; visual design, charts and diagram mechanics come from the artifact-design, dataviz and artifact-diagramming skills.
+description: How to organize and write a report that people will read, such as a study's findings, a decision record or a technical explainer, as an artifact or a Hugging Face Space. Use when writing, restructuring or revising one, or when the user says "/report". Not for PR descriptions (use pr-description), commit messages, code comments or chat replies. Covers content and structure; visual design, charts and diagram mechanics come from the artifact-design, dataviz and artifact-diagramming skills.
 ---
 
 # Report
 
 A reader should get the answer in the first screen and the evidence for it in the rest. The page has no length cap; the chat reply that delivers it stays short.
 
-For reports on what is in a dataset, also read `data.md`.
+For reports on what is in a dataset, also read `data.md`. To publish a report as a Hugging Face Space for the team, also read `hf-space.md`.
 
 ## Order
 
