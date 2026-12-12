@@ -158,3 +158,4 @@ graph, replays it 10 times, and returns per-call times: no L2 flush, no per-call
 - Don't run op benchmarks on GPUs an end-to-end timing run is using. Host-bound results move with CPU load on a
   shared node: the same eager forward and backward read 0.37 ms in one run and 0.24 ms in the next, both pinned
   with `taskset -c`. Repeat the run before trusting a host-bound difference.
+- When scaling captured real indices for data-dependent gather or sparse-attention ops from a shorter capture length to a longer benchmark length, map mid-context indices with a query-independent monotonic map rather than a query-dependent linear fraction of query position, and print preserved adjacent-query overlap before timing; otherwise token-level gather overlap collapses silently and understates baseline L2 reuse.

@@ -120,3 +120,8 @@ over launches), and NVTX push/pop filtering as above.
 - The fix is admin-side: set the `nvidia` module option `NVreg_RestrictProfilingToAdminUsers=0` (modprobe config,
   then reload the module or reboot), or grant sudo for `ncu`. Until then, use `torch.profiler` or `do_bench`.
 - Slurm there: `srun -p all -N1 --gpus=1 --time=00:20:00 bash -lc 'ncu ... uv run python script.py'`.
+
+### H100 (2026-12-11, driver 620.70.06, CUDA 12.9, RmProfilingAdminOnly: 1)
+
+- `ncu 2025.x` fails with `ERR_NVGPUCTRPERM`, while `ncu 2026.4.1+` succeeds unprivileged for memory, duration, and throughput counters (`dram__*`, `lts__*`, `sm__throughput*`, `gpu__time_duration.sum`) with `--config-file off --clock-control none --cache-control none`. Warp-stall ratio metrics (`smsp__warps_issue_stalled_*`) still return `n/a`, CSV reports use short unit `"ns"` (not `"nsecond"`), and default output files use `.ncu-repz`.
+- To keep multi-launch NCU replay fast on head-parallel kernels, profile a single independent slice (e.g. one KV head) and scale by the slice count after verifying one full launch matches within 1%.
