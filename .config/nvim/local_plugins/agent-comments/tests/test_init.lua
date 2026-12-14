@@ -324,8 +324,6 @@ T.test("init: send_all shows the picker when agents are ambiguous", function()
 	local ui = require("agent-comments.ui")
 	local dispatch = require("agent-comments.dispatch")
 	local agents = require("agent-comments.agents")
-	local previous = vim.env.HERDR_TAB_ID
-	vim.env.HERDR_TAB_ID = nil
 	local picked, sent = false, {}
 	local o1, o2, o3, o4 = ui.pick_agent, dispatch.send, agents.list, agents.resolve
 	ui.pick_agent = function(l, cb)
@@ -349,7 +347,6 @@ T.test("init: send_all shows the picker when agents are ambiguous", function()
 
 	hn.send_all({ submit = false })
 	ui.pick_agent, dispatch.send, agents.list, agents.resolve = o1, o2, o3, o4
-	vim.env.HERDR_TAB_ID = previous
 
 	T.ok(picked, "picker must open when the target is ambiguous")
 	T.eq(sent[1], "wA:p1")
@@ -432,7 +429,7 @@ T.test("init: send_all reports a transport error and keeps the comment", functio
 		return true
 	end
 	agents.list = function()
-		return nil, "not in a herdr session (HERDR_WORKSPACE_ID is unset)"
+		return nil, "not in a tmux session (TMUX is unset)"
 	end
 	vim.notify = function(msg, level)
 		if level == vim.log.levels.ERROR then
@@ -444,7 +441,7 @@ T.test("init: send_all reports a transport error and keeps the comment", functio
 	ui.pick_agent, dispatch.send, agents.list, vim.notify = o1, o2, o3, on
 
 	T.eq(#errors, 1, "transport error must be reported once")
-	T.ok(errors[1]:find("herdr session", 1, true), "error surfaces the transport reason")
+	T.ok(errors[1]:find("tmux session", 1, true), "error surfaces the transport reason")
 	T.eq(sends, 0, "dispatch.send must not run without a transport")
 	T.eq(#comments.list(), 1, "comments must survive a transport error")
 end)

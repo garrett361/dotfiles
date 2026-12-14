@@ -1,8 +1,7 @@
 local M = {}
-local herdr = require("agent-comments.backends.herdr")
 local tmux = require("agent-comments.backends.tmux")
 
-M.backends = { herdr, tmux }
+M.backends = { tmux }
 
 function M.select()
 	local reasons = {}

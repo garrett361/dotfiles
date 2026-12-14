@@ -41,34 +41,9 @@ done
 for localdir in ".local" ".config"; do
 	mkdir -p "$HOME/$localdir"
 	for entry in "$(readlink -f "$localdir")"/*; do
-		# herdr owns ~/.config/herdr: it keeps its sockets, logs and session.json there, so
-		# link_entry refuses the directory. Its one tracked file is linked separately below.
-		[ "$localdir/$(basename "$entry")" = ".config/herdr" ] && continue
 		link_entry "$entry" "$HOME/$localdir/$(basename "$entry")"
 	done
 done
-
-# The one herdr file we track, linked into herdr's own real directory. The dangling-link sweep
-# above only scans one level of ~/.config, so dropping config.toml from the repo would leave this
-# link behind.
-mkdir -p "${HOME}/.config/herdr"
-link_entry "$(readlink -f .config/herdr)/config.toml" "${HOME}/.config/herdr/config.toml"
-
-# herdr plugins stay in the repo: `plugin link` registers a directory in place and runs no build, so
-# there is nothing to symlink. It needs no running server, and re-linking is a no-op that also
-# repoints a registration left behind at an old path, so every run is safe. Absolute path like nvim
-# below: a fresh bootstrap has not sourced the profiles that put the arch bin dir on PATH, and the
-# bare `command -v` this replaces skipped the whole block in silence.
-herdr_bin="$HOME/.local/bin/$(uname -m)/herdr"
-[ -x "$herdr_bin" ] || herdr_bin=$(command -v herdr)
-if [ -n "$herdr_bin" ]; then
-	for plugin in "$(readlink -f .config/herdr/plugins)"/*/; do
-		[ -f "$plugin/herdr-plugin.toml" ] || continue
-		# Keep stderr and drop stdout: herdr's own message is the only diagnostic there is.
-		err=$("$herdr_bin" plugin link "$plugin" 2>&1 >/dev/null) \
-			|| echo "herdr plugin link failed for $plugin: $err" >&2
-	done
-fi
 
 # Link a repo skills dir into a harness skills dir one entry at a time, never as a whole. A
 # harness skills dir is a shared namespace that other installers also write into (`git tree skills

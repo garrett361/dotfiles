@@ -10,15 +10,13 @@
 #   tmux-agent-picker --cycle next|prev  # Print the fzf actions that advance the status filter
 #   tmux-agent-picker --preview ID PANE KIND CWD STATUS WHY SINCE   # Preview body for one agent
 #
-# Bound to prefix+a in tmux.common.conf. See tmux-list-sessionizer for the session-level twin, and
-# herdr-agent-picker for the herdr-side original this is ported from. The two are deliberately
-# disjoint: nothing here calls herdr or reads a herdr environment variable.
+# Bound to prefix+a in tmux.common.conf. See tmux-list-sessionizer for the session-level twin.
 #
 # Three harnesses, three sources, and none of them is the rendered screen. Claude publishes a
-# registry of its own state, which is the state machine herdr infers by matching regexes against
-# the terminal, so reading it is both simpler and more accurate. codex publishes nothing but
-# encodes its run state in the terminal title, which tmux hands over as a format variable. prime
-# agent publishes nothing and titles nothing useful, but its daemon answers a CLI query.
+# registry of its own state, and reading it is both simpler and more accurate than inferring that
+# state by matching regexes against the terminal. codex publishes nothing but encodes its run state
+# in the terminal title, which tmux hands over as a format variable. prime agent publishes nothing
+# and titles nothing useful, but its daemon answers a CLI query.
 #
 # None of the three needed a hook or an extension installed, which was the constraint: the harness
 # configuration directories stay untouched. See the readers at the seam for why that matters in
@@ -121,9 +119,8 @@ def striproot: if $root != "" and startswith($root) then .[($root | length):] el
 # Swapping the first two lines gives plain attention order across every session, ignoring which
 # one the picker was opened from. Nothing else needs to change.
 #
-# Sorting on state at all means a row moves when an agent flips working to idle, which the herdr
-# original avoided by sorting on workspace alone. --track keeps the cursor on the same agent
-# through it, so the cost is visual only.
+# Sorting on state at all means a row moves when an agent flips working to idle. --track keeps the
+# cursor on the same agent through it, so the cost is visual only.
 | ($P[$self].ws // "" | striproot) as $selfws
 | sort_by( (if .ws == $selfws then 0 else 1 end),
            (if .status == "blocked" then 0 elif .status == "working" then 1 else 2 end),
@@ -161,9 +158,8 @@ snapshot() {
         "$JQ_PRELUDE$SNAPSHOT_JQ" 2> /dev/null
 }
 
-# One pipeline behind both --list and --cycle. In the herdr original a single `agent list` payload
-# backed the rows and the counts; here the counting has to happen after the pane join, or Tab could
-# park the user on a bucket whose only members are sessions this picker does not show.
+# One pipeline behind both --list and --cycle. The counting has to happen after the pane join, or
+# Tab could park the user on a bucket whose only members are sessions this picker does not show.
 build_snapshot() {
     local records panes
     panes=$(pane_table)
@@ -270,8 +266,8 @@ render() {
                 w1, "workspace", w3, "harness", w2, "status", "task"
             for (i = 1; i <= n; i++) {
                 label = ws[i]
-                # Left truncation, unlike the herdr original: tmux-sessionizer names sessions after
-                # the whole path, so the distinguishing part is the tail. Cutting the head keeps
+                # Left truncation: tmux-sessionizer names sessions after the whole path, so the
+                # distinguishing part is the tail. Cutting the head keeps
                 # prime-rl-feat-quant-act-ckpt-proto legible where cutting the tail does not. Only
                 # the ASCII-by-construction columns are measured or cut, since awk counts bytes.
                 if (length(label) > w1) label = "~" substr(label, length(label) - w1 + 2)
@@ -414,8 +410,7 @@ case "$1" in
         lines=$((${FZF_PREVIEW_LINES:-40} - 1))
         [[ $lines -lt 5 ]] && lines=5
 
-        # capture-pane is non-mutating, which keeps the herdr original's invariant that previewing
-        # an agent never changes anything about it.
+        # capture-pane is non-mutating, so previewing an agent never changes anything about it.
         preview_body "$pane" "$lines"
         exit 0
         ;;
@@ -459,9 +454,8 @@ client="$TMUX_AGENT_PICKER_CLIENT"
 # is the pipe of the command substitution below and would report a default 80, so ask the terminal
 # itself.
 #
-# Full-width horizontal split by default, inverting the herdr original: `agent read` returned
-# reflowed text that suited a tall narrow window, where a tmux capture is a rectangle as wide as
-# the source pane. The preview takes the top and the list sits underneath it, next to the prompt
+# Full-width horizontal split by default, because a tmux capture is a rectangle as wide as the
+# source pane. The preview takes the top and the list sits underneath it, next to the prompt
 # fzf already draws at the bottom, so the eye does not have to cross the preview to get to it.
 cols=$({ stty size < /dev/tty | cut -d' ' -f2; } 2> /dev/null)
 [[ "$cols" =~ ^[0-9]+$ ]] || cols=140

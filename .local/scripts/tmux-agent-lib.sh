@@ -5,7 +5,6 @@
 #
 # Colours must agree but cannot be shared: working green, blocked bright red, idle bright yellow.
 
-# get_deps.sh already drives Claude with CLAUDE_CONFIG_DIR, so it is a real knob on this machine.
 SESSIONS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
 
 # busy/shell to working and waiting to blocked is Claude's own collapse, not an interpretation.
@@ -84,8 +83,7 @@ def live_on_panes($L; $P):
         | select($r.pid == "" or ($L | index($r.pid)))
         # Set membership is the only valid liveness test for a pane: tmux display-message on a
         # pane that no longer exists prints ":. cmd= title=" and exits 0. A session with no live
-        # pane is dropped rather than shown, because on this machine those are herdr-hosted agents
-        # and the consumers are the tmux ones.
+        # pane is dropped rather than shown, because every consumer works on tmux panes.
         | select(.tmux_pane != "" and $P[.tmux_pane] != null))
     | dedupe_by_pane;
 '
@@ -106,9 +104,9 @@ agent_records() {
 # pane_title, so all three states read without a hook. Rules follow herdr's codex.toml, where the
 # title rules outrank its screen-scraping ones.
 #
-# Hooks were rejected, not overlooked: get_deps.sh has herdr overwrite ~/.codex/hooks.json, hooks
-# are SHA-256 trust-pinned so editing one silently disables it, and nothing fires when a permission
-# request is answered, so a hook-authored blocked state can stick after a denial.
+# Hooks were rejected, not overlooked: hooks are SHA-256 trust-pinned so editing one silently
+# disables it, and nothing fires when a permission request is answered, so a hook-authored blocked
+# state can stick after a denial.
 #
 # No updatedAt, so these rows show no age.
 codex_records() {

@@ -14,10 +14,9 @@ Entries describe the current state, not the order things happened in. That histo
 - The plugin defines no keymaps. `M.config.prefix`, `M.config.keymaps` and the guard that skipped
   already-mapped keys are gone, and the maps are declared in the user's lazy spec instead.
   `M.statusline()` was removed as unused.
-- `agents.available()` gates `agents.list()`: a missing workspace is an error rather than a
-  candidate list widened to every agent in every workspace. An agent's `status` is optional, since a
-  multiplexer without an agent supervisor reports none, and `agents.display()` omits that segment
-  when it is absent.
+- `agents.available()` gates `agents.list()`: a missing session is an error rather than a
+  candidate list widened to every agent in every workspace. An agent's `status` is optional, and
+  the tmux backend reports none.
 - Decorations live in their own extmark namespace, separate from the one tracking comment ranges,
   so a query of either namespace means exactly one thing.
 - The prompt is a `N comment(s):` count line followed by the items. Upstream's header asserted a
@@ -27,9 +26,9 @@ Entries describe the current state, not the order things happened in. That histo
 - An item is a column-zero `path:range` header, the quoted code with a line number on every line up
   to a 200-line cap, a blank line, then the comment text as typed. Buffers with unwritten changes
   are marked `[unsaved]`.
-- The transport is split into `backends/herdr.lua` and `backends/tmux.lua` behind a selector taking
-  the first multiplexer whose session is live, herdr before tmux; `agents` and `dispatch` forward
-  through it. The tmux backend lists the panes of the current session, keeps those whose title or
+- The transport is `backends/tmux.lua`, behind a selector taking the first backend whose session is
+  live; upstream's herdr CLI transport is not carried. `agents` and `dispatch` forward through the
+  selector. The tmux backend lists the panes of the current session, keeps those whose title or
   current command matches a configured agent rule (by default claude, codex and prime-agent,
   matched on the same process names as `tmux-agent-lib.sh` but independent of it; supporting
   another harness is one more `agents` entry), resolves to the single candidate sharing the

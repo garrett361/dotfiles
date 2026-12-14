@@ -2,8 +2,6 @@
 #
 # project-dir-picker: fuzzy-pick a project directory and print it.
 #
-# Shared by tmux-sessionizer and herdr-sessionizer so both offer the same candidates.
-#
 # Configuration:
 #   Create ~/.config/tmux-sessionizer-dirs with one pattern per line:
 #
@@ -23,8 +21,7 @@
 # works under command substitution.
 #
 # Exit status: 0 on a selection and on a cancel (which prints nothing), 1 when no candidate
-# directories exist, and fzf's own status when fzf itself fails. Callers must distinguish these:
-# a herdr popup closes the moment its command exits, so a swallowed failure is invisible.
+# directories exist, and fzf's own status when fzf itself fails.
 #
 # No `set -u`: macOS ships bash 3.2, where expanding an empty array under -u is an error.
 

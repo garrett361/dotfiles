@@ -35,7 +35,7 @@ you leave in it is what ships.
 ## Backends
 
 A backend is chosen at send time. Each is asked whether its multiplexer is live and the first to
-say yes wins, herdr before tmux.
+say yes wins. tmux is the only backend.
 
 ```
   agents, dispatch
@@ -43,11 +43,11 @@ say yes wins, herdr before tmux.
         v
   backends.select()        first live multiplexer wins
         |
-        +--> herdr --.
-        +--> tmux  --'
-                      |
-                      v
-                    exec         the only process spawn
+        v
+      tmux
+        |
+        v
+      exec                 the only process spawn
 ```
 
 - Every backend answers the same five calls: `available`, `list`, `resolve`, `display` and `send`.

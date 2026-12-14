@@ -6,8 +6,7 @@
 #   tmux-sessionizer           # Interactive: select directory with fzf
 #   tmux-sessionizer /path     # Direct: use specified directory
 #
-# The candidate directory list and its configuration live in project-dir-picker, shared with
-# herdr-sessionizer.
+# The candidate directory list and its configuration live in project-dir-picker.
 #
 # Session naming:
 #   Full path with slashes/dots replaced: /a/b/c/project -> a_b_c_project

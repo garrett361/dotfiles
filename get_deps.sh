@@ -109,9 +109,6 @@ FD_VERSION="10.5.0"
 GH_VERSION="2.103.3"
 GIT_LFS_VERSION="3.8.1"
 JQ_VERSION="1.8.2"
-# herdr self-updates with `herdr update`, but the next run of this script puts the pin back, so
-# bump this instead. Upstream's installer has no version knob, hence the release asset directly.
-HERDR_VERSION="0.9.5"
 
 pinned_ok=1
 case "$os-$arch" in
@@ -134,7 +131,6 @@ case "$os-$arch" in
         CODEX_ASSET="codex-package-aarch64-apple-darwin.tar.gz"
         GH_ASSET="gh_${GH_VERSION}_macOS_arm64.zip"
         GIT_LFS_ASSET="git-lfs-darwin-arm64-v${GIT_LFS_VERSION}.zip"
-        HERDR_ASSET="herdr-macos-aarch64"
         JQ_ASSET="jq-macos-arm64"
         ;;
     Linux-x86_64)
@@ -158,7 +154,6 @@ case "$os-$arch" in
         CODEX_ASSET="codex-package-x86_64-unknown-linux-musl.tar.gz"
         GH_ASSET="gh_${GH_VERSION}_linux_amd64.tar.gz"
         GIT_LFS_ASSET="git-lfs-linux-amd64-v${GIT_LFS_VERSION}.tar.gz"
-        HERDR_ASSET="herdr-linux-x86_64"
         JQ_ASSET="jq-linux-amd64"
         ;;
     Linux-aarch64)
@@ -180,7 +175,6 @@ case "$os-$arch" in
         CODEX_ASSET="codex-package-aarch64-unknown-linux-musl.tar.gz"
         GH_ASSET="gh_${GH_VERSION}_linux_arm64.tar.gz"
         GIT_LFS_ASSET="git-lfs-linux-arm64-v${GIT_LFS_VERSION}.tar.gz"
-        HERDR_ASSET="herdr-linux-aarch64"
         JQ_ASSET="jq-linux-arm64"
         ;;
     *)
@@ -248,7 +242,7 @@ install_pinned() {
                 *.tar.gz) tar -xzf "$tmp/$asset" -C "$tmp/x" ;;
                 *.zip | *.vsix) unzip -q "$tmp/$asset" -d "$tmp/x" </dev/null ;;
                 *.gz) gunzip -c "$tmp/$asset" >"$tmp/x/$exe" ;;
-                # No extension at all means upstream ships the bare executable (herdr does).
+                # No extension at all means upstream ships the bare executable (jq does).
                 # Anything with an extension we do not handle is still an error.
                 *.*) echo "$name: unhandled archive type $asset" >&2; false ;;
                 *) mv "$tmp/$asset" "$tmp/x/$exe" ;;
@@ -348,14 +342,11 @@ if [ "$pinned_ok" -eq 1 ]; then
         fi
     fi
 
-    install_pinned herdr "$HERDR_VERSION" \
-        "https://github.com/herdrdev/herdr/releases/download/v${HERDR_VERSION}/${HERDR_ASSET}"
-
     install_pinned git-lfs "$GIT_LFS_VERSION" \
         "https://github.com/git-lfs/git-lfs/releases/download/v${GIT_LFS_VERSION}/${GIT_LFS_ASSET}"
 
-    # The herdr popup scripts in .local/scripts all parse herdr's JSON with jq, and it is absent
-    # from stock Linux images. Its release tag carries the jq- prefix rather than a bare v.
+    # The tmux agent scripts in .local/scripts parse JSON with jq, and it is absent from stock
+    # Linux images. Its release tag carries the jq- prefix rather than a bare v.
     install_pinned jq "$JQ_VERSION" \
         "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/${JQ_ASSET}"
 fi
@@ -406,24 +397,6 @@ if [ "$os" != Linux ]; then
         "$brew_bin" install -y helm
         "$brew_bin" install -y --cask ghostty
     fi
-fi
-
-# herdr's agent-state hooks report a session id so a pane survives a server restart. codex reads
-# hooks from its own hooks.json, so herdr owns that file outright. Claude's entry shares the
-# settings.json this repo symlinks into place, where herdr would replace the portable $HOME command
-# with an absolute one, so install into a throwaway dir and keep only the script.
-herdr_bin=$bin_dir/herdr
-[ -x "$herdr_bin" ] || herdr_bin=$(command -v herdr)
-if [ -n "$herdr_bin" ]; then
-    mkdir -p "$HOME/.codex"
-    "$herdr_bin" integration install codex
-
-    herdr_tmp=$(mktemp -d)
-    if CLAUDE_CONFIG_DIR="$herdr_tmp" "$herdr_bin" integration install claude; then
-        mkdir -p "$HOME/.claude/hooks"
-        cp "$herdr_tmp/hooks/herdr-agent-state.sh" "$HOME/.claude/hooks/herdr-agent-state.sh"
-    fi
-    rm -rf "$herdr_tmp"
 fi
 
 # Reported once here rather than per tool, so a missing prerequisite or a failed download is not
