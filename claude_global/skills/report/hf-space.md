@@ -21,7 +21,7 @@ The team reads shared reports as private static Spaces under the PrimeIntellect 
   - `hf repos create PrimeIntellect/<name> --type space --sdk static --private`
   - `hf upload PrimeIntellect/<name> <dir> . --type space --commit-message "<what changed>"`
 - Creating a static Space adds a template `style.css`; delete it if the page does not use it (`--delete "style.css"` on the upload).
-- Keep the Space private. Making it public, or creating it outside PrimeIntellect, needs the user's explicit approval each time.
+- Reports are visible inside PrimeIntellect only: create every Space private under the PrimeIntellect organization (private org Spaces are readable by org members), never public and never under another owner. When someone asks to "make it visible to the team", confirm it is private under the org rather than changing visibility.
 
 ## Check and update
 
