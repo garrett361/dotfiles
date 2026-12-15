@@ -134,7 +134,8 @@ LoginState = Literal["logged_in", "logged_out", "unknown"]
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ProcRef:
-    """A process, safe against pid reuse and clock steps; started is for display only."""
+    """A process, safe against pid reuse and clock steps; started is for display only,
+    build_id only on a supervisor's own record."""
 
     __pydantic_config__ = FORBID
 
@@ -143,6 +144,7 @@ class ProcRef:
     host: str
     started: float = field(compare=False)
     pgid: int | None = None
+    build_id: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

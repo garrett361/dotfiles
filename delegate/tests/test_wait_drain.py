@@ -18,7 +18,9 @@ def test_wait_drains_results_despite_different_socket_latencies(
     store.save(first)
     store.save(second)
 
-    async def ready(store: object, task_id: str, caller: str | None = None) -> Task:
+    async def ready(
+        store: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+    ) -> Task:
         if task_id == second.id:
             await asyncio.sleep(0.02)
         return first if task_id == first.id else second
@@ -57,7 +59,9 @@ def test_drain_does_not_wait_again_for_a_seen_question(
     store.save(first)
     store.save(second)
 
-    async def ready(store: object, task_id: str, caller: str | None = None) -> Task:
+    async def ready(
+        store: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+    ) -> Task:
         if task_id == second.id:
             await asyncio.Event().wait()
         return first

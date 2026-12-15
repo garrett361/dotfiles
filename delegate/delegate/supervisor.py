@@ -30,6 +30,7 @@ from delegate.control import (
     Unreachable,
     WaitRequest,
     WatchRequest,
+    build_id,
     call,
     serve,
     socket_path,
@@ -894,7 +895,7 @@ async def shell_up(
             key=lambda task: task.created,
         )
         pending = [task for task in tasks if task.status == "starting"]
-        supervisor = proc_ref()
+        supervisor = replace(proc_ref(), build_id=build_id())
         for task in tasks:
             if task.status in ("running", "waiting"):
                 store.save(lost(task))

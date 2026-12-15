@@ -1,1 +1,1 @@
-dg --help
+dg wait

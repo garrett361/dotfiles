@@ -8,12 +8,14 @@ import math
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cache, partial
 from pathlib import Path
 from typing import Literal
 
@@ -28,8 +30,10 @@ from delegate.control import (
     SendRequest,
     Unreachable,
     WaitRequest,
+    build_id,
     call,
     socket_path,
+    stale,
 )
 from delegate.harnesses.base import (
     EffortDiscoveryError,
@@ -61,6 +65,7 @@ from delegate.types import (
     Approval,
     Effort,
     InteractionMode,
+    ProcRef,
     Question,
     Refusal,
     RequestId,
@@ -82,6 +87,7 @@ TEARDOWN_TIMEOUT_S = 1.0
 TITLE_CHARS = 60
 
 Spawner = Callable[[ThreadId], bool]
+Upgrader = Callable[[], Spawner | None]
 Verdict = Literal["allow_once", "deny"]
 
 
@@ -839,6 +845,79 @@ def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
     return supervisor is not None and is_running(supervisor)
 
 
+@cache
+def own_build_id() -> str:
+    """This process's build id, hashed once so polling loops never rehash the package."""
+    return build_id()
+
+
+def upgrade_spawn(services: Services | None, thread: Thread) -> Spawner | None:
+    """The spawner that may replace a stale supervisor, when the harness can resume the thread."""
+    if services is None:
+        return None
+    harness = services.harnesses.get(thread.target.harness)
+    if harness is None or thread.native_id is None:
+        return None
+    caps = harness.worker.capabilities(harness.version())
+    return services.spawn if caps.can_resume else None
+
+
+def retirable(records: list[Task], own: str, *, same_protocol: bool = True) -> ProcRef | None:
+    """The supervisor a settled thread should have replaced, or None when it should not."""
+    if not records or not all(record.status in TERMINAL for record in records):
+        return None
+    latest = max(records, key=lambda record: record.created)
+    supervisor = latest.supervisor
+    if (
+        latest.thread_phase == "ended"
+        or supervisor is None
+        or supervisor.host != hostname()
+        or supervisor.pid == os.getpid()
+        or not stale(same_protocol=same_protocol, recorded=supervisor.build_id, own=own)
+    ):
+        return None
+    return supervisor
+
+
+def upgrade_supervisor(
+    store: Store, thread_id: ThreadId, spawn: Spawner, own: str, *, observed: ProcRef | None = None
+) -> bool:
+    """Retire a settled thread's stale supervisor under the owner's lock, then start a new one;
+    the replacement takes that lock to publish, so the spawn follows its release. An observed
+    refuser is the only process a protocol mismatch may retire, never a fresh replacement."""
+    owner = store.thread(thread_id).owner
+    if store.held.get(owner_key(owner)) == threading.get_ident():
+        return False
+    with store.lock(owner):
+        records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
+        supervisor = retirable(records, own, same_protocol=observed is None)
+        if supervisor is None:
+            return False
+        if observed is not None and (supervisor.pid, supervisor.start_key) != (
+            observed.pid,
+            observed.start_key,
+        ):
+            return False
+        retire_supervisor(store, thread_id, supervisor)
+    return bool(spawn(thread_id))
+
+
+def retire_supervisor(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> None:
+    """SIGTERM the supervisor once its pid and start key check out, then stop what outlives it."""
+    stubborn: list[ProcRef] = []
+    if supervisor.host == hostname() and supervisor.pid != os.getpid() and is_running(supervisor):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(supervisor.pid, signal.SIGTERM)
+        stubborn = wait_gone([supervisor], TEARDOWN_TIMEOUT_S)
+    recorded = [proc for proc in store.procs(thread_id) if proc.host == hostname()]
+    stop((*stubborn, *recorded))
+
+
+async def resolve_upgrade(upgrade: Upgrader | None) -> Spawner | None:
+    """The spawner an upgrader resolves, off the loop because it may probe a harness binary."""
+    return await asyncio.to_thread(upgrade) if upgrade is not None else None
+
+
 async def ask(
     store: Store,
     task: Task,
@@ -846,21 +925,56 @@ async def ask(
     *,
     resume: Spawner | None = None,
     timeout_s: float | None = None,
+    upgrade: Upgrader | None = None,
 ) -> Response | Refusal | None:
     """One request to the task's supervisor; None when none runs and resume is not given."""
-    supervisor = store.latest(task.thread_id).supervisor
+    records = [record for record in store.tasks().tasks if record.thread_id == task.thread_id]
+    latest = max(records, key=lambda record: record.created) if records else None
+    supervisor = latest.supervisor if latest is not None else None
     if supervisor is not None and supervisor.host != hostname():
         return Refusal(kind="remote_host", fields={"task_id": task.id, "host": supervisor.host})
+    own = own_build_id()
+    stale_one = retirable(records, own)
+    if stale_one is not None and not isinstance(message, ReownRequest):
+        spawn = await resolve_upgrade(upgrade)
+        if spawn is not None:
+            await asyncio.to_thread(upgrade_supervisor, store, task.thread_id, spawn, own)
+        elif isinstance(message, (SendRequest, WaitRequest)) and is_running(stale_one):
+            return Refusal(
+                kind="unresumable", fields={"thread_id": task.thread_id, "task_id": task.id}
+            )
     path = socket_path(store.root, task.thread_id)
     resumes = 0
     for _ in range(CONNECT_TRIES):
         with contextlib.suppress(Unreachable):
             reply = await call(path, message, timeout_s)
-            if resume is None or not ending(reply):
-                return reply
-            await asyncio.sleep(RETRY_S)
-            continue
+            if resume is not None and ending(reply):
+                await asyncio.sleep(RETRY_S)
+                continue
+            if version_mismatch(reply):
+                spawn = await resolve_upgrade(upgrade)
+                current = [
+                    record for record in store.tasks().tasks if record.thread_id == task.thread_id
+                ]
+                if (
+                    supervisor is not None
+                    and spawn is not None
+                    and retirable(current, own, same_protocol=False) is not None
+                    and await asyncio.to_thread(
+                        upgrade_supervisor, store, task.thread_id, spawn, own, observed=supervisor
+                    )
+                ):
+                    continue
+            return reply
         if not supervisor_alive(store, task.thread_id):
+            current = [
+                record for record in store.tasks().tasks if record.thread_id == task.thread_id
+            ]
+            if retirable(current, own) is not None:
+                spawn = await resolve_upgrade(upgrade)
+                if spawn is not None:
+                    await asyncio.to_thread(upgrade_supervisor, store, task.thread_id, spawn, own)
+                    continue
             if resume is None or resumes >= RESUMES:
                 return None
             resumes += 1
@@ -873,6 +987,15 @@ async def ask(
 def ending(reply: Response) -> bool:
     """A supervisor answering from its last moments; a fresh one can resume the thread."""
     return reply.refusal is not None and reply.refusal.kind == "thread_ended"
+
+
+def version_mismatch(reply: Response | Refusal | None) -> bool:
+    """Whether a reply says its supervisor speaks another control protocol."""
+    if isinstance(reply, Refusal):
+        return reply.kind == "control_version"
+    return (
+        reply is not None and reply.refusal is not None and reply.refusal.kind == "control_version"
+    )
 
 
 def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent | Task | Refusal:
@@ -961,20 +1084,14 @@ async def send(
 ) -> Sent | Task | Refusal:
     """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
     store, config = services.store, services.config
-    harnesses, spawn = services.harnesses, services.spawn
     task = find_task(store, task_id)
     if isinstance(task, Refusal):
         return task
     thread = store.thread(task.thread_id)
     if store.latest(thread.id).thread_phase == "ended":
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
-    harness = harnesses.get(thread.target.harness)
-    resumable = (
-        harness is not None
-        and thread.native_id is not None
-        and harness.worker.capabilities(harness.version()).can_resume
-    )
-    if owner is not None and owner_key(owner) != owner_key(thread.owner) and not resumable:
+    upgrade = upgrade_spawn(services, thread)
+    if owner is not None and owner_key(owner) != owner_key(thread.owner) and upgrade is None:
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
     if owner is not None and owner_key(owner) != owner_key(thread.owner):
         return await asyncio.to_thread(adopt_and_send, task, thread, text, mode, owner, services)
@@ -989,7 +1106,11 @@ async def send(
             prompts_dir=config.prompts_dir,
         )
     reply = await ask(
-        store, task, SendRequest(text=text, mode=mode), resume=spawn if resumable else None
+        store,
+        task,
+        SendRequest(text=text, mode=mode),
+        resume=upgrade,
+        upgrade=lambda: upgrade,
     )
     return outcome(store, task, reply)
 
@@ -1070,7 +1191,13 @@ def may_request_approval(
 
 
 async def answer(
-    store: Store, task_id: str, request_id: str | None, text: str | None, choice: str | None
+    store: Store,
+    task_id: str,
+    request_id: str | None,
+    text: str | None,
+    choice: str | None,
+    *,
+    services: Services | None = None,
 ) -> Sent | Task | Refusal:
     """Answer a worker's question; a choice must be one the question offers."""
     task = find_task(store, task_id)
@@ -1096,11 +1223,17 @@ async def answer(
         }
         return Refusal(kind="invalid_choice", fields=fields)
     message = ReplyRequest(request_id=request.request_id, text=text, choice=choice)
-    return outcome(store, task, await ask(store, task, message))
+    upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
+    return outcome(store, task, await ask(store, task, message, upgrade=upgrade))
 
 
 async def decide(
-    store: Store, task_id: str, request_id: str | None, verdict: Verdict
+    store: Store,
+    task_id: str,
+    request_id: str | None,
+    verdict: Verdict,
+    *,
+    services: Services | None = None,
 ) -> Sent | Task | Refusal:
     """The user's decision on a permission request; the supervisor checks it came from them."""
     task = find_task(store, task_id)
@@ -1114,11 +1247,16 @@ async def decide(
             kind="request_unknown", fields={"task_id": task.id, "request_id": request.request_id}
         )
     message = ReplyRequest(request_id=request.request_id, verdict=verdict)
-    return outcome(store, task, await ask(store, task, message))
+    upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
+    return outcome(store, task, await ask(store, task, message, upgrade=upgrade))
 
 
 async def cancel(
-    store: Store, task_id: str, *, include_followups: bool = False
+    store: Store,
+    task_id: str,
+    *,
+    include_followups: bool = False,
+    services: Services | None = None,
 ) -> Sent | Task | Refusal:
     """Stop a running task, optionally including follow-ups, preserving any settled result."""
     task = status(store, task_id)
@@ -1128,11 +1266,17 @@ async def cancel(
         not include_followups or not supervisor_alive(store, task.thread_id)
     ):
         return task
+    upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
     reply = await ask(
         store,
         task,
         CancelRequest(task_id=None if include_followups and task.status in TERMINAL else task.id),
+        upgrade=upgrade,
     )
+    if version_mismatch(reply):
+        await end_thread(store, task.thread_id)
+        current = status(store, task_id)
+        return current if isinstance(current, Refusal) else settle_lost(store, current)
     if task.status in TERMINAL:
         return reply if isinstance(reply, Refusal) else task
     if reply is None:
@@ -1142,13 +1286,20 @@ async def cancel(
     return outcome(store, task, reply)
 
 
-async def close_thread(store: Store, task_id: str) -> Task | Refusal:
+async def close_thread(
+    store: Store, task_id: str, *, services: Services | None = None
+) -> Task | Refusal:
     task = status(store, task_id)
     if isinstance(task, Refusal):
         return task
-    reply = await ask(store, task, CloseRequest())
-    if isinstance(reply, Refusal):
+    upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
+    reply = await ask(store, task, CloseRequest(), upgrade=upgrade)
+    if isinstance(reply, Refusal) and not version_mismatch(reply):
         return reply
+    if version_mismatch(reply):
+        await end_thread(store, task.thread_id)
+        await asyncio.to_thread(close_dead, store, task.thread_id)
+        return store.task(task.id)
     if reply is None:
         await asyncio.to_thread(close_dead, store, task.thread_id)
     await end_thread(store, task.thread_id)
@@ -1220,15 +1371,48 @@ def claim_dead(store: Store, task_id: TaskId) -> Task | None:
         return task
 
 
-async def wait_one(store: Store, task_id: TaskId, caller: str | None = None) -> Task | Refusal:
+def thread_upgrade(store: Store, task_id: TaskId, services: Services | None) -> Upgrader:
+    """A waited task's spawner, resolved only once its supervisor turns out stale."""
+
+    def resolve() -> Spawner | None:
+        return upgrade_spawn(services, store.thread(store.task(task_id).thread_id))
+
+    return resolve
+
+
+async def wait_one(
+    store: Store, task_id: TaskId, caller: str | None = None, *, upgrade: Upgrader | None = None
+) -> Task | Refusal:
+    upgrades = 0
     while True:
         task = store.task(task_id)
-        reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller))
+        reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller), upgrade=upgrade)
         if isinstance(reply, Refusal):
             return reply
         if reply is not None:
             if reply.refusal is not None:
-                return reply.refusal
+                if reply.refusal.kind != "control_version":
+                    return reply.refusal
+                current = store.task(task_id)
+                if current.status == "waiting":
+                    return current
+                if current.status in TERMINAL:
+                    if upgrades >= RESUMES or current.supervisor is None:
+                        return reply.refusal
+                    upgrades += 1
+                    spawn = await resolve_upgrade(upgrade)
+                    if spawn is not None:
+                        await asyncio.to_thread(
+                            upgrade_supervisor,
+                            store,
+                            task.thread_id,
+                            spawn,
+                            own_build_id(),
+                            observed=current.supervisor,
+                        )
+                    continue
+                await asyncio.sleep(RETRY_S)
+                continue
             if reply.task is not None:
                 return reply.task
         claimed = await asyncio.to_thread(claim_dead, store, task_id)
@@ -1257,6 +1441,7 @@ async def wait(
     any_: bool,
     timeout_s: float | None,
     caller: str | None = None,
+    services: Services | None = None,
 ) -> WaitResult | Refusal:
     """Until the tasks settle or ask something, or until timeout_s passes."""
     if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s < 0):
@@ -1267,7 +1452,12 @@ async def wait(
             return found
     ids = [TaskId(task_id) for task_id in task_ids]
     async with asyncio.TaskGroup() as group:
-        waits = [group.create_task(wait_one(store, task_id, caller)) for task_id in ids]
+        waits = [
+            group.create_task(
+                wait_one(store, task_id, caller, upgrade=thread_upgrade(store, task_id, services))
+            )
+            for task_id in ids
+        ]
         deadline = None if timeout_s is None else asyncio.get_running_loop().time() + timeout_s
         pending = set(waits)
         done = set()

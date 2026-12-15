@@ -69,6 +69,7 @@ WORKER = "worker"
 ORCHESTRATOR = "orchestrator"
 SESSION_ENV = "DG_FAKE_SESSION"
 INBOX_ENV = "DG_FAKE_INBOX"
+NO_PUSH_ENV = "DG_FAKE_NO_PUSH"
 META_SESSION = "dg.fake/session"
 KEY_ENV = "DG_FAKE_API_KEY"
 DROPPED_KEY_ENV = "DG_FAKE_UNPASSED_KEY"
@@ -265,7 +266,7 @@ class FakeOrchestrator(OrchestratorRole):
             runs_background_commands=True,
             shell_timeout_s=None,
             sandboxed_shell=False,
-            can_receive_push=True,
+            can_receive_push=not os.environ.get(NO_PUSH_ENV),
         )
 
     @override
