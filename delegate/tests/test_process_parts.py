@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import os
 import stat
 import subprocess
@@ -221,3 +222,27 @@ def test_unknown_dg_variables_do_not_reach_workers() -> None:
     assert "DG_UNLISTED" not in env
     assert env["DG_CONFIG_DIR"] == "/config"
     assert env["DG_RUNTIME_DIR"] == "/runtime"
+
+
+@pytest.mark.parametrize("error_number", [errno.ENOSYS, errno.EPERM])
+def test_pidfd_failure_falls_back_to_polling(
+    monkeypatch: pytest.MonkeyPatch, error_number: int
+) -> None:
+    from types import SimpleNamespace
+
+    from delegate import owner
+    from delegate.store import is_running
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+    ref = proc_ref(child.pid)
+
+    def unavailable(pid: int) -> int:
+        raise OSError(error_number, "unavailable")
+
+    monkeypatch.setattr(owner, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(os, "pidfd_open", unavailable, raising=False)
+    try:
+        asyncio.run(asyncio.wait_for(gone(ref, poll_s=0.01), 5))
+        assert not is_running(ref)
+    finally:
+        child.wait(timeout=5)

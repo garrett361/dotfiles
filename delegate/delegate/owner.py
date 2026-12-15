@@ -151,6 +151,9 @@ def exit_watch(pid: int, on_exit: Callable[[], None]) -> Generator[bool, None, N
             on_exit()
             yield True
             return
+        except OSError:
+            yield False
+            return
         loop.add_reader(fd, on_exit)
         try:
             yield True
