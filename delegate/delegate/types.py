@@ -56,6 +56,8 @@ ErrorKind = Literal[
     "remote_host",
     "internal",
     "lineage_mismatch",
+    "no_request",
+    "invalid_choice",
 ]
 
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
@@ -83,11 +85,13 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "config_invalid": frozenset({"path", "problem"}),
     "unknown_task": frozenset({"task_id"}),
     "input_required": frozenset({"command"}),
-    "bad_arguments": frozenset({"command", "detail"}),
+    "bad_arguments": frozenset({"detail"}),
     "running_limit": frozenset({"running", "limit"}),
     "remote_host": frozenset({"task_id", "host"}),
     "internal": frozenset({"error"}),
     "lineage_mismatch": frozenset({"thread_id"}),
+    "no_request": frozenset({"task_id"}),
+    "invalid_choice": frozenset({"task_id", "request_id", "choice", "choices"}),
 }
 
 ConfigIssueKind = Literal[
@@ -95,6 +99,7 @@ ConfigIssueKind = Literal[
     "invalid_value",
     "missing_variable",
     "unavailable",
+    "unknown_harness",
     "literal_key",
     "secret_reference",
     "unknown_route",

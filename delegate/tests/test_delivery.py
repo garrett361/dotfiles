@@ -1,5 +1,4 @@
 import json
-import time
 
 from conftest import World
 
@@ -25,14 +24,15 @@ def test_a_result_is_pushed_once_and_wait_then_shows_a_pointer(world: World) -> 
 
 def test_an_attached_wait_takes_the_result_and_nothing_is_pushed(world: World) -> None:
     orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate("@sleep 1\n@say waited for")
+    task_id = orchestrator.delegate("@gate\n@say waited for")
     orchestrator.background("wait", task_id)
+    world.until(lambda: world.logged(task_id, "input=WaitCmd"))
+    world.gate(task_id)
     [done] = orchestrator.wait_inbox(1)
     envelope = json.loads(done["stdout"])
     assert envelope["text"].endswith("[completed]:\nwaited for")
     assert world.task(task_id).delivery == "read"
-    time.sleep(0.3)
-    assert pushes(orchestrator.inbox()) == []
+    assert not world.logged(task_id, "Push")
 
 
 def test_an_approval_is_not_pushed_but_a_question_is(world: World) -> None:
@@ -41,11 +41,34 @@ def test_an_approval_is_not_pushed_but_a_question_is(world: World) -> None:
     question = orchestrator.delegate("@ask ready?")
     [asked] = pushes(orchestrator.wait_inbox(1))
     assert asked.startswith(f"Delegated task {question} is blocked on a question")
-    deadline = time.monotonic() + 10
-    while world.task(approval).status != "waiting":
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-    time.sleep(0.3)
-    assert len(pushes(orchestrator.inbox())) == 1
+    world.until(lambda: world.task(approval).status == "waiting")
+    assert not world.logged(approval, "Push")
     ran = orchestrator.dg("wait", approval)
     assert f"dg approve {approval} --request r1" in ran.json["text"]
+
+
+def test_a_wait_after_a_push_keeps_the_result_marked_pushed() -> None:
+    from dataclasses import replace
+
+    from delegate.machine import Caps, Notify, ThreadState, WaitCmd, new_task, step
+    from delegate.types import CallId, TaskId, ThreadId
+
+    started = new_task(
+        task_id=TaskId("a41c"), thread_id=ThreadId("b7e2"), title="t", role="review", created=0.0
+    )
+    pushed = replace(started, status="completed", result="done", delivery="pushed")
+    caps = Caps(
+        can_steer=True,
+        can_resume=True,
+        can_push=True,
+        has_schema=False,
+        idle_close_s=100,
+        prices={},
+    )
+    after, effects = step(
+        ThreadState(phase="idle", task=pushed),
+        WaitCmd(call=CallId("c1"), task_id=pushed.id),
+        caps,
+    )
+    assert after.task.delivery == "pushed"
+    assert effects == (Notify(calls=(CallId("c1"),), task=pushed),)

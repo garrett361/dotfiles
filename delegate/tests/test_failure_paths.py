@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import World
+from conftest import World, exited
 
 from delegate import supervisor as supervisor_module
 from delegate.config import load_config
@@ -118,14 +118,16 @@ def in_process(world: World, brief: str, clock: Callable[[], float]) -> tuple[St
     routes = {NativeRoute.name: NativeRoute()}
     owner = Owner(proc=proc_ref(), harness=FakeHarness.name, parent_thread=None)
     request = DelegateRequest(brief=brief, title="t", cwd=world.root, target="fake")
-    task = delegate(
-        request,
-        owner=owner,
-        config=config,
-        store=store,
-        harnesses=harnesses,
-        routes=routes,
-        spawn=lambda _: True,
+    task = asyncio.run(
+        delegate(
+            request,
+            owner=owner,
+            config=config,
+            store=store,
+            harnesses=harnesses,
+            routes=routes,
+            spawn=lambda _: True,
+        )
     )
     assert isinstance(task, Task)
     deps = Deps(
@@ -172,7 +174,7 @@ def test_an_idle_thread_closes_and_a_later_send_resumes_its_session(world: World
             assert not running.done()
             await idle_out(running, now)
         closed = running.result()
-        assert all(not is_running(proc) for proc in store.procs(thread_id))
+        assert all(exited(proc) for proc in store.procs(thread_id))
         async with asyncio.TaskGroup() as group:
             resumed = group.create_task(supervise(thread_id, deps))
             path = socket_path(store.root, thread_id, deps.environ)
@@ -189,7 +191,7 @@ def test_an_idle_thread_closes_and_a_later_send_resumes_its_session(world: World
     assert (closed.status, closed.result) == ("completed", "one")
     assert follow_up.result == "turns=2"
     assert store.thread(thread_id).native_id is not None
-    assert all(not is_running(proc) for proc in store.procs(thread_id))
+    assert all(exited(proc) for proc in store.procs(thread_id))
 
 
 def test_a_supervisor_exception_fails_the_task_and_stops_its_worker(
@@ -209,7 +211,7 @@ def test_a_supervisor_exception_fails_the_task_and_stops_its_worker(
     final = store.task(task.id)
     assert (final.status, final.failure) == ("failed", "supervisor_lost")
     procs = store.procs(ThreadId(task.thread_id))
-    assert procs and all(not is_running(proc) for proc in procs)
+    assert procs and all(exited(proc) for proc in procs)
     log = (store.thread_dir(ThreadId(task.thread_id)) / "supervisor.log").read_text()
     assert "error type=RuntimeError" in log
 
@@ -217,14 +219,16 @@ def test_a_supervisor_exception_fails_the_task_and_stops_its_worker(
 def test_a_supervisor_that_never_reports_ready_leaves_the_task_failed(world: World) -> None:
     config = load_config(environ=world.env)
     owner = Owner(proc=proc_ref(), harness=FakeHarness.name, parent_thread=None)
-    task = delegate(
-        DelegateRequest(brief="@say hi", title="t", cwd=Path(world.root), target="fake"),
-        owner=owner,
-        config=config,
-        store=world.store,
-        harnesses={FakeHarness.name: FakeHarness()},
-        routes={NativeRoute.name: NativeRoute()},
-        spawn=lambda _: False,
+    task = asyncio.run(
+        delegate(
+            DelegateRequest(brief="@say hi", title="t", cwd=Path(world.root), target="fake"),
+            owner=owner,
+            config=config,
+            store=world.store,
+            harnesses={FakeHarness.name: FakeHarness()},
+            routes={NativeRoute.name: NativeRoute()},
+            spawn=lambda _: False,
+        )
     )
     assert isinstance(task, Task)
     assert (task.status, task.failure) == ("failed", "supervisor_lost")
@@ -254,14 +258,11 @@ def test_a_workers_own_children_stop_with_its_session(world: World) -> None:
 
 def test_a_steer_the_turn_rejects_is_queued_for_the_next_turn(world: World) -> None:
     orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate("@nosteer\n@sleep 1\n@say first")
-    deadline = time.monotonic() + 10
-    while world.task(task_id).status != "running":
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-    time.sleep(0.2)
+    task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
+    world.started(task_id)
     ran = orchestrator.dg("send", task_id, "--mode", "steer", input="@say second")
     assert (ran.json["delivery"], ran.json["task_id"]) == ("queued", task_id)
+    world.gate(task_id)
     task = world.settled(task_id)
     assert (task.status, task.result, task.usage.turns) == ("completed", "second", 2)
 
@@ -289,7 +290,7 @@ def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.M
 
     final = asyncio.run(asyncio.wait_for(scenario(), 20))
     assert final.status in ("failed", "cancelled")
-    assert all(not is_running(proc) for proc in store.procs(thread_id))
+    assert all(exited(proc) for proc in store.procs(thread_id))
 
 
 def test_a_steer_is_acknowledged_during_an_event_burst(world: World) -> None:
@@ -343,3 +344,26 @@ def test_a_send_after_a_supervisor_died_settles_the_old_task_as_lost(world: Worl
     assert ran.json["delivery"] == "started", ran
     assert (world.task(old).status, world.task(old).failure) == ("failed", "supervisor_lost")
     assert world.settled(ran.json["task_id"]).result == "resumed"
+
+
+def test_a_follow_up_never_writes_over_another_threads_task(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.store import Store as StoreClass
+
+    store, deps, first = in_process(world, "@say one", time.time)
+    _, _, other = in_process(world, "@say other", time.time)
+    before = (store.task_dir(other.id) / "task.json").read_text()
+    monkeypatch.setattr(StoreClass, "unused_task_id", lambda self: other.id)
+    thread_id = ThreadId(first.thread_id)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(first.id).status == "completed")
+            path = socket_path(store.root, thread_id, deps.environ)
+            await call(path, SendRequest(text="@say again", mode="auto"))
+            await until(running.done)
+
+    asyncio.run(asyncio.wait_for(scenario(), 20))
+    assert (store.task_dir(other.id) / "task.json").read_text() == before

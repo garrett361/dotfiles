@@ -21,7 +21,6 @@ async def main():
     async with serve(Path(sys.argv[1]), handle):
         print("ready", flush=True)
         await done.wait()
-        await asyncio.sleep(0.2)
 
 asyncio.run(main())
 """
@@ -37,7 +36,7 @@ def idle_closed(world: World, task_id: str) -> None:
 
 
 def test_a_send_after_an_idle_close_resumes_the_session(world: World) -> None:
-    world.configure("idle_close_s = 1")
+    world.configure("idle_close_s = 0")
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say one")
     idle_closed(world, task_id)
@@ -48,7 +47,7 @@ def test_a_send_after_an_idle_close_resumes_the_session(world: World) -> None:
 
 
 def test_a_send_racing_an_idle_close_resumes_the_session(world: World) -> None:
-    world.configure("idle_close_s = 1")
+    world.configure("idle_close_s = 0")
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say one")
     idle_closed(world, task_id)

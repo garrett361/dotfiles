@@ -1,1 +1,1 @@
-dg route start {route}
+dg capabilities --json

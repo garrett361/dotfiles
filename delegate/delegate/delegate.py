@@ -1,4 +1,4 @@
-"""delegate() and wait(), the operations the commands and MCP tools call."""
+"""delegate(), wait() and the other operations the commands and MCP tools call."""
 
 import asyncio
 import contextlib
@@ -11,13 +11,24 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from delegate.config import NATIVE_ROUTE, Config, ConfigIssue, Limits, Target, config_path
-from delegate.control import Request, Response, Unreachable, WaitRequest, call, socket_path
+from delegate.control import (
+    CancelRequest,
+    ReplyRequest,
+    Request,
+    Response,
+    SendRequest,
+    Unreachable,
+    WaitRequest,
+    call,
+    socket_path,
+)
 from delegate.harnesses.base import Harnesses, OrchestratorCapabilities, WorkerCapabilities
-from delegate.machine import lost, new_task
+from delegate.machine import Sent, lost, new_task
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
@@ -25,8 +36,26 @@ from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_brief, render_issue
 from delegate.routes.base import Route
-from delegate.store import NotFound, Store, hostname, is_running, owner_key, provably_dead
-from delegate.types import InteractionMode, Refusal, RequestId, RuntimeMode, TaskId, ThreadId
+from delegate.store import (
+    NotFound,
+    Store,
+    hostname,
+    is_running,
+    owner_key,
+    proc_ref,
+    provably_dead,
+)
+from delegate.types import (
+    Approval,
+    InteractionMode,
+    Question,
+    Refusal,
+    RequestId,
+    RuntimeMode,
+    SendMode,
+    TaskId,
+    ThreadId,
+)
 from delegate.usage import UsageTotals, over_budget
 
 READY_TIMEOUT_S = 15.0
@@ -35,11 +64,10 @@ RETRY_S = 0.1
 RESUMES = 3
 SHELL_MARGIN_S = 10
 CANDIDATES = 5
-PROMPT_FILE = "prompt.md"
-SCHEMA_FILE = "schema.json"
 SEPARATOR = "\n\n"
 
 Spawner = Callable[[ThreadId], bool]
+Verdict = Literal["allow_once", "deny"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -133,8 +161,13 @@ def resolve_target(
         return missing
     if req.target is not None:
         target = config.targets.get(req.target)
-        if target is None or target.harness not in harnesses:
+        if target is None:
             return Refusal(kind="unknown_target", fields={"target": req.target})
+        if target.harness not in harnesses:
+            issue = ConfigIssue(kind="unknown_harness", where=entry, detail=target.harness)
+            problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
+            fields = {"path": str(config_path(environ)), "problem": problem}
+            return Refusal(kind="config_invalid", fields=fields)
         return target
     name = req.harness or ""
     defaults = config.harnesses.get(name)
@@ -268,7 +301,7 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
     )
 
 
-def delegate(
+async def delegate(
     req: DelegateRequest,
     *,
     owner: Owner,
@@ -336,15 +369,17 @@ def delegate(
             limits=limits,
             config_dir=config_dir if parent is None else parent.config_dir,
         )
-        task = new_task(
+        created = new_task(
             task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
         )
-        folder = store.task_dir(task_id)
-        (folder / PROMPT_FILE).write_text(first_prompt(req, owner, target, config))
-        if req.output_schema is not None:
-            (folder / SCHEMA_FILE).write_text(json.dumps(req.output_schema))
-        store.create(thread, task, req.brief)
-    if not spawn(thread.id):
+        task = replace(created, supervisor=proc_ref())
+        prompt = first_prompt(req, owner, target, config)
+        store.create(thread, task, req.brief, prompt, req.output_schema)
+    try:
+        started = await asyncio.to_thread(spawn, thread.id)
+    except OSError:
+        started = False
+    if not started:
         stop(store.procs(thread.id))
         settled = lost(store.task(task.id))
         store.save(settled)
@@ -419,6 +454,11 @@ def status(store: Store, task_id: str) -> Task | Refusal:
     return task if isinstance(task, Refusal) else settle_lost(store, task)
 
 
+def delivered(task: Task) -> Task:
+    """The task as a reader gets it: a result already pushed is a pointer, never sent twice."""
+    return replace(task, result=None) if task.delivery == "pushed" else task
+
+
 def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
     supervisor = store.latest(thread_id).supervisor
     return supervisor is not None and is_running(supervisor)
@@ -460,6 +500,118 @@ def ending(reply: Response) -> bool:
     return reply.refusal is not None and reply.refusal.kind == "thread_ended"
 
 
+def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent | Task | Refusal:
+    """What a supervisor answered; with none, the thread has ended or its supervisor is lost."""
+    if reply is None:
+        current = settle_lost(store, store.task(task.id))
+        if current.status in TERMINAL:
+            return Refusal(kind="thread_ended", fields={"thread_id": task.thread_id})
+        return Refusal(kind="supervisor_lost", fields={"task_id": task.id, "host": hostname()})
+    if isinstance(reply, Refusal):
+        return reply
+    return reply.refusal or reply.sent or reply.task or task
+
+
+async def send(
+    store: Store,
+    task_id: str,
+    text: str,
+    mode: SendMode,
+    *,
+    owner: Owner | None,
+    harnesses: Harnesses,
+    config: Config,
+    spawn: Spawner,
+) -> Sent | Task | Refusal:
+    """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
+    task = status(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    thread = store.thread(task.thread_id)
+    if owner is not None:
+        text = render_brief(
+            "general",
+            text,
+            harness=owner.harness or "",
+            session=owner.session or str(owner.proc.pid),
+            audience_harness=thread.target.harness,
+            prompts_dir=config.prompts_dir,
+        )
+    harness = harnesses.get(thread.target.harness)
+    resumable = (
+        harness is not None
+        and thread.native_id is not None
+        and harness.worker.capabilities(harness.version()).can_resume
+    )
+    reply = await ask(
+        store, task, SendRequest(text=text, mode=mode), resume=spawn if resumable else None
+    )
+    return outcome(store, task, reply)
+
+
+def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal:
+    """The open request named, or the only one; several need a name, none is refused."""
+    if not task.pending:
+        return Refusal(kind="no_request", fields={"task_id": task.id})
+    if named is None and len(task.pending) > 1:
+        ids = ", ".join(request.request_id for request in task.pending)
+        return Refusal(kind="request_required", fields={"task_id": task.id, "request_ids": ids})
+    found = next((r for r in task.pending if named is None or r.request_id == named), None)
+    if found is None:
+        fields = {"task_id": task.id, "request_id": named or ""}
+        return Refusal(kind="request_unknown", fields=fields)
+    return found
+
+
+async def answer(
+    store: Store, task_id: str, request_id: str | None, text: str | None, choice: str | None
+) -> Sent | Task | Refusal:
+    """Answer a worker's question; a choice must be one the question offers."""
+    task = status(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    request = pick_request(task, request_id)
+    if isinstance(request, Refusal):
+        return request
+    if isinstance(request, Question) and choice is not None and choice not in request.choices:
+        fields = {
+            "task_id": task.id,
+            "request_id": request.request_id,
+            "choice": choice,
+            "choices": ", ".join(request.choices),
+        }
+        return Refusal(kind="invalid_choice", fields=fields)
+    message = ReplyRequest(request_id=request.request_id, text=text, choice=choice)
+    return outcome(store, task, await ask(store, task, message))
+
+
+async def decide(
+    store: Store, task_id: str, request_id: str | None, verdict: Verdict
+) -> Sent | Task | Refusal:
+    """The user's decision on a permission request; the supervisor checks it came from them."""
+    task = status(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    request = pick_request(task, request_id)
+    if isinstance(request, Refusal):
+        return request
+    message = ReplyRequest(request_id=request.request_id, verdict=verdict)
+    return outcome(store, task, await ask(store, task, message))
+
+
+async def cancel(store: Store, task_id: str) -> Sent | Task | Refusal:
+    """Stop this task if it still runs; a settled task is returned as it is."""
+    task = status(store, task_id)
+    if isinstance(task, Refusal) or task.status in TERMINAL:
+        return task
+    reply = await ask(store, task, CancelRequest())
+    if reply is None:
+        current = status(store, task_id)
+        if isinstance(current, Refusal) or current.status in TERMINAL:
+            return current
+    return outcome(store, task, reply)
+
+
 def ready(task: Task) -> bool:
     return task.status in TERMINAL or task.status == "waiting"
 
@@ -469,26 +621,32 @@ async def wait_one(store: Store, task_id: TaskId) -> Task | Refusal:
         task = settle_lost(store, store.task(task_id))
         if ready(task):
             return task
-        answer = await ask(store, task, WaitRequest(task_id=task_id))
-        if isinstance(answer, Refusal):
-            return answer
-        settled = answer.task if answer is not None else None
+        reply = await ask(store, task, WaitRequest(task_id=task_id))
+        if isinstance(reply, Refusal):
+            return reply
+        settled = reply.task if reply is not None else None
         if settled is not None and settled.id == task_id and ready(settled):
             return settled
         await asyncio.sleep(RETRY_S)
 
 
-async def wait_tasks(
-    store: Store, task_ids: Sequence[TaskId], any_: bool, timeout_s: float | None
+async def wait(
+    store: Store, task_ids: Sequence[str], *, any_: bool, timeout_s: float | None
 ) -> WaitResult | Refusal:
+    """Until the tasks settle or ask something, or until timeout_s passes."""
+    for task_id in task_ids:
+        found = find_task(store, task_id)
+        if isinstance(found, Refusal):
+            return found
+    ids = [TaskId(task_id) for task_id in task_ids]
     async with asyncio.TaskGroup() as group:
-        waits = [group.create_task(wait_one(store, task_id)) for task_id in task_ids]
+        waits = [group.create_task(wait_one(store, task_id)) for task_id in ids]
         when = asyncio.FIRST_COMPLETED if any_ else asyncio.ALL_COMPLETED
         done, pending = await asyncio.wait(waits, timeout=timeout_s, return_when=when)
         for unfinished in pending:
             unfinished.cancel()
     results: list[Task] = []
-    for task_id, waited in zip(task_ids, waits, strict=True):
+    for task_id, waited in zip(ids, waits, strict=True):
         found = waited.result() if waited in done else store.task(task_id)
         if isinstance(found, Refusal):
             return found
@@ -496,13 +654,67 @@ async def wait_tasks(
     return WaitResult(tasks=tuple(results), timed_out=not done or (bool(pending) and not any_))
 
 
-def wait(
-    task_ids: Sequence[str], *, any_: bool, timeout_s: float | None, store: Store
-) -> WaitResult | Refusal:
-    """Block until the tasks settle or ask something, or until timeout_s passes."""
-    for task_id in task_ids:
-        found = find_task(store, task_id)
-        if isinstance(found, Refusal):
-            return found
-    ids = [TaskId(task_id) for task_id in task_ids]
-    return asyncio.run(wait_tasks(store, ids, any_, timeout_s))
+def listed(store: Store, owner: Owner | None) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
+    """Tasks newest first with their threads: the owner's tree, or every one without an owner."""
+    listing = store.tasks()
+    tasks = listing.tasks if owner is None else tree(store, root_owner(store, owner))
+    ordered = sorted(tasks, key=lambda task: task.created, reverse=True)
+    return [
+        (settle_lost(store, task), store.thread(task.thread_id)) for task in ordered
+    ], listing.unreadable
+
+
+def collect(store: Store, older_than_s: float) -> list[ThreadId]:
+    """Delete threads on this host whose every task settled before the cutoff."""
+    cutoff = time.time() - older_than_s
+    by_thread: dict[ThreadId, list[Task]] = {}
+    for task in store.tasks().tasks:
+        by_thread.setdefault(task.thread_id, []).append(task)
+    deleted = []
+    for thread_id, tasks in sorted(by_thread.items()):
+        newest = max(tasks, key=lambda task: task.created)
+        supervisor = newest.supervisor
+        if supervisor is not None and (supervisor.host != hostname() or is_running(supervisor)):
+            continue
+        if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
+            continue
+        stop(store.procs(thread_id))
+        for task in tasks:
+            shutil.rmtree(store.task_dir(task.id), ignore_errors=True)
+        shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+        deleted.append(thread_id)
+    return deleted
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Bucket:
+    """Usage summed over the tasks of one harness and model, or of all of them."""
+
+    harness: str
+    model: str
+    tasks: int
+    usage: UsageTotals
+
+
+def usage(store: Store, owner: Owner | None) -> tuple[Bucket, tuple[Bucket, ...]]:
+    """The total and one bucket per (harness, model), over the owner's tree or every task."""
+    entries, _ = listed(store, owner)
+    groups: dict[tuple[str, str], list[Task]] = {}
+    for task, thread in entries:
+        groups.setdefault((thread.target.harness, thread.target.model), []).append(task)
+    buckets = tuple(
+        Bucket(
+            harness=harness,
+            model=model,
+            tasks=len(tasks),
+            usage=sum((task.usage for task in tasks), UsageTotals()),
+        )
+        for (harness, model), tasks in sorted(groups.items())
+    )
+    total = Bucket(
+        harness="",
+        model="",
+        tasks=len(entries),
+        usage=sum((bucket.usage for bucket in buckets), UsageTotals()),
+    )
+    return total, buckets

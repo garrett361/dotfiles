@@ -87,7 +87,7 @@ def fresh_task(task_id: TaskId, thread_id: ThreadId) -> Task:
 def created(store: Store, supervisor: ProcRef | None = None, by: Owner | None = None) -> Task:
     record = thread(store, by)
     task = replace(fresh_task(store.new_task_id(), record.id), supervisor=supervisor)
-    store.create(record, task, "Review the diff.")
+    store.create(record, task, "Review the diff.", "Review the diff.")
     return task
 
 
@@ -111,7 +111,7 @@ def test_records_round_trip_through_owner_only_files(store: Store) -> None:
         result_json={"findings": [{"line": 3}]},
         usage=UsageTotals(turns=2, input_tokens=10, cost_usd=0.5),
     )
-    store.create(record, task, "Review the diff.")
+    store.create(record, task, "Review the diff.", "Review the diff.")
     store.append_event(record.id, TurnEnded(turn_id="t1", outcome="completed", usage=None))
     with store.lock(owner()):
         pass

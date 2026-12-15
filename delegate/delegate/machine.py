@@ -613,7 +613,7 @@ def attach(state: ThreadState, wait: WaitCmd) -> Step:
         return state, answer(wait.call, refusal)
     if task.status in ("starting", "running"):
         return replace(state, waiters=(*state.waiters, wait.call)), ()
-    if task.status in TERMINAL and task.delivery != "read":
+    if task.status in TERMINAL and task.delivery == "pending":
         task = replace(task, delivery="read")
         return replace(state, task=task), (Record(task=task), Notify(calls=(wait.call,), task=task))
     return state, (Notify(calls=(wait.call,), task=task),)

@@ -1,1 +1,1 @@
-dg {command} --help
+dg --help

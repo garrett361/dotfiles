@@ -40,6 +40,7 @@ from delegate.types import (
     RUNTIME_MODES,
     Answer,
     Approval,
+    Billing,
     Event,
     HarnessError,
     HarnessFailed,
@@ -50,7 +51,6 @@ from delegate.types import (
     Reply,
     RequestId,
     RuntimeMode,
-    ToolCall,
     TurnEnded,
     TurnStarted,
     Usage,
@@ -80,7 +80,7 @@ STEER_TIMEOUT_S = 10.0
 SLEEPER = (sys.executable, "-c", "import time; time.sleep(600)")
 OPEN_TIMEOUT_S = 10.0
 STREAM_LIMIT = 16 * 1024 * 1024
-DEFAULT_TOKENS = (100, 20)
+DEFAULT_USAGE = "100 20"
 RECORD_TYPES: Mapping[str, type] = {
     cls.__name__: cls for cls in (*get_args(Event), *get_args(Reply))
 }
@@ -168,8 +168,6 @@ class FakeSession(Session):
                 self.steers = self.steers[1:]
                 continue
             yield decode_event(line)
-        if await self.process.wait() != 0:
-            yield HarnessFailed(kind="crashed")
 
 
 def sessions_dir(options: Mapping[str, str]) -> Path:
@@ -277,18 +275,21 @@ def emit(record: Event | Mapping[str, object]) -> None:
     sys.stdout.flush()
 
 
-def usage(model: str, tokens: tuple[int, int], cost: float | None) -> Usage:
+def usage(model: str, arg: str) -> Usage:
+    """A turn's usage from @usage INPUT OUTPUT [COST] [BILLING]."""
+    numbers = arg.split()
+    billing = next((known for known in get_args(Billing) if numbers[3:4] == [known]), "api")
     return Usage(
         harness=NAME,
         model=model,
-        billing="api",
+        billing=billing,
         status="complete",
-        input_tokens=tokens[0],
+        input_tokens=int(numbers[0]),
         cache_read_tokens=0,
         cache_write_tokens=0,
-        output_tokens=tokens[1],
+        output_tokens=int(numbers[1]),
         reasoning_tokens=None,
-        reported_cost_usd=cost,
+        reported_cost_usd=float(numbers[2]) if len(numbers) > 2 else None,
     )
 
 
@@ -299,7 +300,6 @@ def script(text: str) -> list[tuple[str, str]]:
 
 
 def hang() -> None:
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     while True:
         time.sleep(60)
 
@@ -319,16 +319,15 @@ class FakeWorkerProcess:
         self.model = model
         saved = json.loads(record.read_text()) if record.exists() else {}
         self.turns: int = saved.get("turns", 0)
-        self.later: list[str] = saved.get("later", [])
         self.steers: list[str] = []
         self.replies: dict[str, asyncio.Future[Reply]] = {}
         self.requests = 0
         self.current: asyncio.Task[None] | None = None
         self.rejecting = False
-        self.children: list[int] = []
+        self.gate = asyncio.Event()
 
     def save(self) -> None:
-        self.record.write_text(json.dumps({"turns": self.turns, "later": self.later}))
+        self.record.write_text(json.dumps({"turns": self.turns}))
 
     async def ask(self, event: Question | Approval) -> str:
         future: asyncio.Future[Reply] = asyncio.get_running_loop().create_future()
@@ -345,9 +344,7 @@ class FakeWorkerProcess:
         if verb == "say":
             emit(Message(turn_id=turn_id, text=arg))
             return arg
-        if verb == "tool":
-            emit(ToolCall(turn_id=turn_id, name=arg, summary=arg))
-        elif verb == "ask":
+        if verb == "ask":
             text, *choices = (part.strip() for part in arg.split(SEPARATOR))
             question = Question(
                 request_id=self.request_id(), turn_id=turn_id, text=text, choices=tuple(choices)
@@ -368,9 +365,8 @@ class FakeWorkerProcess:
             emit(HarnessFailed(kind="usage_limit", reset_at=float(arg)))
         elif verb == "json":
             return arg
-        elif verb == "later":
-            self.later.append(arg)
-            self.save()
+        elif verb == "gate":
+            await self.gate.wait()
         elif verb == "burst":
             for index in range(int(arg)):
                 emit(Message(turn_id=turn_id, text=str(index)))
@@ -382,7 +378,6 @@ class FakeWorkerProcess:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            self.children.append(child.pid)
             return f"child={child.pid}"
         elif verb == "shell":
             process = await asyncio.create_subprocess_shell(
@@ -407,15 +402,13 @@ class FakeWorkerProcess:
         self.save()
         emit(TurnStarted(turn_id=turn_id))
         steps = script(text)
-        final = self.later.pop(0) if not steps and self.later else f"turns={self.turns}"
-        tokens, cost = DEFAULT_TOKENS, None
+        final = f"turns={self.turns}"
+        turn_usage = usage(self.model, DEFAULT_USAGE)
         try:
             for verb, arg in steps:
                 final = await self.act(turn_id, verb, arg, final)
                 if verb == "usage":
-                    numbers = arg.split()
-                    tokens = (int(numbers[0]), int(numbers[1]))
-                    cost = float(numbers[2]) if len(numbers) > 2 else None
+                    turn_usage = usage(self.model, arg)
         except asyncio.CancelledError:
             emit(TurnEnded(turn_id=turn_id, outcome="interrupted", usage=None))
             raise
@@ -427,7 +420,7 @@ class FakeWorkerProcess:
             TurnEnded(
                 turn_id=turn_id,
                 outcome="failed" if failed else "completed",
-                usage=usage(self.model, tokens, cost),
+                usage=turn_usage,
             )
         )
 
@@ -462,13 +455,14 @@ def start_worker(args: argparse.Namespace) -> int:
     record = sessions / f"{native}.json"
     if args.resume and not record.exists():
         return 3
-    worker = FakeWorkerProcess(native, record, args.model)
-    worker.save()
-    emit({"native_id": native})
-    return asyncio.run(serve_worker(worker))
+    return asyncio.run(serve_worker(FakeWorkerProcess(native, record, args.model)))
 
 
 async def serve_worker(worker: FakeWorkerProcess) -> int:
+    """Serve one session; SIGUSR1 opens every @gate, and is armed before the native id is sent."""
+    asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, worker.gate.set)
+    worker.save()
+    emit({"native_id": worker.native})
     reader = await stdin_reader()
     prompts: asyncio.Queue[str] = asyncio.Queue()
     async with asyncio.TaskGroup() as group:
@@ -498,20 +492,16 @@ def report_background(process: "subprocess.Popen[str]", text: str | None, inbox:
 
 def serve_orchestrator(args: argparse.Namespace) -> int:
     """Run each JSON line on stdin as its shell tool would: as a child of this process."""
-    os.environ[SESSION_ENV] = args.session or uuid.uuid4().hex[:12]
+    os.environ[SESSION_ENV] = uuid.uuid4().hex[:12]
     os.environ[INBOX_ENV] = args.inbox
     for line in sys.stdin:
         request = json.loads(line)
-        env = {**os.environ, **request.get("env", {})}
-        cwd = request.get("cwd")
         if request.get("background"):
             process = subprocess.Popen(
                 request["argv"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
-                env=env,
-                cwd=cwd,
             )
             reporter = threading.Thread(
                 target=report_background,
@@ -528,8 +518,6 @@ def serve_orchestrator(args: argparse.Namespace) -> int:
             stdin=subprocess.DEVNULL if text is None else None,
             capture_output=True,
             text=True,
-            env=env,
-            cwd=cwd,
             check=False,
         )
         emit({"code": done.returncode, "stdout": done.stdout, "stderr": done.stderr})
@@ -545,7 +533,6 @@ def main(argv: list[str]) -> int:
     worker.add_argument("--resume")
     orchestrator = roles.add_parser(ORCHESTRATOR)
     orchestrator.add_argument("--inbox", required=True)
-    orchestrator.add_argument("--session")
     orchestrator.add_argument("--mode")
     orchestrator.add_argument("--plan", action="store_true")
     args = parser.parse_args(argv)

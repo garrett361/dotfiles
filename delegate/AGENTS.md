@@ -7,7 +7,7 @@
 Run it from `delegate/` before every commit and whenever a change might have broken something:
 
 ```sh
-uv run ruff format --check . && uv run ruff check . && uv run ty check delegate && uv run pytest -q -m "not live and not perf"
+uv run ruff format --check . && uv run ruff check . && uv run ty check delegate && uv run pytest -q -m "not live and not perf" -n auto
 ```
 
 To also scan for your own private strings, set `DG_PRIVATE_PATTERNS` to a file of Python regexes, one per line (`#` lines skipped), kept outside the repo.

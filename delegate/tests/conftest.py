@@ -3,11 +3,12 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -91,6 +92,28 @@ class World:
             time.sleep(0.02)
         return task
 
+    def until(self, check: "Callable[[], object]", timeout_s: float = SETTLE_S) -> None:
+        deadline = time.monotonic() + timeout_s
+        while not check():
+            assert time.monotonic() < deadline, check
+            time.sleep(0.01)
+
+    def thread_file(self, task_id: str, name: str) -> str:
+        path = self.store.thread_dir(self.task(task_id).thread_id) / name
+        return path.read_text() if path.exists() else ""
+
+    def logged(self, task_id: str, text: str) -> bool:
+        return text in self.thread_file(task_id, "supervisor.log")
+
+    def started(self, task_id: str) -> None:
+        """Wait until the worker reported its turn started, so a steer reaches a running turn."""
+        self.until(lambda: '"TurnStarted"' in self.thread_file(task_id, "events.jsonl"))
+
+    def gate(self, task_id: str) -> None:
+        """Open the worker's @gate."""
+        self.until(lambda: self.store.procs(self.task(task_id).thread_id))
+        os.kill(self.store.procs(self.task(task_id).thread_id)[0].pid, signal.SIGUSR1)
+
     def all_gone(self, timeout_s: float = SETTLE_S) -> bool:
         deadline = time.monotonic() + timeout_s
         while self.running():
@@ -154,6 +177,17 @@ class Orchestrator:
         for stream in (self.process.stdin, self.process.stdout):
             if stream is not None:
                 stream.close()
+
+
+def exited(proc: ProcRef) -> bool:
+    """Gone, or a zombie left for a parent that no longer runs an event loop to reap it."""
+    import psutil
+
+    try:
+        zombie = psutil.Process(proc.pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        zombie = False
+    return zombie or not is_running(proc)
 
 
 @pytest.fixture

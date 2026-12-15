@@ -1,5 +1,4 @@
 import json
-import time
 from pathlib import Path
 
 import psutil
@@ -30,15 +29,11 @@ def test_a_canary_key_reaches_only_the_worker_that_needs_it_and_is_never_written
     world: World,
 ) -> None:
     orchestrator = world.orchestrator(env={"DG_FAKE_API_KEY": CANARY, "OTHER_TOKEN": OTHER})
-    needs = orchestrator.delegate("@env DG_FAKE_API_KEY\n@sleep 1")
+    needs = orchestrator.delegate("@env DG_FAKE_API_KEY")
     other = orchestrator.delegate("@env OTHER_TOKEN")
-    deadline = time.monotonic() + 10
-    while world.task(needs).status != "running":
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    assert world.settled(needs).result == "DG_FAKE_API_KEY=set"
     seen = argvs(world)
     assert seen and not any(CANARY in arg or OTHER in arg for arg in seen)
-    assert world.settled(needs).result == "DG_FAKE_API_KEY=set"
     assert world.settled(other).result == "OTHER_TOKEN=unset"
     outputs = [
         orchestrator.dg(*command)

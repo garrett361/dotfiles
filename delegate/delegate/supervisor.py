@@ -66,7 +66,7 @@ from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
-from delegate.store import Store, proc_ref, write_atomic
+from delegate.store import Store, proc_ref
 from delegate.types import (
     Answer,
     CallId,
@@ -86,11 +86,8 @@ OPEN_TIMEOUT_S = 60.0
 TICKS_PER_CLOSE = 10
 TICK_RANGE_S = (0.05, 30.0)
 READY = b"ready\n"
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 EVENT_TYPES = get_args(Event)
-PROMPT_FILE = "prompt.md"
-SCHEMA_FILE = "schema.json"
-RESULT_FILE = "result.md"
-BRIEFS_KEPT = 16
 OBJECT = {"type": "object"}
 LOG_FILE = "supervisor.log"
 LOCK_FILE = "supervisor.lock"
@@ -177,7 +174,6 @@ class Shell:
         self.calls: dict[CallId, asyncio.Future[Response]] = {}
         self.ids = itertools.count(1)
         self.live: Live | None = None
-        self.briefs: dict[TaskId, str] = {}
         self.task_id: TaskId = TaskId("")
         self.has_schema = False
         self.can_resume = self.worker.capabilities(self.harness_version()).can_resume
@@ -246,7 +242,7 @@ class Shell:
                 budget = OPEN_TIMEOUT_S if isinstance(effect, Open) else EFFECT_TIMEOUT_S
                 try:
                     async with asyncio.timeout(budget):
-                        await self.carry_out(effect, state)
+                        await self.carry_out(effect, state, item)
                 except Exception as error:
                     self.failure(error)
                     failures.append(EffectFailed.from_error(effect, error))
@@ -258,18 +254,15 @@ class Shell:
     def follow(self, task_id: TaskId) -> None:
         if task_id != self.task_id:
             self.task_id = task_id
-            self.has_schema = self.schema(task_id) is not None
-
-    def schema(self, task_id: TaskId) -> Mapping[str, object] | None:
-        path = self.store.task_dir(task_id) / SCHEMA_FILE
-        return json.loads(path.read_text()) if path.exists() else None
+            self.has_schema = self.store.schema(task_id) is not None
 
     def check(self, task_id: TaskId, text: str | None) -> None:
         """Validate a schema task's last message and feed step() the verdict."""
-        value, problem = check_output(self.schema(task_id) or {}, text)
+        value, problem = check_output(self.store.schema(task_id) or {}, text)
         if value is not None:
             self.backlog.append(OutputChecked(value=value))
             return
+        self.store.reject(task_id, text, problem)
         correction = render(
             PromptKey.OUTPUT_REJECTED,
             audience_harness=self.thread.target.harness,
@@ -283,7 +276,7 @@ class Shell:
             raise HarnessError("crashed")
         return self.live.session
 
-    async def carry_out(self, effect: Effect, state: ThreadState) -> None:
+    async def carry_out(self, effect: Effect, state: ThreadState, item: Input) -> None:
         match effect:
             case Open():
                 await self.open(state.task.id)
@@ -303,7 +296,7 @@ class Shell:
             case Close():
                 await self.close()
             case Record(task=task):
-                self.record(task)
+                self.record(task, item)
             case Push(task=task):
                 await self.push(task)
             case AnswerCaller(call=call, answer=answer):
@@ -334,28 +327,30 @@ class Shell:
         stack = AsyncExitStack()
         try:
             session = await stack.enter_async_context(self.worker.open(spec))
-            self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
         except BaseException:
             await stack.aclose()
             raise
+        self.live = Live(
+            session=session, stack=stack, pump=self.group.create_task(self.pump(session))
+        )
+        self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
         if session.native_id != thread.native_id:
             self.thread = replace(thread, native_id=session.native_id)
             self.store.save(self.thread)
-        pump = self.group.create_task(self.pump(session))
-        self.live = Live(session=session, stack=stack, pump=pump)
         self.note("opened", pids=",".join(str(pid) for pid in session.pids))
         self.backlog.append(SessionOpened())
 
     async def pump(self, session: Session) -> None:
+        """Copy the session's events into the inputs; its end is one HarnessFailed."""
+        ended = HarnessFailed(kind="crashed")
         try:
             async for event in session.events():
                 await self.inputs.put(event)
         except HarnessError as error:
-            await self.inputs.put(HarnessFailed(kind=error.kind))
+            ended = HarnessFailed(kind=error.kind)
         except Exception as error:
             self.failure(error)
-            await self.inputs.put(HarnessFailed(kind="crashed"))
-        await self.inputs.put(HarnessFailed(kind="crashed"))
+        await self.inputs.put(ended)
 
     async def close(self) -> None:
         live, self.live = self.live, None
@@ -364,14 +359,14 @@ class Shell:
         live.pump.cancel()
         await live.stack.aclose()
 
-    def record(self, task: Task) -> None:
-        folder = self.store.task_dir(task.id)
-        if not folder.exists():
-            folder.mkdir(mode=0o700)
-            write_atomic(folder / "brief.md", self.briefs.pop(task.id, ""))
-        self.store.save(task)
-        if task.result is not None:
-            write_atomic(self.store.task_dir(task.id) / RESULT_FILE, task.result)
+    def record(self, task: Task, item: Input) -> None:
+        """Save the task; a follow-up's folder is created exclusively, never over another task."""
+        if not self.store.exists(task.id):
+            self.store.follow_up(task, item.text if isinstance(item, SendCmd) else "")
+        elif self.store.task(task.id).thread_id == task.thread_id:
+            self.store.save(task)
+        else:
+            raise FileExistsError(task.id)
 
     async def push(self, task: Task) -> None:
         owner = self.thread.owner
@@ -393,14 +388,6 @@ class Shell:
         future.set_result(reply)
         return True
 
-    def mint(self, text: str) -> TaskId:
-        """An unused task id for a send that may start a task; its folder waits for a Record."""
-        task_id = self.store.unused_task_id()
-        self.briefs[task_id] = text
-        while len(self.briefs) > BRIEFS_KEPT:
-            self.briefs.pop(next(iter(self.briefs)))
-        return task_id
-
     def reply(self, request: ReplyRequest, peer: int | None) -> Reply | None:
         if request.verdict is None:
             return Answer(request_id=request.request_id, text=request.text, choice=request.choice)
@@ -414,7 +401,7 @@ class Shell:
         item: Input
         match request:
             case SendRequest(text=text, mode=mode):
-                new_task_id = self.mint(text)
+                new_task_id = self.store.unused_task_id()
                 item = SendCmd(
                     call=call, text=text, mode=mode, new_task_id=new_task_id, now=self.deps.clock()
                 )
@@ -438,10 +425,21 @@ class Shell:
         finally:
             self.calls.pop(call, None)
 
-    def release(self, task: Task) -> None:
-        """Answer every caller still waiting, so none outlives the supervisor."""
-        for call in list(self.calls):
-            self.answer(call, Response(task=task))
+    async def drain(self, state: ThreadState) -> ThreadState:
+        """Answer the inputs still queued once the thread has ended, as step() decides."""
+        while not self.inputs.empty():
+            item = self.inputs.get_nowait()
+            state, effects = step(state, item, self.caps())
+            for effect in effects:
+                if isinstance(effect, AnswerCaller | Notify):
+                    with contextlib.suppress(Undelivered):
+                        await self.carry_out(effect, state, item)
+        return state
+
+    def hang_up(self) -> None:
+        """Close every caller still waiting, so none waits on a supervisor that is gone."""
+        for future in self.calls.values():
+            future.cancel()
 
     async def tick(self) -> None:
         limits = self.thread.limits
@@ -474,12 +472,19 @@ async def supervise(
 ) -> Task:
     """Run one thread until it ends, then fail what is unfinished and stop its processes."""
     store = deps.store
+    try:
+        return await shell_up(thread_id, deps, ready)
+    finally:
+        stop(store.procs(thread_id))
+
+
+async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -> Task:
+    store = deps.store
     thread = store.thread(thread_id)
     state = initial_state(store.latest(thread_id))
     state = replace(state, task=replace(state.task, supervisor=proc_ref()))
     store.save(state.task)
-    folder = store.thread_dir(thread_id)
-    log_path = folder / LOG_FILE
+    log_path = store.thread_dir(thread_id) / LOG_FILE
     log_path.touch(mode=0o600)
     with log_path.open("a") as log:
         shell: Shell | None = None
@@ -496,14 +501,14 @@ async def supervise(
                     shell.note("ready", pid=os.getpid(), task=state.task.id)
                     ready()
                     if state.task.status == "starting":
-                        text = (store.task_dir(state.task.id) / PROMPT_FILE).read_text()
-                        now = deps.clock()
-                        first = SendCmd(call=None, text=text, mode="queue", now=now)
+                        text = store.prompt(state.task.id)
+                        first = SendCmd(call=None, text=text, mode="queue", now=deps.clock())
                         shell.backlog.append(first)
                     state = await shell.run(state)
                     await shell.close()
                     for task in background:
                         task.cancel()
+                state = await shell.drain(state)
         except BaseException as error:
             if shell is not None:
                 shell.failure(error)
@@ -512,14 +517,15 @@ async def supervise(
             if shell is not None:
                 with contextlib.suppress(Exception):
                     await shell.close()
+                shell.hang_up()
             final = store.task(state.task.id)
-            if final.status not in TERMINAL:
+            if final.thread_id != thread_id:
+                final = state.task
+            elif final.status not in TERMINAL:
                 final = lost(final)
                 store.save(final)
             if shell is not None:
-                shell.release(final)
                 shell.note("exit", status=final.status)
-            stop(store.procs(thread_id))
     return final
 
 
@@ -535,8 +541,14 @@ def run(thread_id: ThreadId, deps: Deps, ready_fd: int | None) -> int:
         current = asyncio.current_task()
         assert current is not None
         loop = asyncio.get_running_loop()
-        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            loop.add_signal_handler(signum, current.cancel)
+
+        def cancel_once() -> None:
+            for signum in SIGNALS:
+                loop.add_signal_handler(signum, lambda: None)
+            current.cancel()
+
+        for signum in SIGNALS:
+            loop.add_signal_handler(signum, cancel_once)
         await supervise(thread_id, deps, ready)
 
     with exclusive(deps.store.thread_dir(thread_id) / LOCK_FILE) as held:

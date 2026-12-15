@@ -199,6 +199,10 @@ async def call(path: Path, request: Request, timeout_s: float | None = None) -> 
         reader, writer = await asyncio.open_unix_connection(str(path), limit=LINE_LIMIT)
     except (FileNotFoundError, ConnectionRefusedError) as error:
         raise Unreachable(path) from error
+    _, uid = peer(writer.get_extra_info("socket"))
+    if uid is not None and uid != os.getuid():
+        writer.close()
+        raise Unreachable(path)
     try:
         writer.write(encode(request))
         await writer.drain()

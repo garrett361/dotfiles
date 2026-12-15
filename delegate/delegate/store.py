@@ -28,6 +28,12 @@ DEFAULT_STATE = Path("~/.local/state/delegate")
 ID = re.compile(r"[0-9a-f]{4,16}")
 REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+BRIEF_FILE = "brief.md"
+TASK_FILE = "task.json"
+RESULT_FILE = "result.md"
+PROMPT_FILE = "prompt.md"
+SCHEMA_FILE = "schema.json"
+REJECTED_FILE = "rejected.json"
 ID_ATTEMPTS = 32
 PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
@@ -206,10 +212,48 @@ class Store:
         """Reserve a task folder by exclusive mkdir, retrying on a collision."""
         return TaskId(self.reserve(self.tasks_dir))
 
-    def create(self, thread: Thread, task: Task, brief: str) -> None:
+    def create(
+        self,
+        thread: Thread,
+        task: Task,
+        brief: str,
+        prompt: str,
+        schema: Mapping[str, object] | None = None,
+    ) -> None:
+        """Write a delegated task's files: thread, brief, first prompt, schema, then the task."""
         self.save(thread)
-        write_atomic(self.task_dir(task.id) / "brief.md", brief)
+        folder = self.task_dir(task.id)
+        write_atomic(folder / BRIEF_FILE, brief)
+        write_atomic(folder / PROMPT_FILE, prompt)
+        if schema is not None:
+            write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
         self.save(task)
+
+    def follow_up(self, task: Task, brief: str) -> None:
+        """Create a follow-up task's folder exclusively, then its brief and record."""
+        folder = self.task_dir(task.id)
+        folder.mkdir(mode=0o700)
+        write_atomic(folder / BRIEF_FILE, brief)
+        self.save(task)
+
+    def exists(self, task_id: TaskId) -> bool:
+        return (self.task_dir(task_id) / TASK_FILE).exists()
+
+    def prompt(self, task_id: TaskId) -> str:
+        return (self.task_dir(task_id) / PROMPT_FILE).read_text()
+
+    def schema(self, task_id: TaskId) -> Mapping[str, object] | None:
+        path = self.task_dir(task_id) / SCHEMA_FILE
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def reject(self, task_id: TaskId, output: str | None, problem: str) -> None:
+        """Keep a structured result that failed its schema, and why, for status to show."""
+        record = {"output": output, "problem": problem}
+        write_atomic(self.task_dir(task_id) / REJECTED_FILE, json.dumps(record))
+
+    def rejected(self, task_id: TaskId) -> Mapping[str, str | None] | None:
+        path = self.task_dir(task_id) / REJECTED_FILE
+        return json.loads(path.read_text()) if path.exists() else None
 
     def save(self, record: Thread | Task) -> None:
         """Write the record's file through a temporary file and os.replace."""
@@ -217,18 +261,20 @@ class Store:
             path = self.thread_dir(record.id) / "thread.json"
             data = thread_adapter().dump_json(record, indent=2)
         else:
-            path = self.task_dir(record.id) / "task.json"
+            path = self.task_dir(record.id) / TASK_FILE
             data = task_adapter().dump_json(record, indent=2)
+            if record.result is not None:
+                write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
         write_atomic(path, data.decode())
 
     def thread(self, thread_id: ThreadId) -> Thread:
         return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)
 
     def task(self, task_id: TaskId) -> Task:
-        return read(task_adapter(), self.task_dir(task_id) / "task.json", task_id)
+        return read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
 
     def brief(self, task_id: TaskId) -> str:
-        return (self.task_dir(task_id) / "brief.md").read_text()
+        return (self.task_dir(task_id) / BRIEF_FILE).read_text()
 
     def tasks(self, owner: Owner | None = None) -> Listing:
         """Every created task, optionally only those whose thread belongs to owner."""
@@ -307,7 +353,7 @@ class Store:
         path = folder / request_id
         with contextlib.suppress(FileNotFoundError):
             claimed = TaskId(path.read_text())
-            if ID.fullmatch(claimed) and (self.tasks_dir / claimed / "task.json").exists():
+            if ID.fullmatch(claimed) and (self.tasks_dir / claimed / TASK_FILE).exists():
                 return claimed
         write_atomic(path, task_id)
         return task_id

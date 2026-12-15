@@ -3,7 +3,6 @@ import json
 import os
 import pty
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -67,7 +66,7 @@ def test_bad_arguments_exit_two_with_an_envelope(
     code, envelope = run_main(["send", "a41c", "--mode", "sideways"], capsys, monkeypatch)
     assert code == 2
     assert envelope["error"]["kind"] == "bad_arguments"
-    assert envelope["error"]["next"] == "dg send --help"
+    assert envelope["error"]["next"] == "dg --help"
 
 
 def test_text_from_a_terminal_is_refused_rather_than_awaited(
@@ -113,7 +112,7 @@ def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, stat
 def test_a_wait_timeout_exits_four_and_names_the_wait_command(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@sleep 30")
-    ran = orchestrator.dg("wait", task_id, "--timeout", "0.3")
+    ran = orchestrator.dg("wait", task_id, "--timeout", "0.01")
     assert ran.code == 4
     assert ran.json["timed_out"] is True
     assert ran.json["next"] == f"dg wait {task_id}"
@@ -126,10 +125,7 @@ def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
     task_id = orchestrator.delegate(f"{QUESTION}\n@approve rm -r build")
     assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
     assert orchestrator.dg("answer", task_id, "--option", "dev").json["ok"] is True
-    deadline = time.monotonic() + 10
-    while not any(r.request_id == "r2" for r in world.task(task_id).pending):
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    world.until(lambda: any(r.request_id == "r2" for r in world.task(task_id).pending))
     refused = orchestrator.dg("answer", task_id, "--request", "r2", input="yes")
     assert refused.json["error"]["kind"] == "cannot_approve"
     from_agent = orchestrator.dg("approve", task_id)
@@ -162,6 +158,7 @@ def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@sleep 30")
     ran = orchestrator.dg("cancel", task_id)
-    assert ran.code == 1
-    assert ran.json["task"]["status"] == "cancelled"
+    assert (ran.code, ran.json["task"]["status"]) == (0, "cancelled")
+    again = orchestrator.dg("cancel", task_id)
+    assert (again.code, again.json["task"]["status"]) == (0, "cancelled")
     assert world.all_gone()

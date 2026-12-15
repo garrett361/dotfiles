@@ -117,7 +117,7 @@ class ConfigIssue:
 
     @property
     def refuses(self) -> bool:
-        return self.kind not in ("credential", "unavailable")
+        return self.kind not in ("credential", "unavailable", "unknown_harness")
 
 
 class ConfigError(Exception):

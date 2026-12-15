@@ -22,6 +22,7 @@ from delegate.types import Approval, Question, Refusal
 PROMPTS = Path(__file__).parent
 BASE = "base"
 SEPARATOR = "\n\n"
+NO_CHOICES = "-"
 GENERAL_ROLE = "general"
 LEADING_COMMAND = re.compile(r"\s*(?:/|[$\u00a2-\u00a5\u20a0-\u20c0][a-zA-Z0-9:_-]*[a-zA-Z])")
 
@@ -175,7 +176,9 @@ def render_request(
     """How the orchestrator learns a worker is blocked, and how to unblock it."""
     match request:
         case Question():
-            key, fields = PromptKey.QUESTION, {"task_id": task_id}
+            key = PromptKey.QUESTION
+            choices = ", ".join(request.choices) or NO_CHOICES
+            fields = {"task_id": task_id, "question": request.text, "choices": choices}
         case Approval():
             key, fields = PromptKey.APPROVAL, {"task_id": task_id, "action": request.action}
         case _:

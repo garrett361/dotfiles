@@ -174,7 +174,34 @@ def test_stop_ends_the_survivors_of_a_group_whose_leader_died() -> None:
     leader.wait()
     try:
         assert stop([recorded], grace_s=0.05) == []
-        assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+        deadline = time.monotonic() + 5
+        while child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
     finally:
         if child.is_running():
             child.kill()
+
+
+STUBBORN = (
+    "import signal, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "print(1, flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+
+def test_stop_kills_a_group_that_ignores_sigterm_after_the_grace() -> None:
+    from delegate.procs import stop
+
+    stubborn = subprocess.Popen(
+        [sys.executable, "-c", STUBBORN], stdout=subprocess.PIPE, start_new_session=True
+    )
+    assert stubborn.stdout is not None and stubborn.stdout.readline()
+    recorded = proc_ref(stubborn.pid)
+    try:
+        assert stop([recorded], grace_s=0.05) == []
+        assert stubborn.wait(timeout=5) == -9
+    finally:
+        if stubborn.poll() is None:
+            stubborn.kill()

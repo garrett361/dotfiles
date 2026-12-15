@@ -24,7 +24,12 @@ class PromptKey(StrEnum):
     NEXT_WAIT_TIMEOUT = "next_wait_timeout"
     NEXT_STATUS = "next_status"
     NEXT_DELEGATE = "next_delegate"
-    NEXT_LS = "next_ls"
+    NEXT_ANSWER = "next_answer"
+    NEXT_SEND = "next_send"
+    OUTPUT_INVALID = "output_invalid"
+    USAGE_ROW = "usage_row"
+    USAGE_FLAGS = "usage_flags"
+    TASK_USAGE = "task_usage"
 
 
 Command = Literal[
@@ -42,6 +47,7 @@ Command = Literal[
     "cancel",
     "ls",
     "gc",
+    "usage",
     "skills",
     "config",
     "hook",
@@ -49,13 +55,28 @@ Command = Literal[
 COMMANDS: tuple[Command, ...] = get_args(Command)
 
 RESULT_FIELDS = frozenset({"task_id", "title", "thread_id", "status"})
+USAGE_FIELDS = frozenset(
+    {
+        "label",
+        "tasks",
+        "turns",
+        "input_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "cost_usd",
+        "notional_usd",
+        "flags",
+    }
+)
 
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
-    PromptKey.QUESTION: frozenset({"task_id", "request_id"}),
+    PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
     PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
     PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),
@@ -67,7 +88,12 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
     PromptKey.NEXT_STATUS: frozenset({"task_id"}),
     PromptKey.NEXT_DELEGATE: frozenset(),
-    PromptKey.NEXT_LS: frozenset(),
+    PromptKey.NEXT_ANSWER: frozenset({"task_id", "request_id"}),
+    PromptKey.NEXT_SEND: frozenset({"task_id"}),
+    PromptKey.OUTPUT_INVALID: frozenset({"task_id", "output", "problem"}),
+    PromptKey.USAGE_ROW: USAGE_FIELDS,
+    PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
+    PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})
