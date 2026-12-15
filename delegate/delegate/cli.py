@@ -9,6 +9,7 @@ import sys
 import time
 import traceback
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, get_args
 
@@ -57,6 +58,7 @@ COLUMNS = (
     "TARGET",
     "STATUS",
     "AGE",
+    "STARTED",
     "USAGE",
     "ACTIVITY",
     "HOST",
@@ -1097,6 +1099,16 @@ def age(seconds: float) -> str:
     return f"{int(seconds)}s"
 
 
+def start_time(created: float, now: float) -> str:
+    moment = time.localtime(created)
+    pattern = "%H:%M" if moment[:3] == time.localtime(now)[:3] else "%b %d %H:%M"
+    return time.strftime(pattern, moment)
+
+
+def started_at(created: float) -> str:
+    return datetime.fromtimestamp(created).astimezone().isoformat(timespec="seconds")
+
+
 def request_text(request: Question | Approval) -> str:
     from delegate.types import Question
 
@@ -1178,6 +1190,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "silent": silence(ctx, task),
             "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
             "age_s": round(now - task.created),
+            "started_at": started_at(task.created),
             "usage": asdict(task.usage),
             "host": task.supervisor.host
             if task.supervisor and task.supervisor.host != hostname()
@@ -1198,6 +1211,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             lines.append(
                 f"{task.id} {task_status(ctx, task)} "
                 f"{age((task.finished_at or now) - task.created)} "
+                f"{start_time(task.created, now)} "
                 f"{usage_field(ctx, task.usage)} {silence(ctx, task)} {labels[task.id]} {result}"
             )
         total, _ = usage(ctx.store, owner, members, config=ctx.config)
@@ -1218,6 +1232,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             thread.target.name,
             " ".join(part for part in (task_status(ctx, task), silence(ctx, task)) if part),
             age(now - task.created),
+            start_time(task.created, now),
             usage_field(ctx, task.usage),
             labels[task.id],
             task.supervisor.host if task.supervisor and task.supervisor.host != hostname() else "",
