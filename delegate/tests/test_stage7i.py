@@ -61,3 +61,56 @@ def test_mcp_capabilities_reports_questions(world: World) -> None:
             assert result["targets"][0]["asksQuestions"] is True
 
     asyncio.run(scenario())
+
+
+def test_mcp_reloads_config_and_reports_paths(world: World) -> None:
+    import asyncio
+
+    from tests.test_mcp import call, connected
+
+    path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    readme = path.with_name("README.md")
+    readme.write_text("Example guidance")
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            before = await call(client, "capabilities")
+            assert before["configReadme"] == str(readme)
+            assert "notes" in before["orchestrator"]
+            path.write_text(
+                path.read_text() + '\n[targets.new]\nharness = "fake"\nmodel = "scripted"\n'
+            )
+            after = await call(client, "capabilities")
+            assert "new" in {target["name"] for target in after["targets"]}
+
+    asyncio.run(scenario())
+
+
+def test_mcp_read_tools_and_refusal_hints(world: World) -> None:
+    import asyncio
+
+    from tests.test_mcp import call, connected, text
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            assert tools["task_status"].annotations.read_only_hint is True
+            assert (await call(client, "models"))["models"]
+            assert (await call(client, "usage"))["total"]["tasks"] == 0
+            task = await call(
+                client,
+                "delegate_task",
+                target="fake",
+                task="@say done",
+                group="example",
+                mode="wait",
+            )
+            digest = await call(client, "group_digest", group="example")
+            assert digest["tasks"][0]["taskId"] == task["taskId"]
+            assert digest["tasks"][0]["summary"] == "done"
+            refused = await client.call_tool("answer", {"taskId": task["taskId"], "option": "x"})
+            assert refused.is_error
+            assert "thread_send" in text(refused)
+            assert "dg " not in text(refused)
+
+    asyncio.run(scenario())

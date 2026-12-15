@@ -1,2 +1,2 @@
 {kind}: {message}
-next: dg --help
+next: capabilities

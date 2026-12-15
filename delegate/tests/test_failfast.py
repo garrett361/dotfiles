@@ -509,7 +509,9 @@ def test_mcp_remaining_invalid_arguments_are_read_only(world: World, tool: str, 
             result = await client.call_tool(tool, args)
             assert result.is_error, text(result)
             assert snapshot(world) == before
-            parses(text(result).rsplit("next: ", 1)[1].strip())
+            assert text(result).rsplit("next: ", 1)[1].strip() in {
+                tool.name for tool in (await client.list_tools()).tools
+            }
 
     asyncio.run(scenario())
 

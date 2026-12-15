@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
 from pydantic import Field
 from typing_extensions import TypedDict, override
 
-from delegate.config import ConfigIssue, config_dir
+from delegate.config import NATIVE_ROUTE, ConfigIssue, Target, config_dir
 from delegate.delegate import (
     DelegateRequest,
     Services,
@@ -25,6 +25,8 @@ from delegate.delegate import (
     delegate,
     delivered,
     effective_mode,
+    group_members,
+    listed,
     may_request_approval,
     orchestrator_caps,
     outstanding,
@@ -33,6 +35,7 @@ from delegate.delegate import (
     target_efforts,
     teardown,
     title_of,
+    usage,
 )
 from delegate.delegate import answer as answer_task
 from delegate.delegate import messages as task_messages
@@ -41,6 +44,7 @@ from delegate.harnesses.base import EffortDiscoveryError
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
 from delegate.prompts.render import render_guide, render_issue, render_tool, render_tool_error
+from delegate.routes.base import RouteDown, RouteEnv
 from delegate.types import (
     Approval,
     Effort,
@@ -125,6 +129,7 @@ class OrchestratorResult(TypedDict):
     harness: str | None
     session: str | None
     push: bool
+    notes: str | None
 
 
 class TargetResult(TypedDict):
@@ -149,6 +154,20 @@ class CapabilitiesResult(TypedDict):
     harnesses: tuple[str, ...]
     unavailable: tuple[str, ...]
     configDir: str
+    configReadme: str | None
+
+
+class DigestResult(TypedDict):
+    tasks: tuple[TaskResult, ...]
+
+
+class UsageResult(TypedDict):
+    total: dict[str, Any]
+    buckets: tuple[dict[str, Any], ...]
+
+
+class ModelsResult(TypedDict):
+    models: tuple[dict[str, Any], ...]
 
 
 def seconds(timeout_ms: float | None) -> float:
@@ -398,6 +417,11 @@ class Tools:
             harness=owner.harness,
             session=owner.session,
             push=caps is not None and caps.can_receive_push,
+            notes=str(notes)
+            if (
+                notes := Path(__file__).parent / "prompts" / (owner.harness or "") / "NOTES.md"
+            ).is_file()
+            else None,
         )
         issues = list(config_issues(config, services.harnesses))
         targets = []
@@ -459,10 +483,59 @@ class Tools:
                 for issue in issues
             ),
             configDir=str(config_dir(services.environ)),
+            configReadme=str(readme)
+            if (readme := config_dir(services.environ) / "README.md").is_file()
+            else None,
         )
+
+    async def group_digest(self, ctx: Context, group: Text) -> DigestResult:
+        owner = self.caller(ctx)
+        members = self.ok(group_members(self.services.store, owner, group))
+        entries, _ = listed(self.services.store, owner, members)
+        return DigestResult(
+            tasks=tuple(self.task_result(owner, task, False) for task, _ in entries)
+        )
+
+    async def usage(self, ctx: Context, group: Text | None = None) -> UsageResult:
+        owner = self.caller(ctx)
+        members = (
+            None if group is None else self.ok(group_members(self.services.store, owner, group))
+        )
+        total, buckets = usage(self.services.store, owner, members, config=self.services.config)
+        return UsageResult(total=asdict(total), buckets=tuple(asdict(bucket) for bucket in buckets))
+
+    async def models(
+        self, ctx: Context, harness: str | None = None, search: str | None = None
+    ) -> ModelsResult:
+        self.caller(ctx)
+        services = self.services
+        if harness is not None and harness not in services.harnesses:
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": harness}))
+        found = []
+        for name, candidate in sorted(services.harnesses.items()):
+            if harness is not None and name != harness:
+                continue
+            defaults = services.config.harnesses.get(name)
+            route = services.routes.get(defaults.route if defaults else NATIVE_ROUTE)
+            if route is None:
+                continue
+            probe = Target(name=name, harness=name, model=defaults.model or "" if defaults else "")
+            try:
+                env = route.env(probe)
+            except RouteDown:
+                env = RouteEnv()
+            models = await asyncio.to_thread(candidate.worker.list_models, env)
+            found.extend(
+                {"harness": name, **asdict(model)}
+                for model in models
+                if not search or search.lower() in model.id.lower()
+            )
+        return ModelsResult(models=tuple(found))
 
 
 class Server(MCPServer):
+    refresh: Callable[[], None] | None = None
+
     @override
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context | None = None
@@ -470,6 +543,8 @@ class Server(MCPServer):
         from jsonschema import Draft202012Validator
         from jsonschema.exceptions import ValidationError
 
+        if self.refresh is not None:
+            self.refresh()
         registered = next((tool for tool in await self.list_tools() if tool.name == name), None)
         if registered is not None:
             schema = {**registered.input_schema, "additionalProperties": False}
@@ -483,18 +558,30 @@ class Server(MCPServer):
         return await super().call_tool(name, arguments, context)
 
 
-def build(services: Services, owner: Owner) -> MCPServer:
+def build(
+    services: Services, owner: Owner, reload: Callable[[], Services | Refusal] | None = None
+) -> MCPServer:
     """The server with every tool, each described by its template in prompts/."""
     tools = Tools(services, owner)
     server = Server(NAME, log_level=LOG_LEVEL)
+
+    def refresh() -> None:
+        if reload is not None:
+            tools.services = tools.ok(reload())
+            tools.prompts_dir = tools.services.config.prompts_dir
+
+    server.refresh = refresh
     registered: tuple[tuple[Tool, Callable[..., object], ToolAnnotations], ...] = (
         ("delegate_task", tools.delegate_task, OPEN_WORLD),
-        ("task_status", tools.task_status, READ),
+        ("task_status", tools.task_status, READ_ONLY),
         ("task_cancel", tools.task_cancel, DESTRUCTIVE),
         ("thread_send", tools.thread_send, OPEN_WORLD),
         ("wait", tools.wait, READ_ONLY),
         ("answer", tools.answer, OPEN_WORLD),
         ("capabilities", tools.capabilities, READ_ONLY),
+        ("group_digest", tools.group_digest, READ_ONLY),
+        ("usage", tools.usage, READ_ONLY),
+        ("models", tools.models, READ_ONLY),
     )
     for name, function, annotations in registered:
         description = render_tool(
@@ -504,7 +591,9 @@ def build(services: Services, owner: Owner) -> MCPServer:
     return server
 
 
-async def serve(services: Services, owner: Owner) -> None:
+async def serve(
+    services: Services, owner: Owner, reload: Callable[[], Services | Refusal] | None = None
+) -> None:
     """Serve the tools over stdio until stdin closes, then end every thread the owner started."""
     current = asyncio.current_task()
     assert current is not None
@@ -518,7 +607,7 @@ async def serve(services: Services, owner: Owner) -> None:
     for signum in SIGNALS:
         loop.add_signal_handler(signum, cancel_once)
     try:
-        await build(services, owner).run_stdio_async()
+        await build(services, owner, reload).run_stdio_async()
     finally:
         for signum in SIGNALS:
             loop.add_signal_handler(signum, lambda: None)

@@ -1222,7 +1222,14 @@ def mcp_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     found = rooted(ctx, owner)
     if isinstance(found, Refusal):
         return found
-    run(serve(services_for(found), owner))
+
+    def reload() -> Services | Refusal:
+        updated = context(dict(found.environ))
+        if isinstance(updated, Refusal):
+            return updated
+        return services_for(updated)
+
+    run(serve(services_for(found), owner, reload))
     return Outcome(envelope={"ok": True}, text="")
 
 

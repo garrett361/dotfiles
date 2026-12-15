@@ -63,10 +63,20 @@ Command = Literal[
 COMMANDS: tuple[Command, ...] = get_args(Command)
 
 Tool = Literal[
-    "delegate_task", "task_status", "task_cancel", "thread_send", "wait", "answer", "capabilities"
+    "delegate_task",
+    "task_status",
+    "task_cancel",
+    "thread_send",
+    "wait",
+    "answer",
+    "capabilities",
+    "group_digest",
+    "usage",
+    "models",
 ]
 TOOLS: tuple[Tool, ...] = get_args(Tool)
 TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
+    "no_request",
     "send_blocked",
     "request_required",
     "no_running_turn",
