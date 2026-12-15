@@ -4,6 +4,7 @@ import json
 import sys
 from collections.abc import AsyncIterator
 
+import pytest
 from conftest import World, detached, exited
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
@@ -187,3 +188,62 @@ def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
 
     read = asyncio.run(scenario())
     assert [(task["status"], task["summary"]) for task in read["tasks"]] == [("completed", "two")]
+
+
+def test_cancelling_a_finished_task_stops_its_follow_up_and_keeps_its_result(world: World) -> None:
+    async def scenario() -> tuple[dict, dict, dict]:
+        async with connected(world) as client:
+            first = await call(
+                client, "delegate_task", task="@say first", target="fake", mode="wait"
+            )
+            sent = await call(client, "thread_send", taskId=first["taskId"], message="@sleep 60")
+            cancelled = await call(client, "task_cancel", taskId=first["taskId"])
+            following = await call(client, "task_status", taskId=sent["taskId"])
+            original = await call(client, "task_status", taskId=first["taskId"])
+            return cancelled, following, original
+
+    cancelled, following, original = asyncio.run(scenario())
+    assert cancelled["taskId"] == original["taskId"]
+    assert cancelled["status"] == "completed"
+    assert original["summary"] == "first"
+    assert following["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("brief", ["@ask Pick one | red | blue", "@approve write"])
+def test_waiting_for_two_tasks_returns_when_either_needs_input(world: World, brief: str) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            running = await call(client, "delegate_task", task="@sleep 60", target="fake")
+            asking = await call(client, "delegate_task", task=brief, target="fake")
+            return await call(
+                client, "wait", taskIds=[running["taskId"], asking["taskId"]], timeoutMs=500
+            )
+
+    result = asyncio.run(scenario())
+    assert result["timedOut"] is False
+    assert result["tasks"][0]["status"] == "running"
+    assert result["tasks"][1]["status"] == "waiting"
+
+
+def test_waiting_for_two_tasks_requires_both_to_finish(world: World) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say first", target="fake")
+            second = await call(
+                client, "delegate_task", task="@sleep 0.2\n@say second", target="fake"
+            )
+            return await call(client, "wait", taskIds=[first["taskId"], second["taskId"]])
+
+    result = asyncio.run(scenario())
+    assert result["timedOut"] is False
+    assert [task["status"] for task in result["tasks"]] == ["completed", "completed"]
+
+
+def test_negative_timeout_is_rejected(world: World) -> None:
+    async def scenario() -> CallToolResult:
+        async with connected(world) as client:
+            return await client.call_tool(
+                "delegate_task", {"task": "work", "target": "fake", "timeoutMs": -1}
+            )
+
+    assert asyncio.run(scenario()).is_error

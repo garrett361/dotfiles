@@ -12,7 +12,7 @@ from conftest import World, exited
 from delegate import supervisor as supervisor_module
 from delegate.config import load_config
 from delegate.control import SendRequest, call, socket_path
-from delegate.delegate import DelegateRequest, delegate
+from delegate.delegate import DelegateRequest, Services, delegate
 from delegate.harnesses.fake import FakeHarness
 from delegate.machine import Input
 from delegate.model import Owner, Task
@@ -122,11 +122,14 @@ def in_process(world: World, brief: str, clock: Callable[[], float]) -> tuple[St
         delegate(
             request,
             owner=owner,
-            config=config,
-            store=store,
-            harnesses=harnesses,
-            routes=routes,
-            spawn=lambda _: True,
+            services=Services(
+                config=config,
+                store=store,
+                harnesses=harnesses,
+                routes=routes,
+                spawn=lambda _: True,
+                environ=os.environ,
+            ),
         )
     )
     assert isinstance(task, Task)
@@ -223,11 +226,14 @@ def test_a_supervisor_that_never_reports_ready_leaves_the_task_failed(world: Wor
         delegate(
             DelegateRequest(brief="@say hi", title="t", cwd=Path(world.root), target="fake"),
             owner=owner,
-            config=config,
-            store=world.store,
-            harnesses={FakeHarness.name: FakeHarness()},
-            routes={NativeRoute.name: NativeRoute()},
-            spawn=lambda _: False,
+            services=Services(
+                config=config,
+                store=world.store,
+                harnesses={FakeHarness.name: FakeHarness()},
+                routes={NativeRoute.name: NativeRoute()},
+                spawn=lambda _: False,
+                environ=os.environ,
+            ),
         )
     )
     assert isinstance(task, Task)

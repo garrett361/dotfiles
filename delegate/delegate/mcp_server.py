@@ -1,5 +1,7 @@
 """dg mcp: the delegation verbs as MCP tools."""
 
+import asyncio
+import signal
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -11,23 +13,27 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from typing_extensions import TypedDict
 
-from delegate.config import ConfigIssue, config_dir
+from delegate.config import config_dir
 from delegate.delegate import (
     DelegateRequest,
     Services,
+    advice,
+    available_targets,
     cancel,
+    config_issues,
     delegate,
     delivered,
     orchestrator_caps,
     send,
     status,
     teardown,
+    title_of,
 )
 from delegate.delegate import answer as answer_task
 from delegate.delegate import wait as wait_tasks
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
-from delegate.prompts.render import render, render_issue, render_tool, render_tool_error
+from delegate.prompts.render import render_issue, render_tool, render_tool_error
 from delegate.types import (
     Approval,
     InteractionMode,
@@ -41,13 +47,13 @@ from delegate.types import (
 
 NAME = "dg"
 LOG_LEVEL = "WARNING"
-TITLE_CHARS = 60
 WAIT_DEFAULT_MS = 30_000.0
 WAIT_MAX_MS = 45_000.0
 MS_PER_S = 1000.0
 UNSETTLED: frozenset[Status] = frozenset({"starting", "running"})
 INHERIT = "inherit"
 WAIT_TOOL: Tool = "wait"
+SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 Value = TypeVar("Value")
 
 Text = Annotated[str, Field(pattern=r"\S")]
@@ -120,7 +126,7 @@ class TargetResult(TypedDict):
 
 
 class CapabilitiesResult(TypedDict):
-    orchestrator: OrchestratorResult | None
+    orchestrator: OrchestratorResult
     targets: tuple[TargetResult, ...]
     harnesses: tuple[str, ...]
     unavailable: tuple[str, ...]
@@ -129,11 +135,9 @@ class CapabilitiesResult(TypedDict):
 
 def seconds(timeout_ms: float | None) -> float:
     """T3's wait bound: 30 s by default, never under 1 ms or over 45 s."""
-    return min(max(timeout_ms or WAIT_DEFAULT_MS, 1.0), WAIT_MAX_MS) / MS_PER_S
-
-
-def title_of(brief: str) -> str:
-    return brief.strip().splitlines()[0][:TITLE_CHARS]
+    return (
+        min(max(WAIT_DEFAULT_MS if timeout_ms is None else timeout_ms, 1.0), WAIT_MAX_MS) / MS_PER_S
+    )
 
 
 def working_dir(cwd: str | None) -> Path:
@@ -143,10 +147,10 @@ def working_dir(cwd: str | None) -> Path:
 class Tools:
     """The tools, acting for the server's owner with the session each call's _meta names."""
 
-    def __init__(self, services: Services, owner: Owner | Refusal) -> None:
+    def __init__(self, services: Services, owner: Owner) -> None:
         self.services = services
         self.owner = owner
-        self.audience = owner.harness if isinstance(owner, Owner) else None
+        self.audience = owner.harness
         self.prompts_dir = services.config.prompts_dir
 
     def refused(self, refusal: Refusal) -> ToolError:
@@ -160,31 +164,29 @@ class Tools:
             raise self.refused(found)
         return found
 
-    def caller(self, ctx: Context) -> Owner | Refusal:
+    def caller(self, ctx: Context) -> Owner:
         owner = self.owner
-        if isinstance(owner, Refusal) or owner.parent_thread is not None:
+        if owner.parent_thread is not None:
             return owner
         harness = self.services.harnesses.get(owner.harness or "")
         meta = ctx.request_context.meta or {}
         session = None if harness is None else harness.orchestrator.meta_session(meta)
         return owner if session is None else replace(owner, session=session)
 
-    def agent(self, ctx: Context) -> Owner | None:
-        found = self.caller(ctx)
-        return None if isinstance(found, Refusal) else found
-
-    def advice(self, owner: Owner | None, task_ids: Sequence[str]) -> str | None:
+    def advice(self, owner: Owner, task_ids: Sequence[str]) -> str | None:
         """T3's next for unsettled tasks: completion wakes you, or call wait."""
         if not task_ids:
             return None
-        caps = orchestrator_caps(owner, self.services.harnesses)
-        if caps is not None and caps.can_receive_push:
-            key, fields = PromptKey.WAKE_ADVICE, {"wait_command": WAIT_TOOL}
-        else:
-            key, fields = PromptKey.TOOL_WAIT_ADVICE, {"task_ids": ", ".join(task_ids)}
-        return render(key, audience_harness=self.audience, prompts_dir=self.prompts_dir, **fields)
+        return advice(
+            owner,
+            self.services.harnesses,
+            task_ids,
+            self.services.config,
+            template=PromptKey.TOOL_WAIT_ADVICE,
+            command=WAIT_TOOL,
+        )
 
-    def task_result(self, owner: Owner | None, task: Task, timed_out: bool) -> TaskResult:
+    def task_result(self, owner: Owner, task: Task, timed_out: bool) -> TaskResult:
         questions = tuple(
             QuestionResult(
                 requestId=request.request_id, question=request.text, choices=request.choices
@@ -235,7 +237,7 @@ class Tools:
         title: str | None = None,
         role: Role = "general",
         mode: Literal["async", "wait"] = "async",
-        timeoutMs: float | None = None,
+        timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
         runtimeMode: RuntimeMode | Literal["inherit"] | None = None,
         interactionMode: InteractionMode | Literal["inherit"] | None = None,
         cwd: str | None = None,
@@ -244,7 +246,7 @@ class Tools:
         outputSchema: Mapping[str, object] | None = None,
         clientRequestId: ClientRequestId | None = None,
     ) -> TaskResult:
-        owner = self.ok(self.caller(ctx))
+        owner = self.caller(ctx)
         request = DelegateRequest(
             brief=task,
             title=title or title_of(task),
@@ -254,26 +256,14 @@ class Tools:
             model=model,
             role=role,
             mode=None if runtimeMode is None or runtimeMode == INHERIT else runtimeMode,
-            plan=interactionMode == "plan",
+            interaction_mode=None if interactionMode in (None, INHERIT) else interactionMode,
             max_depth=maxDepth,
             skills=skills,
             output_schema=self.checked_schema(outputSchema),
             request_id=RequestId(clientRequestId) if clientRequestId else None,
         )
         services = self.services
-        started = self.ok(
-            await delegate(
-                request,
-                owner=owner,
-                config=services.config,
-                store=services.store,
-                harnesses=services.harnesses,
-                routes=services.routes,
-                spawn=services.spawn,
-                environ=services.environ,
-                config_dir=services.config_dir,
-            )
-        )
+        started = self.ok(await delegate(request, owner=owner, services=services))
         if mode == "async" or started.status in TERMINAL:
             return self.task_result(owner, started, timed_out=False)
         waited = self.ok(
@@ -283,10 +273,10 @@ class Tools:
 
     async def task_status(self, ctx: Context, taskId: str) -> TaskResult:
         task = self.ok(status(self.services.store, taskId))
-        return self.task_result(self.agent(ctx), task, timed_out=False)
+        return self.task_result(self.caller(ctx), task, timed_out=False)
 
     async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
-        reply = self.ok(await cancel(self.services.store, taskId))
+        reply = self.ok(await cancel(self.services.store, taskId, include_followups=True))
         if isinstance(reply, Task):
             return CancelResult(taskId=reply.id, status=reply.status)
         return CancelResult(taskId=reply.task_id, status="cancel_requested")
@@ -294,20 +284,9 @@ class Tools:
     async def thread_send(
         self, ctx: Context, taskId: str, message: Text, mode: SendMode = "auto"
     ) -> SendResult:
-        owner = self.agent(ctx)
+        owner = self.caller(ctx)
         services = self.services
-        reply = self.ok(
-            await send(
-                services.store,
-                taskId,
-                message,
-                mode,
-                owner=owner,
-                harnesses=services.harnesses,
-                config=services.config,
-                spawn=services.spawn,
-            )
-        )
+        reply = self.ok(await send(taskId, message, mode, owner=owner, services=services))
         if isinstance(reply, Task):
             unsettled = [reply.id] if reply.status in UNSETTLED else []
             return SendResult(
@@ -328,9 +307,9 @@ class Tools:
         ctx: Context,
         taskIds: Annotated[tuple[str, ...], Field(min_length=1)],
         any: bool = False,
-        timeoutMs: float | None = None,
+        timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
     ) -> WaitResult:
-        owner = self.agent(ctx)
+        owner = self.caller(ctx)
         waited = self.ok(
             await wait_tasks(self.services.store, taskIds, any_=any, timeout_s=seconds(timeoutMs))
         )
@@ -355,29 +334,19 @@ class Tools:
         store = self.services.store
         reply = self.ok(await answer_task(store, taskId, requestId, text, option))
         task = reply if isinstance(reply, Task) else self.ok(status(store, reply.task_id))
-        return self.task_result(self.agent(ctx), task, timed_out=False)
+        return self.task_result(self.caller(ctx), task, timed_out=False)
 
     async def capabilities(self, ctx: Context) -> CapabilitiesResult:
-        owner = self.agent(ctx)
+        owner = self.caller(ctx)
         services = self.services
         config = services.config
-        orchestrator = None
-        if owner is not None:
-            caps = orchestrator_caps(owner, services.harnesses)
-            orchestrator = OrchestratorResult(
-                harness=owner.harness,
-                session=owner.session,
-                push=caps is not None and caps.can_receive_push,
-            )
-        issues = [
-            ConfigIssue(kind="unavailable", where=entry, detail=variable)
-            for entry, variable in config.unavailable.items()
-        ]
-        issues += [
-            ConfigIssue(kind="unknown_harness", where=f"targets.{name}", detail=target.harness)
-            for name, target in config.targets.items()
-            if target.harness not in services.harnesses
-        ]
+        caps = orchestrator_caps(owner, services.harnesses)
+        orchestrator = OrchestratorResult(
+            harness=owner.harness,
+            session=owner.session,
+            push=caps is not None and caps.can_receive_push,
+        )
+        issues = config_issues(config, services.harnesses)
         targets = tuple(
             TargetResult(
                 name=target.name,
@@ -388,8 +357,7 @@ class Tools:
                 ignoreModeCeiling=target.ignore_mode_ceiling,
                 note=target.note,
             )
-            for target in config.targets.values()
-            if target.harness in services.harnesses
+            for target in available_targets(config, services.harnesses)
         )
         return CapabilitiesResult(
             orchestrator=orchestrator,
@@ -403,7 +371,7 @@ class Tools:
         )
 
 
-def build(services: Services, owner: Owner | Refusal) -> MCPServer:
+def build(services: Services, owner: Owner) -> MCPServer:
     """The server with every tool, each described by its template in prompts/."""
     tools = Tools(services, owner)
     server = MCPServer(NAME, log_level=LOG_LEVEL)
@@ -424,10 +392,26 @@ def build(services: Services, owner: Owner | Refusal) -> MCPServer:
     return server
 
 
-async def serve(services: Services, owner: Owner | Refusal) -> None:
+async def serve(services: Services, owner: Owner) -> None:
     """Serve the tools over stdio until stdin closes, then end every thread the owner started."""
+    current = asyncio.current_task()
+    assert current is not None
+    loop = asyncio.get_running_loop()
+
+    def cancel_once() -> None:
+        for signum in SIGNALS:
+            loop.add_signal_handler(signum, lambda: None)
+        current.cancel()
+
+    for signum in SIGNALS:
+        loop.add_signal_handler(signum, cancel_once)
     try:
         await build(services, owner).run_stdio_async()
     finally:
-        if isinstance(owner, Owner):
-            await teardown(services.store, owner)
+        for signum in SIGNALS:
+            loop.add_signal_handler(signum, lambda: None)
+        try:
+            await teardown(services.store, owner, services.environ)
+        finally:
+            for signum in SIGNALS:
+                loop.remove_signal_handler(signum)

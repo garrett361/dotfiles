@@ -173,10 +173,10 @@ def test_every_next_command_parses(key: PromptKey) -> None:
 
 
 DELEGATE_AND_DIE = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from delegate.config import load_config
-from delegate.delegate import DelegateRequest, delegate
+from delegate.delegate import DelegateRequest, Services, delegate
 from delegate.harnesses.fake import FakeHarness
 from delegate.model import Owner
 from delegate.routes.native import NativeRoute
@@ -185,9 +185,9 @@ from delegate.store import Store, proc_ref, state_dir
 owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
 task = asyncio.run(delegate(
     DelegateRequest(brief="@say hi", title="t", cwd=Path.cwd(), target="fake"),
-    owner=owner, config=load_config(), store=Store(state_dir()),
+    owner=owner, services=Services(config=load_config(), store=Store(state_dir()),
     harnesses={"fake": FakeHarness()}, routes={"native": NativeRoute()},
-    spawn=lambda _: True,
+    spawn=lambda _: True, environ=os.environ),
 ))
 print(task.id)
 """
@@ -214,7 +214,7 @@ def test_a_task_whose_delegator_died_before_its_supervisor_started_is_lost(
 
 
 SERVER = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from delegate.control import Response, serve
 

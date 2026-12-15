@@ -9,6 +9,7 @@ import select
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -32,11 +33,12 @@ from delegate.machine import Sent, lost, new_task
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
-from delegate.procs import stop
+from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_brief, render_issue
 from delegate.routes.base import Route, RouteDown
 from delegate.store import (
+    Corrupt,
     NotFound,
     Store,
     hostname,
@@ -66,6 +68,7 @@ SHELL_MARGIN_S = 10
 CANDIDATES = 5
 SEPARATOR = "\n\n"
 TEARDOWN_TIMEOUT_S = 1.0
+TITLE_CHARS = 60
 
 Spawner = Callable[[ThreadId], bool]
 Verdict = Literal["allow_once", "deny"]
@@ -81,7 +84,7 @@ class DelegateRequest:
     model: str | None = None
     role: Role = "general"
     mode: RuntimeMode | None = None
-    plan: bool = False
+    interaction_mode: InteractionMode | None = None
     max_depth: int | None = None
     skills: tuple[str, ...] = ()
     output_schema: Mapping[str, object] | None = None
@@ -131,7 +134,31 @@ def start_supervisor(
     if not ready and process.poll() is None:
         process.kill()
         process.wait()
+    if ready:
+        threading.Thread(target=process.wait, daemon=True).start()
     return ready
+
+
+def title_of(brief: str) -> str:
+    return brief.strip().splitlines()[0][:TITLE_CHARS]
+
+
+def config_issues(config: Config, harnesses: Harnesses) -> tuple[ConfigIssue, ...]:
+    return (
+        *(
+            ConfigIssue(kind="unavailable", where=entry, detail=variable)
+            for entry, variable in config.unavailable.items()
+        ),
+        *(
+            ConfigIssue(kind="unknown_harness", where=f"targets.{name}", detail=target.harness)
+            for name, target in config.targets.items()
+            if target.harness not in harnesses
+        ),
+    )
+
+
+def available_targets(config: Config, harnesses: Harnesses) -> tuple[Target, ...]:
+    return tuple(target for target in config.targets.values() if target.harness in harnesses)
 
 
 def match_model(model: str, known: Sequence[str], harness: str) -> str | Refusal:
@@ -243,7 +270,7 @@ def resolve_modes(
     if caps.modes and runtime not in caps.modes:
         supported = ", ".join(caps.modes)
         return Refusal(kind="mode_unsupported", fields={"mode": runtime, "supported": supported})
-    interaction = resolve_interaction_mode(parent[1], "plan" if req.plan else None)
+    interaction = resolve_interaction_mode(parent[1], req.interaction_mode)
     if isinstance(interaction, Refusal):
         return interaction
     if interaction == "plan" and not caps.can_plan:
@@ -328,22 +355,12 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
     )
 
 
-async def delegate(
-    req: DelegateRequest,
-    *,
-    owner: Owner,
-    config: Config,
-    store: Store,
-    harnesses: Harnesses,
-    routes: Mapping[str, Route],
-    spawn: Spawner,
-    environ: Mapping[str, str] | None = None,
-    config_dir: Path | None = None,
-) -> Task | Refusal:
+async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) -> Task | Refusal:
     """Check, record and start one task on a new thread; its supervisor reports ready first."""
-    target = resolve_target(
-        req, config, harnesses, routes, os.environ if environ is None else environ
-    )
+    config, store, harnesses = services.config, services.store, services.harnesses
+    routes, spawn, environ = services.routes, services.spawn, services.environ
+    config_dir = services.config_dir
+    target = resolve_target(req, config, harnesses, routes, environ)
     if isinstance(target, Refusal):
         return target
     if not await route_up(routes.get(target.route)):
@@ -410,7 +427,7 @@ async def delegate(
         started = False
     if not started:
         stop(store.procs(thread.id))
-        settled = lost(store.task(task.id))
+        settled = replace(lost(store.task(task.id)), supervisor=None)
         store.save(settled)
         return settled
     return store.task(task.id)
@@ -458,16 +475,30 @@ def wait_command(
 
 
 def advice(
-    owner: Owner | None, harnesses: Harnesses, task_ids: Sequence[str], config: Config
+    owner: Owner | None,
+    harnesses: Harnesses,
+    task_ids: Sequence[str],
+    config: Config,
+    *,
+    template: PromptKey = PromptKey.WAIT_ADVICE,
+    command: str | None = None,
 ) -> str:
     """T3's line after a delegation: completion wakes you, or how to wait for it."""
     caps = orchestrator_caps(owner, harnesses)
     pushed = caps is not None and caps.can_receive_push
+    key = PromptKey.WAKE_ADVICE if pushed else template
+    fields = (
+        {"task_ids": ", ".join(task_ids)}
+        if key == PromptKey.TOOL_WAIT_ADVICE
+        else {
+            "wait_command": command if command is not None else wait_command(task_ids, caps, config)
+        }
+    )
     return render(
-        PromptKey.WAKE_ADVICE if pushed else PromptKey.WAIT_ADVICE,
+        key,
         audience_harness=owner.harness if owner else None,
         prompts_dir=config.prompts_dir,
-        wait_command=wait_command(task_ids, caps, config),
+        **fields,
     )
 
 
@@ -553,17 +584,11 @@ def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent 
 
 
 async def send(
-    store: Store,
-    task_id: str,
-    text: str,
-    mode: SendMode,
-    *,
-    owner: Owner | None,
-    harnesses: Harnesses,
-    config: Config,
-    spawn: Spawner,
+    task_id: str, text: str, mode: SendMode, *, owner: Owner | None, services: Services
 ) -> Sent | Task | Refusal:
     """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
+    store, config = services.store, services.config
+    harnesses, spawn = services.harnesses, services.spawn
     task = status(store, task_id)
     if isinstance(task, Refusal):
         return task
@@ -639,12 +664,20 @@ async def decide(
     return outcome(store, task, await ask(store, task, message))
 
 
-async def cancel(store: Store, task_id: str) -> Sent | Task | Refusal:
-    """Stop this task if it still runs; a settled task is returned as it is."""
+async def cancel(
+    store: Store, task_id: str, *, include_followups: bool = False
+) -> Sent | Task | Refusal:
+    """Stop a running task, optionally including follow-ups, preserving any settled result."""
     task = status(store, task_id)
-    if isinstance(task, Refusal) or task.status in TERMINAL:
+    if isinstance(task, Refusal):
+        return task
+    if task.status in TERMINAL and (
+        not include_followups or not supervisor_alive(store, task.thread_id)
+    ):
         return task
     reply = await ask(store, task, CancelRequest())
+    if task.status in TERMINAL:
+        return reply if isinstance(reply, Refusal) else task
     if reply is None:
         current = status(store, task_id)
         if isinstance(current, Refusal) or current.status in TERMINAL:
@@ -652,26 +685,44 @@ async def cancel(store: Store, task_id: str) -> Sent | Task | Refusal:
     return outcome(store, task, reply)
 
 
-async def end_thread(store: Store, thread_id: ThreadId) -> None:
-    """Cancel the thread, running or idle; stop its processes if its supervisor does not answer."""
-    supervisor = store.latest(thread_id).supervisor
-    if supervisor is not None and is_running(supervisor):
-        path = socket_path(store.root, thread_id)
-        with contextlib.suppress(Unreachable, TimeoutError):
-            await call(path, CancelRequest(), TEARDOWN_TIMEOUT_S)
-            return
-    procs = [*store.procs(thread_id), *([supervisor] if supervisor is not None else [])]
+async def end_thread(
+    store: Store, thread_id: ThreadId, environ: Mapping[str, str] | None = None
+) -> None:
+    """Cancel the thread and wait briefly for cleanup before stopping surviving processes."""
+    supervisor = None
+    with contextlib.suppress(NotFound, Corrupt):
+        supervisor = store.latest(thread_id).supervisor
+    if supervisor is not None and (supervisor.pid == os.getpid() or supervisor.host != hostname()):
+        supervisor = None
+    procs = [
+        proc
+        for proc in store.procs(thread_id)
+        if proc.pid != os.getpid() and proc.host == hostname()
+    ]
+    if supervisor is not None:
+        procs.append(supervisor)
+        if is_running(supervisor):
+            path = socket_path(store.root, thread_id, environ)
+            with contextlib.suppress(Unreachable, TimeoutError):
+                await call(path, CancelRequest(), TEARDOWN_TIMEOUT_S)
+                await asyncio.to_thread(wait_gone, procs, TEARDOWN_TIMEOUT_S)
     await asyncio.to_thread(stop, procs)
 
 
-async def teardown(store: Store, owner: Owner) -> list[ThreadId]:
-    """Cancel every thread owner started, running or idle; nested threads follow their owners."""
+async def teardown(
+    store: Store, owner: Owner, environ: Mapping[str, str] | None = None
+) -> list[ThreadId]:
+    """Cancel every readable thread owner started; nested threads follow their owners."""
     key = owner_key(owner)
     threads = sorted({task.thread_id for task in store.tasks().tasks})
-    mine = [thread_id for thread_id in threads if owner_key(store.thread(thread_id).owner) == key]
+    mine = []
+    for thread_id in threads:
+        with contextlib.suppress(NotFound, Corrupt):
+            if owner_key(store.thread(thread_id).owner) == key:
+                mine.append(thread_id)
     async with asyncio.TaskGroup() as group:
         for thread_id in mine:
-            group.create_task(end_thread(store, thread_id))
+            group.create_task(end_thread(store, thread_id, environ))
     return mine
 
 
@@ -704,8 +755,27 @@ async def wait(
     ids = [TaskId(task_id) for task_id in task_ids]
     async with asyncio.TaskGroup() as group:
         waits = [group.create_task(wait_one(store, task_id)) for task_id in ids]
-        when = asyncio.FIRST_COMPLETED if any_ else asyncio.ALL_COMPLETED
-        done, pending = await asyncio.wait(waits, timeout=timeout_s, return_when=when)
+        deadline = None if timeout_s is None else asyncio.get_running_loop().time() + timeout_s
+        pending = set(waits)
+        done = set()
+        timed_out = False
+        while pending:
+            remaining = (
+                None if deadline is None else max(0, deadline - asyncio.get_running_loop().time())
+            )
+            settled, pending = await asyncio.wait(
+                pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+            )
+            done.update(settled)
+            if not settled:
+                timed_out = True
+                break
+            needs_input = any(
+                isinstance(result := finished.result(), Refusal) or result.status == "waiting"
+                for finished in settled
+            )
+            if any_ or needs_input:
+                break
         for unfinished in pending:
             unfinished.cancel()
     results: list[Task] = []
@@ -714,7 +784,7 @@ async def wait(
         if isinstance(found, Refusal):
             return found
         results.append(found)
-    return WaitResult(tasks=tuple(results), timed_out=not done or (bool(pending) and not any_))
+    return WaitResult(tasks=tuple(results), timed_out=timed_out)
 
 
 def listed(store: Store, owner: Owner | None) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
