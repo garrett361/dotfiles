@@ -14,8 +14,11 @@ from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
 if TYPE_CHECKING:
     from pydantic import SecretStr, TypeAdapter
 
-CONFIG_ENV = "DG_CONFIG"
-DEFAULT_PATH = Path("~/.config/delegate/config.toml")
+CONFIG_DIR_ENV = "DG_CONFIG_DIR"
+CONFIG_HOME_ENV = "XDG_CONFIG_HOME"
+DEFAULT_CONFIG_HOME = Path("~/.config")
+CONFIG_DIR_NAME = "delegate"
+CONFIG_FILE = "config.toml"
 NATIVE_ROUTE = "native"
 ENTRY_SECTIONS = ("targets", "routes", "harnesses")
 NAMED_SECTIONS = ("targets", "routes")
@@ -126,9 +129,16 @@ class ConfigError(Exception):
         self.issues = issues
 
 
-def config_path(environ: Mapping[str, str] | None = None) -> Path:
+def config_dir(environ: Mapping[str, str] | None = None) -> Path:
+    """The config folder: DG_CONFIG_DIR (which --config-dir sets), else XDG_CONFIG_HOME/delegate."""
     env = os.environ if environ is None else environ
-    return Path(env.get(CONFIG_ENV) or DEFAULT_PATH).expanduser()
+    if env.get(CONFIG_DIR_ENV):
+        return Path(env[CONFIG_DIR_ENV]).expanduser()
+    return Path(env.get(CONFIG_HOME_ENV) or DEFAULT_CONFIG_HOME).expanduser() / CONFIG_DIR_NAME
+
+
+def config_path(environ: Mapping[str, str] | None = None) -> Path:
+    return config_dir(environ) / CONFIG_FILE
 
 
 def load_config(path: Path | None = None, environ: Mapping[str, str] | None = None) -> Config:
@@ -146,8 +156,10 @@ def check_config(
     """The config, or None if refused, with every issue found; what `dg config check` reports."""
     env = os.environ if environ is None else environ
     resolved = path or config_path(env)
-    named = path is not None or bool(env.get(CONFIG_ENV))
-    if not named and not resolved.exists() and not resolved.is_symlink():
+    folder = resolved.parent
+    folder_missing = not folder.is_dir() and (bool(env.get(CONFIG_DIR_ENV)) or folder.is_symlink())
+    file_missing = not resolved.exists() and not resolved.is_symlink()
+    if path is None and not folder_missing and file_missing:
         return Config(), ()
     try:
         raw = tomllib.loads(resolved.read_text())

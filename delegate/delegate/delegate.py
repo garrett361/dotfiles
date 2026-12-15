@@ -108,22 +108,27 @@ def match_model(model: str, known: Sequence[str], harness: str) -> str | Refusal
     return Refusal(kind="model_unknown", fields={**fields, "candidates": ", ".join(close)})
 
 
-def unavailable(config: Config, entry: str) -> Refusal | None:
+def unavailable(config: Config, entry: str, environ: Mapping[str, str]) -> Refusal | None:
     """config_invalid when entry uses an environment variable that is not set here."""
     variable = config.unavailable.get(entry)
     if variable is None:
         return None
     issue = ConfigIssue(kind="unavailable", where=entry, detail=variable)
     problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
-    return Refusal(kind="config_invalid", fields={"path": str(config_path()), "problem": problem})
+    fields = {"path": str(config_path(environ)), "problem": problem}
+    return Refusal(kind="config_invalid", fields=fields)
 
 
 def resolve_target(
-    req: DelegateRequest, config: Config, harnesses: Harnesses, routes: Mapping[str, Route]
+    req: DelegateRequest,
+    config: Config,
+    harnesses: Harnesses,
+    routes: Mapping[str, Route],
+    environ: Mapping[str, str],
 ) -> Target | Refusal:
     """The configured target, or an ad hoc one from --harness and --model with its defaults."""
     entry = f"targets.{req.target}" if req.target is not None else f"harnesses.{req.harness}"
-    missing = unavailable(config, entry)
+    missing = unavailable(config, entry, environ)
     if missing is not None:
         return missing
     if req.target is not None:
@@ -281,9 +286,12 @@ def delegate(
     harnesses: Harnesses,
     routes: Mapping[str, Route],
     spawn: Spawner,
+    environ: Mapping[str, str] | None = None,
 ) -> Task | Refusal:
     """Check, record and start one task on a new thread; its supervisor reports ready first."""
-    target = resolve_target(req, config, harnesses, routes)
+    target = resolve_target(
+        req, config, harnesses, routes, os.environ if environ is None else environ
+    )
     if isinstance(target, Refusal):
         return target
     harness = harnesses[target.harness]

@@ -48,7 +48,9 @@ class World:
 
     def configure(self, limits: str = "") -> None:
         sessions = self.root / "sessions"
-        Path(self.env["DG_CONFIG"]).write_text(
+        folder = Path(self.env["DG_CONFIG_DIR"])
+        folder.mkdir(exist_ok=True)
+        (folder / "config.toml").write_text(
             "[limits]\n"
             'max_mode = "full-access"\n'
             'default_runtime_mode = "full-access"\n'
@@ -162,7 +164,7 @@ def world(tmp_path: Path) -> Iterator[World]:
         "HOME": os.environ["HOME"],
         "TMPDIR": str(tmp_path),
         "DG_STATE_DIR": str(tmp_path / "state"),
-        "DG_CONFIG": str(tmp_path / "config.toml"),
+        "DG_CONFIG_DIR": str(tmp_path / "config"),
         "DG_RUNTIME_DIR": str(runtime),
         "DG_FAKE": "1",
     }

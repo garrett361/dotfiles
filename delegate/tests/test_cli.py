@@ -86,7 +86,8 @@ def test_text_from_a_terminal_is_refused_rather_than_awaited(
 def test_an_invalid_config_is_refused_with_its_issues(
     plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    Path(plain_shell.env["DG_CONFIG"]).write_text("[limits]\nmax_running = 'many'\n")
+    config = Path(plain_shell.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text("[limits]\nmax_running = 'many'\n")
     code, envelope = run_main(["config", "check"], capsys, monkeypatch)
     assert code == 5
     assert envelope["error"]["kind"] == "config_invalid"

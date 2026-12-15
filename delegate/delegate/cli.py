@@ -73,6 +73,7 @@ def summary(command: Command) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = Parser(prog=PROG)
+    parser.add_argument("--config-dir", type=Path)
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
     def add(command: Command) -> argparse.ArgumentParser:
@@ -140,12 +141,23 @@ class Context:
     harnesses: Harnesses
 
 
-def context() -> Context | Refusal:
+def environment(flag: Path | None) -> dict[str, str]:
+    """This process's environment, with the config folder resolved for supervisors and workers."""
+    from delegate.config import CONFIG_DIR_ENV, config_dir
+
+    environ = dict(os.environ)
+    if flag is not None:
+        environ[CONFIG_DIR_ENV] = str(flag.expanduser().resolve())
+    elif config_dir(environ).is_dir():
+        environ[CONFIG_DIR_ENV] = str(config_dir(environ).resolve())
+    return environ
+
+
+def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
     from delegate.config import ConfigError, config_path, load_config
     from delegate.prompts.render import render_issue
 
-    environ = dict(os.environ)
     try:
         config = load_config(environ=environ)
     except ConfigError as error:
@@ -246,6 +258,7 @@ def agent_owner(ctx: Context) -> Owner | None:
 
 
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome:
+    from delegate.config import config_dir
     from delegate.delegate import orchestrator_caps, wait_command
 
     owner = agent_owner(ctx)
@@ -280,6 +293,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome:
         "targets": targets,
         "harnesses": sorted(ctx.harnesses),
         "unavailable": dict(ctx.config.unavailable),
+        "config_dir": str(config_dir(ctx.environ)),
         "next": follow,
     }
     rows = [f"{t['name']}\t{t['harness']}\t{t['model']}\t{t['note']}" for t in targets]
@@ -355,6 +369,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         harnesses=ctx.harnesses,
         routes=registry.routes(ctx.config),
         spawn=registry.spawner(ctx.environ),
+        environ=ctx.environ,
     )
     if isinstance(task, Refusal):
         return task
@@ -787,8 +802,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(args_list)
         if args.command == "config":
-            return emit(config_command(args, os.environ), as_json)
-        ctx = context()
+            return emit(config_command(args, environment(args.config_dir)), as_json)
+        ctx = context(environment(args.config_dir))
         if isinstance(ctx, Refusal):
             return emit(refused(ctx, None, None), as_json)
         result = COMMANDS[args.command](args, ctx)

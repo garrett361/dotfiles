@@ -3,7 +3,6 @@
 import asyncio
 import contextlib
 import hashlib
-import json
 import os
 import socket
 import stat
@@ -209,7 +208,3 @@ async def call(path: Path, request: Request, timeout_s: float | None = None) -> 
     if not line:
         raise Unreachable(path)
     return response_adapter().validate_json(line)
-
-
-def answer_json(response: Response) -> Mapping[str, object]:
-    return json.loads(encode(response))

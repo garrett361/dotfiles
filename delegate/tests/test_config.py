@@ -6,7 +6,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from delegate.config import (
-    CONFIG_ENV,
+    CONFIG_DIR_ENV,
     Config,
     ConfigError,
     ConfigIssue,
@@ -14,6 +14,7 @@ from delegate.config import (
     RouteConfig,
     Target,
     check_config,
+    config_dir,
     config_path,
     load_config,
     resolve_secret,
@@ -43,10 +44,22 @@ def dangling_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path | 
     return None
 
 
+def dangling_default_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path | None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    link = tmp_path / ".config" / "delegate"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "checkout" / "delegate")
+    return None
+
+
 UNREADABLE_PATHS = {
     "a dangling symlink at the default path": (dangling_default, {}),
+    "a dangling symlink as the default folder": (dangling_default_folder, {}),
     "a named path that is missing": (lambda tmp, _: tmp / "absent.toml", {}),
-    "a DG_CONFIG path that is missing": (lambda _, __: None, {CONFIG_ENV: "/nonexistent/c.toml"}),
+    "a DG_CONFIG_DIR folder that is missing": (
+        lambda _, __: None,
+        {CONFIG_DIR_ENV: "/nonexistent/delegate"},
+    ),
 }
 
 
@@ -64,9 +77,15 @@ def test_a_config_that_should_exist_but_does_not_is_unreadable(
     assert [issue.kind for issue in issues] == ["unreadable"]
 
 
-def test_the_config_path_comes_from_the_environment_or_the_default(tmp_path: Path) -> None:
-    assert config_path({CONFIG_ENV: str(tmp_path / "c.toml")}) == tmp_path / "c.toml"
-    assert config_path({}) == Path("~/.config/delegate/config.toml").expanduser()
+def test_the_config_folder_comes_from_the_environment_or_the_default(tmp_path: Path) -> None:
+    assert config_path({CONFIG_DIR_ENV: str(tmp_path)}) == tmp_path / "config.toml"
+    assert config_dir({"XDG_CONFIG_HOME": str(tmp_path)}) == tmp_path / "delegate"
+    assert config_dir({}) == Path("~/.config/delegate").expanduser()
+
+
+def test_a_named_folder_without_a_config_file_loads_the_defaults(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("notes for agents\n")
+    assert check_config(environ={CONFIG_DIR_ENV: str(tmp_path)}) == (Config(), ())
 
 
 def test_the_example_config_loads_with_its_variable_set() -> None:
@@ -362,7 +381,7 @@ def test_a_resolved_secret_never_appears_in_reprs_errors_or_dumps(tmp_path: Path
 
 def test_an_unset_key_variable_is_a_missing_variable(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as refused:
-        resolve_secret("EXAMPLE_API_KEY", {CONFIG_ENV: str(tmp_path / "c.toml")})
+        resolve_secret("EXAMPLE_API_KEY", {CONFIG_DIR_ENV: str(tmp_path)})
     assert refused.value.issues == (
         ConfigIssue(kind="missing_variable", where="EXAMPLE_API_KEY", detail="EXAMPLE_API_KEY"),
     )

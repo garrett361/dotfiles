@@ -29,7 +29,7 @@ def main() -> int:
         "HOME": os.environ["HOME"],
         "TMPDIR": str(root),
         "DG_STATE_DIR": str(root / "state"),
-        "DG_CONFIG": str(root / "config.toml"),
+        "DG_CONFIG_DIR": str(root / "config"),
         "DG_RUNTIME_DIR": str(runtime),
         "DG_FAKE": "1",
     }
