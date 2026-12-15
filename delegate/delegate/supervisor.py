@@ -295,7 +295,7 @@ class Shell:
             alias = self.store.thread_dir(self.thread.id) / "scratch"
             pending = alias.with_suffix(".next")
             pending.unlink(missing_ok=True)
-            pending.symlink_to(self.store.scratch(task_id), target_is_directory=True)
+            pending.symlink_to(self.store.scratch(task_id).resolve(), target_is_directory=True)
             os.replace(pending, alias)
 
     def check(self, task_id: TaskId, text: str | None) -> None:
@@ -371,7 +371,7 @@ class Shell:
                 thread,
                 task_id,
                 self.deps.environ,
-                scratch=self.store.thread_dir(thread.id) / "scratch",
+                scratch=(self.store.thread_dir(thread.id) / "scratch").absolute(),
             ),
             route=route_env,
             runtime_mode=thread.runtime_mode,

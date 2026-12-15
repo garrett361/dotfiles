@@ -259,3 +259,39 @@ def test_invalid_batch_group_and_options_create_nothing(world: World, case: str)
     assert result.code != 0, result
     assert world.store.tasks().tasks == ()
     assert list(world.store.tasks_dir.iterdir()) == []
+
+
+def test_json_digest_preserves_requested_values(world: World) -> None:
+    owner = world.orchestrator()
+    schema = world.root / "output.json"
+    schema.write_text('{"type":"object"}')
+    task_id = owner.dg(
+        "delegate",
+        "fake",
+        "--group",
+        "values",
+        "--output-schema",
+        str(schema),
+        input='@json {"score": 7}',
+    ).json["task_id"]
+    world.settled(task_id)
+    result = owner.dg("ls", "--group", "values", "--fields", "score")
+    assert result.json["tasks"][0]["fields"] == {"score": 7}
+
+
+def test_relative_state_directory_exports_usable_scratch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import time
+
+    from test_failure_paths import in_process
+
+    from delegate.supervisor import supervise
+
+    monkeypatch.chdir(world.root)
+    world.env["DG_STATE_DIR"] = "state"
+    world.configure("idle_close_s = 0")
+    store, deps, task = in_process(world, '@shell printf usable > "$DG_SCRATCH/note"', time.time)
+    asyncio.run(supervise(task.thread_id, deps))
+    assert (store.scratch(task.id) / "note").read_text() == "usable"
