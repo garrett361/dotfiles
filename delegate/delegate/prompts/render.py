@@ -299,4 +299,6 @@ def bounded_field(value: object, limit: int = 400) -> object:
 
 
 def cost_text(value: float, unpriced: bool, digits: int = 4) -> str:
-    return "unpriced" if unpriced else f"${value:.{digits}f}"
+    if unpriced and value == 0:
+        return "unpriced"
+    return f"${value:.{digits}f}" + ("+unpriced" if unpriced else "")

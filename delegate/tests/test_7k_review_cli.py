@@ -27,3 +27,22 @@ def test_claude_send_uses_no_id_wait(tmp_path: Path) -> None:
 def test_ls_help_explains_the_field_truncation_marker(world: World) -> None:
     result = world.orchestrator().dg("ls", "--help", json_output=False)
     assert "long values are marked [truncated]" in result.stdout
+
+
+def test_mixed_usage_total_keeps_priced_spend(world: World) -> None:
+    from dataclasses import replace
+
+    from delegate.usage import UsageTotals
+
+    owner = world.orchestrator()
+    for usage in (
+        UsageTotals(turns=1, unpriced_turns=1),
+        UsageTotals(turns=1, cost_usd=0.005, notional_usd=0.01),
+    ):
+        task_id = owner.delegate("@say done")
+        task = world.settled(task_id)
+        world.store.save(replace(task, usage=usage))
+    text = owner.dg("usage", json_output=False).stdout
+    total = next(line for line in text.splitlines() if line.startswith("total"))
+    assert "$0.0050+unpriced real" in total
+    assert "$0.0100+unpriced notional" in total
