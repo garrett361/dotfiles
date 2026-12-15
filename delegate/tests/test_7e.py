@@ -116,6 +116,9 @@ def test_upstream_prices_are_cached_and_used_for_mapped_models(
     assert calls == ["https://example.com/v1/models"]
     cache = next((store.root / "prices").glob("*.json"))
     assert json.loads(cache.read_text())["schema_version"] == 1
+    cache.write_text(json.dumps({"schema_version": 1}))
+    assert route.prices()["upstream-model"] == Price(input=2, output=6, cache_read=1)
+    assert len(calls) == 2
 
 
 def test_translator_passes_reported_cost_in_plain_and_streamed_usage() -> None:

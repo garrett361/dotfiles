@@ -75,7 +75,7 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
             if "schema_version" in record and not isinstance(record["schema_version"], dict):
                 record = unversioned(path.read_text())["prices"]
             return parse_prices(record)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, KeyError):
         pass
     request = urllib.request.Request(url, headers=headers)
     try:

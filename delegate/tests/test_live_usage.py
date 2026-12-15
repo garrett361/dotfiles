@@ -98,3 +98,17 @@ def test_running_usage_visible_in_cli_and_mcp(world: World) -> None:
     world.settled(task_id)
     assert world.task(task_id).usage.input_tokens == 20
     assert world.task(task_id).usage.turns == 1
+
+
+def test_cost_only_progress_uses_reported_cost_with_token_prices() -> None:
+    from dataclasses import replace
+
+    from delegate.types import UsageUpdated
+    from delegate.usage import Price
+
+    usage = replace(report(0), output_tokens=0, reported_cost_usd=0.25)
+    caps = replace(CAPS, prices={"fake": Price(input=1, output=2)})
+    state, _ = step(TURN, UsageUpdated(turn_id="t1", usage=usage), caps)
+    assert state.task.usage.cost_usd == 0.25
+    assert state.task.usage.input_tokens == 0
+    assert state.task.usage.turns == 0

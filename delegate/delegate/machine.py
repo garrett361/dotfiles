@@ -391,8 +391,15 @@ def usage_event(
         return state, item
     previous = dict(state.live_usage).get(item.turn_id, UsageTotals())
     if item.usage is not None or previous != UsageTotals():
+        prices = caps.prices
+        if (
+            isinstance(item, UsageUpdated)
+            and item.usage.reported_cost_usd is not None
+            and not (item.usage.input_tokens or item.usage.output_tokens)
+        ):
+            prices = {}
         totals = (
-            turn_totals(item.usage, caps.prices)
+            turn_totals(item.usage, prices)
             if item.usage is not None
             else replace(previous, turns=1)
         )
