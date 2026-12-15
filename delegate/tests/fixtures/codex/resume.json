@@ -1,12 +1,12 @@
 {
  "provider": "codex",
  "protocol": "codex.app-server",
- "version": "0.154.0",
+ "version": "0.177.4",
  "scenario": "resume",
  "metadata": {
   "model": "gpt-5.6-luna",
   "effort": "low",
-  "resume": "id-1"
+  "resume": "id-2"
  },
  "entries": [
   {
@@ -40,7 +40,7 @@
    "frame": {
     "id": 1,
     "result": {
-     "userAgent": "dg/0.154.0 (os)",
+     "userAgent": "dg/0.177.4 (os)",
      "codexHome": "~/.codex",
      "platformFamily": "unix",
      "platformOs": "macos"
@@ -71,9 +71,16 @@
      "account": {
       "type": "chatgpt",
       "email": null,
-      "planType": null
+      "planType": null,
+      "workspaceName": null
      },
-     "requiresOpenaiAuth": true
+     "userId": null,
+     "requiresOpenaiAuth": true,
+     "workspaceRouting": {
+      "chatgptAccountId": "id-1",
+      "backendOrigin": "https://example.com",
+      "accountRoutingOverride": "NO_CONSTRAINT"
+     }
     }
    }
   },
@@ -83,7 +90,7 @@
     "id": 3,
     "method": "thread/resume",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "cwd": "/work",
      "model": "gpt-5.6-luna",
      "config": {
@@ -99,7 +106,7 @@
     "id": 3,
     "result": {
      "thread": {
-      "id": "id-1",
+      "id": "id-2",
       "environments": [
        {
         "environmentId": "local",
@@ -110,8 +117,9 @@
        }
       ],
       "extra": null,
-      "sessionId": "id-1",
+      "sessionId": "id-2",
       "forkedFromId": null,
+      "attachedToThreadId": null,
       "parentThreadId": null,
       "preview": "Remember the word ZEBRA. Reply with exactly the word OK.",
       "ephemeral": false,
@@ -128,9 +136,9 @@
       "status": {
        "type": "idle"
       },
-      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T01-30-42-id-1.jsonl",
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T12-09-07-id-2.jsonl",
       "cwd": "/work",
-      "cliVersion": "0.154.0",
+      "cliVersion": "0.177.4",
       "originator": "dg",
       "source": "vscode",
       "canAcceptDirectInput": true,
@@ -140,11 +148,13 @@
       "gitInfo": null,
       "name": null,
       "daybreakEnabled": null,
+      "daybreakProgramPropagationEnrolled": false,
       "turns": []
      },
      "model": "gpt-5.6-luna",
      "modelProvider": "openai",
      "serviceTier": null,
+     "disabledPluginIds": [],
      "cwd": "/work",
      "runtimeWorkspaceRoots": [
       "/work"
@@ -153,18 +163,22 @@
      "approvalPolicy": "never",
      "approvalsReviewer": "user",
      "sandbox": {
-      "type": "readOnly",
-      "networkAccess": false
+      "type": "dangerFullAccess"
      },
-     "activePermissionProfile": {
-      "id": ":read-only",
-      "extends": null
-     },
+     "activePermissionProfile": null,
      "reasoningEffort": "low",
+     "collaborationMode": {
+      "mode": "default",
+      "settings": {
+       "model": "gpt-5.6-luna",
+       "reasoning_effort": "low",
+       "developer_instructions": "# Collaboration Mode: Default\n\nYou are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active.\n\nYour active mode changes only when new developer instructions with a different `<collaboration_mode>...</collaboration_mode>` change it; user requests or tool descriptions do not change mode by themselves. Known mode names are Default and Plan.\n\n## request_user_input availability\n\nUse the `request_user_input` tool only when it is listed in the available tools for this turn.\n\nIn Default mode, strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions.\n\nUse the `request_user_input` tool only for optional questions where the answer would materially improve the quality of the work.\n\nIf `request_user_input` returns no answers, continue with best judgment instead of asking again or treating the turn as blocked.\n\nNever use the `request_user_input` tool for permission requests or permission-related escalations.\n\nIf explicit user input is required for another reason before progress can safely continue, do not use the `request_user_input` tool. Ask the user directly with one concise plain-text question instead. Never write a multiple choice question as a textual assistant message.\n"
+      }
+     },
      "multiAgentMode": "explicitRequestOnly",
      "initialTurnsPage": null,
-     "turnsBackwardsCursor": "{\"requestedThreadId\":\"id-1\",\"rolloutOrdinal\":1,\"includeAnchor\":true,\"scope\":{\"kind\":\"turns\"}}",
-     "itemsBackwardsCursor": "{\"requestedThreadId\":\"id-1\",\"rolloutOrdinal\":8,\"includeAnchor\":true,\"scope\":{\"kind\":\"itemsByCreatedAtOrdinal\"}}"
+     "turnsBackwardsCursor": "{\"requestedThreadId\":\"id-2\",\"rolloutOrdinal\":1,\"includeAnchor\":true,\"scope\":{\"kind\":\"turns\"}}",
+     "itemsBackwardsCursor": "{\"requestedThreadId\":\"id-2\",\"rolloutOrdinal\":11,\"includeAnchor\":true,\"scope\":{\"kind\":\"itemsByCreatedAtOrdinal\"}}"
     }
    }
   },
@@ -174,7 +188,7 @@
     "id": 4,
     "method": "turn/start",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "input": [
       {
        "type": "text",
@@ -202,21 +216,21 @@
    "frame": {
     "method": "thread/tokenUsage/updated",
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "tokenUsage": {
       "total": {
-       "totalTokens": 15531,
-       "inputTokens": 15526,
-       "cachedInputTokens": 10112,
+       "totalTokens": 12862,
+       "inputTokens": 12857,
+       "cachedInputTokens": 8576,
        "cacheWriteInputTokens": 0,
        "outputTokens": 5,
        "reasoningOutputTokens": 0
       },
       "last": {
-       "totalTokens": 15531,
-       "inputTokens": 15526,
-       "cachedInputTokens": 10112,
+       "totalTokens": 12862,
+       "inputTokens": 12857,
+       "cachedInputTokens": 8576,
        "cacheWriteInputTokens": 0,
        "outputTokens": 5,
        "reasoningOutputTokens": 0
@@ -233,7 +247,9 @@
     "id": 4,
     "result": {
      "turn": {
-      "id": "id-3",
+      "id": "id-4",
+      "clientTurnId": null,
+      "rootTurnId": "id-4",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -250,9 +266,11 @@
    "frame": {
     "method": "turn/started",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-3",
+      "id": "id-4",
+      "clientTurnId": null,
+      "rootTurnId": "id-4",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -272,7 +290,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-4",
+      "id": "id-5",
       "clientId": null,
       "content": [
        {
@@ -280,10 +298,12 @@
         "text": "Which word did I ask you to remember? Reply with only that word.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-3",
+     "threadId": "id-2",
+     "turnId": "id-4",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -296,7 +316,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-4",
+      "id": "id-5",
       "clientId": null,
       "content": [
        {
@@ -304,10 +324,13 @@
         "text": "Which word did I ask you to remember? Reply with only that word.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-3",
+     "threadId": "id-2",
+     "turnId": "id-4",
+     "contentTokenCount": null,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -320,15 +343,18 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-5",
+      "moderation": null,
+      "id": "item-6",
       "text": "",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-3",
+     "threadId": "id-2",
+     "turnId": "id-4",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -341,15 +367,19 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-5",
+      "moderation": null,
+      "id": "item-6",
       "text": "ZEBRA",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-3",
+     "threadId": "id-2",
+     "turnId": "id-4",
+     "contentTokenCount": 4,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -360,21 +390,21 @@
    "frame": {
     "method": "thread/tokenUsage/updated",
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-3",
+     "threadId": "id-2",
+     "turnId": "id-4",
      "tokenUsage": {
       "total": {
-       "totalTokens": 31090,
-       "inputTokens": 31078,
-       "cachedInputTokens": 25635,
+       "totalTokens": 25752,
+       "inputTokens": 25740,
+       "cachedInputTokens": 21430,
        "cacheWriteInputTokens": 0,
        "outputTokens": 12,
        "reasoningOutputTokens": 0
       },
       "last": {
-       "totalTokens": 15559,
-       "inputTokens": 15552,
-       "cachedInputTokens": 15523,
+       "totalTokens": 12890,
+       "inputTokens": 12883,
+       "cachedInputTokens": 12854,
        "cacheWriteInputTokens": 0,
        "outputTokens": 7,
        "reasoningOutputTokens": 0
@@ -395,12 +425,12 @@
       "limitName": null,
       "normalModelSlug": null,
       "primary": {
-       "usedPercent": 0,
+       "usedPercent": 100,
        "windowDurationMins": 300,
-       "resetsAt": 1797327432
+       "resetsAt": 1797363750
       },
       "secondary": {
-       "usedPercent": 0,
+       "usedPercent": 47,
        "windowDurationMins": 10080,
        "resetsAt": 1797914232
       },
@@ -423,18 +453,23 @@
    "frame": {
     "method": "turn/completed",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-3",
+      "id": "id-4",
+      "clientTurnId": null,
+      "rootTurnId": "id-4",
       "items": [
        {
         "type": "agentMessage",
-        "id": "item-5",
+        "moderation": null,
+        "id": "item-6",
         "text": "ZEBRA",
         "phase": "final_answer",
         "memoryCitation": null,
         "delivery": null,
-        "questions": null
+        "questions": null,
+        "startedAtMs": 0,
+        "completedAtMs": 0
        }
       ],
       "itemsView": "summary",
@@ -454,7 +489,7 @@
     "id": 5,
     "method": "thread/backgroundTerminals/clean",
     "params": {
-     "threadId": "id-1"
+     "threadId": "id-2"
     }
    }
   },

@@ -1,7 +1,7 @@
 {
  "provider": "codex",
  "protocol": "codex.app-server",
- "version": "0.154.0",
+ "version": "0.177.4",
  "scenario": "question",
  "metadata": {
   "model": "gpt-5.6-luna",
@@ -39,7 +39,7 @@
    "frame": {
     "id": 1,
     "result": {
-     "userAgent": "dg/0.154.0 (os)",
+     "userAgent": "dg/0.177.4 (os)",
      "codexHome": "~/.codex",
      "platformFamily": "unix",
      "platformOs": "macos"
@@ -70,9 +70,16 @@
      "account": {
       "type": "chatgpt",
       "email": null,
-      "planType": null
+      "planType": null,
+      "workspaceName": null
      },
-     "requiresOpenaiAuth": true
+     "userId": null,
+     "requiresOpenaiAuth": true,
+     "workspaceRouting": {
+      "chatgptAccountId": "id-1",
+      "backendOrigin": "https://example.com",
+      "accountRoutingOverride": "NO_CONSTRAINT"
+     }
     }
    }
   },
@@ -96,7 +103,7 @@
     "id": 3,
     "result": {
      "thread": {
-      "id": "id-1",
+      "id": "id-2",
       "environments": [
        {
         "environmentId": "local",
@@ -107,8 +114,9 @@
        }
       ],
       "extra": null,
-      "sessionId": "id-1",
+      "sessionId": "id-2",
       "forkedFromId": null,
+      "attachedToThreadId": null,
       "parentThreadId": null,
       "preview": "",
       "ephemeral": false,
@@ -125,9 +133,9 @@
       "status": {
        "type": "idle"
       },
-      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T01-30-27-id-1.jsonl",
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T12-08-58-id-2.jsonl",
       "cwd": "/work",
-      "cliVersion": "0.154.0",
+      "cliVersion": "0.177.4",
       "originator": "dg",
       "source": "vscode",
       "canAcceptDirectInput": true,
@@ -137,11 +145,13 @@
       "gitInfo": null,
       "name": null,
       "daybreakEnabled": null,
+      "daybreakProgramPropagationEnrolled": false,
       "turns": []
      },
      "model": "gpt-5.6-luna",
      "modelProvider": "openai",
      "serviceTier": null,
+     "disabledPluginIds": [],
      "cwd": "/work",
      "runtimeWorkspaceRoots": [
       "/work"
@@ -168,7 +178,7 @@
     "id": 4,
     "method": "turn/start",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "input": [
       {
        "type": "text",
@@ -197,7 +207,9 @@
     "id": 4,
     "result": {
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -214,9 +226,11 @@
    "frame": {
     "method": "turn/started",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -236,7 +250,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-3",
+      "id": "id-4",
       "clientId": null,
       "content": [
        {
@@ -244,10 +258,12 @@
         "text": "Before anything else, use the request_user_input tool to ask me which color I prefer, with exactly two options: red and blue. After I answer, reply with only the color I chose.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -260,7 +276,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-3",
+      "id": "id-4",
       "clientId": null,
       "content": [
        {
@@ -268,10 +284,13 @@
         "text": "Before anything else, use the request_user_input tool to ask me which color I prefer, with exactly two options: red and blue. After I answer, reply with only the color I chose.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": null,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -280,74 +299,26 @@
   {
    "type": "emit_inbound",
    "frame": {
-    "method": "item/tool/requestUserInput",
-    "id": 0,
-    "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
-     "itemId": "item-4",
-     "questions": [
-      {
-       "id": "preferred_color",
-       "header": "Color",
-       "question": "Which color do you prefer?",
-       "isOther": true,
-       "isSecret": false,
-       "options": [
-        {
-         "label": "Red",
-         "description": "Choose red."
-        },
-        {
-         "label": "Blue",
-         "description": "Choose blue."
-        }
-       ]
-      }
-     ],
-     "isBlocking": true,
-     "autoResolutionMs": null
-    }
-   }
-  },
-  {
-   "type": "expect_outbound",
-   "frame": {
-    "id": 0,
-    "result": {
-     "answers": {
-      "preferred_color": {
-       "answers": [
-        "Blue"
-       ]
-      }
-     }
-    }
-   }
-  },
-  {
-   "type": "emit_inbound",
-   "frame": {
     "method": "thread/tokenUsage/updated",
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "tokenUsage": {
       "total": {
-       "totalTokens": 17182,
-       "inputTokens": 17098,
-       "cachedInputTokens": 10112,
+       "totalTokens": 14752,
+       "inputTokens": 14678,
+       "cachedInputTokens": 0,
        "cacheWriteInputTokens": 0,
-       "outputTokens": 84,
-       "reasoningOutputTokens": 21
+       "outputTokens": 74,
+       "reasoningOutputTokens": 36
       },
       "last": {
-       "totalTokens": 17182,
-       "inputTokens": 17098,
-       "cachedInputTokens": 10112,
+       "totalTokens": 14752,
+       "inputTokens": 14678,
+       "cachedInputTokens": 0,
        "cacheWriteInputTokens": 0,
-       "outputTokens": 84,
-       "reasoningOutputTokens": 21
+       "outputTokens": 74,
+       "reasoningOutputTokens": 36
       },
       "modelContextWindow": 258400
      }
@@ -365,12 +336,123 @@
       "limitName": null,
       "normalModelSlug": null,
       "primary": {
-       "usedPercent": 0,
+       "usedPercent": 100,
        "windowDurationMins": 300,
-       "resetsAt": 1797327432
+       "resetsAt": 1797363750
       },
       "secondary": {
-       "usedPercent": 0,
+       "usedPercent": 47,
+       "windowDurationMins": 10080,
+       "resetsAt": 1797914232
+      },
+      "credits": {
+       "hasCredits": true,
+       "unlimited": false,
+       "balance": null
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": null,
+      "rateLimitReachedType": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/tool/requestUserInput",
+    "id": 0,
+    "params": {
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "itemId": "exec-id-5",
+     "questions": [
+      {
+       "id": "color",
+       "header": "Color",
+       "question": "Which color do you prefer?",
+       "isOther": true,
+       "isSecret": false,
+       "options": [
+        {
+         "label": "red",
+         "description": "Choose red."
+        },
+        {
+         "label": "blue",
+         "description": "Choose blue."
+        }
+       ]
+      }
+     ],
+     "isBlocking": true,
+     "autoResolutionMs": null
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 0,
+    "result": {
+     "answers": {
+      "color": {
+       "answers": [
+        "blue"
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "tokenUsage": {
+      "total": {
+       "totalTokens": 29873,
+       "inputTokens": 29722,
+       "cachedInputTokens": 14675,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 151,
+       "reasoningOutputTokens": 36
+      },
+      "last": {
+       "totalTokens": 15121,
+       "inputTokens": 15044,
+       "cachedInputTokens": 14675,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 77,
+       "reasoningOutputTokens": 0
+      },
+      "modelContextWindow": 258400
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 100,
+       "windowDurationMins": 300,
+       "resetsAt": 1797363750
+      },
+      "secondary": {
+       "usedPercent": 47,
        "windowDurationMins": 10080,
        "resetsAt": 1797914232
       },
@@ -395,15 +477,18 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-5",
+      "moderation": null,
+      "id": "item-6",
       "text": "",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -416,15 +501,19 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-5",
-      "text": "Blue",
+      "moderation": null,
+      "id": "item-6",
+      "text": "blue",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": 2,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -435,21 +524,21 @@
    "frame": {
     "method": "thread/tokenUsage/updated",
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "tokenUsage": {
       "total": {
-       "totalTokens": 34393,
-       "inputTokens": 34304,
-       "cachedInputTokens": 27207,
+       "totalTokens": 45033,
+       "inputTokens": 44877,
+       "cachedInputTokens": 29716,
        "cacheWriteInputTokens": 0,
-       "outputTokens": 89,
-       "reasoningOutputTokens": 21
+       "outputTokens": 156,
+       "reasoningOutputTokens": 36
       },
       "last": {
-       "totalTokens": 17211,
-       "inputTokens": 17206,
-       "cachedInputTokens": 17095,
+       "totalTokens": 15160,
+       "inputTokens": 15155,
+       "cachedInputTokens": 15041,
        "cacheWriteInputTokens": 0,
        "outputTokens": 5,
        "reasoningOutputTokens": 0
@@ -470,12 +559,12 @@
       "limitName": null,
       "normalModelSlug": null,
       "primary": {
-       "usedPercent": 0,
+       "usedPercent": 100,
        "windowDurationMins": 300,
-       "resetsAt": 1797327432
+       "resetsAt": 1797363750
       },
       "secondary": {
-       "usedPercent": 0,
+       "usedPercent": 47,
        "windowDurationMins": 10080,
        "resetsAt": 1797914232
       },
@@ -498,18 +587,23 @@
    "frame": {
     "method": "turn/completed",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [
        {
         "type": "agentMessage",
-        "id": "item-5",
-        "text": "Blue",
+        "moderation": null,
+        "id": "item-6",
+        "text": "blue",
         "phase": "final_answer",
         "memoryCitation": null,
         "delivery": null,
-        "questions": null
+        "questions": null,
+        "startedAtMs": 0,
+        "completedAtMs": 0
        }
       ],
       "itemsView": "summary",
@@ -529,7 +623,7 @@
     "id": 5,
     "method": "thread/backgroundTerminals/clean",
     "params": {
-     "threadId": "id-1"
+     "threadId": "id-2"
     }
    }
   },

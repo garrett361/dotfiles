@@ -1,7 +1,7 @@
 {
  "provider": "codex",
  "protocol": "codex.app-server",
- "version": "0.154.0",
+ "version": "0.177.4",
  "scenario": "usage_limit",
  "metadata": {
   "synthesized": "start, with the frames T3's codexUsageLimitError reads"
@@ -38,7 +38,7 @@
    "frame": {
     "id": 1,
     "result": {
-     "userAgent": "dg/0.154.0 (os)",
+     "userAgent": "dg/0.177.4 (os)",
      "codexHome": "~/.codex",
      "platformFamily": "unix",
      "platformOs": "macos"
@@ -69,9 +69,16 @@
      "account": {
       "type": "chatgpt",
       "email": null,
-      "planType": null
+      "planType": null,
+      "workspaceName": null
      },
-     "requiresOpenaiAuth": true
+     "userId": null,
+     "requiresOpenaiAuth": true,
+     "workspaceRouting": {
+      "chatgptAccountId": "id-1",
+      "backendOrigin": "https://example.com",
+      "accountRoutingOverride": "NO_CONSTRAINT"
+     }
     }
    }
   },
@@ -95,7 +102,7 @@
     "id": 3,
     "result": {
      "thread": {
-      "id": "id-1",
+      "id": "id-2",
       "environments": [
        {
         "environmentId": "local",
@@ -106,8 +113,9 @@
        }
       ],
       "extra": null,
-      "sessionId": "id-1",
+      "sessionId": "id-2",
       "forkedFromId": null,
+      "attachedToThreadId": null,
       "parentThreadId": null,
       "preview": "",
       "ephemeral": false,
@@ -124,9 +132,9 @@
       "status": {
        "type": "idle"
       },
-      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T01-29-41-id-1.jsonl",
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T12-08-45-id-2.jsonl",
       "cwd": "/work",
-      "cliVersion": "0.154.0",
+      "cliVersion": "0.177.4",
       "originator": "dg",
       "source": "vscode",
       "canAcceptDirectInput": true,
@@ -136,11 +144,13 @@
       "gitInfo": null,
       "name": null,
       "daybreakEnabled": null,
+      "daybreakProgramPropagationEnrolled": false,
       "turns": []
      },
      "model": "gpt-5.6-luna",
      "modelProvider": "openai",
      "serviceTier": null,
+     "disabledPluginIds": [],
      "cwd": "/work",
      "runtimeWorkspaceRoots": [
       "/work"
@@ -167,7 +177,7 @@
     "id": 4,
     "method": "turn/start",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "input": [
       {
        "type": "text",
@@ -196,7 +206,9 @@
     "id": 4,
     "result": {
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -213,9 +225,11 @@
    "frame": {
     "method": "turn/started",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -256,8 +270,8 @@
       "additionalDetails": null
      },
      "willRetry": false,
-     "threadId": "id-1",
-     "turnId": "id-2"
+     "threadId": "id-2",
+     "turnId": "id-3"
     }
    }
   },
@@ -266,9 +280,9 @@
    "frame": {
     "method": "turn/completed",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
       "items": [],
       "status": "failed",
       "error": {
@@ -289,7 +303,7 @@
     "id": 5,
     "method": "thread/backgroundTerminals/clean",
     "params": {
-     "threadId": "id-1"
+     "threadId": "id-2"
     }
    }
   },

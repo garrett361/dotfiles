@@ -1,7 +1,7 @@
 {
  "provider": "codex",
  "protocol": "codex.app-server",
- "version": "0.154.0",
+ "version": "0.177.4",
  "scenario": "approval",
  "metadata": {
   "model": "gpt-5.6-luna",
@@ -39,7 +39,7 @@
    "frame": {
     "id": 1,
     "result": {
-     "userAgent": "dg/0.154.0 (os)",
+     "userAgent": "dg/0.177.4 (os)",
      "codexHome": "~/.codex",
      "platformFamily": "unix",
      "platformOs": "macos"
@@ -70,9 +70,16 @@
      "account": {
       "type": "chatgpt",
       "email": null,
-      "planType": null
+      "planType": null,
+      "workspaceName": null
      },
-     "requiresOpenaiAuth": true
+     "userId": null,
+     "requiresOpenaiAuth": true,
+     "workspaceRouting": {
+      "chatgptAccountId": "id-1",
+      "backendOrigin": "https://example.com",
+      "accountRoutingOverride": "NO_CONSTRAINT"
+     }
     }
    }
   },
@@ -96,7 +103,7 @@
     "id": 3,
     "result": {
      "thread": {
-      "id": "id-1",
+      "id": "id-2",
       "environments": [
        {
         "environmentId": "local",
@@ -107,8 +114,9 @@
        }
       ],
       "extra": null,
-      "sessionId": "id-1",
+      "sessionId": "id-2",
       "forkedFromId": null,
+      "attachedToThreadId": null,
       "parentThreadId": null,
       "preview": "",
       "ephemeral": false,
@@ -125,9 +133,9 @@
       "status": {
        "type": "idle"
       },
-      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T01-30-23-id-1.jsonl",
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T12-08-49-id-2.jsonl",
       "cwd": "/work",
-      "cliVersion": "0.154.0",
+      "cliVersion": "0.177.4",
       "originator": "dg",
       "source": "vscode",
       "canAcceptDirectInput": true,
@@ -137,11 +145,13 @@
       "gitInfo": null,
       "name": null,
       "daybreakEnabled": null,
+      "daybreakProgramPropagationEnrolled": false,
       "turns": []
      },
      "model": "gpt-5.6-luna",
      "modelProvider": "openai",
      "serviceTier": null,
+     "disabledPluginIds": [],
      "cwd": "/work",
      "runtimeWorkspaceRoots": [
       "/work"
@@ -168,7 +178,7 @@
     "id": 4,
     "method": "turn/start",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "input": [
       {
        "type": "text",
@@ -197,7 +207,9 @@
     "id": 4,
     "result": {
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -214,9 +226,11 @@
    "frame": {
     "method": "turn/started",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -236,7 +250,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-3",
+      "id": "id-4",
       "clientId": null,
       "content": [
        {
@@ -244,10 +258,12 @@
         "text": "Create a file named approved.txt containing the word yes, then reply with exactly the word DONE.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -260,7 +276,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-3",
+      "id": "id-4",
       "clientId": null,
       "content": [
        {
@@ -268,10 +284,13 @@
         "text": "Create a file named approved.txt containing the word yes, then reply with exactly the word DONE.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": null,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -284,15 +303,18 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-4",
+      "moderation": null,
+      "id": "item-5",
       "text": "",
       "phase": "commentary",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -305,15 +327,19 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-4",
-      "text": "I\u2019ll create `approved.txt` with the requested content.",
+      "moderation": null,
+      "id": "item-5",
+      "text": "I\u2019m creating `approved.txt` with the requested content.",
       "phase": "commentary",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": 13,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -326,7 +352,7 @@
     "params": {
      "item": {
       "type": "fileChange",
-      "id": "exec-id-5",
+      "id": "exec-id-6",
       "changes": [
        {
         "path": "/work/approved.txt",
@@ -336,10 +362,12 @@
         "diff": "yes\n"
        }
       ],
-      "status": "inProgress"
+      "status": "inProgress",
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -351,9 +379,9 @@
     "method": "item/fileChange/requestApproval",
     "id": 0,
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
-     "itemId": "exec-id-5",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "itemId": "exec-id-6",
      "startedAtMs": 0,
      "reason": null,
      "grantRoot": null
@@ -376,7 +404,7 @@
     "params": {
      "item": {
       "type": "fileChange",
-      "id": "exec-id-5",
+      "id": "exec-id-6",
       "changes": [
        {
         "path": "/work/approved.txt",
@@ -386,10 +414,13 @@
         "diff": "yes\n"
        }
       ],
-      "status": "completed"
+      "status": "completed",
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": null,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -400,24 +431,24 @@
    "frame": {
     "method": "thread/tokenUsage/updated",
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "tokenUsage": {
       "total": {
-       "totalTokens": 15652,
-       "inputTokens": 15548,
-       "cachedInputTokens": 10112,
+       "totalTokens": 13032,
+       "inputTokens": 12898,
+       "cachedInputTokens": 8576,
        "cacheWriteInputTokens": 0,
-       "outputTokens": 104,
-       "reasoningOutputTokens": 45
+       "outputTokens": 134,
+       "reasoningOutputTokens": 32
       },
       "last": {
-       "totalTokens": 15652,
-       "inputTokens": 15548,
-       "cachedInputTokens": 10112,
+       "totalTokens": 13032,
+       "inputTokens": 12898,
+       "cachedInputTokens": 8576,
        "cacheWriteInputTokens": 0,
-       "outputTokens": 104,
-       "reasoningOutputTokens": 45
+       "outputTokens": 134,
+       "reasoningOutputTokens": 32
       },
       "modelContextWindow": 258400
      }
@@ -435,12 +466,12 @@
       "limitName": null,
       "normalModelSlug": null,
       "primary": {
-       "usedPercent": 0,
+       "usedPercent": 100,
        "windowDurationMins": 300,
-       "resetsAt": 1797327432
+       "resetsAt": 1797363750
       },
       "secondary": {
-       "usedPercent": 0,
+       "usedPercent": 47,
        "windowDurationMins": 10080,
        "resetsAt": 1797914232
       },
@@ -465,15 +496,18 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-6",
+      "moderation": null,
+      "id": "item-7",
       "text": "",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -486,15 +520,19 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-6",
+      "moderation": null,
+      "id": "item-7",
       "text": "DONE",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": 2,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -505,24 +543,24 @@
    "frame": {
     "method": "thread/tokenUsage/updated",
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "tokenUsage": {
       "total": {
-       "totalTokens": 31344,
-       "inputTokens": 31224,
-       "cachedInputTokens": 25657,
+       "totalTokens": 26111,
+       "inputTokens": 25954,
+       "cachedInputTokens": 21471,
        "cacheWriteInputTokens": 0,
-       "outputTokens": 120,
-       "reasoningOutputTokens": 54
+       "outputTokens": 157,
+       "reasoningOutputTokens": 48
       },
       "last": {
-       "totalTokens": 15692,
-       "inputTokens": 15676,
-       "cachedInputTokens": 15545,
+       "totalTokens": 13079,
+       "inputTokens": 13056,
+       "cachedInputTokens": 12895,
        "cacheWriteInputTokens": 0,
-       "outputTokens": 16,
-       "reasoningOutputTokens": 9
+       "outputTokens": 23,
+       "reasoningOutputTokens": 16
       },
       "modelContextWindow": 258400
      }
@@ -540,12 +578,12 @@
       "limitName": null,
       "normalModelSlug": null,
       "primary": {
-       "usedPercent": 0,
+       "usedPercent": 100,
        "windowDurationMins": 300,
-       "resetsAt": 1797327432
+       "resetsAt": 1797363750
       },
       "secondary": {
-       "usedPercent": 0,
+       "usedPercent": 47,
        "windowDurationMins": 10080,
        "resetsAt": 1797914232
       },
@@ -568,18 +606,23 @@
    "frame": {
     "method": "turn/completed",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [
        {
         "type": "agentMessage",
-        "id": "item-6",
+        "moderation": null,
+        "id": "item-7",
         "text": "DONE",
         "phase": "final_answer",
         "memoryCitation": null,
         "delivery": null,
-        "questions": null
+        "questions": null,
+        "startedAtMs": 0,
+        "completedAtMs": 0
        }
       ],
       "itemsView": "summary",
@@ -599,7 +642,7 @@
     "id": 5,
     "method": "thread/backgroundTerminals/clean",
     "params": {
-     "threadId": "id-1"
+     "threadId": "id-2"
     }
    }
   },

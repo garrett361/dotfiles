@@ -68,6 +68,9 @@ SCRUBBED: Mapping[str, object] = {
     "serverName": None,
     "email": None,
     "planType": None,
+    "backendOrigin": "https://example.com",
+    "workspaceName": None,
+    "userId": None,
 }
 KEPT_ITEMS = frozenset({*wire.ITEMS, "userMessage"})
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -381,6 +384,12 @@ def usage_limit(start: dict) -> dict:
             thread_id = frame["params"]["threadId"]
             turn_id = frame["params"]["turn"]["id"]
             break
+    completed = next(
+        index
+        for index, entry in enumerate(start["entries"])
+        if entry.get("frame", {}).get("method") == "turn/completed"
+    )
+    closing = start["entries"][completed + 1 :]
     error = {
         "message": "You've hit your usage limit. Try again later.",
         "codexErrorInfo": "usageLimitExceeded",
@@ -424,7 +433,7 @@ def usage_limit(start: dict) -> dict:
         "entries": [
             *head,
             *({"type": "emit_inbound", "frame": frame} for frame in tail),
-            {"type": "runtime_exit", "status": "success"},
+            *closing,
         ],
     }
 
@@ -599,7 +608,7 @@ def test_resume_continues_the_recorded_thread(tmp_path: Path) -> None:
     assert messages(outcome)[-1] == "ZEBRA"
     usage = ended(outcome).usage
     assert usage is not None
-    assert (usage.input_tokens, usage.output_tokens) == (15552, 7)
+    assert (usage.input_tokens, usage.output_tokens) == (12883, 7)
 
 
 def test_a_crashed_app_server_fails_the_session(tmp_path: Path) -> None:

@@ -1,7 +1,7 @@
 {
  "provider": "codex",
  "protocol": "codex.app-server",
- "version": "0.154.0",
+ "version": "0.177.4",
  "scenario": "start",
  "metadata": {
   "model": "gpt-5.6-luna",
@@ -39,7 +39,7 @@
    "frame": {
     "id": 1,
     "result": {
-     "userAgent": "dg/0.154.0 (os)",
+     "userAgent": "dg/0.177.4 (os)",
      "codexHome": "~/.codex",
      "platformFamily": "unix",
      "platformOs": "macos"
@@ -70,9 +70,16 @@
      "account": {
       "type": "chatgpt",
       "email": null,
-      "planType": null
+      "planType": null,
+      "workspaceName": null
      },
-     "requiresOpenaiAuth": true
+     "userId": null,
+     "requiresOpenaiAuth": true,
+     "workspaceRouting": {
+      "chatgptAccountId": "id-1",
+      "backendOrigin": "https://example.com",
+      "accountRoutingOverride": "NO_CONSTRAINT"
+     }
     }
    }
   },
@@ -96,7 +103,7 @@
     "id": 3,
     "result": {
      "thread": {
-      "id": "id-1",
+      "id": "id-2",
       "environments": [
        {
         "environmentId": "local",
@@ -107,8 +114,9 @@
        }
       ],
       "extra": null,
-      "sessionId": "id-1",
+      "sessionId": "id-2",
       "forkedFromId": null,
+      "attachedToThreadId": null,
       "parentThreadId": null,
       "preview": "",
       "ephemeral": false,
@@ -125,9 +133,9 @@
       "status": {
        "type": "idle"
       },
-      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T01-29-41-id-1.jsonl",
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T12-08-45-id-2.jsonl",
       "cwd": "/work",
-      "cliVersion": "0.154.0",
+      "cliVersion": "0.177.4",
       "originator": "dg",
       "source": "vscode",
       "canAcceptDirectInput": true,
@@ -137,11 +145,13 @@
       "gitInfo": null,
       "name": null,
       "daybreakEnabled": null,
+      "daybreakProgramPropagationEnrolled": false,
       "turns": []
      },
      "model": "gpt-5.6-luna",
      "modelProvider": "openai",
      "serviceTier": null,
+     "disabledPluginIds": [],
      "cwd": "/work",
      "runtimeWorkspaceRoots": [
       "/work"
@@ -168,7 +178,7 @@
     "id": 4,
     "method": "turn/start",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "input": [
       {
        "type": "text",
@@ -197,7 +207,9 @@
     "id": 4,
     "result": {
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -214,9 +226,11 @@
    "frame": {
     "method": "turn/started",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [],
       "itemsView": "notLoaded",
       "status": "inProgress",
@@ -236,7 +250,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-3",
+      "id": "id-4",
       "clientId": null,
       "content": [
        {
@@ -244,10 +258,12 @@
         "text": "Reply with exactly the word PONG and nothing else.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -260,7 +276,7 @@
     "params": {
      "item": {
       "type": "userMessage",
-      "id": "id-3",
+      "id": "id-4",
       "clientId": null,
       "content": [
        {
@@ -268,10 +284,13 @@
         "text": "Reply with exactly the word PONG and nothing else.",
         "text_elements": []
        }
-      ]
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": null,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -284,15 +303,18 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-4",
+      "moderation": null,
+      "id": "item-5",
       "text": "",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "startedAtMs": 0
     },
     "emittedAtMs": 0
@@ -305,15 +327,19 @@
     "params": {
      "item": {
       "type": "agentMessage",
-      "id": "item-4",
+      "moderation": null,
+      "id": "item-5",
       "text": "PONG",
       "phase": "final_answer",
       "memoryCitation": null,
       "delivery": null,
-      "questions": null
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": 0
      },
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": 3,
      "completedAtMs": 0
     },
     "emittedAtMs": 0
@@ -324,21 +350,21 @@
    "frame": {
     "method": "thread/tokenUsage/updated",
     "params": {
-     "threadId": "id-1",
-     "turnId": "id-2",
+     "threadId": "id-2",
+     "turnId": "id-3",
      "tokenUsage": {
       "total": {
-       "totalTokens": 15535,
-       "inputTokens": 15529,
-       "cachedInputTokens": 10112,
+       "totalTokens": 12860,
+       "inputTokens": 12854,
+       "cachedInputTokens": 8576,
        "cacheWriteInputTokens": 0,
        "outputTokens": 6,
        "reasoningOutputTokens": 0
       },
       "last": {
-       "totalTokens": 15535,
-       "inputTokens": 15529,
-       "cachedInputTokens": 10112,
+       "totalTokens": 12860,
+       "inputTokens": 12854,
+       "cachedInputTokens": 8576,
        "cacheWriteInputTokens": 0,
        "outputTokens": 6,
        "reasoningOutputTokens": 0
@@ -359,12 +385,12 @@
       "limitName": null,
       "normalModelSlug": null,
       "primary": {
-       "usedPercent": 0,
+       "usedPercent": 100,
        "windowDurationMins": 300,
-       "resetsAt": 1797327432
+       "resetsAt": 1797363750
       },
       "secondary": {
-       "usedPercent": 0,
+       "usedPercent": 47,
        "windowDurationMins": 10080,
        "resetsAt": 1797914232
       },
@@ -387,18 +413,23 @@
    "frame": {
     "method": "turn/completed",
     "params": {
-     "threadId": "id-1",
+     "threadId": "id-2",
      "turn": {
-      "id": "id-2",
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
       "items": [
        {
         "type": "agentMessage",
-        "id": "item-4",
+        "moderation": null,
+        "id": "item-5",
         "text": "PONG",
         "phase": "final_answer",
         "memoryCitation": null,
         "delivery": null,
-        "questions": null
+        "questions": null,
+        "startedAtMs": 0,
+        "completedAtMs": 0
        }
       ],
       "itemsView": "summary",
@@ -418,7 +449,7 @@
     "id": 5,
     "method": "thread/backgroundTerminals/clean",
     "params": {
-     "threadId": "id-1"
+     "threadId": "id-2"
     }
    }
   },
