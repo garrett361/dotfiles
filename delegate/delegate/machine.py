@@ -342,22 +342,20 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
                 for effect in effects
             )
             after = replace(after, task=task)
-        persist_activity = (
-            not isinstance(item, (Message, ToolCall))
-            or original.stall_at is not None
-            or original.last_event_at is None
-            or int(after.task.last_event_at or 0) != int(original.last_event_at)
-        )
         if (
-            after.task != original
-            and persist_activity
+            original.stall_at is not None
+            and after.task != original
             and not any(
                 isinstance(effect, Record) and effect.task.id == after.task.id for effect in effects
             )
         ):
             effects = (Record(task=after.task), *effects)
-    if after.task.usage != original.usage and not any(
-        isinstance(effect, Record) and effect.task.id == after.task.id for effect in effects
+    if (
+        after.task.usage is not original.usage
+        and not any(
+            isinstance(effect, Record) and effect.task.id == after.task.id for effect in effects
+        )
+        and after.task.usage != original.usage
     ):
         effects = (Record(task=after.task), *effects)
     if caps.now is not None:

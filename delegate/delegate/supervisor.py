@@ -194,11 +194,12 @@ class Shell:
         self.live: Live | None = None
         self.task_id: TaskId = TaskId("")
         self.has_schema = False
-        self.turn_tasks = {
-            event["turn_id"]: TaskId(event["task_id"])
-            for event in self.store.thread_events(thread.id)
-            if event["type"] == "TurnStarted" and event.get("task_id") is not None
-        }
+        self.turn_tasks: dict[str, TaskId] = {}
+        for event in self.store.thread_events(thread.id):
+            if event["type"] == "TurnStarted" and event.get("task_id") is not None:
+                self.turn_tasks[event["turn_id"]] = TaskId(event["task_id"])
+            elif event["type"] == "TurnEnded":
+                self.turn_tasks.pop(event["turn_id"], None)
         self.can_push = self.owner_can_push()
         self.prices = self.model_prices()
 

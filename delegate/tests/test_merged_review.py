@@ -61,3 +61,24 @@ def test_late_usage_is_owned_by_its_task() -> None:
     assert state.task.usage == before
     first, _ = usage_event(first, late, CAPS)
     assert first.task.usage.input_tokens == 90
+
+
+def test_activity_does_not_write_every_event() -> None:
+    from dataclasses import replace
+
+    from test_machine import CAPS, TURN
+
+    from delegate.machine import Record, step
+    from delegate.types import Message
+
+    state = TURN
+    writes = 0
+    for now in range(100):
+        state, effects = step(
+            state,
+            Message(turn_id="t1", text="progress"),
+            replace(CAPS, now=float(now), stall_s=600),
+        )
+        writes += sum(isinstance(effect, Record) for effect in effects)
+    assert state.task.last_event_at == 99
+    assert writes <= 10
