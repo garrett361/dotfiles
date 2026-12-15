@@ -311,3 +311,13 @@ def test_relative_state_directory_exports_usable_scratch(
     store, deps, task = in_process(world, '@shell printf usable > "$DG_SCRATCH/note"', time.time)
     asyncio.run(supervise(task.thread_id, deps))
     assert (store.scratch(task.id) / "note").read_text() == "usable"
+
+
+def test_multi_target_refuses_the_whole_batch_over_max_running(world: World) -> None:
+    world.configure("max_running = 1")
+    owner = world.orchestrator()
+    result = owner.dg("delegate", "fake", "rigid", input="@gate")
+    assert result.code != 0
+    assert world.store.tasks().tasks == ()
+    assert list(world.store.tasks_dir.iterdir()) == []
+    assert list(world.store.threads_dir.iterdir()) == []

@@ -425,14 +425,7 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
     checked = await prepare(req, owner=owner, services=services)
     if isinstance(checked, Refusal):
         return checked
-    target, parent, limits = checked.target, checked.parent, checked.limits
-    modes, depth, max_depth = checked.modes, checked.depth, checked.max_depth
-    config, store, spawn, config_dir = (
-        services.config,
-        services.store,
-        services.spawn,
-        services.config_dir,
-    )
+    limits, store = checked.limits, services.store
     root = root_owner(store, owner)
     with store.lock(root, admission=True), tree_locks(store, root, owner):
         thread_id, task_id = store.new_thread_id(), store.new_task_id()
@@ -453,37 +446,57 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         if refusal is not None:
             discard(store, thread_id, task_id)
             return refusal
-        now = time.time()
-        thread = Thread(
-            id=thread_id,
-            target=target,
-            cwd=req.cwd,
-            owner=owner,
-            runtime_mode=modes[0],
-            interaction_mode=modes[1],
-            depth=depth,
-            max_depth=max_depth,
-            created=now,
-            usage_model=config.routes[target.route].models.get(target.model, target.model)
-            if target.route in config.routes
-            else target.model,
-            limits=limits,
-            config_dir=config_dir if parent is None else parent.config_dir,
-        )
-        created = new_task(
-            task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
-        )
-        task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.timeout_s)
-        prompt = first_prompt(req, owner, target, config)
-        store.create(thread, task, req.brief, prompt, req.output_schema)
-        if req.group is not None:
-            store.join_group(owner, req.group, task.id)
+        task = create_prepared(req, checked, owner, services, thread_id, task_id)
+    return await launch(task, services)
+
+
+def create_prepared(
+    req: DelegateRequest,
+    checked: Prepared,
+    owner: Owner,
+    services: Services,
+    thread_id: ThreadId,
+    task_id: TaskId,
+) -> Task:
+    target, parent, limits = checked.target, checked.parent, checked.limits
+    modes, depth, max_depth = checked.modes, checked.depth, checked.max_depth
+    config, store, config_dir = services.config, services.store, services.config_dir
+    now = time.time()
+    thread = Thread(
+        id=thread_id,
+        target=target,
+        cwd=req.cwd,
+        owner=owner,
+        runtime_mode=modes[0],
+        interaction_mode=modes[1],
+        depth=depth,
+        max_depth=max_depth,
+        created=now,
+        usage_model=config.routes[target.route].models.get(target.model, target.model)
+        if target.route in config.routes
+        else target.model,
+        limits=limits,
+        config_dir=config_dir if parent is None else parent.config_dir,
+    )
+    created = new_task(
+        task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
+    )
+    task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.timeout_s)
+    prompt = first_prompt(req, owner, target, config)
+    store.create(thread, task, req.brief, prompt, req.output_schema)
+    if req.group is not None:
+        store.join_group(owner, req.group, task.id)
+    return task
+
+
+async def launch(task: Task, services: Services) -> Task:
+    store, spawn = services.store, services.spawn
     try:
-        started = await asyncio.to_thread(spawn, thread.id)
+        started = await asyncio.to_thread(spawn, task.thread_id)
     except OSError:
         started = False
     if not started:
-        stop(store.procs(thread.id))
+        stop(store.procs(task.thread_id))
         settled = replace(lost(store.task(task.id)), supervisor=None)
         store.save(settled)
         return settled
@@ -493,17 +506,37 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
 async def delegate_many(
     requests: Sequence[DelegateRequest], *, owner: Owner, services: Services
 ) -> tuple[Task, ...] | Refusal:
+    prepared = []
     for request in requests:
+        if request.request_id is not None:
+            return Refusal(kind="bad_arguments", fields={"detail": "--request-id"})
         checked = await prepare(request, owner=owner, services=services)
         if isinstance(checked, Refusal):
             return checked
-    results = await asyncio.gather(
-        *(delegate(request, owner=owner, services=services) for request in requests)
-    )
-    for result in results:
-        if isinstance(result, Refusal):
-            return result
-    return tuple(result for result in results if isinstance(result, Task))
+        prepared.append(checked)
+    store = services.store
+    root = root_owner(store, owner)
+    with store.lock(root, admission=True), tree_locks(store, root, owner):
+        mine = [settle_lost(store, task) for task in tree(store, root)]
+        running = sum(task.status not in TERMINAL for task in mine)
+        spent = sum((task.usage for task in mine), UsageTotals())
+        for checked in prepared:
+            limits = checked.limits
+            if running + len(requests) > limits.max_running:
+                return Refusal(
+                    kind="running_limit",
+                    fields={"running": str(running), "limit": str(limits.max_running)},
+                )
+            refusal = over_budget(spent, limits.max_cost_usd)
+            if refusal is not None:
+                return refusal
+        tasks = tuple(
+            create_prepared(
+                request, checked, owner, services, store.new_thread_id(), store.new_task_id()
+            )
+            for request, checked in zip(requests, prepared, strict=True)
+        )
+    return tuple(await asyncio.gather(*(launch(task, services) for task in tasks)))
 
 
 async def route_up(route: Route | None) -> bool:
