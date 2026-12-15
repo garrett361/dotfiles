@@ -193,6 +193,8 @@ async def open_session(spec: SessionSpec) -> AsyncGenerator[Session]:
 
 
 class FakeWorker(WorkerRole):
+    option_names = frozenset({SESSIONS_OPTION, STEER_OPTION})
+
     credential_env = (KEY_ENV,)
 
     @override

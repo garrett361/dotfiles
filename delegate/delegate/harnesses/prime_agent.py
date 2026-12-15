@@ -86,6 +86,8 @@ def model_value(option: Json, model: str, provider: str | None) -> str | None:
 class PrimeAgentWorker(AcpWorker):
     """prime-agent --mode acp, through its daemon: no modes and no permission requests."""
 
+    option_names = frozenset({SOCKET_OPTION, SESSION_DIR_OPTION, PROVIDER_OPTION})
+
     harness = NAME
 
     def __init__(self, binary: str = BINARY) -> None:

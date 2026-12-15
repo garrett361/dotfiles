@@ -104,6 +104,7 @@ class Session(ABC):
 
 
 class WorkerRole(ABC):
+    option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
 
     @abstractmethod

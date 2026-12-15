@@ -14,7 +14,7 @@ from typing import ClassVar
 
 import pytest
 
-from delegate.config import Limits, RouteConfig, Target
+from delegate.config import Config, Limits, RouteConfig, Target
 from delegate.delegate import DelegateRequest, resolve_modes
 from delegate.harnesses.base import WorkerCapabilities
 from delegate.routes.base import RouteDown
@@ -266,7 +266,7 @@ def test_route_start_refuses_when_nothing_starts(
         monkeypatch.setattr(route, "start", fail)
     monkeypatch.setattr(registry, "routes", lambda *_: {"r": route})
     outcome = route_command(
-        SimpleNamespace(name="r", action="start"), SimpleNamespace(config=None, environ={})
+        SimpleNamespace(name="r", action="start"), SimpleNamespace(config=Config(), environ={})
     )
     assert isinstance(outcome, Refusal)
     assert outcome.kind == ("route_down" if kind == "failed" else "bad_arguments")

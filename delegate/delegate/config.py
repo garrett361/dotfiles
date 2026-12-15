@@ -181,6 +181,12 @@ def check_config(
     if config is not None:
         config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
+        for section, entries in (("targets", config.targets), ("harnesses", config.harnesses)):
+            for name, entry in entries.items():
+                if entry.model is not None and not entry.model.strip():
+                    issues.append(
+                        ConfigIssue(kind="invalid_value", where=f"{section}.{name}.model")
+                    )
         for name, route in config.routes.items():
             if (
                 name == NATIVE_ROUTE

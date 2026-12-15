@@ -1017,6 +1017,14 @@ def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate import registry
     from delegate.routes.base import RouteDown
 
+    configured = ctx.config.routes.get(args.name)
+    if (
+        args.action == "start"
+        and configured is not None
+        and configured.key_env is not None
+        and not ctx.environ.get(configured.key_env)
+    ):
+        return Refusal(kind="bad_arguments", fields={"detail": configured.key_env})
     route = registry.routes(ctx.config, ctx.environ).get(args.name)
     if route is None:
         return Refusal(

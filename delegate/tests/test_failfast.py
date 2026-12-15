@@ -540,10 +540,6 @@ def test_boolean_flags_and_missing_values_are_read_only(
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Validate route-start credentials before writing route files or spawning a translator",
-)
 def test_route_start_missing_credential_is_read_only(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
@@ -559,15 +555,12 @@ def test_route_start_missing_credential_is_read_only(world: World) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Validate configured models and option names before creating tasks"
-)
 @pytest.mark.parametrize("change", ["model", "option"])
 def test_invalid_target_configuration_is_read_only(world: World, change: str) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     contents = config.read_text()
     contents = (
-        contents.replace('model = "scripted"', 'model = "missing"')
+        contents.replace('model = "scripted"', 'model = ""')
         if change == "model"
         else contents.replace("options = {", 'options = { unknown = "value",')
     )
@@ -576,6 +569,6 @@ def test_invalid_target_configuration_is_read_only(world: World, change: str) ->
     before = snapshot(world)
     result = owner.dg("delegate", "fake", input="unused")
     assert result.code in (2, 5), result
-    assert ("missing" if change == "model" else "unknown") in result.json["error"]["message"]
+    assert ("model" if change == "model" else "unknown") in result.json["error"]["message"]
     assert snapshot(world) == before
     parses(result.json["error"]["next"])

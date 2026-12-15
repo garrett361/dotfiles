@@ -422,6 +422,14 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         except (OSError, ValueError):
             return Refusal(kind="bad_arguments", fields={"detail": f"routes.{target.route}.prices"})
     harness = harnesses[target.harness]
+    unknown_options = set(target.options) - harness.worker.option_names
+    if unknown_options:
+        supplied = ", ".join(sorted(unknown_options))
+        accepted = ", ".join(sorted(harness.worker.option_names))
+        return Refusal(
+            kind="bad_arguments",
+            fields={"detail": f"{supplied}: {accepted}"},
+        )
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
     limits = config.limits if parent is None else parent.limits
