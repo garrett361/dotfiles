@@ -172,3 +172,56 @@ def test_legacy_runtime_settings_preserve_permission_ceiling(
         sandbox_policy=SandboxSetting(type="workspace-write"),
     )
     assert runtime_mode(context) == expected
+
+
+def test_push_cancellation_reaps_the_queue_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_codex import owner
+
+    from delegate.harnesses import codex
+
+    process = Mock(returncode=None)
+    process.wait = AsyncMock(side_effect=[asyncio.CancelledError(), 0])
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(codex.CodexOrchestrator().push(owner("thread"), "-message"))
+    process.kill.assert_called_once()
+    assert process.wait.await_count == 2
+
+
+def test_record_open_failure_does_not_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.harnesses import codex
+
+    spawn = AsyncMock()
+    monkeypatch.setattr(codex, "spawn", spawn)
+    monkeypatch.setattr(codex, "recorder", Mock(side_effect=OSError("record")))
+
+    async def check() -> None:
+        async with codex.open_session(session_spec(RouteEnv(), tmp_path)):
+            pass
+
+    with pytest.raises(OSError):
+        asyncio.run(check())
+    spawn.assert_not_awaited()
+
+
+def test_caller_timeout_is_not_an_open_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.harnesses import codex
+
+    monkeypatch.setattr(codex, "spawn", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(codex, "end", AsyncMock())
+    monkeypatch.setattr(CodexSession, "start", AsyncMock())
+    monkeypatch.setattr(CodexSession, "read", AsyncMock())
+    monkeypatch.setattr(CodexSession, "clean_terminals", AsyncMock())
+
+    async def check() -> None:
+        async with codex.open_session(session_spec(RouteEnv(), tmp_path)):
+            raise TimeoutError("caller")
+
+    with pytest.raises(TimeoutError, match="caller"):
+        asyncio.run(check())

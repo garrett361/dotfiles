@@ -166,7 +166,7 @@ def test_push_queues_the_text_on_the_owner_thread(tmp_path: Path) -> None:
     role = CodexHarness(fake_codex(tmp_path)).orchestrator
     asyncio.run(role.push(owner("t-1"), "Delegated task a41c completed"))
     assert calls(tmp_path) == [
-        ["queue", "--thread", "t-1", "--message", "Delegated task a41c completed"]
+        ["queue", "--thread", "t-1", "--message=Delegated task a41c completed"]
     ]
 
 

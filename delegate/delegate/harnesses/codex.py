@@ -717,32 +717,34 @@ async def open_session(
     spec: SessionSpec, command: Sequence[str] = COMMAND
 ) -> AsyncGenerator[Session]:
     argv, env = launch(spec, command)
-    try:
-        process = await spawn(argv, env=env, cwd=spec.cwd)
-    except FileNotFoundError as error:
-        raise HarnessError("not_installed") from error
-    tee = recorder(spec.env)
-    session = CodexSession(process, spec, tee)
-    try:
-        async with asyncio.TaskGroup() as group:
-            reader = group.create_task(session.read())
-            try:
-                await asyncio.wait_for(session.start(command), OPEN_TIMEOUT_S)
-                yield session
-            except TimeoutError as error:
-                raise HarnessError("protocol", "open") from error
-            finally:
-                with contextlib.suppress(HarnessError, TimeoutError):
-                    await asyncio.wait_for(session.clean_terminals(), 2.0)
-                reader.cancel()
-    except BaseExceptionGroup as group_error:
-        raise unwrapped(group_error) from None
-    finally:
-        await end(process)
+    with contextlib.ExitStack() as resources:
+        tee = recorder(spec.env)
         if tee is not None:
-            if not session.exited:
+            resources.enter_context(tee)
+        try:
+            process = await spawn(argv, env=env, cwd=spec.cwd)
+        except FileNotFoundError as error:
+            raise HarnessError("not_installed") from error
+        session = CodexSession(process, spec, tee)
+        try:
+            async with asyncio.TaskGroup() as group:
+                reader = group.create_task(session.read())
+                try:
+                    try:
+                        await asyncio.wait_for(session.start(command), OPEN_TIMEOUT_S)
+                    except TimeoutError as error:
+                        raise HarnessError("protocol", "open") from error
+                    yield session
+                finally:
+                    with contextlib.suppress(HarnessError, TimeoutError):
+                        await asyncio.wait_for(session.clean_terminals(), 2.0)
+                    reader.cancel()
+        except BaseExceptionGroup as group_error:
+            raise unwrapped(group_error) from None
+        finally:
+            await end(process)
+            if tee is not None and not session.exited:
                 session.record({"exit": process.returncode})
-            tee.close()
 
 
 class CodexWorker(WorkerRole):
@@ -902,7 +904,7 @@ class CodexOrchestrator(OrchestratorRole):
         """Queue text on the owner's thread with codex queue, which wakes an idle session."""
         if not owner.session:
             raise HarnessError("protocol")
-        argv = [*self.command, "queue", "--thread", owner.session, "--message", text]
+        argv = [*self.command, "queue", "--thread", owner.session, f"--message={text}"]
         try:
             process = await asyncio.create_subprocess_exec(
                 *argv,
@@ -915,9 +917,11 @@ class CodexOrchestrator(OrchestratorRole):
         try:
             code = await asyncio.wait_for(process.wait(), PUSH_TIMEOUT_S)
         except TimeoutError as error:
-            process.kill()
-            await process.wait()
             raise HarnessError("protocol", "queue") from error
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
         if code != 0:
             raise HarnessError("protocol", "queue")
 
