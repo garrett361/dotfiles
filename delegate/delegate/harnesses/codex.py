@@ -809,7 +809,9 @@ def runtime_mode(context: TurnContext) -> RuntimeMode | None:
         return "approval-required"
     if sandbox != "workspace-write":
         return None
-    if context.approvals_reviewer == "auto_review" or context.approval_policy == "never":
+    if context.approval_policy == "never":
+        return "auto-accept-edits"
+    if context.approvals_reviewer in ("auto_review", "guardian_subagent"):
         return "auto"
     return "auto-accept-edits"
 

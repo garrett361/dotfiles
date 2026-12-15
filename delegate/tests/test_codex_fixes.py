@@ -155,3 +155,20 @@ def test_steering_without_a_turn_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(HarnessError) as raised:
         asyncio.run(session.steering.steer("next"))
     assert raised.value.kind == "steer_rejected"
+
+
+@pytest.mark.parametrize(
+    ("policy", "reviewer", "expected"),
+    [("never", "user", "auto-accept-edits"), ("on-request", "guardian_subagent", "auto")],
+)
+def test_legacy_runtime_settings_preserve_permission_ceiling(
+    policy: str, reviewer: str, expected: str
+) -> None:
+    from delegate.harnesses.codex import SandboxSetting, TurnContext, runtime_mode
+
+    context = TurnContext(
+        approval_policy=policy,
+        approvals_reviewer=reviewer,
+        sandbox_policy=SandboxSetting(type="workspace-write"),
+    )
+    assert runtime_mode(context) == expected
