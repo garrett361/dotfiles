@@ -176,3 +176,25 @@ def world(tmp_path: Path) -> Iterator[World]:
         if Path(env["DG_STATE_DIR"]).exists() and not found.all_gone():
             stop(found.running())
         shutil.rmtree(runtime, ignore_errors=True)
+
+
+async def drive_turns(world: World, task_id: str, count: int) -> str:
+    """Run count follow-up turns on the task's thread straight over its socket; the last id."""
+    from delegate.control import SendRequest, WaitRequest, call, socket_path
+
+    thread_id = world.task(task_id).thread_id
+    path = socket_path(world.store.root, thread_id, world.env)
+    current = task_id
+    for _ in range(count):
+        sent = await call(path, SendRequest(text="next", mode="auto"))
+        assert sent.sent is not None, sent
+        current = sent.sent.task_id
+        settled = await call(path, WaitRequest(task_id=TaskId(current)))
+        assert settled.task is not None and settled.task.status == "completed", settled
+    return current
+
+
+def rss(proc: ProcRef) -> int:
+    import psutil
+
+    return psutil.Process(proc.pid).memory_info().rss

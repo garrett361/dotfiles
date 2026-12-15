@@ -1,0 +1,31 @@
+import asyncio
+
+import pytest
+from conftest import World, drive_turns, rss
+
+GROWTH_BOUND = 1024 * 1024
+
+
+def soak(world: World, turns: int) -> tuple[int, int]:
+    """Supervisor memory growth from turns to twice that many turns on one thread."""
+    orchestrator = world.orchestrator()
+    first = orchestrator.delegate("@say first")
+    world.settled(first)
+    supervisor = world.task(first).supervisor
+    assert supervisor is not None
+    last = asyncio.run(drive_turns(world, first, turns))
+    middle = rss(supervisor)
+    asyncio.run(drive_turns(world, last, turns))
+    return middle, rss(supervisor)
+
+
+def test_supervisor_memory_stays_flat_over_a_short_soak(world: World) -> None:
+    middle, end = soak(world, 100)
+    assert end - middle < GROWTH_BOUND
+
+
+@pytest.mark.perf
+def test_supervisor_memory_stays_flat_over_a_long_soak(world: World) -> None:
+    middle, end = soak(world, 500)
+    print(f"soak rss_after_500={middle} rss_after_1000={end} growth={end - middle}")
+    assert end - middle < GROWTH_BOUND

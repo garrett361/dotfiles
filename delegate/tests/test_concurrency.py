@@ -1,0 +1,61 @@
+import json
+import time
+from collections import Counter
+
+from conftest import Orchestrator, World
+
+
+def parallel(orchestrator: Orchestrator, briefs: list[str], *flags: str) -> list[dict]:
+    """Run one dg delegate per brief at once under one owner; their envelopes in any order."""
+    pids = {
+        orchestrator.background("delegate", "fake", "--title", "p", *flags, input=brief)
+        for brief in briefs
+    }
+    deadline = time.monotonic() + 60
+    while len(finished := background_results(orchestrator, pids)) < len(pids):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return [json.loads(entry["stdout"]) for entry in finished]
+
+
+def background_results(orchestrator: Orchestrator, pids: set[int]) -> list[dict]:
+    return [entry for entry in orchestrator.inbox() if entry.get("background") in pids]
+
+
+def kinds(envelopes: list[dict]) -> Counter[str]:
+    return Counter("ok" if found["ok"] else found["error"]["kind"] for found in envelopes)
+
+
+def test_parallel_delegations_respect_max_running(world: World) -> None:
+    world.configure("max_running = 3")
+    orchestrator = world.orchestrator()
+    envelopes = parallel(orchestrator, ["@sleep 30"] * 6)
+    assert kinds(envelopes) == Counter({"ok": 3, "running_limit": 3})
+
+
+def test_parallel_delegations_respect_the_spend_limit(world: World) -> None:
+    world.configure("max_cost_usd = 1.0")
+    orchestrator = world.orchestrator()
+    spender = orchestrator.delegate("@usage 2000000 0")
+    assert world.settled(spender).usage.cost_usd == 2.0
+    envelopes = parallel(orchestrator, ["@say late"] * 4)
+    assert kinds(envelopes) == Counter({"budget_exceeded": 4})
+
+
+def test_parallel_delegations_never_collide_on_ids(world: World) -> None:
+    world.configure("max_running = 32")
+    orchestrator = world.orchestrator()
+    envelopes = parallel(orchestrator, ["@say mine"] * 12)
+    assert kinds(envelopes) == Counter({"ok": 12})
+    assert len({found["task_id"] for found in envelopes}) == 12
+    assert len({found["thread_id"] for found in envelopes}) == 12
+    assert {world.settled(found["task_id"]).result for found in envelopes} == {"mine"}
+
+
+def test_a_repeated_request_id_yields_one_task(world: World) -> None:
+    orchestrator = world.orchestrator()
+    envelopes = parallel(orchestrator, ["@say once"] * 5, "--request-id", "build-7")
+    assert kinds(envelopes) == Counter({"ok": 5})
+    assert len({found["task_id"] for found in envelopes}) == 1
+    assert len(world.store.tasks().tasks) == 1
+    assert len(list(world.store.threads_dir.iterdir())) == 1
