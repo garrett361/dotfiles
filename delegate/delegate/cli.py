@@ -563,7 +563,7 @@ def request_json(request: Question | Approval) -> dict[str, object]:
 
 
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import messages, status
+    from delegate.delegate import activity, messages, status
 
     task = status(ctx.store, args.task_id)
     if isinstance(task, Refusal):
@@ -589,7 +589,10 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             return selected
         envelope["messages"] = list(selected)
         text, result = "\n\n".join(selected), ""
-    lines = [head, text, result, after and f"next: {after}"]
+    latest = activity(ctx.store, task)
+    envelope["activity"] = asdict(latest) if latest is not None else None
+    peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
+    lines = [head, peek, text, result, after and f"next: {after}"]
     return Outcome(
         envelope=envelope,
         text="\n\n".join(line for line in lines if line),

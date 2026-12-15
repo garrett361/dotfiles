@@ -525,6 +525,22 @@ def status(store: Store, task_id: str) -> Task | Refusal:
     return task if isinstance(task, Refusal) else settle_lost(store, task)
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Activity:
+    text: str
+    age_s: float
+
+
+def activity(store: Store, task: Task) -> Activity | None:
+    if task.status in TERMINAL:
+        return None
+    for event in reversed(store.task_events(task)):
+        if event["type"] in ("Message", "ToolCall"):
+            text = event.get("text") or f"{event.get('name', '')}: {event.get('summary', '')}"
+            return Activity(text=text[:240], age_s=max(0, time.time() - event["at"]))
+    return None
+
+
 def messages(store: Store, task: Task, selection: str) -> tuple[str, ...] | Refusal:
     texts = tuple(event["text"] for event in store.task_events(task) if event["type"] == "Message")
     try:

@@ -63,3 +63,15 @@ def test_wait_all_returns_early_on_approval(world: World) -> None:
         lambda: any(entry.get("background") == waiting for entry in orchestrator.inbox()),
         timeout_s=3,
     )
+
+
+def test_status_shows_recent_activity_while_running(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@say inspecting files\n@gate")
+    world.until(lambda: "inspecting files" in world.thread_file(task_id, "events.jsonl"))
+    result = orchestrator.dg("status", task_id)
+    assert result.json["activity"]["text"] == "inspecting files"
+    assert 0 <= result.json["activity"]["age_s"] < 5
+    text = orchestrator.dg("status", task_id, json_output=False)
+    assert "inspecting files" in text.stdout
+    assert "ago" in text.stdout
