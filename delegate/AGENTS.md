@@ -20,7 +20,7 @@ To also scan for your own private strings, set `DG_PRIVATE_PATTERNS` to a file o
 - Only `cli` imports `registry`, the composition root. Only `registry` and modules in the same subpackage import a specific harness (`harnesses/<name>.py`) or route (`routes/<name>.py`); everything else uses `harnesses/base.py` and `routes/base.py`.
 - `__init__.py` files are empty.
 - No harness name in a string literal outside `harnesses/` and `prompts/`, and no prose-like literal (three or more words) outside `prompts/`. Docstrings are exempt unless they reach a model (`__doc__`, or a function decorated with an MCP `tool`, `prompt` or `resource`), and so is a literal passed directly to `re.compile`, for recognizing harness output; log lines use `key=value` fields.
-- Every dataclass is `@dataclass(frozen=True, kw_only=True, slots=True)`.
+- Every record is a `@dataclass(frozen=True, kw_only=True, slots=True)` with no `list`, `dict` or `set` field; pydantic validates records at the file boundary through `TypeAdapter`, with `__pydantic_config__ = FORBID`, and no class subclasses `BaseModel`.
 - Every `match` ends in `case _: assert_never(subject)`, passing exactly the match subject; for a tuple subject, pass the whole tuple: `assert_never((state.phase, item))`. Since `assert_never` needs a closed set, parse open protocol input into closed types (pydantic) before any `match`.
 - `dg --help` loads no runtime dependency: import them inside the function that needs them.
 

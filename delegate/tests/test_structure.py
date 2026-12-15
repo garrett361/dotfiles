@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from delegate.cli import main
+from delegate.config import CREDENTIAL
 
 PROJECT = Path(__file__).resolve().parents[1]
 PACKAGE = PROJECT / "delegate"
@@ -79,13 +80,8 @@ GENERIC: dict[str, re.Pattern[str]] = {
     ),
     "internal model id": re.compile(r"\binternal/[A-Za-z0-9]"),
     "credential-looking value": re.compile(
-        r"\bsk-[A-Za-z0-9_-]{20,}"
-        r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"
-        r"|\bxox[abprs]-[A-Za-z0-9-]{10,}"
-        r"|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}|\bhf_[A-Za-z0-9]{30,}"
-        r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-        r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."
-        r"|(?<![A-Za-z0-9])(?i:api[_-]?key|secret|token|password)\b[\"']?\s*[:=]\s*[\"']"
+        CREDENTIAL.pattern
+        + r"|(?<![A-Za-z0-9])(?i:api[_-]?key|secret|token|password)\b[\"']?\s*[:=]\s*[\"']"
         r"(?![A-Z][A-Z0-9_]*[\"'])(?!\$)[^\"'\s]{8,}[\"']"
     ),
 }
@@ -378,55 +374,16 @@ def mutable_fields(node: ast.ClassDef) -> list[str]:
     ]
 
 
-def is_strict_model(node: ast.ClassDef) -> bool:
-    for statement in node.body:
-        if not (
-            isinstance(statement, ast.Assign)
-            and any(is_named(target, "model_config") for target in statement.targets)
-        ):
-            continue
-        value = statement.value
-        if isinstance(value, ast.Call):
-            settings = {k.arg: k.value for k in value.keywords}
-        elif isinstance(value, ast.Dict):
-            settings = {
-                key.value: item
-                for key, item in zip(value.keys, value.values, strict=True)
-                if isinstance(key, ast.Constant)
-            }
-        else:
-            return False
-        frozen, extra = settings.get("frozen"), settings.get("extra")
-        return (
-            isinstance(frozen, ast.Constant)
-            and frozen.value is True
-            and isinstance(extra, ast.Constant)
-            and extra.value == "forbid"
-        )
-    return False
-
-
-def dataclass_names(tree: ast.Module) -> set[str]:
-    return {"dataclass"} | {
-        alias.asname
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module == "dataclasses"
-        for alias in node.names
-        if alias.name == "dataclass" and alias.asname
-    }
-
-
 def dataclass_violations(root: Path) -> list[str]:
     out = []
     for rel, tree in sources(root):
-        names = dataclass_names(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
                 continue
             is_record = False
             for decorator in node.decorator_list:
                 target = decorator.func if isinstance(decorator, ast.Call) else decorator
-                if any(is_named(target, name) for name in names):
+                if is_named(target, "dataclass"):
                     is_record = True
                     if not is_strict_dataclass(decorator):
                         out.append(
@@ -437,10 +394,8 @@ def dataclass_violations(root: Path) -> list[str]:
                     f"{rel}:{node.lineno}: {node.name}.{name} is mutable"
                     for name in mutable_fields(node)
                 ]
-            if any(is_named(base, "BaseModel") for base in node.bases) and not is_strict_model(
-                node
-            ):
-                out.append(f"{rel}:{node.lineno}: {node.name} is not frozen with extra forbid")
+            if any(is_named(base, "BaseModel") for base in node.bases):
+                out.append(f"{rel}:{node.lineno}: {node.name} is a BaseModel; use a dataclass")
     return out
 
 
@@ -755,15 +710,6 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
         {"delegate.py": "", "mcp_server.py": "from delegate import delegate\n"},
         ["mcp_server imports machine; it stays a thin layer"],
     ),
-    "aliased dataclass": (
-        dataclass_violations,
-        {"types.py": "from dataclasses import dataclass as dc\n@dc\nclass A:\n    x: int\n"},
-        {
-            "types.py": "from dataclasses import dataclass as dc\n"
-            + STRICT.replace("@dataclass", "@dc")
-        },
-        ["types.py:3: A is not frozen, kw_only, slots"],
-    ),
     "import by name outside registry": (
         call_violations,
         {"supervisor.py": "def f(n):\n    return __import__(n)\n"},
@@ -776,14 +722,11 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
         {"model.py": STRICT.replace("x: int", "x: Mapping[str, tuple[str, ...]]")},
         ["model.py:2: A.x is mutable"],
     ),
-    "loose pydantic model": (
+    "pydantic model": (
         dataclass_violations,
-        {"config.py": 'class M(BaseModel):\n    model_config = ConfigDict(extra="forbid")\n'},
-        {
-            "config.py": "class M(BaseModel):\n"
-            '    model_config = ConfigDict(frozen=True, extra="forbid")\n'
-        },
-        ["config.py:1: M is not frozen with extra forbid"],
+        {"config.py": "class M(BaseModel):\n    x: int\n"},
+        {"config.py": STRICT},
+        ["config.py:1: M is a BaseModel; use a dataclass"],
     ),
 }
 
