@@ -41,6 +41,7 @@ BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
 Record = TypeVar("Record")
+SCHEMA_VERSION = 1
 
 
 class NotFound(LookupError):
@@ -49,6 +50,23 @@ class NotFound(LookupError):
 
 class Corrupt(ValueError):
     """A record file that does not parse or does not match its record type."""
+
+
+class UnsupportedVersion(RuntimeError):
+    def __init__(self, version: object) -> None:
+        super().__init__(f"schema_version={version}; supported={SCHEMA_VERSION}")
+
+
+def versioned(data: bytes) -> str:
+    return json.dumps({**json.loads(data), "schema_version": SCHEMA_VERSION})
+
+
+def unversioned(data: str | bytes) -> str:
+    record = json.loads(data)
+    version = record.pop("schema_version", 0)
+    if type(version) is not int or version < 0 or version > SCHEMA_VERSION:
+        raise UnsupportedVersion(version)
+    return json.dumps(record)
 
 
 class LockNotHeld(RuntimeError):
@@ -204,7 +222,7 @@ class Store:
         path = self.group_path(owner, name)
         if not path.exists():
             raise NotFound(name)
-        return group_adapter().validate_json(path.read_bytes())
+        return group_adapter().validate_json(unversioned(path.read_bytes()))
 
     def join_group(self, owner: Owner, name: str, task_id: TaskId) -> None:
         self.require_lock(owner)
@@ -215,22 +233,22 @@ class Store:
         path.parent.mkdir(mode=0o700, exist_ok=True)
         write_atomic(
             path,
-            group_adapter().dump_json(replace(group, members=(*group.members, task_id))).decode(),
+            versioned(group_adapter().dump_json(replace(group, members=(*group.members, task_id)))),
         )
 
     def prune_groups(self) -> None:
         for path in (self.root / "groups").glob("*.json"):
             try:
-                group = group_adapter().validate_json(path.read_bytes())
+                group = group_adapter().validate_json(unversioned(path.read_bytes()))
                 with self.lock(group.owner):
-                    group = group_adapter().validate_json(path.read_bytes())
+                    group = group_adapter().validate_json(unversioned(path.read_bytes()))
                     members = tuple(task_id for task_id in group.members if self.exists(task_id))
                     if not members:
                         path.unlink()
                     elif members != group.members:
                         write_atomic(
                             path,
-                            group_adapter().dump_json(replace(group, members=members)).decode(),
+                            versioned(group_adapter().dump_json(replace(group, members=members))),
                         )
             except (FileNotFoundError, ValueError):
                 continue
@@ -315,12 +333,12 @@ class Store:
 
     def reject(self, task_id: TaskId, output: str | None, problem: str) -> None:
         """Keep a structured result that failed its schema, and why, for status to show."""
-        record = {"output": output, "problem": problem}
+        record = {"output": output, "problem": problem, "schema_version": SCHEMA_VERSION}
         write_atomic(self.task_dir(task_id) / REJECTED_FILE, json.dumps(record))
 
     def rejected(self, task_id: TaskId) -> Mapping[str, str | None] | None:
         path = self.task_dir(task_id) / REJECTED_FILE
-        return json.loads(path.read_text()) if path.exists() else None
+        return json.loads(unversioned(path.read_text())) if path.exists() else None
 
     def save(self, record: Thread | Task) -> None:
         """Write the record's file through a temporary file and os.replace."""
@@ -332,7 +350,7 @@ class Store:
             data = task_adapter().dump_json(record, indent=2)
             if record.result is not None:
                 write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
-        write_atomic(path, data.decode())
+        write_atomic(path, versioned(data))
 
     def thread(self, thread_id: ThreadId) -> Thread:
         return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)
@@ -370,7 +388,12 @@ class Store:
     def append_event(
         self, thread_id: ThreadId, event: Event, task_id: TaskId | None = None
     ) -> None:
-        record = {"type": type(event).__name__, "at": time.time(), "task_id": task_id}
+        record = {
+            "type": type(event).__name__,
+            "at": time.time(),
+            "task_id": task_id,
+            "schema_version": SCHEMA_VERSION,
+        }
         record |= event_adapter().dump_python(event, mode="json")
         path = self.thread_dir(thread_id) / "events.jsonl"
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
@@ -389,7 +412,7 @@ class Store:
         events = []
         for line in path.read_text().splitlines():
             try:
-                event = json.loads(line)
+                event = json.loads(unversioned(line))
             except json.JSONDecodeError:
                 continue
             events.append(event)
@@ -397,7 +420,7 @@ class Store:
 
     def record_procs(self, thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:
         """Append processes a session started to procs.jsonl, before anything is sent to them."""
-        lines = "".join(json.dumps(proc_adapter().dump_python(proc)) + "\n" for proc in procs)
+        lines = "".join(versioned(proc_adapter().dump_json(proc)) + "\n" for proc in procs)
         path = self.thread_dir(thread_id) / "procs.jsonl"
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
         with os.fdopen(fd, "a") as file:
@@ -407,7 +430,10 @@ class Store:
         path = self.thread_dir(thread_id) / "procs.jsonl"
         if not path.exists():
             return []
-        return [proc_adapter().validate_json(line) for line in path.read_text().splitlines()]
+        return [
+            proc_adapter().validate_json(unversioned(line))
+            for line in path.read_text().splitlines()
+        ]
 
     @contextlib.contextmanager
     def lock(self, owner: Owner, *, admission: bool = False) -> Generator[None, None, None]:
@@ -467,8 +493,8 @@ def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
     from pydantic import ValidationError
 
     try:
-        return adapter.validate_json(path.read_text())
+        return adapter.validate_json(unversioned(path.read_text()))
     except FileNotFoundError as error:
         raise NotFound(record_id) from error
-    except ValidationError as error:
+    except (ValidationError, json.JSONDecodeError) as error:
         raise Corrupt(record_id) from error

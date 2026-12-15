@@ -1,0 +1,79 @@
+{
+  "thread": {
+    "id": "abcd",
+    "target": {
+      "name": "example",
+      "harness": "fake",
+      "route": "native",
+      "model": "fake",
+      "options": {},
+      "mode_limit": "full-access",
+      "ignore_mode_ceiling": false,
+      "note": ""
+    },
+    "cwd": "/tmp",
+    "owner": {
+      "proc": {
+        "pid": 99999999,
+        "start_key": "fixture",
+        "host": "fixture",
+        "started": 1.0,
+        "pgid": null
+      },
+      "harness": null,
+      "parent_thread": null,
+      "session": null
+    },
+    "runtime_mode": "auto",
+    "interaction_mode": "default",
+    "depth": 1,
+    "max_depth": 1,
+    "created": 1.0,
+    "native_id": null,
+    "limits": {
+      "max_mode": "auto",
+      "default_runtime_mode": "auto",
+      "max_depth": 1,
+      "max_running": 8,
+      "idle_close_s": 1800,
+      "result_budget_bytes": 16000,
+      "max_cost_usd": null
+    },
+    "config_dir": null
+  },
+  "task": {
+    "id": "1234",
+    "thread_id": "abcd",
+    "title": "fixture",
+    "role": "general",
+    "status": "completed",
+    "created": 1.0,
+    "supervisor": null,
+    "pending": [],
+    "result": "done",
+    "result_json": null,
+    "delivery": "pending",
+    "usage": {
+      "turns": 0,
+      "input_tokens": 0,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "output_tokens": 0,
+      "reasoning_tokens": 0,
+      "cost_usd": 0.0,
+      "notional_usd": 0.0,
+      "unpriced_turns": 0,
+      "unpriced_model": "",
+      "incomplete_turns": 0
+    },
+    "failure": null,
+    "reset_at": null,
+    "dropped_sends": 0
+  },
+  "event": {
+    "type": "Message",
+    "at": 1797329434.409726,
+    "turn_id": "t1",
+    "text": "done"
+  }
+}

@@ -1173,6 +1173,8 @@ def emit(outcome: Outcome, as_json: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from delegate.store import UnsupportedVersion
+
     args_list = sys.argv[1:] if argv is None else argv
     as_json = "--json" in args_list
     try:
@@ -1185,6 +1187,9 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(ctx, Refusal):
             return emit(error_outcome(ctx, None, None), as_json)
         result = COMMANDS[args.command](args, ctx)
+    except UnsupportedVersion as error:
+        refusal = Refusal(kind="state_version", fields={"detail": str(error)})
+        return emit(error_outcome(refusal, None, None), as_json)
     except BadArguments as error:
         refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
         return emit(error_outcome(refusal, None, None), as_json)
