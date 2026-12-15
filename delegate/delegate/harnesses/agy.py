@@ -44,6 +44,7 @@ from delegate.types import (
 NAME = "agy"
 BINARY = "agy"
 CONVERSATION_ENV = "ANTIGRAVITY_CONVERSATION_ID"
+META_CONVERSATION = "antigravity.google/conversation_id"
 LANGUAGE_SERVER_ENV = "ANTIGRAVITY_LS_ADDRESS"
 BASE_URL_ENV = "GOOGLE_GEMINI_BASE_URL"
 KEY_ENV = "GEMINI_API_KEY"
@@ -251,6 +252,11 @@ class AgyOrchestrator(OrchestratorRole):
         mode = option_value(proc.argv, "--mode")
         interaction: InteractionMode = "plan" if mode == PLAN_MODE else "default"
         return STARTUP_MODES.get(mode or "", "approval-required"), interaction
+
+    @override
+    def meta_session(self, meta: Mapping[str, object]) -> str | None:
+        conversation = meta.get(META_CONVERSATION)
+        return conversation if isinstance(conversation, str) else None
 
     @override
     async def push(self, owner: Owner, text: str) -> None:
