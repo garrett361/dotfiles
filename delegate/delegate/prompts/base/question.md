@@ -1,0 +1,1 @@
+Delegated task {task_id} is blocked on a question and cannot continue until it is answered. Read it with dg status {task_id}. Answer it with dg answer {task_id} --request {request_id} when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.

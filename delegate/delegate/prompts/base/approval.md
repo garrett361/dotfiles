@@ -1,0 +1,1 @@
+Delegated task {task_id} is blocked on a permission request ({action}) and cannot continue until the user decides it. Only the user can, from their own terminal, with dg approve {task_id} --request {request_id} or dg deny {task_id} --request {request_id}. Ask the user; you cannot approve it.
