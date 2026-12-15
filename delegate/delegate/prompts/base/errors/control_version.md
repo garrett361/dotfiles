@@ -1,1 +1,1 @@
-The running supervisor uses a different dg control protocol. No command was accepted. Close the thread using its previous dg build, then send to its task with the current build to adopt it.
+The thread's supervisor runs an older dg build whose control protocol differs, so this command was not accepted. Its running task keeps that supervisor until it settles; wait for the result, or cancel the task and send again.

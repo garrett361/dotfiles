@@ -1001,6 +1001,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             caller=owner_key(owner) if not args.task_ids and owner is not None else None,
             any_=not args.all,
             timeout_s=args.timeout,
+            services=services_for(ctx),
         )
     )
     if isinstance(result, Refusal):
@@ -1047,14 +1048,24 @@ def answer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         text = read_text("answer", args.brief_file)
         if isinstance(text, Refusal):
             return text
-    reply = run(answer(ctx.store, args.task_id, args.request, text, args.option))
+    reply = run(
+        answer(ctx.store, args.task_id, args.request, text, args.option, services=services_for(ctx))
+    )
     return reply_outcome(ctx, agent_owner(ctx), reply)
 
 
 def decide_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import decide
 
-    reply = run(decide(ctx.store, args.task_id, args.request, VERDICTS[args.command]))
+    reply = run(
+        decide(
+            ctx.store,
+            args.task_id,
+            args.request,
+            VERDICTS[args.command],
+            services=services_for(ctx),
+        )
+    )
     return reply_outcome(ctx, agent_owner(ctx), reply)
 
 
@@ -1078,10 +1089,16 @@ def group_action(args: argparse.Namespace, ctx: Context, *, close: bool) -> Outc
         raise BadArguments(args.command)
     operation = close_thread if close else cancel
     if members is None:
-        return reply_outcome(ctx, agent_owner(ctx), run(operation(ctx.store, args.task_id)))
+        return reply_outcome(
+            ctx,
+            agent_owner(ctx),
+            run(operation(ctx.store, args.task_id, services=services_for(ctx))),
+        )
 
     async def perform() -> list:
-        return await asyncio.gather(*(operation(ctx.store, task_id) for task_id in members))
+        return await asyncio.gather(
+            *(operation(ctx.store, task_id, services=services_for(ctx)) for task_id in members)
+        )
 
     replies = run(perform())
     for reply in replies:

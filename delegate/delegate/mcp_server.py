@@ -373,7 +373,13 @@ class Tools:
         if mode == "async" or started.status in TERMINAL:
             return self.task_result(owner, started, timed_out=False)
         waited = self.ok(
-            await wait_tasks(services.store, [started.id], any_=False, timeout_s=seconds(timeoutMs))
+            await wait_tasks(
+                services.store,
+                [started.id],
+                any_=False,
+                timeout_s=seconds(timeoutMs),
+                services=services,
+            )
         )
         return self.task_result(owner, delivered(waited.tasks[0]), timed_out=waited.timed_out)
 
@@ -393,7 +399,11 @@ class Tools:
 
     @version_errors
     async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
-        reply = self.ok(await cancel(self.services.store, taskId, include_followups=True))
+        reply = self.ok(
+            await cancel(
+                self.services.store, taskId, include_followups=True, services=self.services
+            )
+        )
         if isinstance(reply, Task):
             return CancelResult(taskId=reply.id, status=reply.status)
         return CancelResult(taskId=reply.task_id, status="cancel_requested")
@@ -444,6 +454,7 @@ class Tools:
                 caller=caller_key(owner) if not taskIds else None,
                 any_=True if any is None else any,
                 timeout_s=seconds(timeoutMs),
+                services=self.services,
             )
         )
         tasks = tuple(
@@ -473,7 +484,9 @@ class Tools:
         if text is None and option is None:
             raise self.refused(Refusal(kind="input_required", fields={"command": "answer"}))
         store = self.services.store
-        reply = self.ok(await answer_task(store, taskId, requestId, text, option))
+        reply = self.ok(
+            await answer_task(store, taskId, requestId, text, option, services=self.services)
+        )
         task = reply if isinstance(reply, Task) else self.ok(status(store, reply.task_id))
         return self.task_result(self.caller(ctx), task, timed_out=False)
 

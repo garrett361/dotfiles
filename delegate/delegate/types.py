@@ -143,7 +143,7 @@ class ProcRef:
     host: str
     started: float = field(compare=False)
     pgid: int | None = None
-    build_id: str | None = None
+    build_id: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
