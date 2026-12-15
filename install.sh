@@ -12,6 +12,11 @@ for arg in "$@"; do
 	esac
 done
 
+if [ -d "$HOME/.config/delegate" ] && [ ! -L "$HOME/.config/delegate" ]; then
+    echo "Refusing to replace existing directory: $HOME/.config/delegate; move it aside before installing" >&2
+    exit 1
+fi
+
 mkdir -p ~/.claude
 mkdir -p ~/.codex
 mkdir -p ~/.prime/agent

@@ -1,0 +1,35 @@
+[routes.pi]
+kind = "gemini-translator"
+prices = "upstream"
+upstream = "$DG_PI_URL"
+key_env = "PRIME_API_KEY"
+headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
+models = { "gemini-4-neon" = "google/gemini-4-neon", "gemini-3.1-flash-lite" = "$DG_FLASH_MODEL" }
+
+[targets.astra]
+harness = "codex"
+model = "gpt-6-astra"
+note = "smart, on your ChatGPT plan: implementation and correctness reviews; runs tests and commits in a worktree"
+
+[targets.neon]
+mode = "full-access"
+harness = "agy"
+route = "pi"
+model = "gemini-4-neon"
+note = "smart, paid: design and correctness reviews; full access permits unattended shell commands"
+
+[targets.glm]
+effort = "max"
+harness = "prime-agent"
+model = "$DG_GLM_MODEL"
+mode = "full-access"
+note = "free: careful reviews and checks with concrete edits; slower than flash"
+options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
+
+[targets.flash]
+effort = "max"
+harness = "prime-agent"
+model = "$DG_FLASH_MODEL"
+mode = "full-access"
+note = "free and fast: simplification reviews, summaries, mechanical checks"
+options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
