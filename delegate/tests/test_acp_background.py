@@ -41,3 +41,50 @@ def test_reawaited_command_settles(tmp_path: Path, name: str) -> None:
         assert sum(isinstance(event, TurnEnded) for event in events) == 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("followup_tool", [True, False])
+def test_continuation_keeps_final_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, followup_tool: bool
+) -> None:
+    from delegate.types import Message
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            session = session_for(tmp_path)
+            session.group = group
+            session.worker = PrimeAgentWorker()
+            turn = acp.Turn("t", None)
+            turn.open = 1
+            session.turn = turn
+            after_prompt = False
+            for frame in recording("background"):
+                if frame.get("method") == "session/update":
+                    update = frame["params"]["update"]
+                    if after_prompt and not followup_tool:
+                        sequence = (
+                            update.get("_meta", {})
+                            .get("ai.primeintellect.prime-agent", {})
+                            .get("eventSequence", 0)
+                        )
+                        if sequence < 250:
+                            continue
+                    session.update(update)
+                    assert not turn.done.is_set()
+                    await asyncio.sleep(0)
+                elif frame.get("result", {}).get("stopReason"):
+                    session.conn = SimpleNamespace(
+                        send_request=AsyncMock(return_value=frame["result"])
+                    )
+                    await session.run_prompt(turn, "run")
+                    after_prompt = True
+            await asyncio.wait_for(turn.done.wait(), 1)
+            events = []
+            while not session.queue.empty():
+                events.append(session.queue.get_nowait())
+            answers = [event.text for event in events if isinstance(event, Message)]
+            assert "RESULT42" in answers[-1] and "CHECKED" in answers[-1]
+            assert sum(isinstance(event, TurnEnded) for event in events) == 1
+
+    monkeypatch.setattr(acp, "BACKGROUND_QUIET_S", 0.01, raising=False)
+    asyncio.run(run())

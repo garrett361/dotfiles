@@ -274,7 +274,10 @@ def test_prime_background_turn_keeps_the_completion_answer(tmp_path: Path) -> No
     from delegate.harnesses.prime_agent import PrimeAgentWorker
 
     async def run() -> None:
+        group = asyncio.TaskGroup()
+        await group.__aenter__()
         session = session_for(tmp_path)
+        session.group = group
         session.worker = PrimeAgentWorker()
         session.conn = SimpleNamespace(
             send_request=AsyncMock(return_value={"stopReason": "end_turn"})
@@ -319,6 +322,7 @@ def test_prime_background_turn_keeps_the_completion_answer(tmp_path: Path) -> No
             }
         )
         session.update({"sessionUpdate": "usage_update"})
+        await group.__aexit__(None, None, None)
         events = []
         while not session.queue.empty():
             events.append(session.queue.get_nowait())
@@ -368,7 +372,10 @@ def test_prime_shell_heartbeat_does_not_advance_activity(tmp_path: Path) -> None
 
 def test_agy_running_command_survives_prompt_response(tmp_path: Path) -> None:
     async def run() -> None:
+        group = asyncio.TaskGroup()
+        await group.__aenter__()
         session = session_for(tmp_path)
+        session.group = group
         session.conn = SimpleNamespace(
             send_request=AsyncMock(return_value={"stopReason": "end_turn"})
         )
@@ -395,6 +402,7 @@ def test_agy_running_command_survives_prompt_response(tmp_path: Path) -> None:
             }
         )
         session.update({"sessionUpdate": "usage_update"})
+        await group.__aexit__(None, None, None)
         assert turn.done.is_set()
 
     asyncio.run(run())

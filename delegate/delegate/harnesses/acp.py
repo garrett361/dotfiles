@@ -320,6 +320,9 @@ def usage_tokens(report: Json, key: str) -> int:
     return value if isinstance(value, int) else 0
 
 
+BACKGROUND_QUIET_S = 3.0
+
+
 class Turn:
     """One dg turn: one or more ACP prompts, the first and any steers that join it."""
 
@@ -340,6 +343,7 @@ class Turn:
         self.tools: set[str] = set()
         self.background_pending = False
         self.continuation_started = False
+        self.finalize_generation = 0
 
 
 class Recorder:
@@ -509,6 +513,8 @@ class AcpSession(Session):
             self.turn.continuation_started = False
         if self.worker.heartbeat(update):
             return
+        if self.turn is not None:
+            self.turn.finalize_generation += 1
         background_work = self.worker.background_work(update)
         if self.turn is not None and background_work is not None:
             self.turn.background_pending = background_work
@@ -549,8 +555,7 @@ class AcpSession(Session):
                 if usage is not None:
                     self.emit(UsageUpdated(turn_id=turn.id, usage=usage))
                 if turn.open == 0 and turn.continuation_started and not turn.tools:
-                    turn.background_pending = False
-                    self.finish(turn)
+                    self.group.create_task(self.finish_when_quiet(turn, turn.finalize_generation))
             return
         turn = self.turn
         if turn is None:
@@ -724,6 +729,19 @@ class AcpSession(Session):
                     self.flush(turn)
                 else:
                     self.finish(turn)
+
+    async def finish_when_quiet(self, turn: Turn, generation: int) -> None:
+        try:
+            await asyncio.wait_for(turn.done.wait(), BACKGROUND_QUIET_S)
+        except TimeoutError:
+            if (
+                self.turn is turn
+                and turn.finalize_generation == generation
+                and turn.open == 0
+                and not turn.tools
+            ):
+                turn.background_pending = False
+                self.finish(turn)
 
     def finish(self, turn: Turn) -> None:
         if turn.done.is_set():
