@@ -899,7 +899,7 @@ def reply_outcome(
     if isinstance(reply, Refusal):
         return reply
     if isinstance(reply, Sent):
-        after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [reply.task_id])
+        after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
     else:
         after = follow(ctx, owner, [reply])
         if reply.status in UNSETTLED and wakes(ctx, owner):
