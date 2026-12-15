@@ -256,8 +256,10 @@ def http_status(error: wire.TurnError | None) -> int | None:
 
 
 def is_usage_limit(error: wire.TurnError | None) -> bool:
-    """T3's codexUsageLimitError: the two limit codes, or an HTTP 429."""
-    return error_code(error) in USAGE_LIMITS or http_status(error) == HTTP_TOO_MANY
+    """T3's usage-limit codes and exhausted response attempts."""
+    return error_code(error) in USAGE_LIMITS or (
+        error_code(error) == "responseTooManyFailedAttempts" and http_status(error) == HTTP_TOO_MANY
+    )
 
 
 def reset_time(limits: wire.RateLimits | None) -> float | None:
@@ -266,6 +268,8 @@ def reset_time(limits: wire.RateLimits | None) -> float | None:
         return None
     windows = [window for window in (limits.primary, limits.secondary) if window is not None]
     spent = [window.resetsAt for window in windows if window.usedPercent >= 100]
+    if None in spent:
+        return None
     known = [found for found in spent if found is not None]
     return float(max(known)) if known else None
 
@@ -630,6 +634,8 @@ class CodexSession(Session):
 
     def rate_limits(self, params: object) -> None:
         update = wire.parse(wire.RateLimitsNotification, params).rateLimits
+        if update.limitId not in (None, "codex"):
+            return
         known = self.limits or wire.RateLimits()
         self.limits = wire.RateLimits(
             primary=update.primary or known.primary, secondary=update.secondary or known.secondary

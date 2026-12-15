@@ -229,6 +229,7 @@ class RateLimitWindow:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class RateLimits:
+    limitId: str | None = None
     primary: RateLimitWindow | None = None
     secondary: RateLimitWindow | None = None
 

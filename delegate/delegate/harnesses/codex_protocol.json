@@ -703,6 +703,11 @@
     "fields": {
      "rateLimits": {
       "fields": {
+       "limitId": {
+        "type": [
+         "string"
+        ]
+       },
        "primary": {
         "fields": {
          "usedPercent": {

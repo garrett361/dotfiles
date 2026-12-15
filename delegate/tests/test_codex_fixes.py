@@ -108,3 +108,42 @@ def test_non_strict_schema_uses_prompt_validation(tmp_path: Path, schema: dict) 
         assert session.must.call_args.args[1].outputSchema is None
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}, True),
+        ({"httpConnectionFailed": {"httpStatusCode": 429}}, False),
+        ("rateLimitExceeded", True),
+    ],
+)
+def test_usage_limit_classification_matches_error_variant(code: object, expected: bool) -> None:
+    from delegate.harnesses import codex_protocol as wire
+    from delegate.harnesses.codex import is_usage_limit
+
+    assert is_usage_limit(wire.TurnError(message="error", codexErrorInfo=code)) is expected
+
+
+def test_unknown_exhausted_reset_is_not_replaced_by_known_window() -> None:
+    from delegate.harnesses import codex_protocol as wire
+    from delegate.harnesses.codex import reset_time
+
+    limits = wire.RateLimits(
+        primary=wire.RateLimitWindow(usedPercent=100),
+        secondary=wire.RateLimitWindow(usedPercent=100, resetsAt=123),
+    )
+    assert reset_time(limits) is None
+
+
+def test_model_specific_limits_do_not_replace_account_limits(tmp_path: Path) -> None:
+    session = CodexSession(Mock(), session_spec(RouteEnv(), tmp_path))
+    session.rate_limits(
+        {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 10, "resetsAt": 100}}}
+    )
+    session.rate_limits(
+        {"rateLimits": {"limitId": "model", "primary": {"usedPercent": 100, "resetsAt": 200}}}
+    )
+    assert session.limits is not None
+    assert session.limits.primary is not None
+    assert session.limits.primary.usedPercent == 10
