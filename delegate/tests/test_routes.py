@@ -237,7 +237,7 @@ def test_tool_calls_and_results_pair_up_across_the_translation() -> None:
     assert final["candidates"][0]["finishReason"] == "STOP"
 
 
-def test_translator_forwards_thinking_level_and_zero_budget_as_reasoning_effort() -> None:
+def test_translator_forwards_thinking_level_and_budgets_as_reasoning_effort() -> None:
     high = openai_request(
         "upstream-x",
         {
@@ -260,7 +260,7 @@ def test_translator_forwards_thinking_level_and_zero_budget_as_reasoning_effort(
         "upstream-x",
         {
             "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
-            "generationConfig": {"thinkingConfig": {"thinkingBudget": -1}},
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": -2}},
         },
         stream=False,
     )

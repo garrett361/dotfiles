@@ -84,6 +84,8 @@ GENERATION_PARAMS = {
     "presencePenalty": "presence_penalty",
     "frequencyPenalty": "frequency_penalty",
 }
+BUDGET_EFFORTS = ((2048, "low"), (8192, "medium"), (24576, "high"))
+DYNAMIC_BUDGET = -1
 HANDLED_GENERATION_KEYS = {
     *GENERATION_PARAMS,
     "thinkingConfig",
@@ -327,6 +329,19 @@ class MessageBuilder:
             self.messages.append({"role": "user", "content": media})
 
 
+def budget_effort(budget: object) -> str | None:
+    """The reasoning effort closest to a Gemini thinking budget."""
+    if type(budget) is not int:
+        return None
+    if budget == DYNAMIC_BUDGET:
+        return "high"
+    if budget < 0:
+        return None
+    if budget == 0:
+        return "none"
+    return next((effort for limit, effort in BUDGET_EFFORTS if budget <= limit), "xhigh")
+
+
 def apply_generation_config(payload: Json, config: Json) -> None:
     for gemini_key, openai_key in GENERATION_PARAMS.items():
         if gemini_key in config:
@@ -334,8 +349,8 @@ def apply_generation_config(payload: Json, config: Json) -> None:
     thinking = config.get("thinkingConfig", {})
     if level := thinking.get("thinkingLevel"):
         payload["reasoning_effort"] = str(level).lower()
-    elif thinking.get("thinkingBudget") == 0:
-        payload["reasoning_effort"] = "none"
+    elif (effort := budget_effort(thinking.get("thinkingBudget"))) is not None:
+        payload["reasoning_effort"] = effort
     if config.get("responseMimeType") == "application/json":
         schema = config.get("responseJsonSchema") or config.get("responseSchema")
         payload["response_format"] = (
