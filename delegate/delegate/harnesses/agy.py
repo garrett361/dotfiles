@@ -11,6 +11,7 @@ from typing_extensions import override
 from delegate.harnesses.acp import (
     AcpSession,
     AcpWorker,
+    Disposition,
     Json,
     PromptSteering,
     as_dict,
@@ -32,6 +33,7 @@ from delegate.harnesses.base import (
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
 from delegate.types import (
+    RUNTIME_MODES,
     Billing,
     HarnessError,
     HarnessFailed,
@@ -67,7 +69,6 @@ STARTUP_MODES: Mapping[str, RuntimeMode] = {
     "auto": "auto",
     "plan": "approval-required",
 }
-WORKER_MODES: tuple[RuntimeMode, ...] = ("approval-required", "auto-accept-edits", "full-access")
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -153,7 +154,7 @@ class AgyWorker(AcpWorker):
             can_ask_questions=True,
             can_request_approval=True,
             can_resume=True,
-            modes=WORKER_MODES,
+            modes=RUNTIME_MODES,
             can_plan=True,
         )
 
@@ -201,6 +202,12 @@ class AgyWorker(AcpWorker):
     @override
     def is_question(self, tool: Json) -> bool:
         return text_of(tool.get("toolCallId")).startswith(QUESTION_PREFIX)
+
+    @override
+    def disposition(self, spec: SessionSpec, tool: Json) -> Disposition:
+        if spec.runtime_mode == "auto":
+            return "ask"
+        return super().disposition(spec, tool)
 
     @override
     def stop_failure(self, stops: Sequence[str]) -> HarnessFailed | None:

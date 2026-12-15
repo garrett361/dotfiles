@@ -178,7 +178,10 @@ def test_agy_question_is_asked_and_the_chosen_label_is_sent_as_its_value(tmp_pat
     assert misses(tmp_path) == []
 
 
-def test_agy_asks_dg_before_a_command_in_approval_required_mode(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["approval-required", "auto-accept-edits", "auto"])
+def test_agy_asks_dg_before_a_command_when_runtime_requires_approval(
+    tmp_path: Path, mode: RuntimeMode
+) -> None:
     asked: list[Approval] = []
 
     async def approve(session: Session, event: Event) -> None:
@@ -186,7 +189,7 @@ def test_agy_asks_dg_before_a_command_in_approval_required_mode(tmp_path: Path) 
             asked.append(event)
             await session.respond(Decision(request_id=event.request_id, verdict="allow_once"))
 
-    spec = spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED, mode="approval-required")
+    spec = spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED, mode=mode)
     text = prompt_texts("agy", "approval")[0]
     events = asyncio.run(replay(tmp_path, agy(tmp_path, "approval"), spec, text, approve))
     assert [approval.action for approval in asked] == ["echo hi > made.txt"]

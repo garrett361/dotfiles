@@ -44,7 +44,7 @@ def test_agy_capabilities_match_its_probe() -> None:
         True,
         True,
     )
-    assert worker.modes == ("approval-required", "auto-accept-edits", "full-access")
+    assert worker.modes == ("approval-required", "auto-accept-edits", "auto", "full-access")
     assert worker.can_plan
     orchestrator = AGY.orchestrator.capabilities("1.5.31")
     assert orchestrator.can_receive_push and not orchestrator.sandboxed_shell
@@ -226,3 +226,32 @@ def test_agy_requires_the_advertised_config_option_model_path() -> None:
         )
 
     asyncio.run(run())
+
+
+def test_agy_under_full_access_does_not_step_down_from_the_auto_ceiling(tmp_path: Path) -> None:
+    from delegate.config import Limits, Target
+    from delegate.delegate import DelegateRequest, resolve_modes
+
+    request = DelegateRequest(brief="b", title="t", cwd=tmp_path)
+    target = Target(name="a", harness="agy", model="m")
+    assert resolve_modes(
+        request, target, ("full-access", "default"), Limits(), AGY.worker.capabilities("1.5.31")
+    ) == ("auto", "default")
+
+
+@pytest.mark.parametrize("mode", ["approval-required", "auto-accept-edits", "auto", "full-access"])
+def test_agy_inherits_every_runtime_mode_when_the_ceiling_allows_it(
+    tmp_path: Path, mode: str
+) -> None:
+    from delegate.config import Limits, Target
+    from delegate.delegate import DelegateRequest, resolve_modes
+
+    request = DelegateRequest(brief="b", title="t", cwd=tmp_path)
+    target = Target(name="a", harness="agy", model="m")
+    assert resolve_modes(
+        request,
+        target,
+        (mode, "default"),
+        Limits(max_mode="full-access"),
+        AGY.worker.capabilities("1.5.31"),
+    ) == (mode, "default")

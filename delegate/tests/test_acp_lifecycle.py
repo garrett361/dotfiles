@@ -153,3 +153,60 @@ def test_prime_agent_reports_a_failed_stop(tmp_path: Path, monkeypatch: pytest.M
             await prime_agent.PrimeAgentWorker().release(session)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["approval-required", "auto-accept-edits", "auto", "full-access"])
+@pytest.mark.parametrize(
+    "kind, path", [("execute", None), ("edit", "inside"), ("edit", "outside"), ("read", None)]
+)
+def test_agy_default_mode_answers_permissions_from_the_live_runtime_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, kind: str, path: str | None
+) -> None:
+    from dataclasses import replace
+
+    from delegate.types import Decision
+    from tests.test_acp_replay import TRANSLATED
+
+    async def run() -> None:
+        session = session_for(tmp_path)
+        session.spec = replace(session.spec, runtime_mode=mode, route=TRANSLATED)
+        session.turn = acp.Turn("t", None)
+        session.started = {
+            "modes": {
+                "currentModeId": "default",
+                "availableModes": [{"id": "default"}, {"id": "plan"}],
+            },
+            "configOptions": [{"id": "model", "currentValue": AGY_MODEL}],
+        }
+        request = AsyncMock()
+        monkeypatch.setattr(session, "request", request)
+        await session.worker.configure(session)
+        request.assert_not_called()
+        asked = AsyncMock(return_value=Decision(request_id="r1", verdict="deny"))
+        monkeypatch.setattr(session, "ask", asked)
+        tool = {"kind": kind, "title": "action"}
+        if path is not None:
+            location = tmp_path / "file" if path == "inside" else tmp_path.parent / "outside"
+            tool["locations"] = [{"path": str(location)}]
+        result = await session.handle(
+            "session/request_permission",
+            {
+                "toolCall": tool,
+                "options": [
+                    {"optionId": "yes", "kind": "allow_once"},
+                    {"optionId": "no", "kind": "reject_once"},
+                ],
+            },
+            False,
+        )
+        allows = (
+            mode == "full-access"
+            or (mode != "auto" and kind == "read")
+            or (mode == "auto-accept-edits" and kind == "edit" and path == "inside")
+        )
+        assert asked.await_count == (0 if allows else 1)
+        assert result == {"outcome": {"outcome": "selected", "optionId": "yes" if allows else "no"}}
+        if not allows:
+            assert asked.await_args.args[0].turn_id == "t"
+
+    asyncio.run(run())
