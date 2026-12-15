@@ -147,3 +147,11 @@ def test_model_specific_limits_do_not_replace_account_limits(tmp_path: Path) -> 
     assert session.limits is not None
     assert session.limits.primary is not None
     assert session.limits.primary.usedPercent == 10
+
+
+def test_steering_without_a_turn_is_rejected(tmp_path: Path) -> None:
+    session = CodexSession(Mock(), session_spec(RouteEnv(), tmp_path))
+    session.native_id = NativeSessionId("thread")
+    with pytest.raises(HarnessError) as raised:
+        asyncio.run(session.steering.steer("next"))
+    assert raised.value.kind == "steer_rejected"

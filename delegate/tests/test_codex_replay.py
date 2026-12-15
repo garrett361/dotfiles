@@ -684,6 +684,48 @@ def test_a_frame_the_transcript_does_not_expect_is_reported(tmp_path: Path) -> N
     }
 
 
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        ("rateLimitExceeded", "usage_limit"),
+        ({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}, "usage_limit"),
+        ("unauthorized", "auth"),
+    ],
+)
+def test_error_notifications_classify_failed_turns(tmp_path: Path, code: object, kind: str) -> None:
+    def changed(params: dict) -> None:
+        params["error"]["codexErrorInfo"] = code
+        params["willRetry"] = False
+
+    transcript = edited("usage_limit", "error", changed)
+    for entry in transcript["entries"]:
+        frame = entry.get("frame", {})
+        if frame.get("method") == "turn/completed":
+            frame["params"]["turn"]["error"] = None
+    outcome = replayed("usage_limit", tmp_path, transcript, served=kind != "auth").outcome
+    failures = [event for event in outcome.events if isinstance(event, HarnessFailed)]
+    assert failures[0].kind == kind
+
+
+def test_rejected_steer_reports_steer_rejected(tmp_path: Path) -> None:
+    transcript = fixture("steer")
+    request = next(
+        e["frame"]
+        for e in transcript["entries"]
+        if e.get("frame", {}).get("method") == "turn/steer"
+    )
+    response = next(
+        e["frame"]
+        for e in transcript["entries"]
+        if e["type"] == "emit_inbound" and e.get("frame", {}).get("id") == request["id"]
+    )
+    response.pop("result")
+    response["error"] = {"code": -32000, "message": "rejected"}
+    with pytest.raises(HarnessError) as raised:
+        asyncio.run(replay(transcript, SCENARIOS["steer"], tmp_path))
+    assert raised.value.kind == "steer_rejected"
+
+
 if __name__ == "__main__":
     command, *rest = sys.argv[1:]
     if command == "play":
