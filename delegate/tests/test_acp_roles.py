@@ -70,19 +70,19 @@ def test_agy_steers_by_prompt_only_from_1_5_0() -> None:
 
 
 @pytest.mark.parametrize(
-    ("runtime", "interaction", "available", "expected"),
+    ("runtime", "interaction", "expected"),
     [
-        ("full-access", "default", ["default", "accept-edits", "plan"], "default"),
-        ("auto-accept-edits", "default", ["default", "accept-edits", "plan"], "default"),
-        ("auto", "default", ["default", "plan"], "default"),
-        ("auto", "default", ["default", "auto", "plan"], "auto"),
-        ("approval-required", "plan", ["default", "plan"], "plan"),
+        ("full-access", "default", "yolo"),
+        ("auto-accept-edits", "default", "auto_edit"),
+        ("auto", "default", "auto"),
+        ("approval-required", "default", "default"),
+        ("full-access", "plan", "plan"),
     ],
 )
-def test_agy_session_mode_follows_t3s_rewrite(
-    runtime: str, interaction: str, available: list[str], expected: str
+def test_agy_session_mode_names_the_native_mode(
+    runtime: str, interaction: str, expected: str
 ) -> None:
-    assert session_mode(runtime, interaction, available) == expected
+    assert session_mode(runtime, interaction) == expected
 
 
 def test_orchestrators_know_their_own_processes() -> None:

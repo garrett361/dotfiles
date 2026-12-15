@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from abc import abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from functools import cache
@@ -361,6 +361,9 @@ class AcpSession(Session):
         self.closing = False
         self.info: Json = {}
         self.started: Json = {}
+        self.permission_policy: Callable[[Json], Disposition] = lambda tool: (
+            self.worker.disposition(self.spec, tool)
+        )
 
     def connection(self) -> "Connection":
         if self.conn is None:
@@ -497,7 +500,7 @@ class AcpSession(Session):
                 if picked is not None and picked in (label, option.get("optionId")):
                     return {"outcome": {"outcome": "selected", "optionId": option["optionId"]}}
             return CANCELLED
-        decided = self.worker.disposition(self.spec, tool)
+        decided = self.permission_policy(tool)
         if decided != "ask":
             return option_for(
                 options, VERDICT_KINDS["allow_once" if decided == "allow" else "deny"]

@@ -57,7 +57,12 @@ API_KEY_AUTH = "gemini-api-key"
 QUESTION_PREFIX = "interaction_"
 DEFAULT_MODE = "default"
 PLAN_MODE = "plan"
-AUTO_MODE = "auto"
+NATIVE_MODES: Mapping[RuntimeMode, str] = {
+    "approval-required": "default",
+    "auto-accept-edits": "auto_edit",
+    "auto": "auto",
+    "full-access": "yolo",
+}
 MODEL_CONFIG = "model"
 STEERING_RELEASE = (1, 5, 0)
 VERSION = re.compile(r"(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)")
@@ -78,15 +83,8 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
     return int(found.group(1)), int(found.group(2)), int(found.group(3))
 
 
-def session_mode(
-    runtime: RuntimeMode, interaction: InteractionMode, available: Sequence[str]
-) -> str:
-    """T3's rewrite: agy rejects yolo and auto_edit, so those run in default and dg decides."""
-    if interaction == PLAN_MODE and PLAN_MODE in available:
-        return PLAN_MODE
-    if runtime == AUTO_MODE and AUTO_MODE in available:
-        return AUTO_MODE
-    return DEFAULT_MODE
+def session_mode(runtime: RuntimeMode, interaction: InteractionMode) -> str:
+    return PLAN_MODE if interaction == PLAN_MODE else NATIVE_MODES[runtime]
 
 
 def data_dir(spec: SessionSpec) -> Path | None:
@@ -169,12 +167,19 @@ class AgyWorker(AcpWorker):
 
     @override
     async def configure(self, session: AcpSession) -> None:
-        """Set agy's session mode as T3 does, then the target's model if it is not current."""
+        """Select the advertised native mode, then the target model."""
         spec = session.spec
         modes = as_dict(session.started.get("modes"))
         available = [text_of(as_dict(m).get("id")) for m in as_list(modes.get("availableModes"))]
-        wanted = session_mode(spec.runtime_mode, spec.interaction_mode, available)
-        if wanted != modes.get("currentModeId") and wanted in available:
+        wanted = session_mode(spec.runtime_mode, spec.interaction_mode)
+        if spec.interaction_mode != PLAN_MODE and wanted not in available:
+            wanted = DEFAULT_MODE
+            session.permission_policy = lambda tool: self.missing_native_mode_permission(
+                session.spec, tool
+            )
+        if wanted not in available:
+            raise HarnessError("protocol", wanted)
+        if wanted != modes.get("currentModeId"):
             params = {"sessionId": session.native_id, "modeId": wanted}
             await session.request("session/set_mode", params)
         await self.select_model(session)
@@ -205,6 +210,10 @@ class AgyWorker(AcpWorker):
 
     @override
     def disposition(self, spec: SessionSpec, tool: Json) -> Disposition:
+        return "ask"
+
+    def missing_native_mode_permission(self, spec: SessionSpec, tool: Json) -> Disposition:
+        """Remove once API-key agy sessions advertise and implement yolo, auto_edit and auto."""
         if spec.runtime_mode == "auto":
             return "ask"
         return super().disposition(spec, tool)
