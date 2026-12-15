@@ -207,3 +207,11 @@ async def end(process: asyncio.subprocess.Process, timeout_s: float = END_TIMEOU
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
     await process.wait()
+
+
+def writable_roots(spec: SessionSpec) -> tuple[str, ...]:
+    scratch = spec.env.get("DG_SCRATCH")
+    if scratch is None:
+        return ()
+    folder = Path(scratch).resolve()
+    return (str(folder), str(folder.parent))

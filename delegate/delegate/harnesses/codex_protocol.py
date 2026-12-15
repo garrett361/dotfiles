@@ -111,6 +111,7 @@ class TextInput:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SandboxPolicy:
     type: SandboxKind
+    writableRoots: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

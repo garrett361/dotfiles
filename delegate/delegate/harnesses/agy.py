@@ -37,6 +37,7 @@ from delegate.harnesses.base import (
     SessionSpec,
     Steering,
     WorkerCapabilities,
+    writable_roots,
 )
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
@@ -173,11 +174,12 @@ class AgyWorker(AcpWorker):
     @override
     def argv(self, spec: SessionSpec) -> list[str]:
         folder = data_dir(spec)
+        roots = [arg for root in writable_roots(spec) for arg in ("--add-dir", root)]
         if folder is None:
-            return [self.binary, "acp"]
+            return [self.binary, "acp", *roots]
         if spec.route.api_key is not None:
             ensure_key_settings(folder)
-        return [self.binary, "acp", "--gemini-dir", str(folder)]
+        return [self.binary, "acp", "--gemini-dir", str(folder), *roots]
 
     @override
     def env(self, spec: SessionSpec) -> dict[str, str]:

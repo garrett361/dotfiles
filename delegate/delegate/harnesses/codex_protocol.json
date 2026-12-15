@@ -233,6 +233,13 @@
          "readOnly",
          "workspaceWrite"
         ]
+       },
+       "writableRoots": {
+        "items": {
+         "type": [
+          "string"
+         ]
+        }
        }
       },
       "required": [

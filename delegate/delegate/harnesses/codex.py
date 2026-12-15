@@ -31,6 +31,7 @@ from delegate.harnesses.base import (
     WorkerRole,
     end,
     spawn,
+    writable_roots,
 )
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
@@ -213,7 +214,10 @@ def effort_of(spec: SessionSpec) -> str | None:
 def thread_config(spec: SessionSpec) -> dict[str, object]:
     """Thread reasoning effort config (T3 CodexAdapterV2.ts:1014-1026)."""
     effort = effort_of(spec)
-    return {"model_reasoning_effort": effort} if effort else {}
+    config: dict[str, object] = {"model_reasoning_effort": effort} if effort else {}
+    if roots := writable_roots(spec):
+        config["sandbox_workspace_write.writable_roots"] = roots
+    return config
 
 
 def cached_models() -> list[dict[str, object]]:
@@ -505,7 +509,12 @@ class CodexSession(Session):
             input=(wire.TextInput(text=text),),
             approvalPolicy=permissions.approval,
             approvalsReviewer=permissions.reviewer,
-            sandboxPolicy=wire.SandboxPolicy(type=permissions.sandbox),
+            sandboxPolicy=wire.SandboxPolicy(
+                type=permissions.sandbox,
+                writableRoots=writable_roots(spec)
+                if permissions.sandbox == "workspaceWrite"
+                else None,
+            ),
             collaborationMode=wire.CollaborationMode(mode=spec.interaction_mode, settings=settings),
             effort=effort,
             outputSchema=output_schema if strict_schema(output_schema) else None,
