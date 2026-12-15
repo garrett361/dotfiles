@@ -88,7 +88,9 @@ class Session(ABC):
     pids: tuple[int, ...]
 
     @abstractmethod
-    async def prompt(self, text: str) -> None: ...
+    async def prompt(
+        self, text: str, output_schema: Mapping[str, object] | None = None
+    ) -> None: ...
 
     @abstractmethod
     async def interrupt(self) -> None: ...

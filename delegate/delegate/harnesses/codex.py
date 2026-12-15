@@ -1,1 +1,880 @@
 """Codex: worker role through codex app-server, and its orchestrator role."""
+
+import asyncio
+import contextlib
+import itertools
+import json
+import os
+import re
+import subprocess
+import time
+import uuid
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from functools import cache
+from pathlib import Path
+from typing import IO, Any, Literal, TypeVar, assert_never
+
+from typing_extensions import override
+
+from delegate.harnesses import codex_protocol as wire
+from delegate.harnesses.base import (
+    Harness,
+    ModelInfo,
+    OrchestratorCapabilities,
+    OrchestratorRole,
+    ProcInfo,
+    Session,
+    SessionSpec,
+    Steering,
+    WorkerCapabilities,
+    WorkerRole,
+    end,
+    spawn,
+)
+from delegate.model import Owner
+from delegate.routes.base import RouteEnv
+from delegate.types import (
+    RUNTIME_MODES,
+    Answer,
+    Approval,
+    Billing,
+    Decision,
+    Event,
+    HarnessError,
+    HarnessFailed,
+    InteractionMode,
+    Message,
+    NativeSessionId,
+    Question,
+    Reply,
+    RequestId,
+    RuntimeMode,
+    ToolCall,
+    TurnEnded,
+    TurnStarted,
+    Usage,
+)
+from delegate.usage import delta
+
+T = TypeVar("T")
+NAME = "codex"
+COMMAND = ("codex",)
+APP_SERVER = ("app-server",)
+CLIENT = wire.ClientInfo(name="dg", version="1")
+HOME_ENV = "CODEX_HOME"
+THREAD_ENV = "CODEX_THREAD_ID"
+RECORD_ENV = "DG_RECORD_DIR"
+ROUTE_KEY_ENV = "DG_ROUTE_API_KEY"
+PROVIDER = "dg"
+EFFORT_OPTION = "effort"
+OPEN_TIMEOUT_S = 30.0
+PUSH_TIMEOUT_S = 20.0
+VERSION_TIMEOUT_S = 10.0
+METHOD_NOT_FOUND = -32601
+HTTP_TOO_MANY = 429
+VERSION = re.compile(r"(\d+\.\d+\.\d+\S*)")
+USER_AGENT = re.compile(r"^[^/\s]+/(\S+)")
+ROLLOUT_DAYS = (-1, 0, 1)
+QUIET = (
+    "item/agentMessage/delta",
+    "item/plan/delta",
+    "item/reasoning/summaryTextDelta",
+    "item/reasoning/summaryPartAdded",
+    "item/reasoning/textDelta",
+    "item/commandExecution/outputDelta",
+    "item/fileChange/outputDelta",
+    "turn/diff/updated",
+)
+USAGE_LIMITS = frozenset({"usageLimitExceeded", "rateLimitExceeded"})
+UNAUTHORIZED = "unauthorized"
+DECISIONS: Mapping[str, wire.Decision] = {
+    "allow_once": "accept",
+    "allow_session": "acceptForSession",
+    "deny": "decline",
+}
+BILLING: Mapping[str, Billing] = {
+    "chatgpt": "subscription",
+    "apiKey": "api",
+    "amazonBedrock": "api",
+}
+SKILL_FILE = "SKILL.md"
+CONTEXT_MARKER = '"turn_context"'
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Permissions:
+    """One runtime mode as Codex's turn settings."""
+
+    approval: wire.ApprovalPolicy
+    reviewer: wire.Reviewer
+    sandbox: wire.SandboxKind
+
+
+PERMISSIONS: Mapping[RuntimeMode, Permissions] = {
+    "approval-required": Permissions(approval="untrusted", reviewer="user", sandbox="readOnly"),
+    "auto-accept-edits": Permissions(
+        approval="on-request", reviewer="user", sandbox="workspaceWrite"
+    ),
+    "auto": Permissions(approval="on-request", reviewer="auto_review", sandbox="workspaceWrite"),
+    "full-access": Permissions(approval="never", reviewer="user", sandbox="dangerFullAccess"),
+}
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PendingApproval:
+    rpc_id: wire.RpcId
+    turn_id: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PendingQuestion:
+    rpc_id: wire.RpcId
+    turn_id: str
+    question_id: str
+
+
+Pending = PendingApproval | PendingQuestion
+
+
+class RpcError(Exception):
+    """A JSON-RPC error answer from codex app-server."""
+
+    def __init__(self, error: object) -> None:
+        super().__init__(error)
+        self.error = error
+
+
+def codex_home(environ: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    return Path(env.get(HOME_ENV) or Path.home() / ".codex")
+
+
+@cache
+def installed_version(command: tuple[str, ...]) -> str:
+    """The version the codex at command reports, or an empty string if it does not run."""
+    try:
+        run = subprocess.run(
+            [*command, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=VERSION_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    found = VERSION.search(run.stdout)
+    return found.group(1) if found else ""
+
+
+def launch(spec: SessionSpec, command: Sequence[str]) -> tuple[list[str], dict[str, str]]:
+    """The app-server argv and environment, with the route's endpoint as a model provider."""
+    argv = [*command, *APP_SERVER]
+    env = dict(spec.env)
+    route = spec.route
+    if route.base_url:
+        prefix = f"model_providers.{PROVIDER}"
+        argv += ["-c", f"model_provider={json.dumps(PROVIDER)}"]
+        argv += ["-c", f"{prefix}.name={json.dumps(PROVIDER)}"]
+        argv += ["-c", f"{prefix}.base_url={json.dumps(route.base_url)}"]
+        argv += ["-c", f'{prefix}.wire_api="responses"']
+        if route.api_key:
+            env[ROUTE_KEY_ENV] = route.api_key
+            argv += ["-c", f"{prefix}.env_key={json.dumps(ROUTE_KEY_ENV)}"]
+    return argv, env
+
+
+def recorder(env: Mapping[str, str]) -> IO[str] | None:
+    """The stdio tee for record mode, when the worker's environment names a record folder."""
+    folder = env.get(RECORD_ENV)
+    if not folder:
+        return None
+    path = Path(folder)
+    path.mkdir(parents=True, exist_ok=True)
+    return (path / f"{NAME}-{time.time_ns()}-{os.getpid()}.jsonl").open("a")
+
+
+def thread_config(spec: SessionSpec) -> dict[str, object]:
+    effort = spec.target.options.get(EFFORT_OPTION)
+    return {"model_reasoning_effort": effort} if effort else {}
+
+
+def billing(account: wire.AccountResult, route: RouteEnv) -> Billing:
+    if route.base_url:
+        return "api"
+    if account.account is None:
+        return "unknown"
+    return BILLING.get(account.account.type, "unknown")
+
+
+def usage_of(tokens: wire.TokenBreakdown, model: str, billed: Billing) -> Usage:
+    """Codex's counts in dg's convention: input includes cache reads, output includes reasoning."""
+    return Usage(
+        harness=NAME,
+        model=model,
+        billing=billed,
+        status="complete",
+        input_tokens=tokens.inputTokens,
+        cache_read_tokens=tokens.cachedInputTokens,
+        cache_write_tokens=tokens.cacheWriteInputTokens,
+        output_tokens=tokens.outputTokens,
+        reasoning_tokens=tokens.reasoningOutputTokens,
+        reported_cost_usd=None,
+    )
+
+
+def before(total: wire.TokenBreakdown, last: wire.TokenBreakdown) -> wire.TokenBreakdown:
+    """The thread's totals before the model call that last reports."""
+    return wire.TokenBreakdown(
+        inputTokens=total.inputTokens - last.inputTokens,
+        cachedInputTokens=total.cachedInputTokens - last.cachedInputTokens,
+        outputTokens=total.outputTokens - last.outputTokens,
+        reasoningOutputTokens=total.reasoningOutputTokens - last.reasoningOutputTokens,
+        cacheWriteInputTokens=total.cacheWriteInputTokens - last.cacheWriteInputTokens,
+    )
+
+
+def error_code(error: wire.TurnError | None) -> str | None:
+    """The codexErrorInfo variant name: a plain string, or the single key of an object."""
+    info = None if error is None else error.codexErrorInfo
+    if isinstance(info, str):
+        return info
+    if isinstance(info, Mapping) and len(info) == 1:
+        return str(next(iter(info)))
+    return None
+
+
+def http_status(error: wire.TurnError | None) -> int | None:
+    info = None if error is None else error.codexErrorInfo
+    if not isinstance(info, Mapping):
+        return None
+    detail = next(iter(info.values()), None)
+    status = detail.get("httpStatusCode") if isinstance(detail, Mapping) else None
+    return status if isinstance(status, int) else None
+
+
+def is_usage_limit(error: wire.TurnError | None) -> bool:
+    """T3's codexUsageLimitError: the two limit codes, or an HTTP 429."""
+    return error_code(error) in USAGE_LIMITS or http_status(error) == HTTP_TOO_MANY
+
+
+def reset_time(limits: wire.RateLimits | None) -> float | None:
+    """When the exhausted rate-limit window resets, as T3's activeCodexUsageLimit picks it."""
+    if limits is None:
+        return None
+    windows = [window for window in (limits.primary, limits.secondary) if window is not None]
+    spent = [window.resetsAt for window in windows if window.usedPercent >= 100]
+    known = [found for found in spent if found is not None]
+    return float(max(known)) if known else None
+
+
+def outcome(status: wire.TurnStatus) -> Literal["completed", "failed", "interrupted"]:
+    match status:
+        case "completed" | "failed" | "interrupted":
+            return status
+        case "inProgress":
+            return "failed"
+        case _:
+            assert_never(status)
+
+
+def item_event(turn_id: str, found: wire.Item) -> Message | ToolCall:
+    match found:
+        case wire.AgentMessageItem() | wire.PlanItem():
+            return Message(turn_id=turn_id, text=found.text)
+        case wire.CommandItem():
+            return ToolCall(turn_id=turn_id, name=found.type, summary=found.command)
+        case wire.FileChangeItem():
+            paths = ", ".join(change.path for change in found.changes)
+            return ToolCall(turn_id=turn_id, name=found.type, summary=paths)
+        case wire.McpToolItem():
+            summary = f"{found.server}.{found.tool}"
+            return ToolCall(turn_id=turn_id, name=found.type, summary=summary)
+        case wire.DynamicToolItem():
+            return ToolCall(turn_id=turn_id, name=found.type, summary=found.tool)
+        case wire.WebSearchItem():
+            return ToolCall(turn_id=turn_id, name=found.type, summary=found.query)
+        case _:
+            assert_never(found)
+
+
+class CodexSteering(Steering):
+    def __init__(self, session: "CodexSession") -> None:
+        self.session = session
+
+    @override
+    async def steer(self, text: str) -> None:
+        session = self.session
+        turn = session.turn
+        if turn is None or session.native_id is None:
+            raise HarnessError("steer_rejected")
+        params = wire.TurnSteerParams(
+            threadId=session.native_id, expectedTurnId=turn, input=(wire.TextInput(text=text),)
+        )
+        try:
+            await session.request("turn/steer", params, wire.SteerResult)
+        except RpcError as error:
+            raise HarnessError("steer_rejected", str(error.error)) from error
+
+
+class CodexSession(Session):
+    """One codex app-server process holding one thread."""
+
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        spec: SessionSpec,
+        tee: IO[str] | None = None,
+    ) -> None:
+        self.process = process
+        self.spec = spec
+        self.tee = tee
+        self.native_id: NativeSessionId | None = None
+        self.steering = CodexSteering(self)
+        self.pids = (process.pid,)
+        self.ids = itertools.count(1)
+        self.calls: dict[wire.RpcId, asyncio.Future[object]] = {}
+        self.queue: asyncio.Queue[Event | None] = asyncio.Queue()
+        self.turn: str | None = None
+        self.ended: str | None = None
+        self.requests: dict[RequestId, Pending] = {}
+        self.answers: dict[wire.RpcId, dict[str, str | None]] = {}
+        self.counts: dict[str, tuple[wire.TokenBreakdown, wire.TokenBreakdown]] = {}
+        self.errors: dict[str, wire.TurnError] = {}
+        self.files: dict[str, str] = {}
+        self.limits: wire.RateLimits | None = None
+        self.billing: Billing = "unknown"
+        self.exited = False
+        self.notices = {
+            "turn/started": self.turn_started,
+            "turn/completed": self.turn_completed,
+            "item/started": self.item_started,
+            "item/completed": self.item_completed,
+            "thread/tokenUsage/updated": self.token_usage,
+            "error": self.error,
+            "account/rateLimits/updated": self.rate_limits,
+        }
+
+    def record(self, entry: Mapping[str, object]) -> None:
+        if self.tee is not None:
+            self.tee.write(json.dumps(entry) + "\n")
+            self.tee.flush()
+
+    async def send(self, frame: Mapping[str, object]) -> None:
+        stdin = self.process.stdin
+        if stdin is None or stdin.is_closing():
+            raise HarnessError("crashed")
+        self.record({"dir": "out", "frame": frame})
+        stdin.write((json.dumps(frame) + "\n").encode())
+        try:
+            await stdin.drain()
+        except (BrokenPipeError, ConnectionResetError) as error:
+            raise HarnessError("crashed") from error
+
+    async def request(self, method: str, params: object, result: type[T] | None) -> T | None:
+        """Send one request and return its parsed result; an error answer raises RpcError."""
+        call_id = next(self.ids)
+        answer: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+        self.calls[call_id] = answer
+        try:
+            await self.send({"id": call_id, "method": method, "params": wire.encode(params)})
+            raw = await answer
+        finally:
+            self.calls.pop(call_id, None)
+        if result is None:
+            return None
+        try:
+            return wire.parse(result, raw)
+        except ValueError as error:
+            raise HarnessError("protocol", method) from error
+
+    async def must(self, method: str, params: object, result: type[T]) -> T:
+        try:
+            found = await self.request(method, params, result)
+        except RpcError as error:
+            raise HarnessError("protocol", method) from error
+        if found is None:
+            raise HarnessError("protocol", method)
+        return found
+
+    async def start(self, command: Sequence[str]) -> None:
+        """Initialize, check the protocol, read the account, then start or resume the thread."""
+        capabilities = wire.Capabilities(experimentalApi=True, optOutNotificationMethods=QUIET)
+        params = wire.InitializeParams(clientInfo=CLIENT, capabilities=capabilities)
+        init = await self.must("initialize", params, wire.InitializeResult)
+        await self.send({"method": "initialized"})
+        await check_protocol(init.userAgent, command)
+        account = await self.must("account/read", wire.AccountParams(), wire.AccountResult)
+        if account.account is None and account.requiresOpenaiAuth:
+            raise HarnessError("auth")
+        self.billing = billing(account, self.spec.route)
+        spec = self.spec
+        if spec.resume is None:
+            started = wire.ThreadStartParams(
+                cwd=str(spec.cwd), model=spec.target.model, config=thread_config(spec)
+            )
+            thread = await self.must("thread/start", started, wire.ThreadResult)
+        else:
+            resumed = wire.ThreadResumeParams(
+                threadId=spec.resume,
+                cwd=str(spec.cwd),
+                model=spec.target.model,
+                config=thread_config(spec),
+                excludeTurns=True,
+            )
+            thread = await self.must("thread/resume", resumed, wire.ThreadResult)
+        self.native_id = NativeSessionId(thread.thread.id)
+
+    @override
+    async def prompt(self, text: str, output_schema: Mapping[str, object] | None = None) -> None:
+        spec = self.spec
+        if self.native_id is None:
+            raise HarnessError("protocol")
+        permissions = PERMISSIONS[spec.runtime_mode]
+        effort = spec.target.options.get(EFFORT_OPTION)
+        settings = wire.CollaborationSettings(model=spec.target.model, reasoning_effort=effort)
+        params = wire.TurnStartParams(
+            threadId=self.native_id,
+            input=(wire.TextInput(text=text),),
+            approvalPolicy=permissions.approval,
+            approvalsReviewer=permissions.reviewer,
+            sandboxPolicy=wire.SandboxPolicy(type=permissions.sandbox),
+            collaborationMode=wire.CollaborationMode(mode=spec.interaction_mode, settings=settings),
+            effort=effort,
+            outputSchema=output_schema,
+        )
+        started = await self.must("turn/start", params, wire.TurnResult)
+        if started.turn.id != self.ended:
+            self.turn = started.turn.id
+
+    @override
+    async def interrupt(self) -> None:
+        turn = self.turn
+        if turn is None or self.native_id is None:
+            return
+        params = wire.TurnInterruptParams(threadId=self.native_id, turnId=turn)
+        with contextlib.suppress(RpcError):
+            await self.request("turn/interrupt", params, None)
+
+    @override
+    async def respond(self, reply: Reply) -> None:
+        pending = self.requests.pop(reply.request_id, None)
+        if pending is None:
+            return
+        result: wire.ApprovalResponse | wire.UserInputResponse
+        match pending, reply:
+            case PendingApproval(), Decision(verdict=verdict):
+                result = wire.ApprovalResponse(decision=DECISIONS[verdict])
+            case PendingQuestion(), Answer():
+                group = self.answers.get(pending.rpc_id, {})
+                group[pending.question_id] = reply.choice or reply.text or ""
+                if any(value is None for value in group.values()):
+                    return
+                self.answers.pop(pending.rpc_id, None)
+                answers = {
+                    key: wire.UserInputAnswer(answers=(value or "",))
+                    for key, value in group.items()
+                }
+                result = wire.UserInputResponse(answers=answers)
+            case (PendingApproval(), Answer()) | (PendingQuestion(), Decision()):
+                raise HarnessError("protocol")
+            case _:
+                assert_never((pending, reply))
+        await self.send({"id": pending.rpc_id, "result": wire.encode(result)})
+
+    @override
+    async def events(self) -> AsyncIterator[Event]:
+        while (event := await self.queue.get()) is not None:
+            yield event
+
+    async def read(self) -> None:
+        """Read every frame until codex exits; a crash or a frame that breaks the schema ends it."""
+        stdout = self.process.stdout
+        assert stdout is not None
+        failure = HarnessFailed(kind="crashed")
+        try:
+            while line := await stdout.readline():
+                frame = json.loads(line)
+                self.record({"dir": "in", "frame": frame})
+                await self.dispatch(frame)
+        except (ValueError, TypeError, KeyError, AttributeError, HarnessError):
+            failure = HarnessFailed(kind="protocol")
+        code = await self.process.wait()
+        self.exited = True
+        self.record({"exit": code})
+        for answer in self.calls.values():
+            if not answer.done():
+                answer.set_exception(HarnessError("crashed"))
+        self.queue.put_nowait(failure)
+        self.queue.put_nowait(None)
+
+    async def dispatch(self, frame: Mapping[str, Any]) -> None:
+        method = frame.get("method")
+        if method is None:
+            answer = self.calls.get(frame.get("id", ""))
+            if answer is not None and not answer.done():
+                if "error" in frame:
+                    answer.set_exception(RpcError(frame["error"]))
+                else:
+                    answer.set_result(frame.get("result"))
+            return
+        params = frame.get("params") or {}
+        if "id" in frame:
+            await self.serve(frame["id"], str(method), params)
+            return
+        notice = self.notices.get(str(method))
+        if notice is not None:
+            notice(params)
+
+    def ours(self, thread_id: str) -> bool:
+        return thread_id == self.native_id
+
+    def put(self, event: Event) -> None:
+        self.queue.put_nowait(event)
+
+    def turn_started(self, params: object) -> None:
+        started = wire.parse(wire.TurnNotification, params)
+        if not self.ours(started.threadId):
+            return
+        self.turn = started.turn.id
+        self.counts = {key: value for key, value in self.counts.items() if key == self.turn}
+        self.put(TurnStarted(turn_id=started.turn.id))
+
+    def turn_completed(self, params: object) -> None:
+        completed = wire.parse(wire.TurnNotification, params)
+        if not self.ours(completed.threadId):
+            return
+        turn = completed.turn
+        error = turn.error or self.errors.pop(turn.id, None)
+        if turn.status == "failed" and is_usage_limit(error):
+            self.put(HarnessFailed(kind="usage_limit", reset_at=reset_time(self.limits)))
+        elif turn.status == "failed" and error_code(error) == UNAUTHORIZED:
+            self.put(HarnessFailed(kind="auth"))
+        usage = self.usage(turn.id)
+        self.put(TurnEnded(turn_id=turn.id, outcome=outcome(turn.status), usage=usage))
+        self.ended = turn.id
+        if self.turn == turn.id:
+            self.turn = None
+        self.requests = {
+            key: value for key, value in self.requests.items() if value.turn_id != turn.id
+        }
+        self.files.clear()
+
+    def item_started(self, params: object) -> None:
+        started = wire.parse(wire.ItemNotification, params)
+        found = wire.item(started.item) if self.ours(started.threadId) else None
+        if isinstance(found, wire.FileChangeItem):
+            self.files[found.id] = ", ".join(change.path for change in found.changes)
+
+    def item_completed(self, params: object) -> None:
+        completed = wire.parse(wire.ItemNotification, params)
+        found = wire.item(completed.item) if self.ours(completed.threadId) else None
+        if found is not None:
+            self.put(item_event(completed.turnId, found))
+
+    def token_usage(self, params: object) -> None:
+        update = wire.parse(wire.TokenUsageNotification, params)
+        if not self.ours(update.threadId):
+            return
+        counts = update.tokenUsage
+        first = self.counts.get(update.turnId, (before(counts.total, counts.last), counts.total))
+        self.counts[update.turnId] = (first[0], counts.total)
+
+    def usage(self, turn_id: str) -> Usage | None:
+        """The turn's usage: the thread's totals at its last update less those before it began."""
+        counts = self.counts.pop(turn_id, None)
+        if counts is None:
+            return None
+        model, billed = self.spec.target.model, self.billing
+        return delta(usage_of(counts[1], model, billed), usage_of(counts[0], model, billed))
+
+    def error(self, params: object) -> None:
+        failed = wire.parse(wire.ErrorNotification, params)
+        if self.ours(failed.threadId) and not failed.willRetry:
+            self.errors[failed.turnId] = failed.error
+
+    def rate_limits(self, params: object) -> None:
+        update = wire.parse(wire.RateLimitsNotification, params).rateLimits
+        known = self.limits or wire.RateLimits()
+        self.limits = wire.RateLimits(
+            primary=update.primary or known.primary, secondary=update.secondary or known.secondary
+        )
+
+    async def serve(self, rpc_id: wire.RpcId, method: str, params: object) -> None:
+        """Turn a server request into Questions or an Approval; refuse kinds dg does not answer."""
+        events: list[Question | Approval] = []
+        if method == "item/commandExecution/requestApproval":
+            command = wire.parse(wire.CommandApprovalParams, params)
+            if self.ours(command.threadId):
+                detail = command.command or command.reason or ""
+                events.append(self.approval(rpc_id, command.turnId, "command", detail))
+        elif method == "item/fileChange/requestApproval":
+            change = wire.parse(wire.FileApprovalParams, params)
+            if self.ours(change.threadId):
+                detail = self.files.get(change.itemId) or change.reason or ""
+                events.append(self.approval(rpc_id, change.turnId, "file_change", detail))
+        elif method == "item/tool/requestUserInput":
+            asked = wire.parse(wire.UserInputParams, params)
+            if self.ours(asked.threadId):
+                events += self.questions(rpc_id, asked)
+        if not events:
+            await self.send({"id": rpc_id, "error": {"code": METHOD_NOT_FOUND, "message": method}})
+        for event in events:
+            self.put(event)
+
+    def approval(self, rpc_id: wire.RpcId, turn_id: str, action: str, detail: str) -> Approval:
+        request_id = RequestId(f"a{rpc_id}")
+        self.requests[request_id] = PendingApproval(rpc_id=rpc_id, turn_id=turn_id)
+        return Approval(request_id=request_id, turn_id=turn_id, action=action, detail=detail)
+
+    def questions(self, rpc_id: wire.RpcId, asked: wire.UserInputParams) -> list[Question]:
+        found = []
+        self.answers[rpc_id] = {question.id: None for question in asked.questions}
+        single = len(asked.questions) == 1
+        for index, question in enumerate(asked.questions, 1):
+            request_id = RequestId(f"q{rpc_id}" if single else f"q{rpc_id}.{index}")
+            self.requests[request_id] = PendingQuestion(
+                rpc_id=rpc_id, turn_id=asked.turnId, question_id=question.id
+            )
+            choices = tuple(option.label for option in question.options or ())
+            found.append(
+                Question(
+                    request_id=request_id,
+                    turn_id=asked.turnId,
+                    text=question.question,
+                    choices=choices,
+                )
+            )
+        return found
+
+
+async def check_protocol(user_agent: str, command: Sequence[str]) -> None:
+    """Pass when codex is the stored version or its schema for dg's methods is unchanged."""
+    found = USER_AGENT.match(user_agent)
+    if found is not None and found.group(1) == wire.stored_version():
+        return
+    changed = await asyncio.to_thread(wire.drift, tuple(command))
+    if changed:
+        raise HarnessError("protocol_drift", ",".join(changed))
+
+
+def unwrapped(error: BaseExceptionGroup) -> BaseException:
+    return error.exceptions[0] if len(error.exceptions) == 1 else error
+
+
+@contextlib.asynccontextmanager
+async def open_session(
+    spec: SessionSpec, command: Sequence[str] = COMMAND
+) -> AsyncGenerator[Session]:
+    argv, env = launch(spec, command)
+    try:
+        process = await spawn(argv, env=env, cwd=spec.cwd)
+    except FileNotFoundError as error:
+        raise HarnessError("not_installed") from error
+    tee = recorder(spec.env)
+    session = CodexSession(process, spec, tee)
+    try:
+        async with asyncio.TaskGroup() as group:
+            reader = group.create_task(session.read())
+            try:
+                await asyncio.wait_for(session.start(command), OPEN_TIMEOUT_S)
+                yield session
+            except TimeoutError as error:
+                raise HarnessError("protocol", "open") from error
+            finally:
+                reader.cancel()
+    except BaseExceptionGroup as group_error:
+        raise unwrapped(group_error) from None
+    finally:
+        await end(process)
+        if tee is not None:
+            if not session.exited:
+                session.record({"exit": process.returncode})
+            tee.close()
+
+
+class CodexWorker(WorkerRole):
+    credential_env = (HOME_ENV, "OPENAI_API_KEY")
+
+    def __init__(self, command: Sequence[str] = COMMAND) -> None:
+        self.command = tuple(command)
+
+    @override
+    def capabilities(self, version: str) -> WorkerCapabilities:
+        return WorkerCapabilities(
+            can_ask_questions=True,
+            can_request_approval=True,
+            can_resume=True,
+            modes=RUNTIME_MODES,
+            can_plan=True,
+        )
+
+    @override
+    def open(self, spec: SessionSpec) -> contextlib.AbstractAsyncContextManager[Session]:
+        return open_session(spec, self.command)
+
+    @override
+    def list_models(self, route: RouteEnv) -> list[ModelInfo]:
+        """The models listed in codex's own model cache for its login; none on another route."""
+        if route.base_url:
+            return []
+        try:
+            cached = json.loads((codex_home() / "models_cache.json").read_text())
+        except (OSError, ValueError):
+            return []
+        models = cached.get("models", []) if isinstance(cached, dict) else []
+        return [
+            ModelInfo(id=str(model["slug"]))
+            for model in models
+            if isinstance(model, dict) and model.get("slug") and model.get("visibility") == "list"
+        ]
+
+    @override
+    def visible_skills(self) -> frozenset[str]:
+        roots = (codex_home() / "skills", Path.home() / ".agents" / "skills")
+        return frozenset(
+            path.parent.name for root in roots for path in root.glob(f"*/{SKILL_FILE}")
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SandboxSetting:
+    type: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ModeSetting:
+    mode: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TurnContext:
+    """The settings Codex logs at the start of each turn."""
+
+    approval_policy: object = None
+    approvals_reviewer: str | None = None
+    sandbox_policy: SandboxSetting | None = None
+    collaboration_mode: ModeSetting | None = None
+
+
+def runtime_mode(context: TurnContext) -> RuntimeMode | None:
+    """The inverse of T3's codexRuntimeModeTurnDefaults, for an orchestrator's live settings."""
+    sandbox = context.sandbox_policy.type if context.sandbox_policy else None
+    if sandbox == "danger-full-access":
+        return "full-access"
+    if sandbox == "read-only" or context.approval_policy == "untrusted":
+        return "approval-required"
+    if sandbox != "workspace-write":
+        return None
+    if context.approvals_reviewer == "auto_review" or context.approval_policy == "never":
+        return "auto"
+    return "auto-accept-edits"
+
+
+def thread_day(thread_id: str) -> datetime | None:
+    """The local time a UUIDv7 thread id was minted, which names its session log's folder."""
+    try:
+        minted = uuid.UUID(thread_id)
+    except ValueError:
+        return None
+    if minted.version != 7:
+        return None
+    return datetime.fromtimestamp((minted.int >> 80) / 1000)
+
+
+def rollout(thread_id: str, home: Path) -> Path | None:
+    """The thread's session log, looked for first in the folders of the days around its id."""
+    sessions = home / "sessions"
+    pattern = f"rollout-*-{thread_id}.jsonl"
+    day = thread_day(thread_id)
+    if day is not None:
+        for offset in ROLLOUT_DAYS:
+            folder = sessions / (day + timedelta(days=offset)).strftime("%Y/%m/%d")
+            found = next(folder.glob(pattern), None)
+            if found is not None:
+                return found
+    return next(sessions.glob(f"*/*/*/{pattern}"), None)
+
+
+def latest_context(path: Path) -> TurnContext | None:
+    last = None
+    with path.open() as log:
+        for line in log:
+            if CONTEXT_MARKER in line:
+                last = line
+    if last is None:
+        return None
+    try:
+        return wire.parse(TurnContext, json.loads(last).get("payload"))
+    except (ValueError, AttributeError):
+        return None
+
+
+class CodexOrchestrator(OrchestratorRole):
+    session_env = THREAD_ENV
+
+    def __init__(self, command: Sequence[str] = COMMAND) -> None:
+        self.command = tuple(command)
+
+    @override
+    def capabilities(self, version: str) -> OrchestratorCapabilities:
+        return OrchestratorCapabilities(
+            runs_background_commands=False,
+            shell_timeout_s=None,
+            sandboxed_shell=True,
+            can_receive_push=True,
+        )
+
+    @override
+    def is_me(self, proc: ProcInfo) -> bool:
+        names = (Path(proc.argv[0]).name if proc.argv else "", Path(proc.exe).name)
+        return NAME in names
+
+    @override
+    def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
+        """From the latest turn_context in the log of the thread whose shell runs dg."""
+        thread_id = os.environ.get(THREAD_ENV)
+        path = rollout(thread_id, codex_home()) if thread_id else None
+        context = latest_context(path) if path is not None else None
+        if context is None:
+            return None, None
+        mode = context.collaboration_mode.mode if context.collaboration_mode else None
+        return runtime_mode(context), "plan" if mode == "plan" else "default"
+
+    @override
+    async def push(self, owner: Owner, text: str) -> None:
+        """Queue text on the owner's thread with codex queue, which wakes an idle session."""
+        if not owner.session:
+            raise HarnessError("protocol")
+        argv = [*self.command, "queue", "--thread", owner.session, "--message", text]
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except FileNotFoundError as error:
+            raise HarnessError("not_installed") from error
+        try:
+            code = await asyncio.wait_for(process.wait(), PUSH_TIMEOUT_S)
+        except TimeoutError as error:
+            process.kill()
+            await process.wait()
+            raise HarnessError("protocol", "queue") from error
+        if code != 0:
+            raise HarnessError("protocol", "queue")
+
+
+class CodexHarness(Harness):
+    name = NAME
+
+    def __init__(self, command: Sequence[str] = COMMAND) -> None:
+        self.command = tuple(command)
+        self.worker = CodexWorker(command)
+        self.orchestrator = CodexOrchestrator(command)
+
+    @override
+    def version(self) -> str:
+        return installed_version(self.command)

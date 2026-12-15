@@ -15,7 +15,9 @@ FAKE_ENV = "DG_FAKE"
 
 def harnesses(environ: Mapping[str, str]) -> dict[str, Harness]:
     """Every harness this build can drive; the scripted one only when DG_FAKE is set."""
-    found: dict[str, Harness] = {}
+    from delegate.harnesses.codex import CodexHarness
+
+    found: dict[str, Harness] = {CodexHarness.name: CodexHarness()}
     if environ.get(FAKE_ENV):
         from delegate.harnesses.fake import FakeHarness
 
