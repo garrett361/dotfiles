@@ -42,6 +42,23 @@ class ErrorText:
     next: str
 
 
+def override_issues(folder: Path | None) -> tuple[ConfigIssue, ...]:
+    if folder is None:
+        return ()
+    issues = []
+    declared = template_fields()
+    for path in folder.glob("*/**/*.md"):
+        name = "/".join(path.relative_to(folder).parts[1:]).removesuffix(".md")
+        fields = declared.get(name)
+        if fields is None:
+            continue
+        try:
+            path.read_text().format_map({key: "" for key in fields})
+        except (OSError, UnicodeError, ValueError, KeyError, IndexError, AttributeError):
+            issues.append(ConfigIssue(kind="invalid_value", where=str(path)))
+    return tuple(issues)
+
+
 def find(name: str, audience_harness: str | None, prompts_dir: Path | None) -> Path:
     """The first of prompts_dir/<harness>, prompts_dir/base, prompts/<harness>, prompts/base."""
     roots = [root for root in (prompts_dir, PROMPTS) if root is not None]

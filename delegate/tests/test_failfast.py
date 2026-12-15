@@ -44,6 +44,8 @@ def parses(command: str) -> None:
 
 CLI_GREEN = [
     ("delegate", "missing"),
+    ("delegate", "--harness", "fake", "--model", "missing"),
+    ("delegate", "--harness", "fake", "--model", "script"),
     ("delegate", "--harness", "missing", "--model", "scripted"),
     ("delegate", "fake", "--group", " "),
     ("delegate", "fake", "--group", "x" * 129),
@@ -574,9 +576,6 @@ def test_invalid_target_configuration_is_read_only(world: World, change: str) ->
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Validate configured prompt templates before command side effects"
-)
 @pytest.mark.parametrize("command", ["delegate", "config"])
 @pytest.mark.parametrize("content", [b"{missing}", b"\xff", b"{"])
 def test_invalid_prompt_configuration_is_read_only(
@@ -592,5 +591,22 @@ def test_invalid_prompt_configuration_is_read_only(
     result = owner.dg(command, "fake" if command == "delegate" else "check", input="unused")
     assert result.code == 5, result
     assert result.json["error"]["kind"] == "config_invalid"
+    assert snapshot(world) == before
+    parses(result.json["error"]["next"])
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Refuse invalid internal supervisor arguments before loading or mutating state",
+)
+@pytest.mark.parametrize(
+    "args", [("../bad",), ("ffff",), ("ffff", "--ready-fd", "bad"), ("ffff", "--ready-fd", "-1")]
+)
+def test_invalid_supervisor_arguments_are_read_only(world: World, args: tuple[str, ...]) -> None:
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("supervise", *args)
+    assert result.code == 2, result
+    assert result.json["error"]["kind"] == "bad_arguments"
     assert snapshot(world) == before
     parses(result.json["error"]["next"])

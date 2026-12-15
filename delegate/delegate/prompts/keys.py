@@ -21,6 +21,7 @@ class PromptKey(StrEnum):
     OUTPUT_SCHEMA = "output_schema"
     OUTPUT_REJECTED = "output_rejected"
     ERROR = "error"
+    NEXT_CONFIG_HELP = "next_config_help"
     NEXT_WAIT = "next_wait"
     NEXT_WAIT_TIMEOUT = "next_wait_timeout"
     NEXT_STATUS = "next_status"
@@ -105,6 +106,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
     PromptKey.OUTPUT_REJECTED: frozenset({"detail"}),
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
+    PromptKey.NEXT_CONFIG_HELP: frozenset(),
     PromptKey.NEXT_WAIT: frozenset({"task_ids"}),
     PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
     PromptKey.NEXT_STATUS: frozenset({"task_id"}),

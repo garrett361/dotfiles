@@ -198,10 +198,13 @@ def environment(flag: Path | None) -> dict[str, str]:
 def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
     from delegate.config import ConfigError, config_path, load_config
-    from delegate.prompts.render import render_issue
+    from delegate.prompts.render import override_issues, render_issue
 
     try:
         config = load_config(environ=environ)
+        issues = override_issues(config.prompts_dir)
+        if issues:
+            raise ConfigError(config_path(environ), issues)
     except ConfigError as error:
         problem = "; ".join(
             render_issue(issue, audience_harness=None, prompts_dir=None) for issue in error.issues
@@ -981,7 +984,7 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
     from delegate.config import ConfigIssue, check_config, config_path
-    from delegate.prompts.render import render_issue
+    from delegate.prompts.render import override_issues, render_issue
 
     config, issues = check_config(environ=environ)
     if config is not None:
@@ -994,6 +997,11 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
                 if target.harness not in harnesses
             ),
         )
+    if config is not None:
+        template_problems = override_issues(config.prompts_dir)
+        if template_problems:
+            issues = (*issues, *template_problems)
+            config = None
     prompts_dir = config.prompts_dir if config else None
     found = [
         {
@@ -1008,7 +1016,8 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
         return Outcome(envelope={"ok": True, "issues": found}, text=text)
     problem = "; ".join(str(issue["message"]) for issue in found)
     fields = {"path": str(config_path(environ)), "problem": problem}
-    failed = error_outcome(Refusal(kind="config_invalid", fields=fields), None, "")
+    next_command = render(PromptKey.NEXT_CONFIG_HELP, audience_harness=None, prompts_dir=None)
+    failed = error_outcome(Refusal(kind="config_invalid", fields=fields), None, next_command)
     return replace(failed, envelope={**failed.envelope, "issues": found})
 
 

@@ -38,7 +38,7 @@ from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runti
 from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render, render_brief, render_issue
+from delegate.prompts.render import override_issues, render, render_brief, render_issue
 from delegate.routes.base import Route, RouteDown
 from delegate.store import (
     REQUEST,
@@ -387,6 +387,12 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
             fields={"detail": f"{req.target}: --harness={req.harness}, --model={req.model}"},
         )
     routes, environ = services.routes, services.environ
+    problems = override_issues(config.prompts_dir)
+    if problems:
+        problem = render_issue(problems[0], audience_harness=None, prompts_dir=None)
+        return Refusal(
+            kind="config_invalid", fields={"path": str(config_path(environ)), "problem": problem}
+        )
     if not req.title.strip():
         return Refusal(kind="bad_arguments", fields={"detail": f"--title={req.title!r}"})
     if not req.cwd.is_dir():
