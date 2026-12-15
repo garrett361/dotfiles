@@ -63,7 +63,7 @@ MACHINE_STDLIB = frozenset(
 STATUS_OWNERS = frozenset({"Task", "ThreadState", "replace"})
 STATUS_FIELDS = frozenset({"status", "phase"})
 UNSCOPED_TASKS = frozenset({"create_task", "ensure_future"})
-MUTABLE = frozenset({"list", "dict", "set"})
+MUTABLE = frozenset({"list", "dict", "set", "List", "Dict", "Set"})
 NOT_EXHAUSTIVE = "match does not end in case _: assert_never(subject)"
 HEAVY = frozenset({"acp", "claude_agent_sdk", "jsonschema", "mcp", "psutil", "pydantic"})
 
@@ -212,13 +212,48 @@ def call_name(call: ast.Call) -> str | None:
     return func.attr if isinstance(func, ast.Attribute) else None
 
 
-def is_asyncio_spawn(node: ast.AST) -> bool:
-    if isinstance(node, ast.Attribute):
-        return (
-            isinstance(node.value, ast.Name)
-            and node.value.id == "asyncio"
-            and node.attr in UNSCOPED_TASKS
-        )
+def names_task_group(annotation: ast.expr | None) -> bool:
+    return annotation is not None and any(
+        is_named(part, "TaskGroup") for part in ast.walk(annotation) if isinstance(part, ast.expr)
+    )
+
+
+def task_groups(tree: ast.Module) -> set[str]:
+    """Names and attributes this module binds to a TaskGroup."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.withitem)
+            and isinstance(node.context_expr, ast.Call)
+            and is_named(node.context_expr.func, "TaskGroup")
+            and isinstance(node.optional_vars, ast.Name)
+        ):
+            found.add(node.optional_vars.id)
+        elif isinstance(node, ast.arg) and names_task_group(node.annotation):
+            found.add(node.arg)
+        elif isinstance(node, ast.AnnAssign) and names_task_group(node.annotation):
+            target = node.target
+            found.add(target.id if isinstance(target, ast.Name) else getattr(target, "attr", ""))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and is_named(node.value, *found):
+            found |= {t.attr for t in node.targets if isinstance(t, ast.Attribute)}
+    return found
+
+
+def receiver(call: ast.Call) -> str | None:
+    if not isinstance(call.func, ast.Attribute):
+        return None
+    value = call.func.value
+    if isinstance(value, ast.Name):
+        return value.id
+    return value.attr if isinstance(value, ast.Attribute) else None
+
+
+def is_unscoped_task(node: ast.AST, groups: set[str]) -> bool:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr == "ensure_future":
+            return True
+        return node.func.attr == "create_task" and receiver(node) not in groups
     return (
         isinstance(node, ast.ImportFrom)
         and node.module == "asyncio"
@@ -229,15 +264,16 @@ def is_asyncio_spawn(node: ast.AST) -> bool:
 def call_violations(root: Path) -> list[str]:
     out = []
     for rel, tree in sources(root):
+        groups = task_groups(tree)
         for node in ast.walk(tree):
             if (
                 rel != "machine.py"
                 and isinstance(node, ast.Call)
                 and call_name(node) in STATUS_OWNERS
-                and any(k.arg in STATUS_FIELDS for k in node.keywords)
+                and any(k.arg in STATUS_FIELDS or k.arg is None for k in node.keywords)
             ):
                 out.append(f"{rel}:{node.lineno}: status or phase set outside machine.py")
-            if is_asyncio_spawn(node):
+            if is_unscoped_task(node, groups):
                 out.append(f"{rel}:{getattr(node, 'lineno', 0)}: unscoped task; use TaskGroup")
             if (
                 rel != "registry.py"
@@ -293,17 +329,19 @@ def regex_sources(tree: ast.Module) -> set[int]:
     }
 
 
-def string_literals(tree: ast.Module) -> Iterator[tuple[int, str]]:
-    skip = docstrings(tree) | regex_sources(tree)
+def string_literals(tree: ast.Module) -> Iterator[tuple[int, str, bool]]:
+    """Each non-docstring literal's line and text, and whether it goes straight to re.compile."""
+    skip = docstrings(tree)
+    regexes = regex_sources(tree)
     for node in ast.walk(tree):
         if id(node) in skip:
             continue
         if isinstance(node, ast.JoinedStr):
             skip.update(id(part) for part in node.values if isinstance(part, ast.Constant))
             parts = [v.value if isinstance(v, ast.Constant) else " {} " for v in node.values]
-            yield node.lineno, "".join(str(part) for part in parts)
+            yield node.lineno, "".join(str(part) for part in parts), id(node) in regexes
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            yield node.lineno, node.value
+            yield node.lineno, node.value, id(node) in regexes
 
 
 def is_prose(text: str) -> bool:
@@ -338,18 +376,18 @@ def string_violations(root: Path) -> list[str]:
         top = rel.split("/")[0]
         if top == "prompts":
             continue
-        for line, text in string_literals(tree):
+        for line, text, regex in string_literals(tree):
             if top != "harnesses" and HARNESS_NAME.search(text):
                 out.append(f"{rel}:{line}: harness name in {text[:60]!r}")
-            if is_prose(text):
+            if is_prose(text) and not (regex and top == "harnesses"):
                 out.append(f"{rel}:{line}: prose-like literal {text[:60]!r}")
         out += [f"{rel}:{line}: {problem}" for line, problem in docstring_violations(tree)]
     return out
 
 
-def is_named(node: ast.expr, name: str) -> bool:
-    return (isinstance(node, ast.Name) and node.id == name) or (
-        isinstance(node, ast.Attribute) and node.attr == name
+def is_named(node: ast.expr, *names: str) -> bool:
+    return (isinstance(node, ast.Name) and node.id in names) or (
+        isinstance(node, ast.Attribute) and node.attr in names
     )
 
 
@@ -363,13 +401,23 @@ def is_strict_dataclass(decorator: ast.expr) -> bool:
     )
 
 
+def annotation_parts(annotation: ast.expr) -> Iterator[ast.AST]:
+    """Every node of an annotation, parsing string annotations as the code they quote."""
+    for part in ast.walk(annotation):
+        if isinstance(part, ast.Constant) and isinstance(part.value, str):
+            yield from annotation_parts(ast.parse(part.value, mode="eval").body)
+        else:
+            yield part
+
+
 def mutable_fields(node: ast.ClassDef) -> list[str]:
     return [
         field.target.id
         for field in node.body
         if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
         if any(
-            isinstance(part, ast.Name) and part.id in MUTABLE for part in ast.walk(field.annotation)
+            isinstance(part, ast.Name) and part.id in MUTABLE
+            for part in annotation_parts(field.annotation)
         )
     ]
 
@@ -678,7 +726,7 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
     "unscoped asyncio task": (
         call_violations,
         {"supervisor.py": "async def f(c):\n    asyncio.create_task(c)\n"},
-        {"supervisor.py": "async def f(c, tg):\n    tg.create_task(c)\n"},
+        {"supervisor.py": "async def f(c, tg: asyncio.TaskGroup):\n    tg.create_task(c)\n"},
         ["supervisor.py:2: unscoped task; use TaskGroup"],
     ),
     "importlib outside registry": (
@@ -715,6 +763,51 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
         {"supervisor.py": "def f(n):\n    return __import__(n)\n"},
         {"registry.py": "def f(n):\n    return __import__(n)\n"},
         ["supervisor.py:2: imports by name; only registry may"],
+    ),
+    "harness name in a core regex": (
+        string_violations,
+        {"owner.py": 'PATTERN = re.compile("claude|codex")\n'},
+        {"harnesses/claude.py": 'PATTERN = re.compile("claude|codex")\n'},
+        ["owner.py:1: harness name in 'claude|codex'"],
+    ),
+    "prose in a core regex": (
+        string_violations,
+        {"store.py": 'PATTERN = re.compile("turn was interrupted")\n'},
+        {"harnesses/codex.py": 'PATTERN = re.compile("turn was interrupted")\n'},
+        ["store.py:1: prose-like literal 'turn was interrupted'"],
+    ),
+    "status set through a splat": (
+        call_violations,
+        {"store.py": 'def f(t):\n    return replace(t, **{"status": "failed"})\n'},
+        {"machine.py": 'def f(t):\n    return replace(t, **{"status": "failed"})\n'},
+        ["store.py:2: status or phase set outside machine.py"],
+    ),
+    "task created on a loop": (
+        call_violations,
+        {"supervisor.py": "async def f(loop, c):\n    loop.create_task(c)\n"},
+        {
+            "supervisor.py": "async def f(c):\n"
+            "    async with asyncio.TaskGroup() as tg:\n"
+            "        tg.create_task(c)\n"
+            "class S:\n"
+            "    def __init__(self, group: asyncio.TaskGroup) -> None:\n"
+            "        self.group = group\n"
+            "    def go(self, c):\n"
+            "        self.group.create_task(c)\n"
+        },
+        ["supervisor.py:2: unscoped task; use TaskGroup"],
+    ),
+    "typing List field": (
+        dataclass_violations,
+        {"model.py": STRICT.replace("x: int", "x: List[str]")},
+        {"model.py": STRICT.replace("x: int", "x: tuple[str, ...]")},
+        ["model.py:2: A.x is mutable"],
+    ),
+    "quoted mutable field": (
+        dataclass_violations,
+        {"model.py": STRICT.replace("x: int", 'x: "dict[str, int]"')},
+        {"model.py": STRICT.replace("x: int", 'x: "Mapping[str, int]"')},
+        ["model.py:2: A.x is mutable"],
     ),
     "mutable record field": (
         dataclass_violations,
