@@ -296,6 +296,23 @@
    }
   },
   {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 6,
+    "method": "thread/backgroundTerminals/clean",
+    "params": {
+     "threadId": "id-1"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 6,
+    "result": {}
+   }
+  },
+  {
    "type": "emit_inbound",
    "frame": {
     "method": "turn/completed",
@@ -313,6 +330,23 @@
      }
     },
     "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 7,
+    "method": "thread/backgroundTerminals/clean",
+    "params": {
+     "threadId": "id-1"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 7,
+    "result": {}
    }
   },
   {

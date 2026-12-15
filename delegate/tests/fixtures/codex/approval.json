@@ -594,6 +594,23 @@
    }
   },
   {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 5,
+    "method": "thread/backgroundTerminals/clean",
+    "params": {
+     "threadId": "id-1"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 5,
+    "result": {}
+   }
+  },
+  {
    "type": "runtime_exit",
    "status": "success"
   }

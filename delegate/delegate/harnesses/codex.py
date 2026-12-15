@@ -460,6 +460,16 @@ class CodexSession(Session):
         params = wire.TurnInterruptParams(threadId=self.native_id, turnId=turn)
         with contextlib.suppress(RpcError):
             await self.request("turn/interrupt", params, None)
+        await self.clean_terminals()
+
+    async def clean_terminals(self) -> None:
+        if self.native_id is not None:
+            with contextlib.suppress(RpcError):
+                await self.request(
+                    "thread/backgroundTerminals/clean",
+                    wire.ThreadCleanParams(threadId=self.native_id),
+                    None,
+                )
 
     @override
     async def respond(self, reply: Reply) -> None:
@@ -691,6 +701,8 @@ async def open_session(
             except TimeoutError as error:
                 raise HarnessError("protocol", "open") from error
             finally:
+                with contextlib.suppress(HarnessError, TimeoutError):
+                    await asyncio.wait_for(session.clean_terminals(), 2.0)
                 reader.cancel()
     except BaseExceptionGroup as group_error:
         raise unwrapped(group_error) from None

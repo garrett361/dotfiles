@@ -168,6 +168,11 @@ class SteerResult:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class ThreadCleanParams:
+    threadId: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TurnInterruptParams:
     threadId: str
     turnId: str
@@ -370,6 +375,7 @@ METHODS: Mapping[str, Method] = {
     "thread/resume": Method(kind="ClientRequest", params=ThreadResumeParams, result=ThreadResult),
     "turn/start": Method(kind="ClientRequest", params=TurnStartParams, result=TurnResult),
     "turn/steer": Method(kind="ClientRequest", params=TurnSteerParams, result=SteerResult),
+    "thread/backgroundTerminals/clean": Method(kind="ClientRequest", params=ThreadCleanParams),
     "turn/interrupt": Method(kind="ClientRequest", params=TurnInterruptParams),
     "turn/started": Method(kind="ServerNotification", params=TurnNotification),
     "turn/completed": Method(kind="ServerNotification", params=TurnNotification),

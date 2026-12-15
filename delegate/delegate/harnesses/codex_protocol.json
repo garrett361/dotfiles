@@ -379,6 +379,20 @@
     ]
    }
   },
+  "thread/backgroundTerminals/clean": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "threadId"
+    ]
+   }
+  },
   "turn/interrupt": {
    "params": {
     "fields": {

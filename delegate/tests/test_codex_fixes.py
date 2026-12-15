@@ -32,3 +32,49 @@ def test_reader_failure_closes_future_requests(tmp_path: Path, failure: Exceptio
         session.send.assert_not_called()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_interrupt_cleans_thread_terminals(tmp_path: Path, rejected: bool) -> None:
+    from delegate.harnesses.codex import RpcError
+
+    async def check() -> None:
+        session = CodexSession(Mock(), session_spec(RouteEnv(), tmp_path))
+        session.native_id = NativeSessionId("thread")
+        session.turn = "turn"
+        session.request = AsyncMock(side_effect=[RpcError({}) if rejected else None, None])
+        await session.interrupt()
+        assert [call.args[0] for call in session.request.call_args_list] == [
+            "turn/interrupt",
+            "thread/backgroundTerminals/clean",
+        ]
+        assert session.request.call_args_list[-1].args[1].threadId == "thread"
+
+    asyncio.run(check())
+
+
+def test_close_cleans_terminals_before_ending_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.harnesses import codex
+
+    cleaned = []
+
+    async def clean(self: CodexSession) -> None:
+        cleaned.append("clean")
+
+    async def end(process: object) -> None:
+        cleaned.append("end")
+
+    monkeypatch.setattr(codex, "spawn", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(codex, "end", end)
+    monkeypatch.setattr(CodexSession, "start", AsyncMock())
+    monkeypatch.setattr(CodexSession, "read", AsyncMock())
+    monkeypatch.setattr(CodexSession, "clean_terminals", clean)
+
+    async def check() -> None:
+        async with codex.open_session(session_spec(RouteEnv(), tmp_path)):
+            pass
+
+    asyncio.run(check())
+    assert cleaned == ["clean", "end"]
