@@ -28,7 +28,7 @@ from delegate.types import (
 )
 from delegate.usage import PriceTable, turn_totals
 
-Phase = Literal["opening", "running", "checking", "idle", "closed", "ended"]
+Phase = Literal["dependencies", "opening", "running", "checking", "idle", "closed", "ended"]
 QUEUE_CAP = 8
 PENDING_CAP = 16
 CORRECTION_CAP = 2
@@ -127,6 +127,13 @@ class ReownCmd:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Reown:
     thread: Thread
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DependenciesReady:
+    task_id: TaskId
+    text: str
+    now: float
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -264,6 +271,7 @@ Input = (
     | WaitGone
     | OwnerGone
     | Deadline
+    | DependenciesReady
     | IdleTick
     | SessionOpened
     | OutputChecked
@@ -294,7 +302,10 @@ def lost(task: Task) -> Task:
 def initial_state(task: Task) -> ThreadState:
     """A supervisor's state before its first input: no session open, no turn left running."""
     unfinished = task.status in ("running", "waiting")
-    return ThreadState(phase=task.thread_phase, task=lost(task) if unfinished else task)
+    return ThreadState(
+        phase="dependencies" if task.status == "starting" and task.after else task.thread_phase,
+        task=lost(task) if unfinished else task,
+    )
 
 
 Step = tuple[ThreadState, tuple[Effect, ...]]
@@ -359,6 +370,18 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return attach(state, wait)
         case "ended", _:
             return state, ()
+        case "dependencies", DependenciesReady(task_id=task_id, text=text, now=now) if (
+            task_id == state.task.id
+        ):
+            return reopen(
+                state,
+                SendCmd(call=None, text=text, mode="queue", now=now, new_task_id=task_id),
+                caps,
+            )
+        case _, DependenciesReady():
+            return state, ()
+        case "dependencies", SendCmd() as send:
+            return enqueue(state, send, caps)
         case _, TurnEnded() as ended if ended.turn_id != state.turn_id:
             return counted(state, ended.usage, caps)
         case _, TurnEnded(outcome="completed") as ended if caps.has_schema:

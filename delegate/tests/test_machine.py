@@ -1219,3 +1219,11 @@ def test_deadline_is_unread_and_distinct_from_manual_cancel() -> None:
     assert manual.task.delivery == "read"
     assert manual.task.failure is None
     assert not any(isinstance(effect, Push) for effect in effects)
+
+
+def test_send_before_dependency_ready_does_not_open() -> None:
+    state = initial_state(replace(STARTING, after=(NEXT_ID,)))
+    after, effects = step(state, send("queue"), CAPS)
+    assert not any(isinstance(effect, Open | Prompt) for effect in effects)
+    assert after.task.id == TASK_ID
+    assert after.queue[0].task.id == NEXT_ID

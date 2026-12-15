@@ -43,6 +43,7 @@ from delegate.machine import (
     Close,
     CloseCmd,
     Deadline,
+    DependenciesReady,
     Effect,
     EffectFailed,
     IdleTick,
@@ -564,7 +565,7 @@ class Shell:
                 )
             write_atomic(folder / "manifest.json", json.dumps(manifest))
         text = self.store.prompt(task.id)
-        await self.inputs.put(SendCmd(call=None, text=text, mode="queue", now=self.deps.clock()))
+        await self.inputs.put(DependenciesReady(task_id=task.id, text=text, now=self.deps.clock()))
 
     async def tick(self) -> None:
         limits = self.thread.limits
