@@ -14,6 +14,6 @@ UV_TOOL_DIR=~/.local/share/uv-tools-$arch UV_TOOL_BIN_DIR=~/.local/bin/$arch \
 
 ## Configure
 
-Your targets, routes and limits live in `~/.config/delegate/config.toml`. Start from [examples/config.toml](examples/config.toml). The file may be checked in and symlinked, so keep private values out of it: keys appear only as `key_env` variable names, and any other value may be a `$NAME` or `${NAME}` reference to an environment variable, expanded only in memory.
+Your targets, routes and limits live in `~/.config/delegate/config.toml`. Start from [examples/config.toml](examples/config.toml). The file may be checked in and symlinked, so keep private values out of it. Every string value and every table key may be a `$NAME` or `${NAME}` reference to an environment variable, expanded only in memory. Keys appear only as `key_env` fields, whose value is a variable name or a reference that expands to one. A target, route or harness entry that uses an unset variable is unavailable on that machine (so is a target or harness entry on an unavailable route), while the rest of the config loads; an unset variable anywhere else refuses the config. A value that expands to something that looks like a credential is refused, as is any field named like a key, token, secret, password, auth or cookie.
 
 Working on the package: see [AGENTS.md](AGENTS.md).

@@ -32,7 +32,7 @@ Everything a model or agent reads (the line that introduces a brief, delivered r
 
 ## Generic only, no secrets
 
-The repo is public. No endpoint hosts, key variable names, team headers, internal model ids or prices: those come from the user's environment. The user's `~/.config/delegate/config.toml` may itself be checked in and symlinked, so it holds no private values either; any value in it may be a `$NAME` reference to an environment variable, expanded only in memory. Live tests read private values from the environment and skip when absent. Examples use `example.com` hosts and `EXAMPLE_` variable names. Configs name environment variables, never values; never print, log, record or put on a command line the value of a key or token.
+The repo is public. No endpoint hosts, key variable names, team headers, internal model ids or prices: those come from the user's environment. The user's `~/.config/delegate/config.toml` may itself be checked in and symlinked, so it holds no private values either: every string value and table key in it may be a `$NAME` or `${NAME}` reference, expanded only in memory, and `key_env` values must expand to a variable name. An unset variable makes only the target, route or harness entry that uses it unavailable (and targets and harness entries on that route); anywhere else it refuses the config. Live tests read private values from the environment and skip when absent. Examples use `example.com` hosts and `EXAMPLE_` variable names. Configs name environment variables, never values; never print, log, record or put on a command line the value of a key or token.
 
 ## Tests
 

@@ -1,4 +1,5 @@
 import secrets
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -27,8 +28,40 @@ def write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_a_missing_config_file_means_the_defaults(tmp_path: Path) -> None:
-    assert load_config(tmp_path / "absent.toml", environ={}) == Config()
+def test_a_missing_default_config_means_the_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert load_config(environ={}) == Config()
+
+
+def dangling_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path | None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    link = tmp_path / ".config" / "delegate" / "config.toml"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "checkout" / "config.toml")
+    return None
+
+
+UNREADABLE_PATHS = {
+    "a dangling symlink at the default path": (dangling_default, {}),
+    "a named path that is missing": (lambda tmp, _: tmp / "absent.toml", {}),
+    "a DG_CONFIG path that is missing": (lambda _, __: None, {CONFIG_ENV: "/nonexistent/c.toml"}),
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "environ"), UNREADABLE_PATHS.values(), ids=UNREADABLE_PATHS.keys()
+)
+def test_a_config_that_should_exist_but_does_not_is_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: Callable[[Path, pytest.MonkeyPatch], Path | None],
+    environ: dict[str, str],
+) -> None:
+    config, issues = check_config(path(tmp_path, monkeypatch), environ=environ)
+    assert config is None
+    assert [issue.kind for issue in issues] == ["unreadable"]
 
 
 def test_the_config_path_comes_from_the_environment_or_the_default(tmp_path: Path) -> None:
@@ -79,15 +112,75 @@ def test_every_string_value_may_reference_an_environment_variable(
     assert (target.model, target.note, target.options["provider"]) == (expected,) * 3
 
 
-def test_a_missing_variable_names_the_variable(tmp_path: Path) -> None:
-    path = write(tmp_path, '[routes.r]\nkind = "k"\nheaders = { "X-Team" = "$EXAMPLE_TEAM_ID" }\n')
+SHARED = """
+[routes.r]
+kind = "k"
+headers = { "X-Team" = "$EXAMPLE_TEAM_ID" }
+
+[harnesses.on-route]
+route = "r"
+
+[harnesses.plain]
+model = "m"
+
+[targets.on-route]
+harness = "h"
+model = "m"
+route = "r"
+
+[targets.own-variable]
+harness = "h"
+model = "${EXAMPLE_MODEL}"
+
+[targets.plain]
+harness = "h"
+model = "m"
+"""
+
+
+def test_an_unset_variable_makes_only_the_entries_that_use_it_unavailable(tmp_path: Path) -> None:
+    config, issues = check_config(write(tmp_path, SHARED), environ={})
+    assert config is not None
+    assert config.unavailable == {
+        "routes.r": "EXAMPLE_TEAM_ID",
+        "targets.own-variable": "EXAMPLE_MODEL",
+        "targets.on-route": "EXAMPLE_TEAM_ID",
+        "harnesses.on-route": "EXAMPLE_TEAM_ID",
+    }
+    assert (set(config.targets), set(config.routes), set(config.harnesses)) == (
+        {"plain"},
+        set(),
+        {"plain"},
+    )
+    assert {issue.kind for issue in issues} == {"unavailable"}
+    environ = {"EXAMPLE_TEAM_ID": "7", "EXAMPLE_MODEL": "m2"}
+    everything = load_config(write(tmp_path, SHARED), environ=environ)
+    assert (everything.unavailable, len(everything.targets)) == ({}, 3)
+
+
+def test_an_unset_variable_outside_an_entry_names_the_variable(tmp_path: Path) -> None:
+    path = write(tmp_path, '[limits]\nmax_cost_usd = "$EXAMPLE_BUDGET"\n')
     with pytest.raises(ConfigError) as refused:
         load_config(path, environ={})
     assert refused.value.issues == (
-        ConfigIssue(
-            kind="missing_variable", where="routes.r.headers.X-Team", detail="EXAMPLE_TEAM_ID"
-        ),
+        ConfigIssue(kind="missing_variable", where="limits.max_cost_usd", detail="EXAMPLE_BUDGET"),
     )
+
+
+def test_keys_and_key_env_values_may_be_references(tmp_path: Path) -> None:
+    text = (
+        '[routes."$EXAMPLE_ROUTE"]\nkind = "k"\nkey_env = "$EXAMPLE_KEY_NAME"\n'
+        'headers = { "$EXAMPLE_HEADER" = "$EXAMPLE_TEAM_ID" }\n'
+    )
+    environ = {
+        "EXAMPLE_ROUTE": "r",
+        "EXAMPLE_KEY_NAME": "EXAMPLE_API_KEY",
+        "EXAMPLE_HEADER": "X-Team",
+        "EXAMPLE_TEAM_ID": "7",
+    }
+    assert load_config(write(tmp_path, text), environ=environ).routes == {
+        "r": RouteConfig(name="r", kind="k", key_env="EXAMPLE_API_KEY", headers={"X-Team": "7"})
+    }
 
 
 REFUSALS = {
@@ -106,6 +199,26 @@ REFUSALS = {
     "an auth header": (
         '[routes.r]\nkind = "k"\nheaders = { Authorization = "Bearer $T" }\n',
         ConfigIssue(kind="literal_key", where="routes.r.headers.Authorization"),
+    ),
+    "an auth header named by a reference": (
+        '[routes.r]\nkind = "k"\nheaders = { "$H" = "x" }\n',
+        ConfigIssue(kind="literal_key", where="routes.r.headers.$H"),
+    ),
+    "an auth option": (
+        '[harnesses.h]\noptions = { auth = "x" }\n',
+        ConfigIssue(kind="literal_key", where="harnesses.h.options.auth"),
+    ),
+    "a cookie header": (
+        '[routes.r]\nkind = "k"\nheaders = { Cookie = "x" }\n',
+        ConfigIssue(kind="literal_key", where="routes.r.headers.Cookie"),
+    ),
+    "a key_env reference that expands to a value": (
+        '[routes.r]\nkind = "k"\nkey_env = "$T"\n',
+        ConfigIssue(kind="literal_key", where="routes.r.key_env"),
+    ),
+    "the reserved unavailable table": (
+        '[unavailable]\nx = "y"\n',
+        ConfigIssue(kind="invalid_value", where="unavailable", detail="reserved"),
     ),
     "an unknown field": (
         '[limits]\nmax_mode = "auto"\nmax_moed = "auto"\n',
@@ -133,7 +246,8 @@ REFUSALS = {
 def test_the_config_is_refused_with_the_place_of_each_problem(
     tmp_path: Path, text: str, issue: ConfigIssue
 ) -> None:
-    config, issues = check_config(write(tmp_path, text), environ={"EXAMPLE_TOKEN": "x", "T": "y"})
+    environ = {"EXAMPLE_TOKEN": "x", "T": "y-y", "H": "Authorization"}
+    config, issues = check_config(write(tmp_path, text), environ=environ)
     assert config is None
     assert issues == (issue,)
 
@@ -158,6 +272,20 @@ def test_target_names_come_from_their_tables(tmp_path: Path) -> None:
     assert load_config(path, environ={}).targets == {
         "astra": Target(name="astra", harness="codex", model="gpt")
     }
+
+
+def test_a_secret_given_through_a_reference_is_refused_without_its_value(tmp_path: Path) -> None:
+    canary = "sk" + "-" + secrets.token_hex(16)
+    path = write(
+        tmp_path, '[targets.t]\nharness = "h"\nmodel = "m"\noptions = { provider = "$SNEAKY" }\n'
+    )
+    with pytest.raises(ConfigError) as refused:
+        load_config(path, environ={"SNEAKY": canary})
+    assert refused.value.issues == (
+        ConfigIssue(kind="secret_reference", where="targets.t.options.provider", detail="SNEAKY"),
+    )
+    assert canary not in str(refused.value)
+    assert canary not in repr(refused.value.issues)
 
 
 def test_a_resolved_secret_never_appears_in_reprs_errors_or_dumps(tmp_path: Path) -> None:

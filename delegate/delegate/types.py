@@ -40,7 +40,14 @@ ErrorKind = Literal[
 ERROR_KINDS: tuple[ErrorKind, ...] = get_args(ErrorKind)
 
 ConfigIssueKind = Literal[
-    "unreadable", "invalid_value", "missing_variable", "literal_key", "unknown_route", "credential"
+    "unreadable",
+    "invalid_value",
+    "missing_variable",
+    "unavailable",
+    "literal_key",
+    "secret_reference",
+    "unknown_route",
+    "credential",
 ]
 CONFIG_ISSUE_KINDS: tuple[ConfigIssueKind, ...] = get_args(ConfigIssueKind)
 

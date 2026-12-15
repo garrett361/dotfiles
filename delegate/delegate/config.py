@@ -4,7 +4,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,11 +18,17 @@ CONFIG_ENV = "DG_CONFIG"
 DEFAULT_PATH = Path("~/.config/delegate/config.toml")
 NATIVE_ROUTE = "native"
 FORBID = {"extra": "forbid"}
+ENTRY_SECTIONS = ("targets", "routes", "harnesses")
+NAMED_SECTIONS = ("targets", "routes")
+ROUTED_SECTIONS = ("targets", "harnesses")
+UNAVAILABLE = "unavailable"
+RESERVED = "reserved"
 
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFERENCE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 SECRET_FIELD = re.compile(
-    r"(?i)(?:^|[_-])(?:api[_-]?key|key|token|secret|password|passwd|authorization|credentials?)$"
+    r"(?i)(?:^|[_-])(?:api[_-]?key|key|token|secret|password|passwd|auth|authorization"
+    r"|credentials?|cookie)$"
 )
 CREDENTIAL = re.compile(
     r"(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}"
@@ -96,11 +102,12 @@ class Config:
     harnesses: Mapping[str, HarnessDefaults] = field(default_factory=dict)
     routes: Mapping[str, RouteConfig] = field(default_factory=dict)
     prompts_dir: Path | None = None
+    unavailable: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ConfigIssue:
-    """One problem in the config; every kind but credential refuses the config."""
+    """One problem in the config; credential warns, unavailable drops one entry, the rest refuse."""
 
     kind: ConfigIssueKind
     where: str
@@ -108,7 +115,7 @@ class ConfigIssue:
 
     @property
     def refuses(self) -> bool:
-        return self.kind != "credential"
+        return self.kind not in ("credential", "unavailable")
 
 
 class ConfigError(Exception):
@@ -127,10 +134,10 @@ def config_path(environ: Mapping[str, str] | None = None) -> Path:
 
 def load_config(path: Path | None = None, environ: Mapping[str, str] | None = None) -> Config:
     """Parse and validate the config, raising ConfigError if any issue refuses it."""
-    resolved = path or config_path(environ)
-    config, issues = check_config(resolved, environ)
+    config, issues = check_config(path, environ)
     if config is None:
-        raise ConfigError(resolved, tuple(issue for issue in issues if issue.refuses))
+        refusing = tuple(issue for issue in issues if issue.refuses)
+        raise ConfigError(path or config_path(environ), refusing)
     return config
 
 
@@ -140,44 +147,94 @@ def check_config(
     """The config, or None if refused, with every issue found; what `dg config check` reports."""
     env = os.environ if environ is None else environ
     resolved = path or config_path(env)
-    if not resolved.exists():
+    named = path is not None or bool(env.get(CONFIG_ENV))
+    if not named and not resolved.exists() and not resolved.is_symlink():
         return Config(), ()
     try:
         raw = tomllib.loads(resolved.read_text())
     except (OSError, tomllib.TOMLDecodeError) as error:
         return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
     issues: list[ConfigIssue] = []
-    expanded = expand_tree(raw, (), env, issues)
+    shaped, unavailable = expand_config(raw, env, issues)
+    issues += [
+        ConfigIssue(kind="unavailable", where=entry, detail=variable)
+        for entry, variable in unavailable.items()
+    ]
     if any(issue.refuses for issue in issues):
         return None, tuple(issues)
-    config = build(expanded, issues)
+    config = build(shaped, issues)
     if config is not None:
+        config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
     refused = any(issue.refuses for issue in issues)
     return (None if refused else config), tuple(issues)
+
+
+def expand_config(
+    raw: Mapping[str, object], env: Mapping[str, str], issues: list[ConfigIssue]
+) -> tuple[dict[str, object], dict[str, str]]:
+    """Expand every reference; an entry with an unset variable moves to the unavailable map."""
+    shaped: dict[str, object] = {}
+    unavailable: dict[str, str] = {}
+    for section, value in raw.items():
+        if section == UNAVAILABLE:
+            issues.append(ConfigIssue(kind="invalid_value", where=section, detail=RESERVED))
+        if section not in ENTRY_SECTIONS or not isinstance(value, dict):
+            shaped[section] = expand_tree(value, (section,), env, issues)
+            continue
+        entries: dict[str, object] = {}
+        for name, table in value.items():
+            found: list[ConfigIssue] = []
+            expanded = expand_tree({name: table}, (section,), env, found)
+            missing = [issue.detail for issue in found if issue.kind == "missing_variable"]
+            issues += [issue for issue in found if issue.kind != "missing_variable"]
+            if missing:
+                unavailable[f"{section}.{name}"] = missing[0]
+            elif isinstance(expanded, dict):
+                entries |= expanded
+        shaped[section] = entries
+    for section in ROUTED_SECTIONS:
+        routed = shaped.get(section)
+        if not isinstance(routed, dict):
+            continue
+        for name, table in list(routed.items()):
+            route = table.get("route") if isinstance(table, dict) else None
+            if f"routes.{route}" in unavailable:
+                unavailable[f"{section}.{name}"] = unavailable[f"routes.{route}"]
+                del routed[name]
+    return shaped, unavailable
 
 
 def expand_tree(
     value: object, where: tuple[str, ...], env: Mapping[str, str], issues: list[ConfigIssue]
 ) -> object:
     if isinstance(value, dict):
-        return {key: expand_tree(item, (*where, key), env, issues) for key, item in value.items()}
-    if isinstance(value, list):
-        return [expand_tree(item, where, env, issues) for item in value]
+        expanded = {}
+        for key, item in value.items():
+            place = (*where, key)
+            name = expand(key, ".".join(place), env, issues)
+            if SECRET_FIELD.search(key) or SECRET_FIELD.search(name):
+                issues.append(ConfigIssue(kind="literal_key", where=".".join(place)))
+                continue
+            expanded[name] = expand_tree(item, place, env, issues)
+        return expanded
     if not isinstance(value, str):
         return value
-    name = where[-1] if where else ""
     place = ".".join(where)
-    if name.endswith("_env"):
-        if not ENV_NAME.fullmatch(value):
+    if where[-1].endswith("_env"):
+        known = len(issues)
+        name = expand(value, place, env, issues)
+        if len(issues) == known and not ENV_NAME.fullmatch(name):
             issues.append(ConfigIssue(kind="literal_key", where=place))
-        return value
-    if SECRET_FIELD.search(name):
-        issues.append(ConfigIssue(kind="literal_key", where=place))
-        return value
+        return name
     if CREDENTIAL.search(value):
         issues.append(ConfigIssue(kind="credential", where=place))
-    return expand(value, place, env, issues)
+        return value
+    expanded = expand(value, place, env, issues)
+    if CREDENTIAL.search(expanded):
+        names = ", ".join(a or b for a, b in REFERENCE.findall(value))
+        issues.append(ConfigIssue(kind="secret_reference", where=place, detail=names))
+    return expanded
 
 
 def expand(text: str, place: str, env: Mapping[str, str], issues: list[ConfigIssue]) -> str:
@@ -204,7 +261,7 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
     if not isinstance(raw, dict):
         return None
     shaped = dict(raw)
-    for section in ("targets", "routes"):
+    for section in NAMED_SECTIONS:
         tables = shaped.get(section)
         if isinstance(tables, dict):
             shaped[section] = {
