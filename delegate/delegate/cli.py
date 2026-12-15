@@ -272,7 +272,7 @@ def say(ctx: Context, key: PromptKey, **fields: object) -> str:
 def task_json(task: Task) -> dict[str, object]:
     from delegate.store import hostname, task_adapter
 
-    data = task_adapter().dump_python(task, mode="json", exclude={"thread_phase"})
+    data = task_adapter().dump_python(task, mode="json", exclude={"thread_phase", "live_usage"})
     supervisor = data.get("supervisor")
     if isinstance(supervisor, dict) and supervisor.get("host") == hostname():
         supervisor.pop("host")

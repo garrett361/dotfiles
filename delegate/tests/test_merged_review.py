@@ -32,3 +32,32 @@ def test_newer_price_cache_is_refetched(tmp_path: Path, monkeypatch: pytest.Monk
     assert json.loads(path.read_text())["schema_version"] == 1
     assert route_prices(config, {}, tmp_path) == expected
     assert len(calls) == 2
+
+
+def test_late_usage_is_owned_by_its_task() -> None:
+    from dataclasses import replace
+
+    from test_live_usage import report as usage_report
+    from test_machine import CAPS, FOLLOW_UP, TURN
+
+    from delegate.machine import SendCmd, step, usage_event
+    from delegate.types import TurnEnded, TurnStarted, UsageUpdated
+
+    report = usage_report(100)
+    state, _ = step(TURN, UsageUpdated(turn_id="t1", usage=report), CAPS)
+    state, _ = step(state, SendCmd(call=None, text="restart", mode="restart", now=2), CAPS)
+    state, _ = step(state, TurnStarted(turn_id="t2"), CAPS)
+    state, _ = step(state, TurnEnded(turn_id="t2", outcome="completed", usage=None), CAPS)
+    first = state
+    state, _ = step(
+        state,
+        SendCmd(call=None, text="next", mode="queue", now=3, new_task_id=FOLLOW_UP.id),
+        CAPS,
+    )
+    state, _ = step(state, TurnStarted(turn_id="t3"), CAPS)
+    before = state.task.usage
+    late = TurnEnded(turn_id="t1", outcome="completed", usage=replace(report, input_tokens=90))
+    state, _ = usage_event(state, late, CAPS)
+    assert state.task.usage == before
+    first, _ = usage_event(first, late, CAPS)
+    assert first.task.usage.input_tokens == 90

@@ -72,6 +72,7 @@ from delegate.machine import (
     initial_state,
     lost,
     step,
+    usage_event,
 )
 from delegate.model import TERMINAL, Task, Thread
 from delegate.owner import gone, may_decide
@@ -284,6 +285,14 @@ class Shell:
                 self.store.append_event(
                     self.thread.id, item, self.turn_tasks.get(turn_id, state.task.id)
                 )
+            if isinstance(item, TurnEnded):
+                previous_id = self.turn_tasks.pop(item.turn_id, state.task.id)
+                if previous_id != state.task.id:
+                    previous = self.store.task(previous_id)
+                    reconciled, _ = usage_event(initial_state(previous), item, self.caps())
+                    if reconciled.task != previous:
+                        self.store.save(reconciled.task)
+                    continue
             state, effects = step(state, item, self.caps())
             self.follow(state.task.id)
             self.note(
@@ -571,6 +580,14 @@ class Shell:
         """Answer the inputs still queued once the thread has ended, as step() decides."""
         while not self.inputs.empty():
             item = self.inputs.get_nowait()
+            if isinstance(item, TurnEnded):
+                previous_id = self.turn_tasks.pop(item.turn_id, state.task.id)
+                if previous_id != state.task.id:
+                    previous = self.store.task(previous_id)
+                    reconciled, _ = usage_event(initial_state(previous), item, self.caps())
+                    if reconciled.task != previous:
+                        self.store.save(reconciled.task)
+                    continue
             state, effects = step(state, item, self.caps())
             for effect in effects:
                 if isinstance(effect, AnswerCaller | Notify):

@@ -87,6 +87,7 @@ class Task:
     result_json: Mapping[str, object] | None = None
     delivery: Delivery = "pending"
     usage: UsageTotals = field(default_factory=UsageTotals)
+    live_usage: tuple[tuple[str, UsageTotals], ...] = ()
     failure: Failure | None = None
     reset_at: float | None = None
     finished_at: float | None = None

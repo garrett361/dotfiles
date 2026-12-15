@@ -57,7 +57,6 @@ class ThreadState:
     idle_since: float | None = None
     last_message: str | None = None
     corrections: int = 0
-    live_usage: tuple[tuple[str, UsageTotals], ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -383,15 +382,14 @@ def usage_event(
     state: ThreadState, item: UsageUpdated | TurnEnded, caps: Caps
 ) -> tuple[ThreadState, UsageUpdated | TurnEnded]:
     if isinstance(item, TurnEnded) and not any(
-        turn_id == item.turn_id for turn_id, _ in state.live_usage
+        turn_id == item.turn_id for turn_id, _ in state.task.live_usage
     ):
         return state, item
-    if state.phase == "ended" or (
-        isinstance(item, UsageUpdated)
-        and (state.phase != "running" or item.turn_id != state.turn_id)
+    if isinstance(item, UsageUpdated) and (
+        state.phase != "running" or item.turn_id != state.turn_id
     ):
         return state, item
-    previous = dict(state.live_usage).get(item.turn_id, UsageTotals())
+    previous = dict(state.task.live_usage).get(item.turn_id, UsageTotals())
     if item.usage is not None or previous != UsageTotals():
         prices = caps.prices
         if (
@@ -405,12 +403,16 @@ def usage_event(
             if item.usage is not None
             else replace(previous, turns=1)
         )
-        entries = tuple(entry for entry in state.live_usage if entry[0] != item.turn_id)
+        entries = tuple(entry for entry in state.task.live_usage if entry[0] != item.turn_id)
         if isinstance(item, UsageUpdated):
             totals = replace(totals, turns=0)
             entries = (*entries, (item.turn_id, totals))
-        task = replace(state.task, usage=replace_snapshot(state.task.usage, previous, totals))
-        state = replace(state, task=task, live_usage=entries)
+        task = replace(
+            state.task,
+            usage=replace_snapshot(state.task.usage, previous, totals),
+            live_usage=entries,
+        )
+        state = replace(state, task=task)
     if isinstance(item, TurnEnded):
         item = replace(item, usage=None)
     return state, item
