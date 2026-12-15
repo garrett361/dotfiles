@@ -1,7 +1,4 @@
-"""Smoke run under a fake orchestrator: delegate, wait, answer, steer, cancel, then owner exit.
-
-Run from delegate/ with `uv run python tests/smoke.py`; it exits 0 when every step behaves.
-"""
+"""Smoke run under a fake orchestrator: delegate, wait, answer, steer, cancel, then owner exit."""
 
 import os
 import shutil
