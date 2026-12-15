@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from delegate.harnesses.acp import passed_env
+from delegate.types import Question
 from tests.conftest import Orchestrator, Ran, World
 
 MODEL = "DG_LIVE_MODEL"
@@ -193,8 +194,10 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         second = orchestrator.dg("send", first, input=question).json["task_id"]
         settled_status(world, second, "waiting")
         asked = world.task(second).pending[0]
+        assert isinstance(asked, Question), asked
+        blue = next(choice for choice in asked.choices if choice.lower() == "blue")
         answered = orchestrator.dg(
-            "answer", second, "--request", asked.request_id, "--option", "Blue"
+            "answer", second, "--request", asked.request_id, "--option", blue
         )
         assert answered.code == 0, answered
         done = world.settled(second, TURN_S)
