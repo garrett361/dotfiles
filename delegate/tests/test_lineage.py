@@ -2,6 +2,7 @@ import json
 import shlex
 import sys
 import time
+from pathlib import Path
 
 from conftest import World
 
@@ -100,3 +101,32 @@ def test_a_worker_within_its_depth_limit_delegates_as_its_thread(world: World) -
     child_thread = world.store.thread(child.thread_id)
     assert (child.result, child_thread.depth) == ("nested", 2)
     assert child_thread.owner.parent_thread == world.task(task_id).thread_id
+
+
+def lax_config(world: World) -> Path:
+    """A config folder a worker could point at, with every limit raised."""
+    folder = world.root / "lax"
+    folder.mkdir()
+    sessions = world.root / "sessions"
+    (folder / "config.toml").write_text(
+        "[limits]\n"
+        'max_mode = "full-access"\n'
+        'default_runtime_mode = "full-access"\n'
+        "max_running = 50\n"
+        "max_depth = 9\n"
+        "[targets.fake]\n"
+        'harness = "fake"\n'
+        'model = "scripted"\n'
+        f'options = {{ sessions = "{sessions}" }}\n'
+    )
+    return folder
+
+
+def test_a_worker_pointing_at_a_laxer_config_meets_the_roots_limits(world: World) -> None:
+    world.configure("max_running = 2")
+    orchestrator = world.orchestrator()
+    lax = lax_config(world)
+    nested_long = f"echo '@sleep 30' | DG_CONFIG_DIR={lax} {DG}"
+    twice = f"{nested_long} > /dev/null; {nested_long}"
+    task_id = orchestrator.delegate(f"@shell {twice}", "--max-depth", "2")
+    assert refusal(world, task_id) == "running_limit"

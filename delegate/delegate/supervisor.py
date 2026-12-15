@@ -207,7 +207,7 @@ class Shell:
             can_resume=self.can_resume,
             can_push=self.can_push,
             has_schema=self.has_schema,
-            idle_close_s=self.deps.config.limits.idle_close_s,
+            idle_close_s=self.thread.limits.idle_close_s,
             prices=self.prices,
         )
 
@@ -378,7 +378,7 @@ class Shell:
             raise HarnessError("protocol")
         text = render_delivery(
             [task],
-            budget_bytes=self.deps.config.limits.result_budget_bytes,
+            budget_bytes=self.thread.limits.result_budget_bytes,
             audience_harness=owner.harness,
             prompts_dir=self.deps.config.prompts_dir,
         )
@@ -442,7 +442,7 @@ class Shell:
             self.answer(call, Response(task=task))
 
     async def tick(self) -> None:
-        limits = self.deps.config.limits
+        limits = self.thread.limits
         low, high = TICK_RANGE_S
         interval = self.deps.tick_s or min(max(limits.idle_close_s / TICKS_PER_CLOSE, low), high)
         while True:

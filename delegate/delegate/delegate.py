@@ -297,10 +297,11 @@ def delegate(
     harness = harnesses[target.harness]
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
-    modes = resolve_modes(req, target, parent_modes(owner, parent, harnesses), config.limits, caps)
+    limits = config.limits if parent is None else parent.limits
+    modes = resolve_modes(req, target, parent_modes(owner, parent, harnesses), limits, caps)
     if isinstance(modes, Refusal):
         return modes
-    depth, max_depth = depths(req, parent, config.limits)
+    depth, max_depth = depths(req, parent, limits)
     if depth > max_depth:
         fields = {"depth": str(depth), "max_depth": str(max_depth)}
         return Refusal(kind="depth_limit", fields=fields)
@@ -320,9 +321,9 @@ def delegate(
         mine = [refreshed(store, task) for task in tree(store, root)]
         running = [task for task in mine if task.status not in TERMINAL]
         spent = sum((task.usage for task in mine), UsageTotals())
-        refusal = over_budget(spent, config.limits.max_cost_usd)
-        if len(running) >= config.limits.max_running:
-            limit = str(config.limits.max_running)
+        refusal = over_budget(spent, limits.max_cost_usd)
+        if len(running) >= limits.max_running:
+            limit = str(limits.max_running)
             refusal = Refusal(
                 kind="running_limit", fields={"running": str(len(running)), "limit": limit}
             )
@@ -340,6 +341,7 @@ def delegate(
             depth=depth,
             max_depth=max_depth,
             created=now,
+            limits=limits,
         )
         task = new_task(
             task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now

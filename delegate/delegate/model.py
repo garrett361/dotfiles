@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from delegate.config import Target
+from delegate.config import Limits, Target
 from delegate.types import (
     FORBID,
     Approval,
@@ -55,6 +55,7 @@ class Thread:
     max_depth: int
     created: float
     native_id: NativeSessionId | None = None
+    limits: Limits = field(default_factory=Limits)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
