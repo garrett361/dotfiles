@@ -125,9 +125,15 @@
       "required": [
        "id"
       ]
+     },
+     "model": {
+      "type": [
+       "string"
+      ]
      }
     },
     "required": [
+     "model",
      "thread"
     ]
    }
@@ -176,9 +182,15 @@
       "required": [
        "id"
       ]
+     },
+     "model": {
+      "type": [
+       "string"
+      ]
      }
     },
     "required": [
+     "model",
      "thread"
     ]
    }

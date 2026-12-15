@@ -411,16 +411,16 @@ def usage_metadata(usage: Json | None) -> Json:
         return {}
     prompt = usage.get("prompt_tokens", 0)
     completion = usage.get("completion_tokens", 0)
-    reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+    reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
     metadata: Json = {
         "promptTokenCount": prompt,
-        "candidatesTokenCount": max(completion - reasoning, 0),
+        "candidatesTokenCount": max(completion - (reasoning or 0), 0),
         "totalTokenCount": usage.get("total_tokens", prompt + completion),
     }
     if usage.get("cost") is not None:
         metadata["cost"] = usage["cost"]
-    if reasoning:
+    if reasoning is not None:
         metadata["thoughtsTokenCount"] = reasoning
     if cached:
         metadata["cachedContentTokenCount"] = cached
@@ -473,8 +473,10 @@ def gemini_stream(lines: Iterable[bytes], include_thoughts: bool) -> Iterator[Js
     details: list[Json] = []
     finish_reason: str | None = None
     usage: Json | None = None
+    model_reported = None
     for chunk in sse_payloads(lines):
         usage = chunk.get("usage") or usage
+        model_reported = chunk.get("model") or model_reported
         for choice in chunk.get("choices", []):
             delta = choice.get("delta") or {}
             parts: list[Json] = []
@@ -498,7 +500,11 @@ def gemini_stream(lines: Iterable[bytes], include_thoughts: bool) -> Iterator[Js
                 yield {"candidates": [candidate(parts)]}
     ordered_calls = [calls[index] for index in sorted(calls)]
     final = candidate(function_call_parts(ordered_calls, details), finish_reason or "stop")
-    yield {"candidates": [final], "usageMetadata": usage_metadata(usage)}
+    yield {
+        "candidates": [final],
+        "usageMetadata": usage_metadata(usage),
+        "modelVersion": model_reported,
+    }
 
 
 class Upstream:

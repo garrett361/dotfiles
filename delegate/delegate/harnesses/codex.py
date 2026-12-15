@@ -274,7 +274,11 @@ def before(total: wire.TokenBreakdown, last: wire.TokenBreakdown) -> wire.TokenB
         inputTokens=total.inputTokens - last.inputTokens,
         cachedInputTokens=total.cachedInputTokens - last.cachedInputTokens,
         outputTokens=total.outputTokens - last.outputTokens,
-        reasoningOutputTokens=total.reasoningOutputTokens - last.reasoningOutputTokens,
+        reasoningOutputTokens=(
+            total.reasoningOutputTokens - last.reasoningOutputTokens
+            if total.reasoningOutputTokens is not None and last.reasoningOutputTokens is not None
+            else None
+        ),
         cacheWriteInputTokens=total.cacheWriteInputTokens - last.cacheWriteInputTokens,
     )
 
@@ -496,6 +500,7 @@ class CodexSession(Session):
             )
             thread = await self.must("thread/resume", resumed, wire.ThreadResult)
         self.native_id = NativeSessionId(thread.thread.id)
+        self.model_reported = thread.model
 
     @override
     async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
@@ -703,8 +708,12 @@ class CodexSession(Session):
         if counts is None:
             return None
         model, billed = self.spec.target.model, self.billing
-        return delta(
-            usage_of(counts[1], model, billed, partial=partial), usage_of(counts[0], model, billed)
+        return replace(
+            delta(
+                usage_of(counts[1], model, billed, partial=partial),
+                usage_of(counts[0], model, billed),
+            ),
+            model_reported=getattr(self, "model_reported", None),
         )
 
     def error(self, params: object) -> None:
