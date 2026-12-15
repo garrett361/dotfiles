@@ -37,7 +37,28 @@ ErrorKind = Literal[
     "supervisor_lost",
     "config_invalid",
 ]
-ERROR_KINDS: tuple[ErrorKind, ...] = get_args(ErrorKind)
+
+MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
+
+ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
+    "unknown_target": frozenset({"target"}),
+    "model_unknown": MODEL_FIELDS,
+    "model_ambiguous": MODEL_FIELDS,
+    "skill_unavailable": frozenset({"skill", "harness"}),
+    "owner_not_found": frozenset(),
+    "depth_limit": frozenset({"depth", "max_depth"}),
+    "budget_exceeded": frozenset({"spent", "limit"}),
+    "mode_refused": frozenset({"axis", "mode", "limit"}),
+    "mode_unsupported": frozenset({"mode", "supported"}),
+    "no_running_turn": frozenset({"task_id"}),
+    "send_blocked": frozenset({"thread_id", "task_id", "request_ids"}),
+    "cannot_approve": frozenset({"task_id", "request_id"}),
+    "request_required": frozenset({"task_id", "request_ids"}),
+    "thread_ended": frozenset({"thread_id"}),
+    "route_down": frozenset({"route"}),
+    "supervisor_lost": frozenset({"task_id", "host"}),
+    "config_invalid": frozenset({"path", "problem"}),
+}
 
 ConfigIssueKind = Literal[
     "unreadable",
@@ -167,3 +188,7 @@ class Refusal:
 
     kind: ErrorKind
     fields: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        if set(self.fields) != ERROR_FIELDS[self.kind]:
+            raise ValueError(self.kind, sorted(self.fields))

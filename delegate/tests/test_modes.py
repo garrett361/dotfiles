@@ -14,7 +14,7 @@ FULL: RuntimeMode = "full-access"
 
 
 def escalation(axis: str, mode: str, parent: str) -> Refusal:
-    return Refusal(kind="mode_refused", fields={"axis": axis, "mode": mode, "parent": parent})
+    return Refusal(kind="mode_refused", fields={"axis": axis, "mode": mode, "limit": parent})
 
 
 EVERY_RUNTIME_PAIR = [

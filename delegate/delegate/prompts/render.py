@@ -1,10 +1,12 @@
 """render(): the only path from typed values to text a model reads."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from delegate.config import ConfigIssue
+from delegate.model import Role, Task
 from delegate.prompts.keys import (
     Command,
     PromptKey,
@@ -19,21 +21,12 @@ from delegate.types import Refusal
 PROMPTS = Path(__file__).parent
 BASE = "base"
 SEPARATOR = "\n\n"
+GENERAL_ROLE = "general"
+LEADING_COMMAND = re.compile(r"\s*(?:/|[$\u00a2-\u00a5\u20a0-\u20c0][a-zA-Z0-9:_-]*[a-zA-Z])")
 
 
 class TemplateError(LookupError):
     """A template is missing, or the fields given do not match the ones it declares."""
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class Finished:
-    """A settled task as delivered to its orchestrator."""
-
-    task_id: str
-    title: str
-    thread_id: str
-    status: str
-    result: str | None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -72,7 +65,7 @@ def render(
     key: PromptKey,
     *,
     audience_harness: str | None,
-    prompts_dir: Path | None = None,
+    prompts_dir: Path | None,
     **fields: object,
 ) -> str:
     """The text for key, read by a model running in audience_harness."""
@@ -80,7 +73,7 @@ def render(
 
 
 def render_error(
-    refusal: Refusal, *, audience_harness: str | None, prompts_dir: Path | None = None
+    refusal: Refusal, *, audience_harness: str | None, prompts_dir: Path | None
 ) -> ErrorText:
     """A refusal's message and its next command."""
     message, next_command = (
@@ -91,7 +84,7 @@ def render_error(
 
 
 def render_issue(
-    issue: ConfigIssue, *, audience_harness: str | None, prompts_dir: Path | None = None
+    issue: ConfigIssue, *, audience_harness: str | None, prompts_dir: Path | None
 ) -> str:
     fields = {"where": issue.where, "detail": issue.detail}
     return fill(
@@ -102,27 +95,48 @@ def render_issue(
     )
 
 
-def render_help(
-    command: Command, *, audience_harness: str | None, prompts_dir: Path | None = None
-) -> str:
+def render_help(command: Command, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
     return fill(
         help_template(command), {}, audience_harness=audience_harness, prompts_dir=prompts_dir
     )
 
 
+def render_brief(
+    role: Role,
+    brief: str,
+    *,
+    harness: str,
+    session: str,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    """T3's brief: the role line unless general, then the sender line unless it starts a command."""
+
+    def line(key: PromptKey, fields: Mapping[str, str]) -> str:
+        return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+    text = brief
+    if role != GENERAL_ROLE:
+        text = line(PromptKey.ROLE, {"role": role}) + SEPARATOR + brief
+    if LEADING_COMMAND.match(text):
+        return text
+    note = line(PromptKey.SENT_BY, {"harness": harness, "session": session})
+    return note + SEPARATOR + text if text else note
+
+
 def render_results(
-    finished: Sequence[Finished],
+    tasks: Sequence[Task],
     *,
     budget_bytes: int,
     audience_harness: str | None,
-    prompts_dir: Path | None = None,
+    prompts_dir: Path | None,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer."""
     remaining = budget_bytes
     parts = []
-    for task in finished:
+    for task in tasks:
         label = {
-            "task_id": task.task_id,
+            "task_id": task.id,
             "title": task.title,
             "thread_id": task.thread_id,
             "status": task.status,

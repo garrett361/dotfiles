@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Literal, get_args
 
-from delegate.types import CONFIG_ISSUE_KINDS, ConfigIssueKind, ErrorKind
+from delegate.types import CONFIG_ISSUE_KINDS, ERROR_FIELDS, ConfigIssueKind, ErrorKind
 
 
 class PromptKey(StrEnum):
@@ -46,8 +46,8 @@ COMMANDS: tuple[Command, ...] = get_args(Command)
 RESULT_FIELDS = frozenset({"task_id", "title", "thread_id", "status"})
 
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
-    PromptKey.SENT_BY: frozenset({"harness", "session", "brief"}),
-    PromptKey.ROLE: frozenset({"role", "brief"}),
+    PromptKey.SENT_BY: frozenset({"harness", "session"}),
+    PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.QUESTION: frozenset({"task_id", "request_id"}),
@@ -58,28 +58,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
     PromptKey.OUTPUT_REJECTED: frozenset({"detail"}),
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
-}
-
-MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
-
-ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
-    "unknown_target": frozenset({"target"}),
-    "model_unknown": MODEL_FIELDS,
-    "model_ambiguous": MODEL_FIELDS,
-    "skill_unavailable": frozenset({"skill", "harness"}),
-    "owner_not_found": frozenset(),
-    "depth_limit": frozenset({"depth", "max_depth"}),
-    "budget_exceeded": frozenset({"spent", "limit"}),
-    "mode_refused": frozenset({"axis", "mode", "parent"}),
-    "mode_unsupported": frozenset({"mode", "supported"}),
-    "no_running_turn": frozenset({"task_id"}),
-    "send_blocked": frozenset({"thread_id", "task_id", "request_ids"}),
-    "cannot_approve": frozenset({"task_id", "request_id"}),
-    "request_required": frozenset({"task_id", "request_ids"}),
-    "thread_ended": frozenset({"thread_id"}),
-    "route_down": frozenset({"route"}),
-    "supervisor_lost": frozenset({"task_id", "host"}),
-    "config_invalid": frozenset({"path", "problem"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})

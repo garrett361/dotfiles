@@ -1,32 +1,42 @@
 import string
+from dataclasses import replace
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from delegate.config import ConfigIssue
+from delegate.machine import new_task
+from delegate.model import Role, Task
 from delegate.prompts import render as render_module
-from delegate.prompts.keys import (
-    COMMANDS,
-    ERROR_FIELDS,
-    FIELDS,
-    Command,
-    PromptKey,
-    template_fields,
-)
+from delegate.prompts.keys import COMMANDS, FIELDS, Command, PromptKey, template_fields
 from delegate.prompts.render import (
     PROMPTS,
     ErrorText,
-    Finished,
     TemplateError,
     render,
+    render_brief,
     render_error,
     render_help,
     render_issue,
     render_results,
 )
-from delegate.types import CONFIG_ISSUE_KINDS, ERROR_KINDS, ConfigIssueKind, Refusal
+from delegate.types import (
+    CONFIG_ISSUE_KINDS,
+    ERROR_FIELDS,
+    ConfigIssueKind,
+    ErrorKind,
+    Refusal,
+    TaskId,
+    ThreadId,
+)
 
-AUDIENCES = (None, "claude", "codex", "agy", "prime-agent")
+OVERRIDE_FOLDERS = sorted(
+    path.name
+    for path in PROMPTS.iterdir()
+    if path.is_dir() and path.name not in ("base", "__pycache__")
+)
+AUDIENCES = (None, *OVERRIDE_FOLDERS)
 TEMPLATES = template_fields()
 
 
@@ -43,7 +53,7 @@ def test_every_base_template_file_is_declared_and_every_declared_template_has_on
 
 
 def test_every_error_kind_and_prompt_key_has_declared_fields() -> None:
-    assert set(ERROR_FIELDS) == set(ERROR_KINDS)
+    assert set(ERROR_FIELDS) == set(get_args(ErrorKind))
     assert set(FIELDS) == set(PromptKey)
 
 
@@ -59,23 +69,50 @@ def test_every_template_renders_for_every_harness(name: str, audience: str | Non
     assert text.strip()
 
 
-def test_the_brief_arrives_with_one_line_naming_its_sender() -> None:
-    text = render(
-        PromptKey.SENT_BY,
-        audience_harness="codex",
-        harness="claude",
-        session="019b",
-        brief="Review {this} diff.",
+NOTE = '[dg: the agent in claude session "019b" sent this message, not the user.]'
+REVIEWER = "Act as the review sub-agent for this task."
+BRIEFS: dict[str, tuple[Role, str, str]] = {
+    "a general brief gets only the sender line": (
+        "general",
+        "Review {this} diff.",
+        f"{NOTE}\n\nReview {{this}} diff.",
+    ),
+    "another role adds T3's role line": (
+        "review",
+        "Review the diff.",
+        f"{NOTE}\n\n{REVIEWER}\n\nReview the diff.",
+    ),
+    "a leading slash command stays as sent": ("general", "/review the diff", "/review the diff"),
+    "a leading skill mention stays as sent": ("general", "  $deploy now", "  $deploy now"),
+    "a dollar amount is not a command": ("general", "$5 budget", f"{NOTE}\n\n$5 budget"),
+    "a role line comes first, so the sender line stays": (
+        "review",
+        "/review the diff",
+        f"{NOTE}\n\n{REVIEWER}\n\n/review the diff",
+    ),
+    "an empty general brief is the sender line alone": ("general", "", NOTE),
+}
+
+
+@pytest.mark.parametrize(("role", "brief", "expected"), BRIEFS.values(), ids=BRIEFS.keys())
+def test_the_brief_follows_t3s_role_and_sender_rules(role: Role, brief: str, expected: str) -> None:
+    text = render_brief(
+        role, brief, harness="claude", session="019b", audience_harness="codex", prompts_dir=None
     )
-    assert text == (
-        '[dg: the agent in claude session "019b" sent this message, not the user.]'
-        "\n\nReview {this} diff."
-    )
+    assert text == expected
+
+
+@pytest.mark.parametrize("kind", get_args(ErrorKind))
+def test_a_refusal_accepts_exactly_its_kinds_fields(kind: ErrorKind) -> None:
+    fields = {name: name for name in ERROR_FIELDS[kind]}
+    assert Refusal(kind=kind, fields=fields).fields == fields
+    with pytest.raises(ValueError):
+        Refusal(kind=kind, fields={**fields, "extra": "x"})
 
 
 def test_a_refusal_renders_into_a_message_and_a_next_command() -> None:
     refusal = Refusal(kind="unknown_target", fields={"target": "astra2"})
-    assert render_error(refusal, audience_harness=None) == ErrorText(
+    assert render_error(refusal, audience_harness=None, prompts_dir=None) == ErrorText(
         message="No target named astra2.", next="dg capabilities --json"
     )
 
@@ -83,25 +120,25 @@ def test_a_refusal_renders_into_a_message_and_a_next_command() -> None:
 @pytest.mark.parametrize("kind", CONFIG_ISSUE_KINDS)
 def test_a_config_issue_names_its_place(kind: ConfigIssueKind) -> None:
     issue = ConfigIssue(kind=kind, where="routes.example.headers", detail="EXAMPLE_TEAM_ID")
-    assert "routes.example.headers" in render_issue(issue, audience_harness=None)
+    assert "routes.example.headers" in render_issue(issue, audience_harness=None, prompts_dir=None)
 
 
 @pytest.mark.parametrize("command", COMMANDS)
 def test_every_command_has_a_one_paragraph_description(command: Command) -> None:
-    text = render_help(command, audience_harness=None)
+    text = render_help(command, audience_harness=None, prompts_dir=None)
     assert text.endswith(".")
 
 
 FIELD_MISMATCHES = {
-    "missing field": {"harness": "claude", "session": "s"},
-    "extra field": {"harness": "claude", "session": "s", "brief": "b", "user": "u"},
+    "missing field": {"harness": "claude"},
+    "extra field": {"harness": "claude", "session": "s", "user": "u"},
 }
 
 
 @pytest.mark.parametrize("fields", FIELD_MISMATCHES.values(), ids=FIELD_MISMATCHES.keys())
 def test_render_refuses_fields_that_differ_from_the_declared_ones(fields: dict[str, str]) -> None:
     with pytest.raises(TemplateError):
-        render(PromptKey.SENT_BY, audience_harness=None, **fields)
+        render(PromptKey.SENT_BY, audience_harness=None, prompts_dir=None, **fields)
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -144,8 +181,11 @@ def test_overrides_win_in_order(
     assert text == f"{winner} dg wait a41c"
 
 
-def finished(task_id: str, result: str | None) -> Finished:
-    return Finished(task_id=task_id, title="t", thread_id="b7e2", status="completed", result=result)
+def finished(task_id: str, result: str | None) -> Task:
+    task = new_task(
+        task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
+    )
+    return replace(task, status="completed", result=result)
 
 
 def whole(task_id: str, result: str) -> str:
@@ -184,10 +224,8 @@ def test_results_are_whole_until_the_shared_budget_runs_out(
 ) -> None:
     tasks = [finished(f"a00{i}", result) for i, result in enumerate(results)]
     expected = [
-        whole(task.task_id, task.result)
-        if keep and task.result is not None
-        else pointer(task.task_id)
+        whole(task.id, task.result) if keep and task.result is not None else pointer(task.id)
         for task, keep in zip(tasks, inline, strict=True)
     ]
-    text = render_results(tasks, budget_bytes=budget, audience_harness=None)
+    text = render_results(tasks, budget_bytes=budget, audience_harness=None, prompts_dir=None)
     assert text == "\n\n".join(expected)

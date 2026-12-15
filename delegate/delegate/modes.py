@@ -34,7 +34,7 @@ def resolve_runtime_mode(
     resolved = parent if requested is None else requested
     if runtime_rank(resolved) > runtime_rank(parent):
         return Refusal(
-            kind="mode_refused", fields={"axis": "runtime", "mode": resolved, "parent": parent}
+            kind="mode_refused", fields={"axis": "runtime", "mode": resolved, "limit": parent}
         )
     if not supported or resolved in supported:
         return resolved
@@ -53,6 +53,6 @@ def resolve_interaction_mode(
     resolved = parent if requested is None else requested
     if interaction_rank(resolved) > interaction_rank(parent):
         return Refusal(
-            kind="mode_refused", fields={"axis": "interaction", "mode": resolved, "parent": parent}
+            kind="mode_refused", fields={"axis": "interaction", "mode": resolved, "limit": parent}
         )
     return resolved
