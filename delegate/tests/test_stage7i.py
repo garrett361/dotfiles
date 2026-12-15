@@ -347,3 +347,34 @@ def test_translator_restart_preserves_clients(
         assert "abcd" in str(error.value)
     else:
         assert route.start().port == previous.port
+
+
+def test_agy_inactivity_fails_unanswered_steer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from delegate.harnesses.agy import AgyWorker
+    from delegate.harnesses.base import Session
+    from delegate.types import Event, HarnessFailed, TurnEnded, TurnStarted
+    from tests.test_acp_replay import AGY_MODEL, TRANSLATED, launcher, misses, replay, spec_for
+
+    worker = AgyWorker(launcher(tmp_path, "agy", "inactivity"))
+    monkeypatch.setattr(worker, "inactivity_timeout_s", 0.05, raising=False)
+
+    async def scenario() -> list:
+        async def steer(session: Session, event: Event) -> None:
+            if isinstance(event, TurnStarted):
+                await session.steering.steer("continue")
+
+        return await asyncio.wait_for(
+            replay(
+                tmp_path, worker, spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED), "work", steer
+            ),
+            1,
+        )
+
+    events = asyncio.run(scenario())
+    assert any(isinstance(event, HarnessFailed) for event in events)
+    assert any(isinstance(event, TurnEnded) and event.outcome == "failed" for event in events)
+    assert not misses(tmp_path)

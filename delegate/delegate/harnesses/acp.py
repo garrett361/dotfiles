@@ -336,6 +336,8 @@ class Turn:
         self.done = asyncio.Event()
         self.chunks: list[str] = []
         self.message_id: object = None
+        self.activity_at = time.monotonic()
+        self.tools: set[str] = set()
 
 
 class Recorder:
@@ -500,6 +502,29 @@ class AcpSession(Session):
 
     def update(self, update: Json) -> None:
         kind = update.get("sessionUpdate")
+        if self.turn is not None and kind in (
+            "agent_message",
+            "agent_message_chunk",
+            "agent_thought",
+            "agent_thought_chunk",
+            "tool_call",
+            "tool_call_update",
+            "tool_call_content_chunk",
+            "terminal_output_chunk",
+            "terminal_update",
+            "plan",
+            "plan_update",
+            "plan_removed",
+            "compaction_update",
+            "compaction_summary_chunk",
+        ):
+            self.turn.activity_at = time.monotonic()
+            if kind in ("tool_call", "tool_call_update"):
+                tool_id = text_of(update.get("toolCallId"))
+                if update.get("status") in ("completed", "failed"):
+                    self.turn.tools.discard(tool_id)
+                elif tool_id:
+                    self.turn.tools.add(tool_id)
         if kind == "usage_update":
             cost = as_dict(update.get("cost"))
             if cost.get("currency") == "USD" and isinstance(cost.get("amount"), int | float):
@@ -627,6 +652,21 @@ class AcpSession(Session):
         self.turn = turn
         self.emit(TurnStarted(turn_id=turn.id))
         self.send_prompt(turn, text)
+        if self.worker.inactivity_timeout_s is not None:
+            self.group.create_task(self.watch_activity(turn, self.worker.inactivity_timeout_s))
+
+    async def watch_activity(self, turn: Turn, limit_s: float) -> None:
+        while not turn.done.is_set():
+            delay = max(0.001, limit_s - (time.monotonic() - turn.activity_at))
+            try:
+                await asyncio.wait_for(turn.done.wait(), delay)
+            except TimeoutError:
+                if self.pending or turn.tools:
+                    turn.activity_at = time.monotonic()
+                elif time.monotonic() - turn.activity_at >= limit_s:
+                    turn.failure = HarnessFailed(kind="protocol")
+                    turn.errored = True
+                    self.finish(turn)
 
     def send_prompt(self, turn: Turn, text: str) -> None:
         turn.open += 1
@@ -662,6 +702,8 @@ class AcpSession(Session):
                 self.finish(turn)
 
     def finish(self, turn: Turn) -> None:
+        if turn.done.is_set():
+            return
         if self.turn is turn:
             self.flush(turn)
             self.turn = None
@@ -788,6 +830,7 @@ class AcpWorker(WorkerRole):
         return name.endswith(PASS_SUFFIX) or super().accepts_option(name)
 
     harness: str
+    inactivity_timeout_s: float | None = None
     failed_stops: frozenset[str] = frozenset({"refusal"})
 
     def __init__(self, binary: str) -> None:

@@ -122,6 +122,7 @@ class AgyWorker(AcpWorker):
     """agy acp: modes from session/new, client-side approvals, questions as form elicitations."""
 
     option_names = frozenset({DATA_OPTION})
+    inactivity_timeout_s = 15 * 60.0
 
     harness = NAME
 
