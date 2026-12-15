@@ -45,7 +45,7 @@ from delegate.machine import Sent, lost, new_task, unseen
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
-from delegate.procs import reused, stop, wait_gone
+from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import override_issues, render, render_brief, render_issue
 from delegate.routes.base import Route, RouteDown, RouteEnv
@@ -880,17 +880,23 @@ def retirable(records: list[Task], own: str, *, same_protocol: bool = True) -> P
 
 
 def upgrade_supervisor(
-    store: Store, thread_id: ThreadId, spawn: Spawner, own: str, *, same_protocol: bool = True
+    store: Store, thread_id: ThreadId, spawn: Spawner, own: str, *, observed: ProcRef | None = None
 ) -> bool:
     """Retire a settled thread's stale supervisor under the owner's lock, then start a new one;
-    the replacement takes that lock to publish, so the spawn follows its release."""
+    the replacement takes that lock to publish, so the spawn follows its release. An observed
+    refuser is the only process a protocol mismatch may retire, never a fresh replacement."""
     owner = store.thread(thread_id).owner
     if store.held.get(owner_key(owner)) == threading.get_ident():
         return False
     with store.lock(owner):
         records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
-        supervisor = retirable(records, own, same_protocol=same_protocol)
+        supervisor = retirable(records, own, same_protocol=observed is None)
         if supervisor is None:
+            return False
+        if observed is not None and (supervisor.pid, supervisor.start_key) != (
+            observed.pid,
+            observed.start_key,
+        ):
             return False
         retire_supervisor(store, thread_id, supervisor)
     return bool(spawn(thread_id))
@@ -899,7 +905,7 @@ def upgrade_supervisor(
 def retire_supervisor(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> None:
     """SIGTERM the supervisor once its pid and start key check out, then stop what outlives it."""
     stubborn: list[ProcRef] = []
-    if supervisor.host == hostname() and supervisor.pid != os.getpid() and not reused(supervisor):
+    if supervisor.host == hostname() and supervisor.pid != os.getpid() and is_running(supervisor):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(supervisor.pid, signal.SIGTERM)
         stubborn = wait_gone([supervisor], TEARDOWN_TIMEOUT_S)
@@ -950,15 +956,12 @@ async def ask(
                 current = [
                     record for record in store.tasks().tasks if record.thread_id == task.thread_id
                 ]
-                if retirable(current, own, same_protocol=False) is not None and (
-                    spawn is not None
+                if (
+                    supervisor is not None
+                    and spawn is not None
+                    and retirable(current, own, same_protocol=False) is not None
                     and await asyncio.to_thread(
-                        upgrade_supervisor,
-                        store,
-                        task.thread_id,
-                        spawn,
-                        own,
-                        same_protocol=False,
+                        upgrade_supervisor, store, task.thread_id, spawn, own, observed=supervisor
                     )
                 ):
                     continue
@@ -1377,36 +1380,12 @@ def thread_upgrade(store: Store, task_id: TaskId, services: Services | None) -> 
     return resolve
 
 
-def consume_result(store: Store, task_id: TaskId) -> Task:
-    """Under the owner's lock: a settled task as its lone waiter sees it, result included."""
-    with store.lock(store.thread(store.task(task_id).thread_id).owner):
-        task = store.task(task_id)
-        if task.delivery == "read":
-            return replace(task, result=None, result_json=None)
-        if task.delivery in ("pending", "pushed"):
-            task = replace(task, delivery="read")
-            store.save(task)
-        return task
-
-
 async def wait_one(
     store: Store, task_id: TaskId, caller: str | None = None, *, upgrade: Upgrader | None = None
 ) -> Task | Refusal:
-    mismatched = False
+    upgrades = 0
     while True:
         task = store.task(task_id)
-        if mismatched and task.status in TERMINAL:
-            spawn = await resolve_upgrade(upgrade)
-            if spawn is not None:
-                await asyncio.to_thread(
-                    upgrade_supervisor,
-                    store,
-                    task.thread_id,
-                    spawn,
-                    own_build_id(),
-                    same_protocol=False,
-                )
-            return await asyncio.to_thread(consume_result, store, task_id)
         reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller), upgrade=upgrade)
         if isinstance(reply, Refusal):
             return reply
@@ -1414,10 +1393,24 @@ async def wait_one(
             if reply.refusal is not None:
                 if reply.refusal.kind != "control_version":
                     return reply.refusal
-                mismatched = True
                 current = store.task(task_id)
                 if current.status == "waiting":
                     return current
+                if current.status in TERMINAL:
+                    if upgrades >= RESUMES or current.supervisor is None:
+                        return reply.refusal
+                    upgrades += 1
+                    spawn = await resolve_upgrade(upgrade)
+                    if spawn is not None:
+                        await asyncio.to_thread(
+                            upgrade_supervisor,
+                            store,
+                            task.thread_id,
+                            spawn,
+                            own_build_id(),
+                            observed=current.supervisor,
+                        )
+                    continue
                 await asyncio.sleep(RETRY_S)
                 continue
             if reply.task is not None:

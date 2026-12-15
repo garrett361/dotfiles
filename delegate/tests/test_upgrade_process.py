@@ -29,6 +29,13 @@ os.environ["PYTHONPATH"] = project
 sys.argv = ["delegate", *args]
 runpy.run_module("delegate", run_name="__main__", alter_sys=True)
 """
+REFUSED = (
+    "                import os as _TestOs\n"
+    '                _TestPath = _TestOs.environ.get("DG_TEST_REFUSED")\n'
+    "                if _TestPath:\n"
+    '                    with open(_TestPath, "a") as _TestFile:\n'
+    '                        _TestFile.write("refused\\n")\n'
+)
 MARKER = """
 import sys as _TestSystem
 with open({path!r}, "a") as _TestMarker:
@@ -73,6 +80,9 @@ class Builds:
                 flags=re.MULTILINE,
             )
             assert changes == 1, text
+        refused = "                writer.write(encode(version_refusal()))"
+        assert text.count(refused) == 1
+        text = text.replace(refused, REFUSED + "\n" + refused)
         text = f"{text.rstrip()}\n\nTEST_BUILD_MARKER = {name!r}\n"
         control.write_text(text)
         if can_resume is not None:
@@ -218,7 +228,8 @@ def test_idle_thread_that_cannot_resume_is_refused_with_a_new_task(world: World)
 def test_running_task_under_a_new_protocol_waits_then_upgrades(world: World) -> None:
     builds = Builds(world.root / "builds")
     old = builds.copy("old-protocol", protocol=CONTROL_VERSION + 1)
-    owner = world.orchestrator()
+    refused = world.root / "refused"
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1", "DG_TEST_REFUSED": str(refused)})
     first = run(
         owner, old, builds.work, "delegate", "fake", "--title", "run", input="@gate\n@say done"
     )
@@ -228,7 +239,7 @@ def test_running_task_under_a_new_protocol_waits_then_upgrades(world: World) -> 
     previous = supervisor(world, task_id)
 
     waiting = background(owner, PROJECT, builds.work, "wait", task_id)
-    time.sleep(0.3)
+    world.until(lambda: refused.exists())
     assert is_running(previous)
     assert world.task(task_id).supervisor is not None
     assert world.task(task_id).supervisor.pid == previous.pid

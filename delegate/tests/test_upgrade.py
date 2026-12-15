@@ -19,7 +19,14 @@ from delegate.control import (
     socket_path,
     stale,
 )
-from delegate.delegate import Upgrader, ask, cancel, start_supervisor, wait_one
+from delegate.delegate import (
+    Upgrader,
+    ask,
+    cancel,
+    start_supervisor,
+    upgrade_supervisor,
+    wait_one,
+)
 from delegate.model import Task
 from delegate.store import Store, is_running, proc_adapter, proc_ref
 from delegate.types import ProcRef, Question, Refusal, RequestId, TaskId
@@ -194,7 +201,7 @@ def test_wait_polls_an_old_protocol_task_and_collects_after_settle(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
-    owner = world.orchestrator()
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     task_id = owner.delegate("@say done")
     world.settled(task_id)
     server = old_protocol_supervisor(world, task_id)
@@ -347,7 +354,7 @@ def test_a_running_task_on_a_thread_that_cannot_resume_keeps_working(
     world.settled(reply.sent.task_id)
 
 
-def test_wait_on_an_ended_thread_returns_from_the_record(
+def test_wait_on_an_ended_thread_returns_the_refusal(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
@@ -357,19 +364,20 @@ def test_wait_on_an_ended_thread_returns_from_the_record(
     old_protocol_supervisor(world, task_id)
     world.store.save(replace(world.task(task_id), thread_phase="ended"))
 
-    async def scenario() -> Task:
-        return await asyncio.wait_for(wait_one(world.store, TaskId(task_id)), 10.0)
+    async def scenario() -> Refusal:
+        waited = await asyncio.wait_for(wait_one(world.store, TaskId(task_id)), 10.0)
+        assert isinstance(waited, Refusal)
+        return waited
 
     result = asyncio.run(scenario())
-    assert result.status == "completed"
-    assert result.result == "done"
+    assert result.kind == "control_version"
 
 
 def test_wait_replaces_a_supervisor_that_answers_another_protocol(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
-    owner = world.orchestrator()
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     task_id = owner.delegate("@say done")
     world.settled(task_id)
     server = old_protocol_supervisor(world, task_id)
@@ -390,3 +398,28 @@ def test_wait_replaces_a_supervisor_that_answers_another_protocol(
     assert latest.supervisor is not None
     assert latest.supervisor.build_id == build_id()
     assert latest.supervisor.pid != server.pid
+
+
+def test_an_observed_mismatch_never_retires_a_fresh_replacement(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    settled = world.settled(task_id)
+    old = stale_supervisor(world, task_id)
+    spawn = partial(start_supervisor, environ=world.env)
+    assert asyncio.run(
+        asyncio.to_thread(upgrade_supervisor, world.store, settled.thread_id, spawn, build_id())
+    )
+    fresh = world.store.latest(settled.thread_id).supervisor
+    assert fresh is not None and fresh.pid != old.pid
+    assert (
+        asyncio.run(
+            asyncio.to_thread(
+                upgrade_supervisor, world.store, settled.thread_id, spawn, build_id(), observed=old
+            )
+        )
+        is False
+    )
+    assert is_running(fresh)
