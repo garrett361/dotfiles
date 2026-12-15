@@ -120,6 +120,18 @@ elif command -v uv &>/dev/null; then
     echo "git_tree sibling missing at ../git_tree — run ./get_deps.sh first" >&2
 fi
 
+dg_arch=$(uname -m)
+dg_tool_dir="$HOME/.local/share/uv/tools-$dg_arch"
+dg_bin_dir="$HOME/.local/bin/$dg_arch"
+if command -v uv &>/dev/null; then
+    UV_TOOL_DIR="$dg_tool_dir" UV_TOOL_BIN_DIR="$dg_bin_dir" \
+        uv tool install --editable "$PWD/delegate" --force || exit 1
+    "$dg_bin_dir/dg" skills --install || exit 1
+else
+    echo "uv not found; run ./get_deps.sh before installing delegate" >&2
+    exit 1
+fi
+
 # git-tree man page (makes `git tree --help` work via `man git-tree`). Absolute path: a fresh
 # bootstrap may not have ~/.local/bin on PATH yet. Command is git_tree-owned; see ../git_tree/CLAUDE.md.
 gt_bin="$HOME/.local/bin/git-tree"
