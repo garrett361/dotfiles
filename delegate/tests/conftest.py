@@ -1,0 +1,178 @@
+"""A temporary dg world and a fake orchestrator that runs dg commands as its children."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from delegate.model import TERMINAL, Task
+from delegate.procs import stop
+from delegate.store import Store, is_running
+from delegate.types import ProcRef, TaskId
+
+FAKE = "delegate.harnesses.fake"
+SETTLE_S = 15.0
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Ran:
+    code: int
+    stdout: str
+    stderr: str
+
+    @property
+    def json(self) -> dict:
+        return json.loads(self.stdout)
+
+
+@dataclass(kw_only=True)
+class World:
+    """One state folder, config, runtime folder and environment for dg and its supervisors."""
+
+    root: Path
+    runtime: Path
+    env: dict[str, str]
+    orchestrators: list["Orchestrator"] = field(default_factory=list)
+
+    @property
+    def store(self) -> Store:
+        return Store(Path(self.env["DG_STATE_DIR"]))
+
+    def configure(self, limits: str = "") -> None:
+        sessions = self.root / "sessions"
+        Path(self.env["DG_CONFIG"]).write_text(
+            "[limits]\n"
+            'max_mode = "full-access"\n'
+            'default_runtime_mode = "full-access"\n'
+            f"{limits}\n"
+            "[targets.fake]\n"
+            'harness = "fake"\n'
+            'model = "scripted"\n'
+            f'options = {{ sessions = "{sessions}" }}\n'
+            "[targets.rigid]\n"
+            'harness = "fake"\n'
+            'model = "scripted"\n'
+            f'options = {{ sessions = "{sessions}", steer = "no" }}\n'
+        )
+
+    def orchestrator(self, *flags: str, env: dict[str, str] | None = None) -> "Orchestrator":
+        found = Orchestrator(self, flags, env or {})
+        self.orchestrators.append(found)
+        return found
+
+    def task(self, task_id: str) -> Task:
+        return self.store.task(TaskId(task_id))
+
+    def recorded(self) -> list[ProcRef]:
+        """Every process the store knows: each thread's workers and each task's supervisor."""
+        store = self.store
+        procs = [proc for path in store.threads_dir.iterdir() for proc in store.procs(path.name)]
+        procs += [task.supervisor for task in store.tasks().tasks if task.supervisor]
+        return procs
+
+    def running(self) -> list[ProcRef]:
+        """Recorded processes still alive, except this test process acting as a supervisor."""
+        return [proc for proc in self.recorded() if proc.pid != os.getpid() and is_running(proc)]
+
+    def settled(self, task_id: str, timeout_s: float = SETTLE_S) -> Task:
+        deadline = time.monotonic() + timeout_s
+        while (task := self.task(task_id)).status not in TERMINAL:
+            assert time.monotonic() < deadline, task
+            time.sleep(0.02)
+        return task
+
+    def all_gone(self, timeout_s: float = SETTLE_S) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while self.running():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+
+class Orchestrator:
+    """A fake orchestrator process; dg runs as its child, as from an agent's shell tool."""
+
+    def __init__(self, world: World, flags: tuple[str, ...], env: dict[str, str]) -> None:
+        self.world = world
+        self.inbox_path = world.root / f"inbox-{len(world.orchestrators)}.jsonl"
+        argv = [sys.executable, "-m", FAKE, "orchestrator", "--inbox", str(self.inbox_path)]
+        self.process = subprocess.Popen(
+            [*argv, *flags],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**world.env, **env},
+        )
+
+    def request(self, payload: dict) -> dict:
+        assert self.process.stdin is not None and self.process.stdout is not None
+        self.process.stdin.write(json.dumps(payload) + "\n")
+        self.process.stdin.flush()
+        return json.loads(self.process.stdout.readline())
+
+    def dg(self, *args: str, input: str | None = None, json_output: bool = True) -> Ran:
+        argv = [sys.executable, "-m", "delegate", *args, *(["--json"] if json_output else [])]
+        answer = self.request({"argv": argv, "input": input})
+        return Ran(code=answer["code"], stdout=answer["stdout"], stderr=answer["stderr"])
+
+    def background(self, *args: str, input: str | None = None) -> int:
+        argv = [sys.executable, "-m", "delegate", *args, "--json"]
+        return self.request({"argv": argv, "input": input, "background": True})["pid"]
+
+    def inbox(self) -> list[dict]:
+        if not self.inbox_path.exists():
+            return []
+        return [json.loads(line) for line in self.inbox_path.read_text().splitlines()]
+
+    def wait_inbox(self, count: int, timeout_s: float = SETTLE_S) -> list[dict]:
+        deadline = time.monotonic() + timeout_s
+        while len(found := self.inbox()) < count:
+            assert time.monotonic() < deadline, found
+            time.sleep(0.02)
+        return found
+
+    def delegate(self, brief: str, *flags: str, target: str = "fake") -> str:
+        ran = self.dg("delegate", target, "--title", "t", *flags, input=brief)
+        assert ran.code == 0, ran
+        return ran.json["task_id"]
+
+    def kill(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        for stream in (self.process.stdin, self.process.stdout):
+            if stream is not None:
+                stream.close()
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> Iterator[World]:
+    runtime = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgt-"))
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "TMPDIR": str(tmp_path),
+        "DG_STATE_DIR": str(tmp_path / "state"),
+        "DG_CONFIG": str(tmp_path / "config.toml"),
+        "DG_RUNTIME_DIR": str(runtime),
+        "DG_FAKE": "1",
+    }
+    found = World(root=tmp_path, runtime=runtime, env=env)
+    found.configure()
+    try:
+        yield found
+    finally:
+        for orchestrator in found.orchestrators:
+            orchestrator.kill()
+        if Path(env["DG_STATE_DIR"]).exists() and not found.all_gone():
+            stop(found.running())
+        shutil.rmtree(runtime, ignore_errors=True)

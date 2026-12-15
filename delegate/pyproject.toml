@@ -42,6 +42,7 @@ known-first-party = ["delegate"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["TC"]
 "delegate/supervisor.py" = ["BLE001"]
+"delegate/cli.py" = ["BLE001"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

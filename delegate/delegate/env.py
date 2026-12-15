@@ -1,1 +1,34 @@
 """The worker's clean environment, built from an allowlist."""
+
+import os
+from collections.abc import Mapping
+
+from delegate.harnesses.base import WorkerRole
+from delegate.model import Thread
+from delegate.routes.base import RouteEnv
+from delegate.types import TaskId
+
+BASE = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR")
+OWN_PREFIX = "DG_"
+
+
+def worker_env(
+    role: WorkerRole,
+    route: RouteEnv,
+    thread: Thread,
+    task_id: TaskId,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Only the base variables, dg's own settings, the harness's credentials and the route's."""
+    env = os.environ if environ is None else environ
+    kept = (*BASE, *role.credential_env)
+    clean = {name: env[name] for name in kept if name in env}
+    clean |= {name: value for name, value in env.items() if name.startswith(OWN_PREFIX)}
+    clean |= route.env
+    clean |= {
+        "DG_THREAD_ID": thread.id,
+        "DG_TASK_ID": task_id,
+        "DG_DEPTH": str(thread.depth),
+        "DG_MAX_DEPTH": str(thread.max_depth),
+    }
+    return clean

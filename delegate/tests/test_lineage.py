@@ -1,0 +1,102 @@
+import json
+import shlex
+import sys
+import time
+
+from conftest import World
+
+PYTHON = shlex.quote(sys.executable)
+DG = f"{PYTHON} -m delegate delegate fake --title nested --json"
+DETACH = (
+    "import os, subprocess, sys, time\n"
+    "out = sys.argv[1]\n"
+    "if os.fork():\n"
+    "    while not os.path.exists(out + '.done'): time.sleep(0.02)\n"
+    "    print(open(out).read()); sys.exit()\n"
+    "os.setsid()\n"
+    "if os.fork(): os._exit(0)\n"
+    "with open(out, 'w') as f: subprocess.run(sys.argv[2], shell=True, stdout=f)\n"
+    "open(out + '.done', 'w').close()\n"
+)
+
+
+def nested(env: str = "") -> str:
+    """A worker's shell command that delegates once more and prints the envelope."""
+    return f"echo '@say nested' | {env} {DG}".replace("|  ", "| ")
+
+
+def detached(world: World, command: str) -> str:
+    """Run command in a double-forked, new-session grandchild and print its output."""
+    script = world.root / "detach.py"
+    script.write_text(DETACH)
+    out = world.root / "detached.out"
+    return f"{PYTHON} {script} {out} {shlex.quote(command)}"
+
+
+def output(world: World, task_id: str) -> str:
+    task = world.settled(task_id)
+    assert task.status == "completed", task
+    assert task.result is not None
+    return task.result
+
+
+def recorded(world: World, task_id: str) -> str:
+    thread_id = world.task(task_id).thread_id
+    deadline = time.monotonic() + 10
+    while not world.store.procs(thread_id):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return thread_id
+
+
+def refusal(world: World, task_id: str) -> str:
+    result = json.loads(output(world, task_id))
+    assert result["ok"] is False, result
+    return result["error"]["kind"]
+
+
+def test_a_worker_naming_a_deeper_thread_in_its_environment_is_refused(world: World) -> None:
+    orchestrator = world.orchestrator()
+    deep = recorded(world, orchestrator.delegate("@sleep 30", "--max-depth", "3"))
+    shallow = orchestrator.delegate(f"@shell {nested(f'DG_THREAD_ID={deep} DG_MAX_DEPTH=3')}")
+    assert refusal(world, shallow) == "lineage_mismatch"
+
+
+def test_a_worker_raising_its_depth_limit_in_its_environment_is_refused(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate(f"@shell {nested('DG_MAX_DEPTH=9 DG_DEPTH=0')}")
+    assert refusal(world, task_id) == "lineage_mismatch"
+
+
+def test_a_worker_that_unsets_its_variables_still_meets_its_depth_limit(world: World) -> None:
+    orchestrator = world.orchestrator()
+    unset = "env -u DG_THREAD_ID -u DG_DEPTH -u DG_MAX_DEPTH"
+    task_id = orchestrator.delegate(f"@shell {nested(unset)}")
+    assert refusal(world, task_id) == "depth_limit"
+
+
+def test_an_orchestrator_started_inside_a_worker_stays_within_its_lineage(world: World) -> None:
+    orchestrator = world.orchestrator()
+    inner = f"{PYTHON} -m delegate.harnesses.fake orchestrator --inbox $TMPDIR/inner.jsonl"
+    request = json.dumps({"argv": shlex.split(DG), "input": "@say nested"})
+    command = f"echo {shlex.quote(request)} | env -u DG_THREAD_ID {inner}"
+    task_id = orchestrator.delegate(f"@shell {command}", "--max-depth", "1")
+    ran = json.loads(output(world, task_id))
+    assert json.loads(ran["stdout"])["error"]["kind"] == "depth_limit"
+
+
+def test_a_detached_process_from_a_worker_has_no_owner(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate(f"@shell {detached(world, nested())}", "--max-depth", "3")
+    assert refusal(world, task_id) == "owner_not_found"
+
+
+def test_a_worker_within_its_depth_limit_delegates_as_its_thread(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate(f"@shell {nested()}", "--max-depth", "2")
+    result = json.loads(output(world, task_id))
+    assert result["ok"] is True, result
+    child = world.settled(result["task_id"])
+    child_thread = world.store.thread(child.thread_id)
+    assert (child.result, child_thread.depth) == ("nested", 2)
+    assert child_thread.owner.parent_thread == world.task(task_id).thread_id

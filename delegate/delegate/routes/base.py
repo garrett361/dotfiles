@@ -1,1 +1,36 @@
 """Route and RouteEnv: model access for a target."""
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from delegate.config import Target
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class RouteEnv:
+    """What a route gives a worker, as meaning; each harness maps it to its own flags."""
+
+    base_url: str | None = None
+    api_key: str | None = field(default=None, repr=False)
+    env: Mapping[str, str] = field(default_factory=dict, repr=False)
+
+
+class RouteDown(Exception):
+    """The route's translator is not running."""
+
+    def __init__(self, route: str) -> None:
+        super().__init__(route)
+        self.route = route
+
+
+class Route(ABC):
+    kind: str
+    name: str
+    serves: str | None
+
+    @abstractmethod
+    def env(self, target: Target) -> RouteEnv: ...
+
+    @abstractmethod
+    async def health(self) -> None: ...

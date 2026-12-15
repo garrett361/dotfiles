@@ -1,1 +1,1 @@
-No orchestrator was found among the parents of this command, and it has no terminal to act for the user. Run dg from a coding agent or a terminal.
+No coding agent was found among the parents of this command, so dg delegate has no orchestrator to act for. Run it from a coding agent's shell; dg ls, dg status, dg approve and dg deny work from any shell.

@@ -1,1 +1,545 @@
 """One per thread: the I/O shell around step()."""
+
+import asyncio
+import contextlib
+import fcntl
+import itertools
+import json
+import os
+import signal
+import time
+import traceback
+from collections import deque
+from collections.abc import Callable, Generator, Mapping
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import IO, assert_never, get_args
+
+from delegate.config import Config
+from delegate.control import (
+    CancelRequest,
+    ReplyRequest,
+    Request,
+    Response,
+    SendRequest,
+    WaitRequest,
+    serve,
+    socket_path,
+)
+from delegate.env import worker_env
+from delegate.harnesses.base import Harnesses, Session, SessionSpec
+from delegate.machine import (
+    AnswerCaller,
+    CancelCmd,
+    Caps,
+    Check,
+    Close,
+    Effect,
+    EffectFailed,
+    IdleTick,
+    Input,
+    Interrupt,
+    Notify,
+    Open,
+    OutputChecked,
+    OwnerGone,
+    Prompt,
+    Push,
+    Record,
+    ReplyCmd,
+    Respond,
+    SendCmd,
+    Sent,
+    SessionOpened,
+    Steer,
+    ThreadState,
+    WaitCmd,
+    initial_state,
+    lost,
+    step,
+)
+from delegate.model import TERMINAL, Task, Thread
+from delegate.owner import gone, may_decide
+from delegate.procs import stop
+from delegate.prompts.keys import PromptKey
+from delegate.prompts.render import render, render_delivery
+from delegate.routes.base import Route
+from delegate.store import Store, proc_ref, write_atomic
+from delegate.types import (
+    Answer,
+    CallId,
+    Decision,
+    Event,
+    HarnessError,
+    HarnessFailed,
+    Refusal,
+    Reply,
+    TaskId,
+    ThreadId,
+)
+from delegate.usage import Price
+
+QUEUE_SIZE = 256
+PUSH_TIMEOUT_S = 30.0
+TICKS_PER_CLOSE = 10
+TICK_RANGE_S = (0.05, 30.0)
+READY = b"ready\n"
+EVENT_TYPES = get_args(Event)
+PROMPT_FILE = "prompt.md"
+SCHEMA_FILE = "schema.json"
+RESULT_FILE = "result.md"
+BRIEFS_KEPT = 16
+OBJECT = {"type": "object"}
+LOG_FILE = "supervisor.log"
+LOCK_FILE = "supervisor.lock"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Deps:
+    """Everything a supervisor reaches outside step(), built by the registry or a test."""
+
+    store: Store
+    config: Config
+    harnesses: Harnesses
+    routes: Mapping[str, Route]
+    environ: Mapping[str, str] = field(repr=False)
+    clock: Callable[[], float] = time.time
+    tick_s: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Live:
+    session: Session
+    stack: AsyncExitStack
+    pump: "asyncio.Task[None]"
+
+
+class Undelivered(Exception):
+    """No attached waiter was still there to take a notification."""
+
+
+def response(answer: Sent | Task | Refusal) -> Response:
+    match answer:
+        case Sent():
+            return Response(sent=answer)
+        case Task():
+            return Response(task=answer)
+        case Refusal():
+            return Response(refusal=answer)
+        case _:
+            assert_never(answer)
+
+
+def unfenced(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("```") and stripped.endswith("```"):
+        stripped = stripped.split("\n", 1)[-1].rsplit("```", 1)[0]
+    return stripped.strip()
+
+
+def check_output(schema: Mapping[str, object], text: str | None) -> tuple[dict | None, str]:
+    """The result as a JSON object, or None and what is wrong with it."""
+    from jsonschema import Draft202012Validator
+
+    try:
+        value = json.loads(unfenced(text or ""))
+    except json.JSONDecodeError as error:
+        return None, str(error)
+    problems = [
+        *Draft202012Validator(OBJECT).iter_errors(value),
+        *Draft202012Validator(schema).iter_errors(value),
+    ]
+    if problems or not isinstance(value, dict):
+        return None, "\n".join(problem.message for problem in problems)
+    return value, ""
+
+
+class Shell:
+    """The supervisor's I/O: it feeds inputs to step() and carries out the effects."""
+
+    def __init__(
+        self,
+        thread: Thread,
+        deps: Deps,
+        group: asyncio.TaskGroup,
+        log: IO[str],
+    ) -> None:
+        self.thread = thread
+        self.deps = deps
+        self.store = deps.store
+        self.group = group
+        self.log = log
+        self.worker = deps.harnesses[thread.target.harness].worker
+        self.inputs: asyncio.Queue[Input] = asyncio.Queue(QUEUE_SIZE)
+        self.backlog: deque[Input] = deque()
+        self.calls: dict[CallId, asyncio.Future[Response]] = {}
+        self.ids = itertools.count(1)
+        self.live: Live | None = None
+        self.briefs: dict[TaskId, str] = {}
+        self.task_id: TaskId = TaskId("")
+        self.has_schema = False
+        self.can_resume = self.worker.capabilities(self.harness_version()).can_resume
+        self.can_push = self.owner_can_push()
+        self.prices = self.model_prices()
+
+    def harness_version(self) -> str:
+        return self.deps.harnesses[self.thread.target.harness].version()
+
+    def owner_can_push(self) -> bool:
+        owner = self.thread.owner
+        harness = self.deps.harnesses.get(owner.harness or "")
+        if harness is None or owner.parent_thread is not None:
+            return False
+        return harness.orchestrator.capabilities(harness.version()).can_receive_push
+
+    def model_prices(self) -> dict[str, Price]:
+        route = self.deps.routes.get(self.thread.target.route)
+        if route is None:
+            return {}
+        models = self.worker.list_models(route.env(self.thread.target))
+        return {model.id: model.price for model in models if model.price is not None}
+
+    def caps(self) -> Caps:
+        live = self.live
+        return Caps(
+            can_steer=live is not None and live.session.steering is not None,
+            can_resume=self.can_resume,
+            can_push=self.can_push,
+            has_schema=self.has_schema,
+            idle_close_s=self.deps.config.limits.idle_close_s,
+            prices=self.prices,
+        )
+
+    def note(self, event: str, **fields: object) -> None:
+        pairs = [f"{key}={value}" for key, value in fields.items()]
+        self.log.write(" ".join([f"{self.deps.clock():.3f}", event, *pairs]) + "\n")
+        self.log.flush()
+
+    def failure(self, error: BaseException) -> None:
+        if isinstance(error, BaseExceptionGroup):
+            for inner in error.exceptions:
+                self.failure(inner)
+            return
+        frames = traceback.extract_tb(error.__traceback__)
+        where = ",".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in frames[-4:])
+        self.note("error", type=type(error).__name__, at=where)
+
+    async def run(self, state: ThreadState) -> ThreadState:
+        """Feed inputs to step() until the thread ends; effects never wait for a turn.
+
+        Each batch of effects runs in order up to the first that fails; that failure, and
+        anything it yields, is stepped before the end is honored.
+        """
+        while state.phase != "ended" or self.backlog:
+            item = self.backlog.popleft() if self.backlog else await self.inputs.get()
+            if isinstance(item, EVENT_TYPES):
+                self.store.append_event(self.thread.id, item)
+            state, effects = step(state, item, self.caps())
+            self.follow(state.task.id)
+            self.note(
+                "step",
+                input=type(item).__name__,
+                phase=state.phase,
+                status=state.task.status,
+                effects=",".join(type(effect).__name__ for effect in effects) or "-",
+            )
+            for effect in effects:
+                try:
+                    await self.carry_out(effect, state)
+                except Exception as error:
+                    self.failure(error)
+                    self.backlog.appendleft(EffectFailed.from_error(effect, error))
+                    break
+        return state
+
+    def follow(self, task_id: TaskId) -> None:
+        if task_id != self.task_id:
+            self.task_id = task_id
+            self.has_schema = self.schema(task_id) is not None
+
+    def schema(self, task_id: TaskId) -> Mapping[str, object] | None:
+        path = self.store.task_dir(task_id) / SCHEMA_FILE
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def check(self, task_id: TaskId, text: str | None) -> None:
+        """Validate a schema task's last message and feed step() the verdict."""
+        value, problem = check_output(self.schema(task_id) or {}, text)
+        if value is not None:
+            self.backlog.append(OutputChecked(value=value))
+            return
+        correction = render(
+            PromptKey.OUTPUT_REJECTED,
+            audience_harness=self.thread.target.harness,
+            prompts_dir=self.deps.config.prompts_dir,
+            detail=problem,
+        )
+        self.backlog.append(OutputChecked(correction=correction))
+
+    def session(self) -> Session:
+        if self.live is None:
+            raise HarnessError("crashed")
+        return self.live.session
+
+    async def carry_out(self, effect: Effect, state: ThreadState) -> None:
+        match effect:
+            case Open():
+                await self.open(state.task.id)
+            case Prompt(text=text):
+                await self.session().prompt(text)
+            case Steer(send=send):
+                steering = self.session().steering
+                if steering is None:
+                    raise HarnessError("protocol")
+                await steering.steer(send.text)
+            case Interrupt():
+                await self.session().interrupt()
+            case Respond(reply=reply):
+                await self.session().respond(reply)
+            case Check(text=text):
+                self.check(state.task.id, text)
+            case Close():
+                await self.close()
+            case Record(task=task):
+                self.record(task)
+            case Push(task=task):
+                await self.push(task)
+            case AnswerCaller(call=call, answer=answer):
+                self.answer(call, response(answer))
+            case Notify(calls=calls, task=task):
+                delivered = [self.answer(call, Response(task=task)) for call in calls]
+                if not any(delivered):
+                    raise Undelivered(task.id)
+            case _:
+                assert_never(effect)
+
+    async def open(self, task_id: TaskId) -> None:
+        thread = self.thread
+        route = self.deps.routes.get(thread.target.route)
+        if route is None:
+            raise HarnessError("protocol")
+        await route.health()
+        route_env = route.env(thread.target)
+        spec = SessionSpec(
+            target=thread.target,
+            cwd=thread.cwd,
+            env=worker_env(self.worker, route_env, thread, task_id, self.deps.environ),
+            route=route_env,
+            runtime_mode=thread.runtime_mode,
+            interaction_mode=thread.interaction_mode,
+            resume=thread.native_id,
+        )
+        stack = AsyncExitStack()
+        try:
+            session = await stack.enter_async_context(self.worker.open(spec))
+            self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
+        except BaseException:
+            await stack.aclose()
+            raise
+        if session.native_id != thread.native_id:
+            self.thread = replace(thread, native_id=session.native_id)
+            self.store.save(self.thread)
+        pump = self.group.create_task(self.pump(session))
+        self.live = Live(session=session, stack=stack, pump=pump)
+        self.note("opened", pids=",".join(str(pid) for pid in session.pids))
+        self.backlog.append(SessionOpened())
+
+    async def pump(self, session: Session) -> None:
+        try:
+            async for event in session.events():
+                await self.inputs.put(event)
+        except HarnessError as error:
+            await self.inputs.put(HarnessFailed(kind=error.kind))
+        except Exception as error:
+            self.failure(error)
+            await self.inputs.put(HarnessFailed(kind="crashed"))
+        await self.inputs.put(HarnessFailed(kind="crashed"))
+
+    async def close(self) -> None:
+        live, self.live = self.live, None
+        if live is None:
+            return
+        live.pump.cancel()
+        await live.stack.aclose()
+
+    def record(self, task: Task) -> None:
+        folder = self.store.task_dir(task.id)
+        if not folder.exists():
+            folder.mkdir(mode=0o700)
+            write_atomic(folder / "brief.md", self.briefs.pop(task.id, ""))
+        self.store.save(task)
+        if task.result is not None:
+            write_atomic(self.store.task_dir(task.id) / RESULT_FILE, task.result)
+
+    async def push(self, task: Task) -> None:
+        owner = self.thread.owner
+        harness = self.deps.harnesses.get(owner.harness or "")
+        if harness is None:
+            raise HarnessError("protocol")
+        text = render_delivery(
+            [task],
+            budget_bytes=self.deps.config.limits.result_budget_bytes,
+            audience_harness=owner.harness,
+            prompts_dir=self.deps.config.prompts_dir,
+        )
+        await asyncio.wait_for(harness.orchestrator.push(owner, text), PUSH_TIMEOUT_S)
+
+    def answer(self, call: CallId, reply: Response) -> bool:
+        future = self.calls.pop(call, None)
+        if future is None or future.done():
+            return False
+        future.set_result(reply)
+        return True
+
+    def mint(self, text: str) -> TaskId:
+        """An unused task id for a send that may start a task; its folder waits for a Record."""
+        task_id = self.store.unused_task_id()
+        self.briefs[task_id] = text
+        while len(self.briefs) > BRIEFS_KEPT:
+            self.briefs.pop(next(iter(self.briefs)))
+        return task_id
+
+    def reply(self, request: ReplyRequest, peer: int | None) -> Reply | None:
+        if request.verdict is None:
+            return Answer(request_id=request.request_id, text=request.text, choice=request.choice)
+        if peer is None or not may_decide(peer, self.deps.harnesses):
+            return None
+        return Decision(request_id=request.request_id, verdict=request.verdict)
+
+    async def handle(self, request: Request, peer: int | None) -> Response:
+        """Turn one control request into an input and wait for step() to answer it."""
+        call = CallId(str(next(self.ids)))
+        item: Input
+        match request:
+            case SendRequest(text=text, mode=mode):
+                new_task_id = self.mint(text)
+                item = SendCmd(
+                    call=call, text=text, mode=mode, new_task_id=new_task_id, now=self.deps.clock()
+                )
+            case ReplyRequest():
+                reply = self.reply(request, peer)
+                if reply is None:
+                    fields = {"task_id": self.task_id, "request_id": request.request_id}
+                    return Response(refusal=Refusal(kind="user_only", fields=fields))
+                item = ReplyCmd(call=call, reply=reply)
+            case CancelRequest():
+                item = CancelCmd(call=call)
+            case WaitRequest(task_id=task_id):
+                item = WaitCmd(call=call, task_id=task_id)
+            case _:
+                assert_never(request)
+        future: asyncio.Future[Response] = asyncio.get_running_loop().create_future()
+        self.calls[call] = future
+        try:
+            await self.inputs.put(item)
+            return await future
+        finally:
+            self.calls.pop(call, None)
+
+    def release(self, task: Task) -> None:
+        """Answer every caller still waiting, so none outlives the supervisor."""
+        for call in list(self.calls):
+            self.answer(call, Response(task=task))
+
+    async def tick(self) -> None:
+        limits = self.deps.config.limits
+        low, high = TICK_RANGE_S
+        interval = self.deps.tick_s or min(max(limits.idle_close_s / TICKS_PER_CLOSE, low), high)
+        while True:
+            await asyncio.sleep(interval)
+            await self.inputs.put(IdleTick(now=self.deps.clock()))
+
+    async def watch_owner(self) -> None:
+        await gone(self.thread.owner.proc)
+        self.note("owner_gone", pid=self.thread.owner.proc.pid)
+        await self.inputs.put(OwnerGone())
+
+
+@contextlib.contextmanager
+def exclusive(path: Path) -> Generator[bool, None, None]:
+    """Hold path's lock for the block; yields False if another supervisor holds it."""
+    with path.open("a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+async def supervise(
+    thread_id: ThreadId, deps: Deps, ready: Callable[[], None] = lambda: None
+) -> Task:
+    """Run one thread until it ends, then fail what is unfinished and stop its processes."""
+    store = deps.store
+    thread = store.thread(thread_id)
+    stamped = replace(store.latest(thread_id), supervisor=proc_ref())
+    store.save(stamped)
+    state = initial_state(stamped)
+    folder = store.thread_dir(thread_id)
+    log_path = folder / LOG_FILE
+    log_path.touch(mode=0o600)
+    with log_path.open("a") as log:
+        shell: Shell | None = None
+        try:
+            async with asyncio.TaskGroup() as group:
+                shell = Shell(thread, deps, group, log)
+                shell.follow(state.task.id)
+                path = socket_path(store.root, thread_id, deps.environ)
+                async with serve(path, shell.handle):
+                    background = (
+                        group.create_task(shell.watch_owner()),
+                        group.create_task(shell.tick()),
+                    )
+                    shell.note("ready", pid=os.getpid(), task=state.task.id)
+                    ready()
+                    if state.task.status == "starting":
+                        text = (store.task_dir(state.task.id) / PROMPT_FILE).read_text()
+                        now = deps.clock()
+                        first = SendCmd(call=None, text=text, mode="queue", now=now)
+                        shell.backlog.append(first)
+                    state = await shell.run(state)
+                    await shell.close()
+                    for task in background:
+                        task.cancel()
+        except BaseException as error:
+            if shell is not None:
+                shell.failure(error)
+            raise
+        finally:
+            if shell is not None:
+                with contextlib.suppress(Exception):
+                    await shell.close()
+            final = store.task(state.task.id)
+            if final.status not in TERMINAL:
+                final = lost(final)
+                store.save(final)
+            if shell is not None:
+                shell.release(final)
+                shell.note("exit", status=final.status)
+            stop(store.procs(thread_id))
+    return final
+
+
+def run(thread_id: ThreadId, deps: Deps, ready_fd: int | None) -> int:
+    """The supervise command: one supervisor per thread, reporting ready on ready_fd."""
+
+    def ready() -> None:
+        if ready_fd is not None:
+            os.write(ready_fd, READY)
+            os.close(ready_fd)
+
+    async def main() -> None:
+        current = asyncio.current_task()
+        assert current is not None
+        loop = asyncio.get_running_loop()
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            loop.add_signal_handler(signum, current.cancel)
+        await supervise(thread_id, deps, ready)
+
+    with exclusive(deps.store.thread_dir(thread_id) / LOCK_FILE) as held:
+        if not held:
+            return 1
+        with contextlib.suppress(asyncio.CancelledError):
+            asyncio.run(main())
+    return 0

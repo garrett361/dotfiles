@@ -1,1 +1,166 @@
 """Harness, OrchestratorRole, WorkerRole, capabilities, Session and Steering."""
+
+import asyncio
+import ctypes
+import signal
+import sys
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from delegate.config import Target
+from delegate.model import Owner
+from delegate.routes.base import RouteEnv
+from delegate.types import (
+    Event,
+    InteractionMode,
+    NativeSessionId,
+    Reply,
+    RuntimeMode,
+)
+from delegate.usage import Price
+
+PR_SET_PDEATHSIG = 1
+STREAM_LIMIT = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class OrchestratorCapabilities:
+    runs_background_commands: bool
+    shell_timeout_s: int | None
+    sandboxed_shell: bool
+    can_receive_push: bool
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WorkerCapabilities:
+    can_ask_questions: bool
+    can_request_approval: bool
+    can_resume: bool
+    modes: tuple[RuntimeMode, ...]
+    can_plan: bool
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProcInfo:
+    """A process as an orchestrator role inspects it."""
+
+    pid: int
+    started: float
+    argv: tuple[str, ...]
+    exe: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ModelInfo:
+    id: str
+    endpoint: str | None = None
+    price: Price | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SessionSpec:
+    target: Target
+    cwd: Path
+    env: Mapping[str, str] = field(repr=False)
+    route: RouteEnv
+    runtime_mode: RuntimeMode
+    interaction_mode: InteractionMode
+    resume: NativeSessionId | None = None
+
+
+class Steering(ABC):
+    @abstractmethod
+    async def steer(self, text: str) -> None: ...
+
+
+class Session(ABC):
+    """One live worker; each method returns once the harness accepts the call."""
+
+    native_id: NativeSessionId | None
+    steering: Steering | None
+    pids: tuple[int, ...]
+
+    @abstractmethod
+    async def prompt(self, text: str) -> None: ...
+
+    @abstractmethod
+    async def interrupt(self) -> None: ...
+
+    @abstractmethod
+    async def respond(self, reply: Reply) -> None: ...
+
+    @abstractmethod
+    def events(self) -> AsyncIterator[Event]: ...
+
+
+class WorkerRole(ABC):
+    credential_env: tuple[str, ...] = ()
+
+    @abstractmethod
+    def capabilities(self, version: str) -> WorkerCapabilities: ...
+
+    @abstractmethod
+    def open(self, spec: SessionSpec) -> AbstractAsyncContextManager[Session]: ...
+
+    @abstractmethod
+    def list_models(self, route: RouteEnv) -> list[ModelInfo]: ...
+
+    @abstractmethod
+    def visible_skills(self) -> frozenset[str]: ...
+
+
+class OrchestratorRole(ABC):
+    @abstractmethod
+    def capabilities(self, version: str) -> OrchestratorCapabilities: ...
+
+    @abstractmethod
+    def is_me(self, proc: ProcInfo) -> bool: ...
+
+    @abstractmethod
+    def session_id(self, environ: Mapping[str, str]) -> str | None: ...
+
+    @abstractmethod
+    def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]: ...
+
+    @abstractmethod
+    async def push(self, owner: Owner, text: str) -> None: ...
+
+    def on_hook(self, event: str, payload: Mapping[str, object]) -> None:
+        return None
+
+
+class Harness(ABC):
+    name: str
+    speaks: tuple[str, ...] = ()
+    worker: WorkerRole
+    orchestrator: OrchestratorRole
+
+    @abstractmethod
+    def version(self) -> str: ...
+
+
+Harnesses = Mapping[str, Harness]
+
+
+def die_with_parent() -> None:
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+
+
+async def spawn(
+    argv: Sequence[str], *, env: Mapping[str, str], cwd: Path
+) -> asyncio.subprocess.Process:
+    """Start a worker in its own process group, piped on stdio; on Linux it dies with its parent."""
+    return await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=dict(env),
+        cwd=cwd,
+        start_new_session=True,
+        preexec_fn=die_with_parent if sys.platform == "linux" else None,
+        limit=STREAM_LIMIT,
+    )

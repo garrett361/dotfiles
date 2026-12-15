@@ -11,7 +11,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -141,6 +141,13 @@ def task_adapter() -> "TypeAdapter[Task]":
 
 
 @cache
+def proc_adapter() -> "TypeAdapter[ProcRef]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(ProcRef)
+
+
+@cache
 def event_adapter() -> "TypeAdapter[Event]":
     from pydantic import TypeAdapter
 
@@ -185,6 +192,14 @@ class Store:
     def new_thread_id(self) -> ThreadId:
         """Reserve a thread folder by exclusive mkdir, retrying on a collision."""
         return ThreadId(self.reserve(self.threads_dir))
+
+    def unused_task_id(self) -> TaskId:
+        """A task id with no folder yet, for a task that may start later and make it then."""
+        for attempt in range(ID_ATTEMPTS):
+            record_id = secrets.token_hex(2 + attempt // 8)
+            if not (self.tasks_dir / record_id).exists():
+                return TaskId(record_id)
+        raise FileExistsError(self.tasks_dir)
 
     def new_task_id(self) -> TaskId:
         """Reserve a task folder by exclusive mkdir, retrying on a collision."""
@@ -231,6 +246,13 @@ class Store:
                 found.append(task)
         return Listing(tasks=tuple(found), unreadable=tuple(unreadable))
 
+    def latest(self, thread_id: ThreadId) -> Task:
+        """The thread's newest task: the one its supervisor runs or ran last."""
+        tasks = [task for task in self.tasks().tasks if task.thread_id == thread_id]
+        if not tasks:
+            raise NotFound(thread_id)
+        return max(tasks, key=lambda task: task.created)
+
     def append_event(self, thread_id: ThreadId, event: Event) -> None:
         record = {"type": type(event).__name__, "at": time.time()}
         record |= event_adapter().dump_python(event, mode="json")
@@ -238,6 +260,20 @@ class Store:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
         with os.fdopen(fd, "a") as file:
             file.write(json.dumps(record) + "\n")
+
+    def record_procs(self, thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:
+        """Append processes a session started to procs.jsonl, before anything is sent to them."""
+        lines = "".join(json.dumps(proc_adapter().dump_python(proc)) + "\n" for proc in procs)
+        path = self.thread_dir(thread_id) / "procs.jsonl"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
+        with os.fdopen(fd, "a") as file:
+            file.write(lines)
+
+    def procs(self, thread_id: ThreadId) -> list[ProcRef]:
+        path = self.thread_dir(thread_id) / "procs.jsonl"
+        if not path.exists():
+            return []
+        return [proc_adapter().validate_json(line) for line in path.read_text().splitlines()]
 
     @contextlib.contextmanager
     def lock(self, owner: Owner) -> Generator[None, None, None]:

@@ -4,9 +4,10 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import assert_never
 
 from delegate.config import ConfigIssue
-from delegate.model import Role, Task
+from delegate.model import TERMINAL, Role, Task
 from delegate.prompts.keys import (
     Command,
     PromptKey,
@@ -16,7 +17,7 @@ from delegate.prompts.keys import (
     next_template,
     template_fields,
 )
-from delegate.types import Refusal
+from delegate.types import Approval, Question, Refusal
 
 PROMPTS = Path(__file__).parent
 BASE = "base"
@@ -161,4 +162,52 @@ def render_results(
                 prompts_dir=prompts_dir,
             )
         )
+    return SEPARATOR.join(parts)
+
+
+def render_request(
+    task_id: str,
+    request: Question | Approval,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    """How the orchestrator learns a worker is blocked, and how to unblock it."""
+    match request:
+        case Question():
+            key, fields = PromptKey.QUESTION, {"task_id": task_id}
+        case Approval():
+            key, fields = PromptKey.APPROVAL, {"task_id": task_id, "action": request.action}
+        case _:
+            assert_never(request)
+    fields = {**fields, "request_id": request.request_id}
+    return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+
+def render_delivery(
+    tasks: Sequence[Task],
+    *,
+    budget_bytes: int,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    """What dg wait prints and a push sends: settled results within the budget, then requests."""
+    finished = [task for task in tasks if task.status in TERMINAL]
+    parts = (
+        [
+            render_results(
+                finished,
+                budget_bytes=budget_bytes,
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+        ]
+        if finished
+        else []
+    )
+    parts += [
+        render_request(task.id, request, audience_harness=audience_harness, prompts_dir=prompts_dir)
+        for task in tasks
+        for request in task.pending
+    ]
     return SEPARATOR.join(parts)

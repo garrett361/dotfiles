@@ -1,1 +1,501 @@
 """delegate() and wait(), the operations the commands and MCP tools call."""
+
+import asyncio
+import contextlib
+import difflib
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Generator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from delegate.config import NATIVE_ROUTE, Config, ConfigIssue, Limits, Target, config_path
+from delegate.control import Request, Response, Unreachable, WaitRequest, call, socket_path
+from delegate.harnesses.base import Harnesses, OrchestratorCapabilities, WorkerCapabilities
+from delegate.machine import lost, new_task
+from delegate.model import TERMINAL, Owner, Role, Task, Thread
+from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
+from delegate.owner import SUPERVISE, info
+from delegate.procs import stop
+from delegate.prompts.keys import PromptKey
+from delegate.prompts.render import render, render_brief, render_issue
+from delegate.routes.base import Route
+from delegate.store import NotFound, Store, hostname, is_running, owner_key, provably_dead
+from delegate.types import InteractionMode, Refusal, RequestId, RuntimeMode, TaskId, ThreadId
+from delegate.usage import UsageTotals, over_budget
+
+READY_TIMEOUT_S = 15.0
+CONNECT_TRIES = 50
+RETRY_S = 0.1
+SHELL_MARGIN_S = 10
+CANDIDATES = 5
+PROMPT_FILE = "prompt.md"
+SCHEMA_FILE = "schema.json"
+RESULT_JSON_FILE = "result.json"
+SEPARATOR = "\n\n"
+
+Spawner = Callable[[ThreadId], bool]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DelegateRequest:
+    brief: str
+    title: str
+    cwd: Path
+    target: str | None = None
+    harness: str | None = None
+    model: str | None = None
+    role: Role = "general"
+    mode: RuntimeMode | None = None
+    plan: bool = False
+    max_depth: int | None = None
+    skills: tuple[str, ...] = ()
+    output_schema: Mapping[str, object] | None = None
+    request_id: RequestId | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WaitResult:
+    tasks: tuple[Task, ...]
+    timed_out: bool
+
+
+def start_supervisor(
+    thread_id: ThreadId, *, environ: Mapping[str, str], timeout_s: float = READY_TIMEOUT_S
+) -> bool:
+    """Start `python -m delegate supervise ID` in a new session; True once it reports ready."""
+    read_fd, write_fd = os.pipe()
+    argv = [sys.executable, *SUPERVISE, thread_id, "--ready-fd", str(write_fd)]
+    process = subprocess.Popen(
+        argv,
+        pass_fds=(write_fd,),
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=dict(environ),
+    )
+    os.close(write_fd)
+    try:
+        readable, _, _ = select.select([read_fd], [], [], timeout_s)
+        ready = bool(readable) and bool(os.read(read_fd, 64))
+    finally:
+        os.close(read_fd)
+    if not ready and process.poll() is None:
+        process.kill()
+        process.wait()
+    return ready
+
+
+def match_model(model: str, known: Sequence[str], harness: str) -> str | Refusal:
+    """The id that is model, or the one id containing it; refusing rather than guessing."""
+    if not known or model in known:
+        return model
+    containing = [found for found in known if model.lower() in found.lower()]
+    if len(containing) == 1:
+        return containing[0]
+    fields = {"model": model, "harness": harness}
+    if containing:
+        return Refusal(
+            kind="model_ambiguous", fields={**fields, "candidates": ", ".join(containing)}
+        )
+    close = difflib.get_close_matches(model, known, n=CANDIDATES, cutoff=0.0)
+    return Refusal(kind="model_unknown", fields={**fields, "candidates": ", ".join(close)})
+
+
+def unavailable(config: Config, entry: str) -> Refusal | None:
+    """config_invalid when entry uses an environment variable that is not set here."""
+    variable = config.unavailable.get(entry)
+    if variable is None:
+        return None
+    issue = ConfigIssue(kind="unavailable", where=entry, detail=variable)
+    problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
+    return Refusal(kind="config_invalid", fields={"path": str(config_path()), "problem": problem})
+
+
+def resolve_target(
+    req: DelegateRequest, config: Config, harnesses: Harnesses, routes: Mapping[str, Route]
+) -> Target | Refusal:
+    """The configured target, or an ad hoc one from --harness and --model with its defaults."""
+    entry = f"targets.{req.target}" if req.target is not None else f"harnesses.{req.harness}"
+    missing = unavailable(config, entry)
+    if missing is not None:
+        return missing
+    if req.target is not None:
+        target = config.targets.get(req.target)
+        if target is None or target.harness not in harnesses:
+            return Refusal(kind="unknown_target", fields={"target": req.target})
+        return target
+    name = req.harness or ""
+    defaults = config.harnesses.get(name)
+    model = req.model or (defaults.model if defaults else None)
+    if name not in harnesses or model is None:
+        return Refusal(kind="unknown_target", fields={"target": name})
+    route_name = defaults.route if defaults else NATIVE_ROUTE
+    options = defaults.options if defaults else {}
+    target = Target(name=name, harness=name, route=route_name, model=model, options=options)
+    route = routes.get(route_name)
+    if route is None:
+        return Refusal(kind="route_down", fields={"route": route_name})
+    known = [found.id for found in harnesses[name].worker.list_models(route.env(target))]
+    resolved = match_model(model, known, name)
+    if isinstance(resolved, Refusal):
+        return resolved
+    return Target(name=name, harness=name, route=route_name, model=resolved, options=options)
+
+
+def parent_modes(
+    owner: Owner, parent: Thread | None, harnesses: Harnesses
+) -> tuple[RuntimeMode | None, InteractionMode]:
+    """The orchestrator's live modes, or the parent thread's inside a worker."""
+    if parent is not None:
+        return parent.runtime_mode, parent.interaction_mode
+    harness = harnesses.get(owner.harness or "")
+    if harness is None:
+        return None, "default"
+    import psutil
+
+    try:
+        proc = info(psutil.Process(owner.proc.pid))
+    except psutil.Error:
+        proc = None
+    if proc is None:
+        return None, "default"
+    runtime, interaction = harness.orchestrator.modes(proc)
+    return runtime, interaction or "default"
+
+
+def resolve_modes(
+    req: DelegateRequest,
+    target: Target,
+    parent: tuple[RuntimeMode | None, InteractionMode],
+    limits: Limits,
+    caps: WorkerCapabilities,
+) -> tuple[RuntimeMode, InteractionMode] | Refusal:
+    """T3's rules: never broader than the parent, capped by max_mode and the target's limit."""
+    ceiling = runtime_ceiling(
+        parent[0],
+        default=limits.default_runtime_mode,
+        max_mode=limits.max_mode,
+        mode_limit=target.mode_limit,
+        ignore_ceiling=target.ignore_mode_ceiling,
+    )
+    runtime = resolve_runtime_mode(ceiling, req.mode, caps.modes)
+    if isinstance(runtime, Refusal):
+        return runtime
+    interaction = resolve_interaction_mode(parent[1], "plan" if req.plan else None)
+    if isinstance(interaction, Refusal):
+        return interaction
+    if interaction == "plan" and not caps.can_plan:
+        return Refusal(kind="mode_unsupported", fields={"mode": "plan", "supported": "default"})
+    return runtime, interaction
+
+
+def depths(req: DelegateRequest, parent: Thread | None, limits: Limits) -> tuple[int, int]:
+    """The new thread's depth and the deepest its tree may reach, from the records alone."""
+    if parent is None:
+        return 1, req.max_depth or limits.max_depth
+    return parent.depth + 1, min(req.max_depth or parent.max_depth, parent.max_depth)
+
+
+def root_owner(store: Store, owner: Owner) -> Owner:
+    """The orchestrator at the top of owner's delegation tree, from the thread records."""
+    seen: set[ThreadId] = set()
+    while owner.parent_thread is not None and owner.parent_thread not in seen:
+        seen.add(owner.parent_thread)
+        owner = store.thread(owner.parent_thread).owner
+    return owner
+
+
+def tree(store: Store, root: Owner) -> list[Task]:
+    """Every task whose thread descends from root."""
+    tasks = store.tasks().tasks
+    roots = {
+        thread_id: root_owner(store, store.thread(thread_id).owner)
+        for thread_id in {t.thread_id for t in tasks}
+    }
+    key = owner_key(root)
+    return [task for task in tasks if owner_key(roots[task.thread_id]) == key]
+
+
+def refreshed(store: Store, task: Task) -> Task:
+    """The task, marked lost if its supervisor provably died; under whichever lock it needs."""
+    if task.status in TERMINAL:
+        return task
+    if owner_key(store.thread(task.thread_id).owner) in store.held:
+        return store.lose_if_dead(task.id, lost)
+    return store.mark_lost(task.id, lost)
+
+
+@contextlib.contextmanager
+def tree_locks(store: Store, root: Owner, owner: Owner) -> Generator[None, None, None]:
+    """The root's lock, which serializes the tree's checks, then the owner's if it differs."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(store.lock(root))
+        if owner_key(owner) != owner_key(root):
+            stack.enter_context(store.lock(owner))
+        yield
+
+
+def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Config) -> str:
+    """The brief as the worker first reads it: skill, brief and schema, under T3's two lines."""
+    audience, prompts_dir = target.harness, config.prompts_dir
+    text = req.brief
+    if req.skills:
+        skill = render(
+            PromptKey.SKILL_REFERENCE,
+            audience_harness=audience,
+            prompts_dir=prompts_dir,
+            skill=", ".join(req.skills),
+        )
+        text = skill + SEPARATOR + text
+    if req.output_schema is not None:
+        schema = render(
+            PromptKey.OUTPUT_SCHEMA,
+            audience_harness=audience,
+            prompts_dir=prompts_dir,
+            schema=json.dumps(req.output_schema, indent=2),
+        )
+        text = text + SEPARATOR + schema
+    return render_brief(
+        req.role,
+        text,
+        harness=owner.harness or "",
+        session=owner.session or str(owner.proc.pid),
+        audience_harness=audience,
+        prompts_dir=prompts_dir,
+    )
+
+
+def delegate(
+    req: DelegateRequest,
+    *,
+    owner: Owner,
+    config: Config,
+    store: Store,
+    harnesses: Harnesses,
+    routes: Mapping[str, Route],
+    spawn: Spawner,
+) -> Task | Refusal:
+    """Check, record and start one task on a new thread; its supervisor reports ready first."""
+    target = resolve_target(req, config, harnesses, routes)
+    if isinstance(target, Refusal):
+        return target
+    harness = harnesses[target.harness]
+    caps = harness.worker.capabilities(harness.version())
+    parent = store.thread(owner.parent_thread) if owner.parent_thread else None
+    modes = resolve_modes(req, target, parent_modes(owner, parent, harnesses), config.limits, caps)
+    if isinstance(modes, Refusal):
+        return modes
+    depth, max_depth = depths(req, parent, config.limits)
+    if depth > max_depth:
+        fields = {"depth": str(depth), "max_depth": str(max_depth)}
+        return Refusal(kind="depth_limit", fields=fields)
+    missing = [skill for skill in req.skills if skill not in harness.worker.visible_skills()]
+    if missing:
+        return Refusal(
+            kind="skill_unavailable", fields={"skill": missing[0], "harness": harness.name}
+        )
+    root = root_owner(store, owner)
+    with tree_locks(store, root, owner):
+        thread_id, task_id = store.new_thread_id(), store.new_task_id()
+        if req.request_id is not None:
+            earlier = store.claim_request(owner, req.request_id, task_id)
+            if earlier != task_id:
+                discard(store, thread_id, task_id)
+                return store.task(earlier)
+        mine = [refreshed(store, task) for task in tree(store, root)]
+        running = [task for task in mine if task.status not in TERMINAL]
+        spent = sum((task.usage for task in mine), UsageTotals())
+        refusal = over_budget(spent, config.limits.max_cost_usd)
+        if len(running) >= config.limits.max_running:
+            limit = str(config.limits.max_running)
+            refusal = Refusal(
+                kind="running_limit", fields={"running": str(len(running)), "limit": limit}
+            )
+        if refusal is not None:
+            discard(store, thread_id, task_id)
+            return refusal
+        now = time.time()
+        thread = Thread(
+            id=thread_id,
+            target=target,
+            cwd=req.cwd,
+            owner=owner,
+            runtime_mode=modes[0],
+            interaction_mode=modes[1],
+            depth=depth,
+            max_depth=max_depth,
+            created=now,
+        )
+        task = new_task(
+            task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
+        )
+        folder = store.task_dir(task_id)
+        (folder / PROMPT_FILE).write_text(first_prompt(req, owner, target, config))
+        if req.output_schema is not None:
+            (folder / SCHEMA_FILE).write_text(json.dumps(req.output_schema))
+        store.create(thread, task, req.brief)
+    if not spawn(thread.id):
+        stop(store.procs(thread.id))
+        settled = lost(store.task(task.id))
+        store.save(settled)
+        return settled
+    return store.task(task.id)
+
+
+def discard(store: Store, thread_id: ThreadId, task_id: TaskId) -> None:
+    shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+    shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
+
+
+def orchestrator_caps(owner: Owner | None, harnesses: Harnesses) -> OrchestratorCapabilities | None:
+    if owner is None or owner.parent_thread is not None:
+        return None
+    harness = harnesses.get(owner.harness or "")
+    return None if harness is None else harness.orchestrator.capabilities(harness.version())
+
+
+def wait_command(
+    task_ids: Sequence[str], caps: OrchestratorCapabilities | None, config: Config
+) -> str:
+    """How this orchestrator should wait: in the background, or under its shell's time limit."""
+    ids = " ".join(task_ids)
+    if caps is None or caps.runs_background_commands or caps.shell_timeout_s is None:
+        return render(
+            PromptKey.NEXT_WAIT, audience_harness=None, prompts_dir=config.prompts_dir, task_ids=ids
+        )
+    return render(
+        PromptKey.NEXT_WAIT_TIMEOUT,
+        audience_harness=None,
+        prompts_dir=config.prompts_dir,
+        task_ids=ids,
+        timeout_s=str(max(caps.shell_timeout_s - SHELL_MARGIN_S, 1)),
+    )
+
+
+def advice(
+    owner: Owner | None, harnesses: Harnesses, task_ids: Sequence[str], config: Config
+) -> str:
+    """T3's line after a delegation: completion wakes you, or how to wait for it."""
+    caps = orchestrator_caps(owner, harnesses)
+    pushed = caps is not None and caps.can_receive_push
+    return render(
+        PromptKey.WAKE_ADVICE if pushed else PromptKey.WAIT_ADVICE,
+        audience_harness=owner.harness if owner else None,
+        prompts_dir=config.prompts_dir,
+        wait_command=wait_command(task_ids, caps, config),
+    )
+
+
+def settle_lost(store: Store, task: Task) -> Task:
+    """A task whose supervisor is provably dead here: stop its processes and mark it lost."""
+    if task.status in TERMINAL:
+        return task
+    if not provably_dead(task.supervisor):
+        return task
+    stop(store.procs(task.thread_id))
+    return store.mark_lost(task.id, lost)
+
+
+def find_task(store: Store, task_id: str) -> Task | Refusal:
+    try:
+        return store.task(TaskId(task_id))
+    except NotFound:
+        return Refusal(kind="unknown_task", fields={"task_id": task_id})
+
+
+def status(store: Store, task_id: str) -> Task | Refusal:
+    """The task as recorded, marked lost first if its supervisor provably died here."""
+    task = find_task(store, task_id)
+    return task if isinstance(task, Refusal) else settle_lost(store, task)
+
+
+def result_json(store: Store, task_id: TaskId) -> object | None:
+    path = store.task_dir(task_id) / RESULT_JSON_FILE
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
+    supervisor = store.latest(thread_id).supervisor
+    return supervisor is not None and is_running(supervisor)
+
+
+async def ask(
+    store: Store,
+    task: Task,
+    message: Request,
+    *,
+    resume: Spawner | None = None,
+    timeout_s: float | None = None,
+) -> Response | Refusal | None:
+    """One request to the task's supervisor; None when none runs and resume is not given."""
+    supervisor = store.latest(task.thread_id).supervisor
+    if supervisor is not None and supervisor.host != hostname():
+        return Refusal(kind="remote_host", fields={"task_id": task.id, "host": supervisor.host})
+    path = socket_path(store.root, task.thread_id)
+    resumed = False
+    for _ in range(CONNECT_TRIES):
+        with contextlib.suppress(Unreachable):
+            return await call(path, message, timeout_s)
+        if not supervisor_alive(store, task.thread_id):
+            if resume is None or resumed:
+                return None
+            resumed = True
+            await asyncio.to_thread(resume, task.thread_id)
+            continue
+        await asyncio.sleep(RETRY_S)
+    return None
+
+
+def ready(task: Task) -> bool:
+    return task.status in TERMINAL or task.status == "waiting"
+
+
+async def wait_one(store: Store, task_id: TaskId) -> Task | Refusal:
+    while True:
+        task = settle_lost(store, store.task(task_id))
+        if ready(task):
+            return task
+        answer = await ask(store, task, WaitRequest(task_id=task_id))
+        if isinstance(answer, Refusal):
+            return answer
+        settled = answer.task if answer is not None else None
+        if settled is not None and settled.id == task_id and ready(settled):
+            return settled
+        await asyncio.sleep(RETRY_S)
+
+
+async def wait_tasks(
+    store: Store, task_ids: Sequence[TaskId], any_: bool, timeout_s: float | None
+) -> WaitResult | Refusal:
+    async with asyncio.TaskGroup() as group:
+        waits = [group.create_task(wait_one(store, task_id)) for task_id in task_ids]
+        when = asyncio.FIRST_COMPLETED if any_ else asyncio.ALL_COMPLETED
+        done, pending = await asyncio.wait(waits, timeout=timeout_s, return_when=when)
+        for unfinished in pending:
+            unfinished.cancel()
+    results: list[Task] = []
+    for task_id, waited in zip(task_ids, waits, strict=True):
+        found = waited.result() if waited in done else store.task(task_id)
+        if isinstance(found, Refusal):
+            return found
+        results.append(found)
+    return WaitResult(tasks=tuple(results), timed_out=not done or (bool(pending) and not any_))
+
+
+def wait(
+    task_ids: Sequence[str], *, any_: bool, timeout_s: float | None, store: Store
+) -> WaitResult | Refusal:
+    """Block until the tasks settle or ask something, or until timeout_s passes."""
+    for task_id in task_ids:
+        found = find_task(store, task_id)
+        if isinstance(found, Refusal):
+            return found
+    ids = [TaskId(task_id) for task_id in task_ids]
+    return asyncio.run(wait_tasks(store, ids, any_, timeout_s))

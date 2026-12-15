@@ -36,6 +36,7 @@ class Owner:
     proc: ProcRef
     harness: str | None
     parent_thread: ThreadId | None
+    session: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

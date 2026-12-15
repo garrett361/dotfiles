@@ -1,0 +1,231 @@
+import asyncio
+import os
+import signal
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from conftest import World
+
+from delegate import supervisor as supervisor_module
+from delegate.config import load_config
+from delegate.control import SendRequest, call, socket_path
+from delegate.delegate import DelegateRequest, delegate
+from delegate.harnesses.fake import FakeHarness
+from delegate.machine import Input
+from delegate.model import Owner, Task
+from delegate.routes.native import NativeRoute
+from delegate.store import Store, is_running, proc_ref
+from delegate.supervisor import Deps, supervise
+from delegate.types import ThreadId, TurnStarted
+
+RESET_AT = 1797400000.0
+
+
+def scripted(world: World, brief: str) -> str:
+    """Delegate brief under a fresh fake orchestrator and return the task id."""
+    return world.orchestrator().delegate(brief)
+
+
+def ended_cleanly(world: World, task_id: str, status: str) -> Task:
+    task = world.settled(task_id)
+    assert task.status == status
+    assert world.all_gone()
+    return task
+
+
+def test_a_worker_reporting_a_failed_turn_fails_the_task(world: World) -> None:
+    task_id = scripted(world, "@say broken\n@fail")
+    task = world.settled(task_id)
+    assert (task.status, task.result, task.failure) == ("failed", "broken", None)
+    world.orchestrators[0].kill()
+    assert world.all_gone()
+
+
+def test_a_worker_that_exits_fails_the_task_as_crashed(world: World) -> None:
+    task = ended_cleanly(world, scripted(world, "@crash 3"), "failed")
+    assert task.failure == "crashed"
+
+
+def test_a_usage_limit_fails_the_task_with_its_reset_time(world: World) -> None:
+    task = ended_cleanly(world, scripted(world, f"@limit {RESET_AT}"), "failed")
+    assert (task.failure, task.reset_at) == ("usage_limit", RESET_AT)
+
+
+def test_the_owner_exiting_interrupts_the_task_and_stops_every_process(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@child\n@sleep 60")
+    deadline = time.monotonic() + 10
+    while not world.store.procs(world.task(task_id).thread_id):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    orchestrator.kill()
+    ended_cleanly(world, task_id, "interrupted")
+
+
+def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@hang")
+    thread_id = world.task(task_id).thread_id
+    deadline = time.monotonic() + 10
+    while not world.store.procs(thread_id):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    supervisor = world.task(task_id).supervisor
+    assert supervisor is not None
+    os.kill(supervisor.pid, signal.SIGKILL)
+    worker = world.store.procs(thread_id)[0]
+    deadline = time.monotonic() + 10
+    while is_running(supervisor):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert is_running(worker)
+    ran = orchestrator.dg("status", task_id)
+    assert ran.code == 1
+    lost = ran.json["task"]
+    assert (lost["status"], lost["failure"]) == ("failed", "supervisor_lost")
+    assert not is_running(worker)
+    orchestrator.kill()
+    assert world.all_gone()
+
+
+def test_a_turn_ending_late_after_a_restart_does_not_settle_the_task(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@say first\n@sleep 0.5")
+    deadline = time.monotonic() + 10
+    while world.task(task_id).status != "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    time.sleep(0.1)
+    ran = orchestrator.dg("send", task_id, "--mode", "restart", input="@say second")
+    assert ran.json["delivery"] == "restarted"
+    task = world.settled(task_id)
+    assert (task.status, task.result) == ("completed", "second")
+    events = (world.store.thread_dir(task.thread_id) / "events.jsonl").read_text()
+    assert events.count('"outcome": "interrupted"') == 1
+    orchestrator.kill()
+    assert world.all_gone()
+
+
+def in_process(world: World, brief: str, clock: Callable[[], float]) -> tuple[Store, Deps, Task]:
+    """A thread delegated by this test process, for a supervisor run in this event loop."""
+    environ = world.env
+    config = load_config(environ=environ)
+    store = world.store
+    harnesses = {FakeHarness.name: FakeHarness()}
+    routes = {NativeRoute.name: NativeRoute()}
+    owner = Owner(proc=proc_ref(), harness=FakeHarness.name, parent_thread=None)
+    request = DelegateRequest(brief=brief, title="t", cwd=world.root, target="fake")
+    task = delegate(
+        request,
+        owner=owner,
+        config=config,
+        store=store,
+        harnesses=harnesses,
+        routes=routes,
+        spawn=lambda _: True,
+    )
+    assert isinstance(task, Task)
+    deps = Deps(
+        store=store,
+        config=config,
+        harnesses=harnesses,
+        routes=routes,
+        environ=environ,
+        clock=clock,
+        tick_s=0.01,
+    )
+    return store, deps, task
+
+
+async def until(check: Callable[[], bool], timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not check():
+        assert time.monotonic() < deadline
+        await asyncio.sleep(0.01)
+
+
+async def idle_out(running: "asyncio.Task[Task]", now: list[float]) -> None:
+    """Advance the injected clock until the supervisor closes its idle session and exits."""
+    deadline = time.monotonic() + 10
+    while not running.done():
+        assert time.monotonic() < deadline
+        now[0] += 61
+        await asyncio.sleep(0.03)
+
+
+def test_an_idle_thread_closes_and_a_later_send_resumes_its_session(world: World) -> None:
+    world.configure("idle_close_s = 60")
+    now = [1000.0]
+    store, deps, first = in_process(world, "@say one", lambda: now[0])
+    thread_id = ThreadId(first.thread_id)
+
+    async def scenario() -> tuple[Task, Task]:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(first.id).status == "completed")
+            for _ in range(5):
+                now[0] += 10
+                await asyncio.sleep(0.03)
+            assert not running.done()
+            await idle_out(running, now)
+        closed = running.result()
+        assert all(not is_running(proc) for proc in store.procs(thread_id))
+        async with asyncio.TaskGroup() as group:
+            resumed = group.create_task(supervise(thread_id, deps))
+            path = socket_path(store.root, thread_id, deps.environ)
+            await until(path.exists)
+            sent = await call(path, SendRequest(text="no directives", mode="auto"))
+            assert sent.sent is not None and sent.sent.delivery == "started"
+            follow_up = sent.sent.task_id
+            await until(lambda: store.task(follow_up).status == "completed")
+            await idle_out(resumed, now)
+        assert resumed.result().id == follow_up
+        return closed, store.task(follow_up)
+
+    closed, follow_up = asyncio.run(scenario())
+    assert (closed.status, closed.result) == ("completed", "one")
+    assert follow_up.result == "turns=2"
+    assert store.thread(thread_id).native_id is not None
+    assert all(not is_running(proc) for proc in store.procs(thread_id))
+
+
+def test_a_supervisor_exception_fails_the_task_and_stops_its_worker(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, deps, task = in_process(world, "@sleep 60", time.time)
+    real_step = supervisor_module.step
+
+    def breaking_step(state: object, item: Input, caps: object) -> object:
+        if isinstance(item, TurnStarted):
+            raise RuntimeError(item.turn_id)
+        return real_step(state, item, caps)
+
+    monkeypatch.setattr(supervisor_module, "step", breaking_step)
+    with pytest.raises(ExceptionGroup):
+        asyncio.run(supervise(ThreadId(task.thread_id), deps))
+    final = store.task(task.id)
+    assert (final.status, final.failure) == ("failed", "supervisor_lost")
+    procs = store.procs(ThreadId(task.thread_id))
+    assert procs and all(not is_running(proc) for proc in procs)
+    log = (store.thread_dir(ThreadId(task.thread_id)) / "supervisor.log").read_text()
+    assert "error type=RuntimeError" in log
+
+
+def test_a_supervisor_that_never_reports_ready_leaves_the_task_failed(world: World) -> None:
+    config = load_config(environ=world.env)
+    owner = Owner(proc=proc_ref(), harness=FakeHarness.name, parent_thread=None)
+    task = delegate(
+        DelegateRequest(brief="@say hi", title="t", cwd=Path(world.root), target="fake"),
+        owner=owner,
+        config=config,
+        store=world.store,
+        harnesses={FakeHarness.name: FakeHarness()},
+        routes={NativeRoute.name: NativeRoute()},
+        spawn=lambda _: False,
+    )
+    assert isinstance(task, Task)
+    assert (task.status, task.failure) == ("failed", "supervisor_lost")
+    assert world.task(task.id) == replace(task)
