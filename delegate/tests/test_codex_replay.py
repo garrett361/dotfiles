@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
 import re
@@ -724,6 +725,22 @@ def test_rejected_steer_reports_steer_rejected(tmp_path: Path) -> None:
     with pytest.raises(HarnessError) as raised:
         asyncio.run(replay(transcript, SCENARIOS["steer"], tmp_path))
     assert raised.value.kind == "steer_rejected"
+
+
+def test_subagent_usage_marks_parent_usage_partial(tmp_path: Path) -> None:
+    transcript = fixture("start")
+    entries = transcript["entries"]
+    index = next(
+        i
+        for i, entry in enumerate(entries)
+        if entry.get("frame", {}).get("method") == "thread/tokenUsage/updated"
+    )
+    child = copy.deepcopy(entries[index])
+    child["frame"]["params"]["threadId"] = "child"
+    entries.insert(index, child)
+    usage = ended(replayed("start", tmp_path, transcript).outcome).usage
+    assert usage is not None
+    assert usage.status == "partial"
 
 
 if __name__ == "__main__":

@@ -209,13 +209,15 @@ def billing(account: wire.AccountResult, route: RouteEnv) -> Billing:
     return BILLING.get(account.account.type, "unknown")
 
 
-def usage_of(tokens: wire.TokenBreakdown, model: str, billed: Billing) -> Usage:
+def usage_of(
+    tokens: wire.TokenBreakdown, model: str, billed: Billing, *, partial: bool = False
+) -> Usage:
     """Codex's counts in dg's convention: input includes cache reads, output includes reasoning."""
     return Usage(
         harness=NAME,
         model=model,
         billing=billed,
-        status="complete",
+        status="partial" if partial else "complete",
         input_tokens=tokens.inputTokens,
         cache_read_tokens=tokens.cachedInputTokens,
         cache_write_tokens=tokens.cacheWriteInputTokens,
@@ -363,6 +365,7 @@ class CodexSession(Session):
         self.answers: dict[wire.RpcId, dict[str, str | None]] = {}
         self.counts: dict[str, tuple[wire.TokenBreakdown, wire.TokenBreakdown]] = {}
         self.errors: dict[str, wire.TurnError] = {}
+        self.partial: set[str] = set()
         self.files: dict[str, str] = {}
         self.limits: wire.RateLimits | None = None
         self.billing: Billing = "unknown"
@@ -614,6 +617,8 @@ class CodexSession(Session):
     def token_usage(self, params: object) -> None:
         update = wire.parse(wire.TokenUsageNotification, params)
         if not self.ours(update.threadId):
+            if self.turn is not None:
+                self.partial.add(self.turn)
             return
         counts = update.tokenUsage
         first = self.counts.get(update.turnId, (before(counts.total, counts.last), counts.total))
@@ -621,11 +626,15 @@ class CodexSession(Session):
 
     def usage(self, turn_id: str) -> Usage | None:
         """The turn's usage: the thread's totals at its last update less those before it began."""
+        partial = turn_id in self.partial
+        self.partial.discard(turn_id)
         counts = self.counts.pop(turn_id, None)
         if counts is None:
             return None
         model, billed = self.spec.target.model, self.billing
-        return delta(usage_of(counts[1], model, billed), usage_of(counts[0], model, billed))
+        return delta(
+            usage_of(counts[1], model, billed, partial=partial), usage_of(counts[0], model, billed)
+        )
 
     def error(self, params: object) -> None:
         failed = wire.parse(wire.ErrorNotification, params)
