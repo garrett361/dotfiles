@@ -541,7 +541,7 @@ class AcpSession(Session):
         return {"action": "accept", "content": content}
 
     @override
-    async def prompt(self, text: str, output_schema: Mapping[str, object] | None = None) -> None:
+    async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
         previous = self.turn
         if previous is not None and previous.interrupted:
             try:

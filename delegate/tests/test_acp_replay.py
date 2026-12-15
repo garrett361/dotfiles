@@ -96,7 +96,7 @@ def spec_for(
 async def turn(session: Session, text: str, react: React | None = None) -> list[Event]:
     """Prompt once and collect the events up to the turn's end or the session's failure."""
     found: list[Event] = []
-    await session.prompt(text)
+    await session.prompt(text, None)
     events = aiter(session.events())
     while True:
         event = await asyncio.wait_for(anext(events), EVENT_TIMEOUT_S)

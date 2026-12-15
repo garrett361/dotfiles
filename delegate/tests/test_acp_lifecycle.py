@@ -35,7 +35,7 @@ def test_interrupt_timeout_never_submits_a_replacement(
         monkeypatch.setattr(session, "send_prompt", lambda *args: submitted.append(args))
         monkeypatch.setattr(acp, "SETTLE_TIMEOUT_S", 0.001)
         with pytest.raises(HarnessError) as error:
-            await session.prompt("replacement")
+            await session.prompt("replacement", None)
         assert error.value.kind == "protocol"
         assert submitted == []
         session.update(

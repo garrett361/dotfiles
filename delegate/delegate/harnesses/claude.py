@@ -1239,7 +1239,6 @@ def cli_version() -> str:
 
 class ClaudeHarness(Harness):
     name = NAME
-    speaks = ("anthropic",)
 
     def __init__(self, state: Path) -> None:
         self.worker = ClaudeWorker()
