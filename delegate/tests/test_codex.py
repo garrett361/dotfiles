@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from delegate.config import Target
+from delegate.env import worker_env
 from delegate.harnesses import codex_protocol as wire
 from delegate.harnesses.base import ProcInfo, SessionSpec
 from delegate.harnesses.codex import (
@@ -25,9 +26,9 @@ from delegate.harnesses.codex import (
     launch,
     runtime_mode,
 )
-from delegate.model import Owner
+from delegate.model import Owner, Thread
 from delegate.routes.base import RouteEnv
-from delegate.types import RUNTIME_MODES, HarnessError, ProcRef, RuntimeMode
+from delegate.types import RUNTIME_MODES, HarnessError, ProcRef, RuntimeMode, TaskId, ThreadId
 
 KEBAB = {"readOnly": "read-only", "workspaceWrite": "workspace-write"}
 KEBAB["dangerFullAccess"] = "danger-full-access"
@@ -330,3 +331,23 @@ def test_visible_skills_are_codex_and_shared_agent_skills(
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     assert CodexHarness().worker.visible_skills() == {"review", "report"}
+
+
+def test_nested_worker_does_not_inherit_route_key(tmp_path: Path) -> None:
+    canary = "synthetic"
+    route = RouteEnv(base_url="https://llm.example.com/v1", api_key=canary)
+    parent = session_spec(route, tmp_path)
+    _, env = launch(parent, ("codex",))
+    thread = Thread(
+        id=ThreadId("nested"),
+        target=parent.target,
+        cwd=tmp_path,
+        owner=owner("parent"),
+        runtime_mode="auto",
+        interaction_mode="default",
+        depth=1,
+        max_depth=2,
+        created=0,
+    )
+    child = worker_env(CodexHarness().worker, RouteEnv(), thread, TaskId("task"), env)
+    assert ROUTE_KEY_ENV not in child
