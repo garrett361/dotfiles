@@ -351,3 +351,22 @@ def test_nested_worker_does_not_inherit_route_key(tmp_path: Path) -> None:
     )
     child = worker_env(CodexHarness().worker, RouteEnv(), thread, TaskId("task"), env)
     assert ROUTE_KEY_ENV not in child
+
+
+@needs_codex
+@pytest.mark.parametrize(
+    ("record", "method"),
+    [
+        ("TurnStartParams", "turn/start"),
+        ("CommandExecutionRequestApprovalResponse", "item/commandExecution/requestApproval"),
+    ],
+)
+def test_new_required_outbound_fields_are_protocol_drift(
+    bundle: dict, record: str, method: str
+) -> None:
+    changed = copy.deepcopy(bundle)
+    definitions = changed["definitions"]
+    node = definitions.get(record) or definitions["v2"][record]
+    node["properties"]["newRequired"] = {"type": "string"}
+    node.setdefault("required", []).append("newRequired")
+    assert method in wire.changed(wire.surface(changed), wire.surface(bundle))

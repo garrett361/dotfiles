@@ -514,7 +514,9 @@ def shape(cls: type, node: Mapping[str, Any], bundle: Mapping[str, Any]) -> Mapp
     return {"properties": props, "required": sorted(required)}
 
 
-def project(tp: object, raw: object, bundle: Mapping[str, Any]) -> object:
+def project(
+    tp: object, raw: object, bundle: Mapping[str, Any], *, outbound: bool = False
+) -> object:
     """The part of a schema node that the wire type tp reads or writes."""
     node = resolve(raw, bundle)
     tp = without_none(tp)
@@ -525,21 +527,31 @@ def project(tp: object, raw: object, bundle: Mapping[str, Any]) -> object:
         props = node.get("properties", {})
         return {
             "fields": {
-                name: project(hints[name], props[name], bundle) if name in props else ABSENT
+                name: project(hints[name], props[name], bundle, outbound=outbound)
+                if name in props
+                else ABSENT
                 for name in names
             },
-            "required": sorted(set(node.get("required", ())) & set(names)),
+            "required": sorted(
+                set(node.get("required", ()))
+                if outbound
+                else set(node.get("required", ())) & set(names)
+            ),
         }
     origin = get_origin(tp)
     if origin is Literal:
         return {"enum": sorted(enum_values(node, bundle))}
     if origin is tuple:
-        return {"items": project(get_args(tp)[0], node.get("items", {}), bundle)}
+        return {"items": project(get_args(tp)[0], node.get("items", {}), bundle, outbound=outbound)}
     if origin is Mapping:
         value = get_args(tp)[1]
         if value is object:
             return {"values": ANY}
-        return {"values": project(value, node.get("additionalProperties", {}), bundle)}
+        return {
+            "values": project(
+                value, node.get("additionalProperties", {}), bundle, outbound=outbound
+            )
+        }
     if tp is object:
         return ANY
     return {"type": json_types(node, bundle)}
@@ -571,12 +583,23 @@ def surface(bundle: Mapping[str, Any]) -> dict[str, object]:
         if ref is None:
             found[name] = ABSENT
             continue
-        entry = {"params": project(method.params, {"$ref": ref}, bundle)}
+        entry = {
+            "params": project(
+                method.params, {"$ref": ref}, bundle, outbound=method.kind == "ClientRequest"
+            )
+        }
         if method.result is not None:
             response = ref.removesuffix(PARAMS) + RESPONSE
             known = lookup(bundle, response) is not None
             entry["result"] = (
-                project(method.result, {"$ref": response}, bundle) if known else ABSENT
+                project(
+                    method.result,
+                    {"$ref": response},
+                    bundle,
+                    outbound=method.kind == "ServerRequest",
+                )
+                if known
+                else ABSENT
             )
         found[name] = entry
     for kind, cls in ITEMS.items():
