@@ -19,6 +19,8 @@ from typing import Literal
 from delegate.config import NATIVE_ROUTE, Config, ConfigIssue, Limits, Target, config_path
 from delegate.control import (
     CancelRequest,
+    CloseRequest,
+    ReownRequest,
     ReplyRequest,
     Request,
     Response,
@@ -631,8 +633,14 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner) -> Thread | Refusal
                 return current
             if not provably_dead(current.owner.proc):
                 return Refusal(kind="owner_alive", fields={"thread_id": thread.id})
-            asyncio.run(end_thread(store, thread.id))
-            adopted = replace(store.thread(thread.id), owner=owner)
+            adopted = replace(current, owner=owner)
+            if supervisor_alive(store, thread.id):
+                result = asyncio.run(
+                    ask(store, store.latest(thread.id), ReownRequest(thread=adopted))
+                )
+                if isinstance(result, Response) and result.refusal is None:
+                    return store.thread(thread.id)
+                asyncio.run(end_thread(store, thread.id))
             store.save(adopted)
             return adopted
 
@@ -647,7 +655,7 @@ async def send(
     if isinstance(task, Refusal):
         return task
     thread = store.thread(task.thread_id)
-    if thread.ended:
+    if store.latest(thread.id).thread_phase == "ended":
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
     adopted = await adopt(store, thread, owner)
     if isinstance(adopted, Refusal):
@@ -777,9 +785,20 @@ async def close_thread(store: Store, task_id: str) -> Task | Refusal:
     task = status(store, task_id)
     if isinstance(task, Refusal):
         return task
+    reply = await ask(store, task, CloseRequest())
+    if isinstance(reply, Refusal):
+        return reply
+    if reply is None:
+        await asyncio.to_thread(close_dead, store, task.thread_id)
     await end_thread(store, task.thread_id)
-    store.save(replace(store.thread(task.thread_id), ended=True))
     return store.task(task.id)
+
+
+def close_dead(store: Store, thread_id: ThreadId) -> None:
+    with store.lock(store.thread(thread_id).owner):
+        latest = store.latest(thread_id)
+        if not supervisor_alive(store, thread_id):
+            store.save(replace(lost(latest), thread_phase="ended"))
 
 
 async def end_thread(
@@ -827,22 +846,38 @@ def ready(task: Task) -> bool:
     return task.status in TERMINAL or task.status == "waiting"
 
 
-async def wait_one(store: Store, task_id: TaskId) -> Task | Refusal:
+def claim_dead(store: Store, task_id: TaskId) -> Task | None:
+    with store.lock(store.thread(store.task(task_id).thread_id).owner):
+        task = store.task(task_id)
+        if supervisor_alive(store, task.thread_id):
+            return None
+        task = lost(task)
+        if task.delivery == "read":
+            return replace(task, result=None, result_json=None)
+        if task.delivery == "pending":
+            store.save(replace(task, delivery="read"))
+        return task
+
+
+async def wait_one(store: Store, task_id: TaskId, caller: str | None = None) -> Task | Refusal:
     while True:
-        task = settle_lost(store, store.task(task_id))
-        if ready(task):
-            if task.status in TERMINAL and task.delivery == "pending":
-                store.save(replace(task, delivery="read"))
-            return task
-        reply = await ask(store, task, WaitRequest(task_id=task_id))
+        task = store.task(task_id)
+        reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller))
         if isinstance(reply, Refusal):
             return reply
-        if reply is not None and reply.refusal is not None:
-            return reply.refusal
-        settled = reply.task if reply is not None else None
-        if settled is not None and settled.id == task_id and ready(settled):
-            return settled
+        if reply is not None:
+            if reply.refusal is not None:
+                return reply.refusal
+            if reply.task is not None:
+                return reply.task
+        claimed = await asyncio.to_thread(claim_dead, store, task_id)
+        if claimed is not None:
+            return claimed
         await asyncio.sleep(RETRY_S)
+
+
+def caller_key(owner: Owner) -> str:
+    return owner_key(owner)
 
 
 def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
@@ -855,7 +890,12 @@ def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
 
 
 async def wait(
-    store: Store, task_ids: Sequence[str], *, any_: bool, timeout_s: float | None
+    store: Store,
+    task_ids: Sequence[str],
+    *,
+    any_: bool,
+    timeout_s: float | None,
+    caller: str | None = None,
 ) -> WaitResult | Refusal:
     """Until the tasks settle or ask something, or until timeout_s passes."""
     for task_id in task_ids:
@@ -864,7 +904,7 @@ async def wait(
             return found
     ids = [TaskId(task_id) for task_id in task_ids]
     async with asyncio.TaskGroup() as group:
-        waits = [group.create_task(wait_one(store, task_id)) for task_id in ids]
+        waits = [group.create_task(wait_one(store, task_id, caller)) for task_id in ids]
         deadline = None if timeout_s is None else asyncio.get_running_loop().time() + timeout_s
         pending = set(waits)
         done = set()
@@ -890,6 +930,8 @@ async def wait(
             unfinished.cancel()
     results: list[Task] = []
     for task_id, waited in zip(ids, waits, strict=True):
+        if caller is not None and waited not in done:
+            continue
         found = waited.result() if waited in done else store.task(task_id)
         if isinstance(found, Refusal):
             return found

@@ -20,6 +20,7 @@ from delegate.delegate import (
     advice,
     answered,
     available_targets,
+    caller_key,
     cancel,
     config_issues,
     delegate,
@@ -332,6 +333,7 @@ class Tools:
             await wait_tasks(
                 self.services.store,
                 taskIds or outstanding(self.services.store, owner),
+                caller=caller_key(owner) if not taskIds else None,
                 any_=(not taskIds if any is None else any),
                 timeout_s=seconds(timeoutMs),
             )

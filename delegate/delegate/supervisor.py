@@ -19,6 +19,8 @@ from typing import IO, assert_never, get_args
 from delegate.config import Config
 from delegate.control import (
     CancelRequest,
+    CloseRequest,
+    ReownRequest,
     ReplyRequest,
     Request,
     Response,
@@ -36,6 +38,7 @@ from delegate.machine import (
     Caps,
     Check,
     Close,
+    CloseCmd,
     Effect,
     EffectFailed,
     IdleTick,
@@ -48,6 +51,8 @@ from delegate.machine import (
     Prompt,
     Push,
     Record,
+    Reown,
+    ReownCmd,
     ReplyCmd,
     Respond,
     SendCmd,
@@ -56,6 +61,7 @@ from delegate.machine import (
     Steer,
     ThreadState,
     WaitCmd,
+    WaitGone,
     initial_state,
     lost,
     step,
@@ -66,7 +72,7 @@ from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
-from delegate.store import Store, proc_ref
+from delegate.store import Store, is_running, proc_ref
 from delegate.types import (
     Answer,
     CallId,
@@ -226,6 +232,10 @@ class Shell:
         """Feed inputs to step() until the thread ends and its failures are stepped."""
         while state.phase != "ended" or self.backlog:
             item = self.backlog.popleft() if self.backlog else await self.inputs.get()
+            if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
+                continue
+            if isinstance(item, WaitCmd) and item.task_id != state.task.id:
+                item = replace(item, known=self.store.task(item.task_id))
             if isinstance(item, EVENT_TYPES):
                 self.store.append_event(self.thread.id, item, state.task.id)
             state, effects = step(state, item, self.caps())
@@ -278,6 +288,10 @@ class Shell:
 
     async def carry_out(self, effect: Effect, state: ThreadState, item: Input) -> None:
         match effect:
+            case Reown(thread=thread):
+                self.thread = replace(thread, native_id=self.thread.native_id)
+                self.store.save(self.thread)
+                self.can_push = self.owner_can_push()
             case Open():
                 await self.open(state.task.id)
             case Prompt(text=text):
@@ -416,10 +430,14 @@ class Shell:
                     fields = {"task_id": self.task_id, "request_id": request.request_id}
                     return Response(refusal=Refusal(kind="cannot_approve", fields=fields))
                 item = ReplyCmd(call=call, reply=reply)
+            case CloseRequest():
+                item = CloseCmd(call=call)
+            case ReownRequest(thread=thread):
+                item = ReownCmd(call=call, thread=thread)
             case CancelRequest():
                 item = CancelCmd(call=call, task_id=request.task_id)
             case WaitRequest(task_id=task_id):
-                item = WaitCmd(call=call, task_id=task_id)
+                item = WaitCmd(call=call, task_id=task_id, caller=request.caller)
             case _:
                 assert_never(request)
         future: asyncio.Future[Response] = asyncio.get_running_loop().create_future()
@@ -429,6 +447,8 @@ class Shell:
             return await future
         finally:
             self.calls.pop(call, None)
+            if isinstance(request, WaitRequest):
+                self.inputs.put_nowait(WaitGone(call=call))
 
     async def drain(self, state: ThreadState) -> ThreadState:
         """Answer the inputs still queued once the thread has ended, as step() decides."""
@@ -455,9 +475,14 @@ class Shell:
             await self.inputs.put(IdleTick(now=self.deps.clock()))
 
     async def watch_owner(self) -> None:
-        await gone(self.thread.owner.proc)
-        self.note("owner_gone", pid=self.thread.owner.proc.pid)
-        await self.inputs.put(OwnerGone())
+        while True:
+            owner = self.thread.owner
+            await gone(owner.proc)
+            if owner != self.thread.owner:
+                continue
+            self.note("owner_gone", pid=owner.proc.pid)
+            await self.inputs.put(OwnerGone())
+            return
 
 
 @contextlib.contextmanager
@@ -486,9 +511,10 @@ async def supervise(
 async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -> Task:
     store = deps.store
     thread = store.thread(thread_id)
-    state = initial_state(store.latest(thread_id))
-    state = replace(state, task=replace(state.task, supervisor=proc_ref()))
-    store.save(state.task)
+    with store.lock(thread.owner):
+        state = initial_state(store.latest(thread_id))
+        state = replace(state, task=replace(state.task, supervisor=proc_ref()))
+        store.save(state.task)
     log_path = store.thread_dir(thread_id) / LOG_FILE
     log_path.touch(mode=0o600)
     with log_path.open("a") as log:

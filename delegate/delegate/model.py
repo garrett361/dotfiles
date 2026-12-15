@@ -54,7 +54,6 @@ class Thread:
     depth: int
     max_depth: int
     created: float
-    ended: bool = False
     native_id: NativeSessionId | None = None
     limits: Limits = field(default_factory=Limits)
     config_dir: Path | None = None
@@ -80,7 +79,9 @@ class Task:
     usage: UsageTotals = field(default_factory=UsageTotals)
     failure: Failure | None = None
     reset_at: float | None = None
+    seen_requests: tuple[tuple[str, str], ...] = ()
     dropped_sends: int = 0
+    thread_phase: Literal["closed", "ended"] = "closed"
 
     def __post_init__(self) -> None:
         if self.failure is not None and self.status != "failed":

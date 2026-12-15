@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Literal, assert_never
 
-from delegate.model import TERMINAL, Failure, Role, Task
+from delegate.model import TERMINAL, Failure, Role, Task, Thread
 from delegate.types import (
     Answer,
     Approval,
@@ -32,9 +32,15 @@ Phase = Literal["opening", "running", "checking", "idle", "closed", "ended"]
 QUEUE_CAP = 8
 PENDING_CAP = 16
 CORRECTION_CAP = 2
-QUEUE_JOIN = "\n\n"
 
-Queue = tuple[tuple[str, ...], ...]
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Queued:
+    task: Task | None
+    text: str
+
+
+Queue = tuple[Queued, ...]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -45,8 +51,7 @@ class ThreadState:
     task: Task
     turn_id: str | None = None
     queue: Queue = ()
-    queued_tasks: tuple[Task, ...] = ()
-    waiters: tuple[tuple[TaskId, CallId], ...] = ()
+    waiters: tuple[tuple[TaskId, CallId, str | None], ...] = ()
     idle_since: float | None = None
     last_message: str | None = None
     corrections: int = 0
@@ -66,7 +71,7 @@ class Caps:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SendCmd:
-    """A send; new_task_id names the task it may start, required for auto and steer sends."""
+    """A send with an id for any task it starts or queues."""
 
     call: CallId | None
     text: str
@@ -91,6 +96,29 @@ class CancelCmd:
 class WaitCmd:
     call: CallId
     task_id: TaskId
+    known: Task | None = None
+    caller: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WaitGone:
+    call: CallId
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class CloseCmd:
+    call: CallId
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ReownCmd:
+    call: CallId
+    thread: Thread
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Reown:
+    thread: Thread
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -195,6 +223,7 @@ Effect = (
     | Push
     | AnswerCaller
     | Notify
+    | Reown
 )
 
 
@@ -215,7 +244,10 @@ Input = (
     | SendCmd
     | ReplyCmd
     | CancelCmd
+    | CloseCmd
+    | ReownCmd
     | WaitCmd
+    | WaitGone
     | OwnerGone
     | IdleTick
     | SessionOpened
@@ -247,7 +279,7 @@ def lost(task: Task) -> Task:
 def initial_state(task: Task) -> ThreadState:
     """A supervisor's state before its first input: no session open, no turn left running."""
     unfinished = task.status in ("running", "waiting")
-    return ThreadState(phase="closed", task=lost(task) if unfinished else task)
+    return ThreadState(phase=task.thread_phase, task=lost(task) if unfinished else task)
 
 
 Step = tuple[ThreadState, tuple[Effect, ...]]
@@ -258,9 +290,13 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
     effect stops the batch unless it is in BEST_EFFORT, and the shell steps an EffectFailed for
     each failed effect, in order, before any other input and before it honors ended."""
     match state.phase, item:
+        case _, WaitGone(call=call):
+            return replace(
+                state, waiters=tuple(entry for entry in state.waiters if entry[1] != call)
+            ), ()
         case _, EffectFailed() as failed:
             return effect_failed(state, failed, caps)
-        case "ended", SendCmd() | ReplyCmd() | CancelCmd() as command:
+        case "ended", SendCmd() | ReplyCmd() | CancelCmd() | CloseCmd() | ReownCmd() as command:
             refusal = Refusal(kind="thread_ended", fields={"thread_id": state.task.thread_id})
             return state, answer(command.call, refusal)
         case "ended", WaitCmd() as wait:
@@ -303,7 +339,19 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
         case "closed", SendCmd() as send:
             return reopen(state, send, caps)
         case "opening" | "running" | "checking", SendCmd() as send:
-            return enqueue(state, send)
+            return enqueue(state, send, caps)
+        case _, CloseCmd() as command:
+            after, effects = stop(state, "cancelled", command.call, caps)
+            task = replace(after.task, thread_phase="ended")
+            effects = tuple(
+                replace(effect, task=replace(effect.task, thread_phase="ended"))
+                if isinstance(effect, Record | Notify | Push)
+                else effect
+                for effect in effects
+            )
+            return replace(after, task=task), (Record(task=task), *effects)
+        case _, ReownCmd() as command:
+            return state, (Reown(thread=command.thread), *answer(command.call, state.task))
         case _, ReplyCmd() as command:
             return reply(state, command)
         case _, WaitCmd() as wait:
@@ -371,36 +419,57 @@ def counted(state: ThreadState, usage: Usage | None, caps: Caps) -> Step:
     return replace(state, task=task), recorded(state.task, task)
 
 
+def unseen(task: Task, caller: str | None) -> bool:
+    return caller is None or any(
+        (caller, f"{request.turn_id}:{request.request_id}") not in task.seen_requests
+        for request in task.pending
+    )
+
+
+def seen(task: Task, caller: str | None) -> Task:
+    if caller is None:
+        return task
+    receipts = tuple(
+        (caller, f"{request.turn_id}:{request.request_id}") for request in task.pending
+    )
+    return replace(task, seen_requests=tuple(dict.fromkeys((*task.seen_requests, *receipts))))
+
+
 def announce(state: ThreadState, caps: Caps, *, push: bool) -> Step:
-    """Record the task, then hand it to attached waiters, or push it when none is attached."""
+    """Record and deliver each new event to its task's attached callers."""
     task = state.task
     settled = task.status in TERMINAL
-    calls = tuple(call for task_id, call in state.waiters if task_id == task.id)
-    remaining = tuple(entry for entry in state.waiters if entry[0] != task.id)
-    if calls:
+    remaining = []
+    notices = []
+    for task_id, call, caller in state.waiters:
+        if task_id != task.id or (not settled and not unseen(task, caller)):
+            remaining.append((task_id, call, caller))
+            continue
+        task = seen(task, caller)
         task = replace(task, delivery="read") if settled else task
-        notify = Notify(calls=calls, task=task)
-        return replace(state, task=task, waiters=remaining), (Record(task=task), notify)
+        result = replace(task, result=None, result_json=None) if settled and notices else task
+        notices.append(Notify(calls=(call,), task=result))
+    after = replace(state, task=task, waiters=tuple(remaining))
+    if notices:
+        return after, (Record(task=task), *notices)
     if push and caps.can_push:
         task = replace(task, delivery="pushed") if settled else task
-        return replace(state, task=task), (Record(task=task), Push(task=task))
-    return replace(state, task=task), (Record(task=task),)
+        return replace(after, task=task), (Record(task=task), Push(task=task))
+    return after, (Record(task=task),)
 
 
 def prompt_next(state: ThreadState) -> Step:
-    advances = state.phase != "opening" and bool(state.queued_tasks)
-    task = replace(state.queued_tasks[0] if advances else state.task, status="running", pending=())
+    task = replace(state.queue[0].task or state.task, status="running", pending=())
     after = replace(
         state,
         phase="running",
         task=task,
         queue=state.queue[1:],
         turn_id=None,
-        queued_tasks=state.queued_tasks[1:] if advances else state.queued_tasks,
         last_message=None,
         corrections=0,
     )
-    return after, (Record(task=task), Prompt(text=QUEUE_JOIN.join(state.queue[0])))
+    return after, (Record(task=task), Prompt(text=state.queue[0].text))
 
 
 def finish(state: ThreadState, task: Task, caps: Caps) -> Step:
@@ -462,23 +531,24 @@ def end(
 ) -> Step:
     """Settle as task unless settled, counting dropped queued sends, answer call, close last."""
     closing: tuple[Effect, ...] = () if state.phase == "closed" else (Close(),)
-    ended = replace(
-        state, phase="ended", turn_id=None, queue=(), queued_tasks=(), last_message=None
-    )
+    ended = replace(state, phase="ended", turn_id=None, queue=(), last_message=None)
     if state.task.status in TERMINAL:
         after, effects = ended, ()
     else:
-        dropped = task.dropped_sends + sum(len(entry) for entry in state.queue)
+        dropped = task.dropped_sends + len(state.queue)
         after, effects = announce(
             replace(ended, task=replace(task, dropped_sends=dropped)), caps, push=push
         )
     cancelled = tuple(
         effect
-        for queued_task in state.queued_tasks
+        for entry in state.queue
+        if (queued_task := entry.task) is not None
         for effect in (
             Record(task=replace(queued_task, status="cancelled")),
             Notify(
-                calls=tuple(call for task_id, call in state.waiters if task_id == queued_task.id),
+                calls=tuple(
+                    call for task_id, call, _ in state.waiters if task_id == queued_task.id
+                ),
                 task=replace(queued_task, status="cancelled"),
             ),
         )
@@ -558,7 +628,7 @@ def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
         state,
         phase="opening",
         task=task,
-        queue=((send.text,),),
+        queue=(Queued(task=None, text=send.text),),
         idle_since=None,
         last_message=None,
         corrections=0,
@@ -567,26 +637,15 @@ def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
     return after, (*recorded(state.task, task), *answer(send.call, sent), Open())
 
 
-def queued(queue: Queue, text: str, *, first: bool = False) -> Queue:
-    """Add text at the end of the queue, or at its head; past the cap it joins that prompt."""
-    if len(queue) < QUEUE_CAP:
-        return ((text,), *queue) if first else (*queue, (text,))
-    if first:
-        return ((text, *queue[0]), *queue[1:])
-    return (*queue[:-1], (*queue[-1], text))
-
-
-def enqueue(state: ThreadState, send: SendCmd, *, first: bool = False) -> Step:
-    if send.new_task_id is None or len(state.queue) >= QUEUE_CAP:
+def enqueue(state: ThreadState, send: SendCmd, caps: Caps, *, first: bool = False) -> Step:
+    if send.new_task_id is None:
+        return missing_task_id(state, send, caps)
+    if len(state.queue) >= QUEUE_CAP:
         return state, answer(
             send.call,
             Refusal(
-                kind="send_blocked",
-                fields={
-                    "thread_id": state.task.thread_id,
-                    "task_id": state.task.id,
-                    "request_id": "",
-                },
+                kind="queue_full",
+                fields={"thread_id": state.task.thread_id, "task_id": state.task.id},
             ),
         )
     task = replace(
@@ -599,8 +658,9 @@ def enqueue(state: ThreadState, send: SendCmd, *, first: bool = False) -> Step:
         ),
         supervisor=state.task.supervisor,
     )
-    tasks = (task, *state.queued_tasks) if first else (*state.queued_tasks, task)
-    after = replace(state, queue=queued(state.queue, send.text, first=first), queued_tasks=tasks)
+    entry = Queued(task=task, text=send.text)
+    queue = (entry, *state.queue) if first else (*state.queue, entry)
+    after = replace(state, queue=queue)
     sent = Sent(delivery="queued", task_id=task.id)
     return after, (Record(task=task), *answer(send.call, sent))
 
@@ -625,7 +685,7 @@ def resteer(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
     """A steer the turn no longer takes becomes the next queued send, as T3 re-dispatches it."""
     if state.phase in ("idle", "closed"):
         return step(state, replace(send, mode="queue"), caps)
-    return enqueue(state, send, first=True)
+    return enqueue(state, send, caps, first=True)
 
 
 def restart(state: ThreadState, send: SendCmd) -> Step:
@@ -661,21 +721,23 @@ def reply(state: ThreadState, command: ReplyCmd) -> Step:
 
 
 def cancel_queued(state: ThreadState, command: CancelCmd) -> Step:
-    found = next((task for task in state.queued_tasks if task.id == command.task_id), None)
+    found = next(
+        (
+            entry.task
+            for entry in state.queue
+            if entry.task is not None and entry.task.id == command.task_id
+        ),
+        None,
+    )
     if found is None:
         return state, answer(
             command.call, Refusal(kind="task_settled", fields={"task_id": command.task_id or ""})
         )
-    index = state.queued_tasks.index(found)
-    offset = len(state.queue) - len(state.queued_tasks)
     task = replace(found, status="cancelled", delivery="read")
-    calls = tuple(call for task_id, call in state.waiters if task_id == task.id)
+    calls = tuple(call for task_id, call, _ in state.waiters if task_id == task.id)
     after = replace(
         state,
-        queue=tuple(
-            entry for position, entry in enumerate(state.queue) if position != index + offset
-        ),
-        queued_tasks=tuple(queued for queued in state.queued_tasks if queued.id != task.id),
+        queue=tuple(entry for entry in state.queue if entry.task != found),
         waiters=tuple(entry for entry in state.waiters if entry[0] != task.id),
     )
     notices = (Notify(calls=calls, task=task),) if calls else ()
@@ -684,18 +746,26 @@ def cancel_queued(state: ThreadState, command: CancelCmd) -> Step:
 
 def attach(state: ThreadState, wait: WaitCmd) -> Step:
     """Hold a waiter until its task settles or asks; answer at once if it already has."""
-    task = state.task
-    if any(queued.id == wait.task_id for queued in state.queued_tasks):
-        return replace(state, waiters=(*state.waiters, (wait.task_id, wait.call))), ()
-    if wait.task_id != task.id:
+    task = state.task if wait.task_id == state.task.id else wait.known
+    if any(entry.task is not None and entry.task.id == wait.task_id for entry in state.queue):
+        return replace(state, waiters=(*state.waiters, (wait.task_id, wait.call, wait.caller))), ()
+    if task is None:
         refusal = Refusal(kind="task_settled", fields={"task_id": wait.task_id})
         return state, answer(wait.call, refusal)
-    if task.status in ("starting", "running"):
-        return replace(state, waiters=(*state.waiters, (wait.task_id, wait.call))), ()
+    if task.status in ("starting", "running") or (
+        task.status == "waiting" and not unseen(task, wait.caller)
+    ):
+        return replace(state, waiters=(*state.waiters, (wait.task_id, wait.call, wait.caller))), ()
     if task.status in TERMINAL and task.delivery == "pending":
         task = replace(task, delivery="read")
-        return replace(state, task=task), (Record(task=task), Notify(calls=(wait.call,), task=task))
-    return state, (Notify(calls=(wait.call,), task=task),)
+        return (replace(state, task=task) if task.id == state.task.id else state), (
+            Record(task=task),
+            Notify(calls=(wait.call,), task=task),
+        )
+    marked = seen(task, wait.caller)
+    result = replace(marked, result=None, result_json=None) if task.delivery == "read" else marked
+    after = replace(state, task=marked) if task.id == state.task.id else state
+    return after, (*recorded(task, marked), Notify(calls=(wait.call,), task=result))
 
 
 def undelivered(state: ThreadState, delivery: Push | Notify, caps: Caps) -> Step:
@@ -730,11 +800,11 @@ def effect_failed(state: ThreadState, failed: EffectFailed, caps: Caps) -> Step:
         case Steer(send=send) if failed.kind == "steer_rejected":
             return resteer(state, send, caps)
         case Steer(send=send):
-            requeued = replace(state, queue=queued(state.queue, send.text, first=True))
+            requeued = replace(state, queue=(Queued(task=None, text=send.text), *state.queue))
             return fail(requeued, failed.kind, None, caps, call=send.call)
         case Interrupt() | AnswerCaller() | Close():
             return state, ()
-        case Open() | Prompt() | Respond() | Check() | Record():
+        case Open() | Prompt() | Respond() | Check() | Record() | Reown():
             return fail(state, failed.kind, None, caps)
         case _:
             assert_never(failed.effect)

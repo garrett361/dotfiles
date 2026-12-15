@@ -237,6 +237,7 @@ class Store:
         folder = self.task_dir(task.id)
         folder.mkdir(mode=0o700)
         write_atomic(folder / BRIEF_FILE, brief)
+        write_atomic(folder / PROMPT_FILE, brief)
         self.save(task)
 
     def exists(self, task_id: TaskId) -> bool:
@@ -297,7 +298,7 @@ class Store:
         return Listing(tasks=tuple(found), unreadable=tuple(unreadable))
 
     def latest(self, thread_id: ThreadId) -> Task:
-        """The thread's newest task: the one its supervisor runs or ran last."""
+        """The thread's newest task, including a queued follow-up."""
         tasks = [task for task in self.tasks().tasks if task.thread_id == thread_id]
         if not tasks:
             raise NotFound(thread_id)

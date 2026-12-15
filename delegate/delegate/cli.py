@@ -613,6 +613,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import outstanding, wait
+    from delegate.store import owner_key
 
     owner = agent_owner(ctx)
     ids = args.task_ids
@@ -624,6 +625,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         wait(
             ctx.store,
             ids,
+            caller=owner_key(owner) if not args.task_ids and owner is not None else None,
             any_=args.any or (not args.task_ids and not args.all),
             timeout_s=args.timeout,
         )

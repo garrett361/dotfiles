@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from delegate.machine import Sent
-from delegate.model import Task
+from delegate.model import Task, Thread
 from delegate.types import Refusal, RequestId, SendMode, TaskId, ThreadId
 
 if TYPE_CHECKING:
@@ -66,9 +66,25 @@ class WaitRequest:
 
     op: Literal["wait"] = "wait"
     task_id: TaskId
+    caller: str | None = None
 
 
-Request = SendRequest | ReplyRequest | CancelRequest | WaitRequest
+@dataclass(frozen=True, kw_only=True, slots=True)
+class CloseRequest:
+    __pydantic_config__ = FORBID
+
+    op: Literal["close"] = "close"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ReownRequest:
+    __pydantic_config__ = FORBID
+
+    op: Literal["reown"] = "reown"
+    thread: Thread
+
+
+Request = SendRequest | ReplyRequest | CancelRequest | WaitRequest | CloseRequest | ReownRequest
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -200,14 +216,17 @@ async def call(path: Path, request: Request, timeout_s: float | None = None) -> 
         reader, writer = await asyncio.open_unix_connection(str(path), limit=LINE_LIMIT)
     except (FileNotFoundError, ConnectionRefusedError) as error:
         raise Unreachable(path) from error
-    _, uid = peer(writer.get_extra_info("socket"))
-    if uid is not None and uid != os.getuid():
-        writer.close()
-        raise Unreachable(path)
     try:
+        _, uid = peer(writer.get_extra_info("socket"))
+        if uid is not None and uid != os.getuid():
+            raise Unreachable(path)
         writer.write(encode(request))
         await writer.drain()
         line = await asyncio.wait_for(reader.readline(), timeout_s)
+    except TimeoutError:
+        raise
+    except OSError as error:
+        raise Unreachable(path) from error
     finally:
         writer.close()
     if not line:

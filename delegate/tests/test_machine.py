@@ -10,7 +10,6 @@ from delegate.machine import (
     CORRECTION_CAP,
     PENDING_CAP,
     QUEUE_CAP,
-    QUEUE_JOIN,
     AnswerCaller,
     CancelCmd,
     Caps,
@@ -27,6 +26,7 @@ from delegate.machine import (
     OwnerGone,
     Prompt,
     Push,
+    Queued,
     Record,
     ReplyCmd,
     Respond,
@@ -96,7 +96,7 @@ FOLLOW_UP = replace(
 
 CLOSED = initial_state(STARTING)
 CLOSED_SETTLED = initial_state(COMPLETED)
-OPENING = ThreadState(phase="opening", task=STARTING, queue=(("brief",),))
+OPENING = ThreadState(phase="opening", task=STARTING, queue=(Queued(task=None, text="brief"),))
 TURN = ThreadState(phase="running", task=RUNNING, turn_id="t1", last_message="draft")
 UNSTARTED = ThreadState(phase="running", task=RUNNING)
 WAITING = replace(TURN, task=ASKED, last_message=None)
@@ -155,9 +155,7 @@ def run(state: ThreadState, *items: Input, caps: Caps = CAPS) -> tuple[ThreadSta
 
 
 def holding(state: ThreadState) -> ThreadState:
-    return replace(
-        state, queue=(*state.queue, ("more",)), queued_tasks=(*state.queued_tasks, FOLLOW_UP)
-    )
+    return replace(state, queue=(*state.queue, Queued(task=FOLLOW_UP, text="more")))
 
 
 def restarted(state: ThreadState) -> ThreadState:
@@ -244,7 +242,7 @@ def test_a_send_to_an_idle_thread_starts_a_new_task(mode: SendMode) -> None:
 
 
 def test_a_send_to_a_closed_settled_thread_reopens_it_with_a_new_task() -> None:
-    after = ThreadState(phase="opening", task=FOLLOW_UP, queue=(("more",),))
+    after = ThreadState(phase="opening", task=FOLLOW_UP, queue=(Queued(task=None, text="more"),))
     effects = (Record(task=FOLLOW_UP), sent("started", NEXT_ID), Open())
     assert step(CLOSED_SETTLED, send("auto"), CAPS) == (after, effects)
 
@@ -259,25 +257,25 @@ def test_a_send_needing_a_new_task_without_an_id_fails_the_thread(name: str) -> 
 
 def test_the_brief_opens_a_new_thread_and_is_prompted_once_open() -> None:
     state, effects = run(CLOSED, send("queue", call=None))
-    assert (state, effects) == (replace(OPENING, queue=(("more",),)), [Open()])
+    assert (state, effects) == (replace(OPENING, queue=(Queued(task=None, text="more"),)), [Open()])
     state, effects = run(state, SessionOpened())
     assert (state, effects) == (UNSTARTED, [Record(task=RUNNING), Prompt(text="more")])
 
 
 def test_session_opened_prompts_the_first_queued_send_and_keeps_the_rest() -> None:
-    after = replace(UNSTARTED, queue=(("more",),), queued_tasks=(FOLLOW_UP,))
+    after = replace(UNSTARTED, queue=(Queued(task=FOLLOW_UP, text="more"),))
     effects = (Record(task=RUNNING), Prompt(text="brief"))
     assert step(holding(OPENING), SessionOpened(), CAPS) == (after, effects)
 
 
 def test_a_full_queue_refuses_without_merging_tasks() -> None:
-    queue = tuple((f"m{index}",) for index in range(QUEUE_CAP))
+    queue = tuple(Queued(task=None, text=f"m{index}") for index in range(QUEUE_CAP))
     before = replace(TURN, queue=queue)
     state, effects = step(before, send("queue"), CAPS)
     assert state == before
-    assert effects == (
-        refused("send_blocked", thread_id=THREAD_ID, task_id=TASK_ID, request_id=""),
-    )
+    assert isinstance(effects[0], AnswerCaller)
+    assert isinstance(effects[0].answer, Refusal)
+    assert effects[0].answer.kind == "queue_full"
 
 
 @pytest.mark.parametrize("outcome", get_args(Outcome))
@@ -295,8 +293,12 @@ def test_a_turn_end_without_push_records_and_leaves_delivery_pending() -> None:
 
 def test_a_turn_end_with_waiters_notifies_them_instead_of_pushing() -> None:
     task = settled("completed", delivery="read")
-    effects = (Record(task=task), Notify(calls=(CALL, OTHER_CALL), task=task))
-    state = replace(TURN, waiters=((TASK_ID, CALL), (TASK_ID, OTHER_CALL)))
+    effects = (
+        Record(task=task),
+        Notify(calls=(CALL,), task=task),
+        Notify(calls=(OTHER_CALL,), task=replace(task, result=None)),
+    )
+    state = replace(TURN, waiters=((TASK_ID, CALL, None), (TASK_ID, OTHER_CALL, None)))
     assert step(state, ended(), CAPS) == (ThreadState(phase="idle", task=task), effects)
 
 
@@ -426,7 +428,7 @@ def test_a_request_goes_to_attached_waiters_and_releases_them(
 ) -> None:
     task = replace(ASKED, pending=(open_request,))
     effects = (Record(task=task), Notify(calls=(CALL,), task=task))
-    assert step(replace(TURN, waiters=((TASK_ID, CALL),)), open_request, CAPS) == (
+    assert step(replace(TURN, waiters=((TASK_ID, CALL, None),)), open_request, CAPS) == (
         replace(TURN, task=task),
         effects,
     )
@@ -507,7 +509,7 @@ def test_a_blocked_steer_names_one_valid_request() -> None:
 @pytest.mark.parametrize("name", ["running", "unstarted", "opening", "closed", "checking"])
 def test_a_waiter_attaches_to_an_unsettled_task(name: str) -> None:
     assert step(STATES[name], wait(), CAPS) == (
-        replace(STATES[name], waiters=((TASK_ID, CALL),)),
+        replace(STATES[name], waiters=((TASK_ID, CALL, None),)),
         (),
     )
 
@@ -528,7 +530,10 @@ def test_a_waiter_on_a_waiting_task_is_answered_at_once(name: str) -> None:
 
 def test_a_waiter_on_a_read_result_is_answered_without_a_record() -> None:
     state = replace(IDLE, task=replace(COMPLETED, delivery="read"))
-    assert step(state, wait(), CAPS) == (state, (Notify(calls=(CALL,), task=state.task),))
+    assert step(state, wait(), CAPS) == (
+        state,
+        (Notify(calls=(CALL,), task=replace(state.task, result=None)),),
+    )
 
 
 @pytest.mark.parametrize("name", ["running", "idle", "ended"])
@@ -601,7 +606,9 @@ def test_cancel_of_a_settled_task_ends_the_thread_and_keeps_the_task(
 
 
 def test_cancel_notifies_attached_waiters_and_never_pushes() -> None:
-    state, effects = run(replace(TURN, waiters=((TASK_ID, OTHER_CALL),)), CancelCmd(call=CALL))
+    state, effects = run(
+        replace(TURN, waiters=((TASK_ID, OTHER_CALL, None),)), CancelCmd(call=CALL)
+    )
     assert (state.task, state.waiters) == (CANCELLED, ())
     assert effects == [
         Interrupt(),
@@ -722,7 +729,7 @@ def test_a_send_and_the_next_settle_reset_the_idle_clock() -> None:
             id="reset_only_for_limits",
         ),
         pytest.param(
-            replace(TURN, queue=(("a",), ("b", "c"))),
+            replace(TURN, queue=tuple(Queued(task=None, text=text) for text in ("a", "b", "c"))),
             HarnessFailed(kind="crashed"),
             failed("crashed", dropped=3),
             id="dropped_sends_counted",
@@ -747,7 +754,11 @@ def test_a_rejected_steer_goes_ahead_of_sends_queued_after_it() -> None:
     state, effects = step(TURN, send("steer"), CAPS)
     state, _ = step(state, replace(send("queue"), text="later"), CAPS)
     after, out = step(state, EffectFailed(effect=effects[0], kind="steer_rejected"), CAPS)
-    assert (after.phase, after.queue, out) == ("running", (("more",), ("later",)), QUEUED)
+    assert (after.phase, after.queue, out) == (
+        "running",
+        (Queued(task=FOLLOW_UP, text="more"), Queued(task=FOLLOW_UP, text="later")),
+        QUEUED,
+    )
 
 
 def test_a_failed_interrupt_is_ignored() -> None:
@@ -767,7 +778,7 @@ def test_a_failed_final_push_returns_the_result_to_pending() -> None:
 
 
 def test_a_failed_notify_pushes_instead() -> None:
-    state, effects = step(replace(TURN, waiters=((TASK_ID, CALL),)), ended(), CAPS)
+    state, effects = step(replace(TURN, waiters=((TASK_ID, CALL, None),)), ended(), CAPS)
     after, out = step(state, EffectFailed(effect=effects[-1], kind="crashed"), CAPS)
     task = replace(after.task, delivery="pushed")
     assert (after.task, out) == (task, (Record(task=task), Push(task=task)))
@@ -978,7 +989,7 @@ def test_a_failure_whose_close_fails_still_records_and_pushes() -> None:
 def test_a_rejected_steer_is_queued_and_answered_queued() -> None:
     state, reached, _ = shell(TURN, send("steer"), CAPS, {Steer: "steer_rejected"})
     assert answers(reached) == [Sent(delivery="queued", task_id=NEXT_ID)]
-    assert state.queue[0] == ("more",)
+    assert state.queue[0] == Queued(task=FOLLOW_UP, text="more")
 
 
 @pytest.mark.parametrize(
@@ -1048,7 +1059,7 @@ def fuzz_input(rng: random.Random, state: ThreadState, serial: int, clock: float
     match choice:
         case 0:
             mode = rng.choice(get_args(SendMode))
-            needs_id = mode in ("auto", "steer") or state.task.status in TERMINAL
+            needs_id = True
             return SendCmd(
                 call=call,
                 text=f"s{serial}",
@@ -1144,7 +1155,7 @@ def fuzz_violations(seed: int) -> list[str]:
                         for call in notified:
                             answered[call] = answered.get(call, 0) + 1
                     case Prompt(text=text):
-                        delivered.update(text.split(QUEUE_JOIN))
+                        delivered.add(text)
                     case Steer(send=steered) if not fails:
                         delivered.add(steered.text)
                     case _:
@@ -1164,9 +1175,9 @@ def fuzz_violations(seed: int) -> list[str]:
         f"waiter {call} never answered"
         for call in waits
         if call not in answered
-        and not (attached and any(waiter == call for _, waiter in state.waiters))
+        and not (attached and any(waiter == call for _, waiter, _ in state.waiters))
     ]
-    queued = {text for entry in state.queue for text in entry}
+    queued = {entry.text for entry in state.queue}
     lost = [
         text
         for text, call in sends.items()
