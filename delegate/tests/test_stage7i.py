@@ -394,3 +394,30 @@ def test_agy_network_banner_fails_turn(tmp_path: Path) -> None:
     assert any(isinstance(event, HarnessFailed) for event in events)
     assert isinstance(events[-1], TurnEnded) and events[-1].outcome == "failed"
     assert not misses(tmp_path)
+
+
+def test_codex_reports_recorded_command_start(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from delegate.harnesses.codex import CodexSession
+    from delegate.routes.base import RouteEnv
+    from delegate.types import NativeSessionId, ToolCall
+    from tests.test_codex import session_spec
+
+    fixture = Path(__file__).parent / "fixtures" / "codex" / "steer.json"
+    frames = [entry.get("frame", {}) for entry in json.loads(fixture.read_text())["entries"]]
+    started = next(
+        frame
+        for frame in frames
+        if frame.get("method") == "item/started"
+        and frame.get("params", {}).get("item", {}).get("type") == "commandExecution"
+    )
+    session = CodexSession(SimpleNamespace(pid=123), session_spec(RouteEnv(), tmp_path))
+    session.native_id = NativeSessionId(started["params"]["threadId"])
+    asyncio.run(session.dispatch(started))
+    assert not session.queue.empty()
+    event = session.queue.get_nowait()
+    assert isinstance(event, ToolCall)
+    assert event.summary == started["params"]["item"]["command"]

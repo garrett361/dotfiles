@@ -656,6 +656,8 @@ class CodexSession(Session):
     def item_started(self, params: object) -> None:
         started = wire.parse(wire.ItemNotification, params)
         found = wire.item(started.item) if self.ours(started.threadId) else None
+        if isinstance(found, wire.CommandItem):
+            self.put(item_event(started.turnId, found))
         if isinstance(found, wire.FileChangeItem):
             state = self.turn_state(started.turnId)
             paths = change_paths(found)
