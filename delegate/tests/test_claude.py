@@ -425,6 +425,17 @@ def test_the_worker_role_runs_each_scenario_live(name: str, tmp_path: Path) -> N
     asyncio.run(SCENARIOS[name](run, base_spec(tmp_path, live_env())))
 
 
+@pytest.mark.live
+def test_live_claude_accepts_effort(tmp_path: Path) -> None:
+    if shutil.which("claude") is None:
+        pytest.skip("claude is not installed")
+    effort = os.environ.get("DG_LIVE_EFFORT", "low")
+    spec = base_spec(tmp_path, live_env())
+    spec = replace(spec, target=replace(spec.target, effort=effort))
+    run = Drive(open=ClaudeWorker().open, first=ClaudeWorker().open, live=True, wait_s=120.0)
+    asyncio.run(SCENARIOS["start"](run, spec))
+
+
 def test_spawned_gives_claude_exactly_the_worker_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
