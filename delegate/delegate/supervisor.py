@@ -252,6 +252,8 @@ class Shell:
                     item = await asyncio.wait_for(self.inputs.get(), remaining)
                 except TimeoutError:
                     item = CancelCmd(call=CallId("timeout"), task_id=state.task.id)
+            if isinstance(item, IdleTick) and state.task.status == "starting" and state.task.after:
+                continue
             if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
                 continue
             if isinstance(item, (WaitCmd, WatchCmd)) and item.task_id != state.task.id:
@@ -290,6 +292,11 @@ class Shell:
         if task_id != self.task_id:
             self.task_id = task_id
             self.has_schema = self.store.schema(task_id) is not None
+            alias = self.store.thread_dir(self.thread.id) / "scratch"
+            pending = alias.with_suffix(".next")
+            pending.unlink(missing_ok=True)
+            pending.symlink_to(self.store.scratch(task_id), target_is_directory=True)
+            os.replace(pending, alias)
 
     def check(self, task_id: TaskId, text: str | None) -> None:
         """Validate a schema task's last message and feed step() the verdict."""
@@ -348,6 +355,7 @@ class Shell:
                 assert_never(effect)
 
     async def open(self, task_id: TaskId) -> None:
+        self.follow(task_id)
         thread = self.thread
         route = self.deps.routes.get(thread.target.route)
         if route is None:
@@ -363,7 +371,7 @@ class Shell:
                 thread,
                 task_id,
                 self.deps.environ,
-                scratch=self.store.scratch(task_id),
+                scratch=self.store.thread_dir(thread.id) / "scratch",
             ),
             route=route_env,
             runtime_mode=thread.runtime_mode,
@@ -616,7 +624,17 @@ async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -
                     shell.note("ready", pid=os.getpid(), task=state.task.id)
                     ready()
                     if state.task.status == "starting":
-                        background = (*background, group.create_task(shell.begin(state.task)))
+                        if state.task.after:
+                            background = (*background, group.create_task(shell.begin(state.task)))
+                        else:
+                            shell.backlog.append(
+                                SendCmd(
+                                    call=None,
+                                    text=store.prompt(state.task.id),
+                                    mode="queue",
+                                    now=deps.clock(),
+                                )
+                            )
                     state = await shell.run(state)
                     await shell.close()
                     for task in background:

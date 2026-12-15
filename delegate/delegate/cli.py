@@ -544,6 +544,8 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     ctx = found
     if not args.target and args.harness is None:
         raise BadArguments(PROG)
+    if args.after == "":
+        raise BadArguments(args.after)
     brief = read_text("delegate", args.brief_file)
     if isinstance(brief, Refusal):
         return brief
@@ -570,7 +572,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if len(args.target) > 1:
         if args.request_id:
             raise BadArguments(args.request_id)
-        group = args.group or title
+        group = args.group if args.group is not None else title
         requests = tuple(replace(request, target=target, group=group) for target in args.target)
         tasks = run(delegate_many(requests, owner=owner, services=services_for(ctx)))
         if isinstance(tasks, Refusal):

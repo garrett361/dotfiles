@@ -94,14 +94,14 @@ def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: Wo
 
 def test_a_turn_ending_late_after_a_restart_does_not_settle_the_task(world: World) -> None:
     orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate("@say first\n@sleep 0.5")
+    task_id = orchestrator.delegate("@say first\n@gate")
     deadline = time.monotonic() + 10
     while world.task(task_id).status != "running":
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    time.sleep(0.1)
+    world.until(lambda: "first" in world.thread_file(task_id, "events.jsonl"))
     ran = orchestrator.dg("send", task_id, "--mode", "restart", input="@say second")
-    assert ran.json["delivery"] == "restarted"
+    assert ran.json.get("delivery") == "restarted", ran
     task = world.settled(task_id)
     assert (task.status, task.result) == ("completed", "second")
     events = (world.store.thread_dir(task.thread_id) / "events.jsonl").read_text()

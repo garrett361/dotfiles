@@ -41,6 +41,7 @@ from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_brief, render_issue
 from delegate.routes.base import Route, RouteDown
 from delegate.store import (
+    REQUEST,
     Corrupt,
     NotFound,
     Store,
@@ -376,6 +377,12 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     """Validate every option before allocating task or thread records."""
     config, store, harnesses = services.config, services.store, services.harnesses
     routes, environ = services.routes, services.environ
+    if not req.cwd.is_dir():
+        return Refusal(kind="bad_arguments", fields={"detail": str(req.cwd)})
+    if req.max_depth is not None and req.max_depth <= 0:
+        return Refusal(kind="bad_arguments", fields={"detail": str(req.max_depth)})
+    if req.request_id is not None and not REQUEST.fullmatch(req.request_id):
+        return Refusal(kind="bad_arguments", fields={"detail": req.request_id})
     if req.timeout_s is not None and (not math.isfinite(req.timeout_s) or req.timeout_s <= 0):
         return Refusal(kind="bad_arguments", fields={"detail": str(req.timeout_s)})
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):

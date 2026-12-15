@@ -1,3 +1,4 @@
+import pytest
 from conftest import World
 
 
@@ -217,3 +218,44 @@ def test_result_headers_include_tokens_cost_and_wall_time(world: World) -> None:
     assert "tokens" in waited.stdout.splitlines()[0]
     assert "wall=" in waited.stdout.splitlines()[0]
     assert world.task(task_id).finished_at >= world.task(task_id).created
+
+
+def test_followup_worker_uses_its_current_task_scratch(world: World) -> None:
+    owner = world.orchestrator()
+    first = owner.delegate('@shell printf first > "$DG_SCRATCH/note"')
+    world.settled(first)
+    second = owner.dg("send", first, input='@shell printf second > "$DG_SCRATCH/note"').json[
+        "task_id"
+    ]
+    world.settled(second)
+    assert (world.store.scratch(first) / "note").read_text() == "first"
+    assert (world.store.scratch(second) / "note").read_text() == "second"
+
+
+def test_reducer_survives_idle_close_while_inputs_run(world: World) -> None:
+    import time
+
+    world.configure("idle_close_s = 0")
+    owner = world.orchestrator()
+    source = owner.delegate("@gate\n@say source")
+    reducer = owner.dg("delegate", "fake", "--after", source, input="@say reduced").json["task_id"]
+    time.sleep(0.3)
+    assert world.task(reducer).status == "starting"
+    world.gate(source)
+    assert world.settled(reducer).result == "reduced"
+
+
+@pytest.mark.parametrize("case", ["group", "cwd", "depth", "request", "after"])
+def test_invalid_batch_group_and_options_create_nothing(world: World, case: str) -> None:
+    owner = world.orchestrator()
+    invalid = {
+        "group": ("fake", "rigid", "--group", ""),
+        "cwd": ("fake", "--cwd", str(world.root / "missing")),
+        "depth": ("fake", "--max-depth", "0"),
+        "request": ("fake", "--request-id", "../invalid"),
+        "after": ("fake", "--after", ""),
+    }
+    result = owner.dg("delegate", *invalid[case], input="@say no")
+    assert result.code != 0, result
+    assert world.store.tasks().tasks == ()
+    assert list(world.store.tasks_dir.iterdir()) == []
