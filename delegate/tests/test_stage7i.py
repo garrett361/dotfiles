@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from conftest import World
 
 from delegate.config import Target
@@ -119,3 +120,57 @@ def test_mcp_read_tools_and_refusal_hints(world: World) -> None:
 def test_capabilities_waits_for_next_event(world: World) -> None:
     owner = world.orchestrator()
     assert owner.dg("capabilities").json["orchestrator"]["wait_command"].strip() == "dg wait"
+
+
+def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import io
+    import time
+    from dataclasses import replace
+
+    from delegate.supervisor import Shell
+    from tests.test_failure_paths import in_process
+
+    store, deps, first = in_process(world, "@say first", time.time)
+    _, _, second = in_process(world, "@say second", time.time)
+    first = replace(first, status="completed", result="first", delivery="pushed")
+    second = replace(second, status="completed", result="second", delivery="pushed")
+    store.save(first)
+    store.save(second)
+    role = deps.harnesses["fake"].orchestrator
+    monkeypatch.setattr(role, "batch_completions", True, raising=False)
+    sent = []
+
+    async def push(owner: object, text: str) -> None:
+        sent.append(text)
+
+    monkeypatch.setattr(role, "push", push)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            a = Shell(store.thread(first.thread_id), deps, group, io.StringIO())
+            b = Shell(store.thread(second.thread_id), deps, group, io.StringIO())
+            group.create_task(a.push(first))
+            group.create_task(b.push(second))
+
+    asyncio.run(scenario())
+    assert len(sent) == 1
+    assert first.id in sent[0] and second.id in sent[0]
+    assert len(sent[0].encode()) <= 16384
+
+
+def test_codex_defers_completion_until_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.harnesses.codex import CodexOrchestrator
+    from tests.test_codex import owner
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    folder = tmp_path / "sessions" / "2026" / "01" / "01"
+    folder.mkdir(parents=True)
+    log = folder / "rollout-example-t-1.jsonl"
+    log.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n')
+    role = CodexOrchestrator()
+    assert not role.push_ready(owner("t-1"))
+    log.write_text(log.read_text() + '{"type":"event_msg","payload":{"type":"task_complete"}}\n')
+    assert role.push_ready(owner("t-1"))

@@ -80,7 +80,7 @@ from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
 from delegate.state_version import SCHEMA_VERSION
-from delegate.store import Store, is_running, proc_ref, provably_dead, write_atomic
+from delegate.store import Store, is_running, owner_key, proc_ref, provably_dead, write_atomic
 from delegate.types import (
     Answer,
     CallId,
@@ -225,6 +225,14 @@ class Shell:
         return Caps(
             can_steer=live is not None and live.session.steering is not None,
             can_push=self.can_push,
+            completion_ready=self.can_push
+            and self.deps.harnesses[self.thread.owner.harness or ""].orchestrator.push_ready(
+                self.thread.owner
+            ),
+            batch_push=bool(
+                (orchestrator := self.deps.harnesses.get(self.thread.owner.harness or ""))
+                and orchestrator.orchestrator.batch_completions
+            ),
             has_schema=self.has_schema,
             idle_close_s=self.thread.limits.idle_close_s,
             stall_s=self.thread.target.stall_s
@@ -460,6 +468,9 @@ class Shell:
         harness = self.deps.harnesses.get(owner.harness or "")
         if harness is None:
             raise HarnessError("protocol")
+        if harness.orchestrator.batch_completions and task.status in TERMINAL:
+            await self.push_batch(task)
+            return
         text = render_delivery(
             [task],
             budget_bytes=self.thread.limits.result_budget_bytes,
@@ -467,6 +478,39 @@ class Shell:
             prompts_dir=self.deps.config.prompts_dir,
         )
         await harness.orchestrator.push(owner, text)
+
+    async def push_batch(self, task: Task) -> None:
+        owner = self.thread.owner
+        path = self.store.locks_dir / f"{owner_key(owner)}-delivery.lock"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    await asyncio.sleep(0.05)
+            tasks = [
+                candidate
+                for candidate in self.store.tasks().tasks
+                if candidate.status in TERMINAL
+                and candidate.delivery in ("pending", "pushed")
+                and owner_key(self.store.thread(candidate.thread_id).owner) == owner_key(owner)
+                and not (self.store.task_dir(candidate.id) / "push-receipt").exists()
+            ]
+            if not tasks:
+                return
+            text = render_delivery(
+                tasks,
+                budget_bytes=min(self.thread.limits.result_budget_bytes, 16384),
+                audience_harness=owner.harness,
+                prompts_dir=self.deps.config.prompts_dir,
+            )
+            await self.deps.harnesses[owner.harness or ""].orchestrator.push(owner, text)
+            for candidate in tasks:
+                write_atomic(self.store.task_dir(candidate.id) / "push-receipt", candidate.id)
+        finally:
+            os.close(fd)
 
     def answer(self, call: CallId, reply: Response) -> bool:
         future = self.calls.pop(call, None)

@@ -71,6 +71,8 @@ class Caps:
     prices: PriceTable
     now: float | None = None
     stall_s: float = 600
+    batch_push: bool = False
+    completion_ready: bool = True
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -531,6 +533,14 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return after, (*interrupt, *effects)
         case _, OwnerGone():
             return stop(state, "interrupted", None, caps)
+        case "idle" | "closed", IdleTick() if (
+            state.task.status in TERMINAL
+            and state.task.delivery == "pending"
+            and caps.can_push
+            and caps.batch_push
+            and caps.completion_ready
+        ):
+            return announce(state, caps, push=True)
         case "idle" | "closed", IdleTick() as tick if state.idle_since is None:
             return replace(state, idle_since=tick.now), ()
         case "closed", IdleTick() as tick if idle_for(state, tick.now) >= caps.idle_close_s:
@@ -645,7 +655,7 @@ def announce(state: ThreadState, caps: Caps, *, push: bool) -> Step:
     after = replace(state, task=task, waiters=tuple(remaining))
     if notices:
         return after, (Record(task=task), *notices)
-    if push and caps.can_push:
+    if push and caps.can_push and (not settled or caps.completion_ready):
         task = replace(task, delivery="pushed") if settled and task.failure != "deadline" else task
         return replace(after, task=task), (Record(task=task), Push(task=task))
     return after, (Record(task=task),)

@@ -917,6 +917,28 @@ def latest_context(path: Path) -> TurnContext | None:
 
 class CodexOrchestrator(OrchestratorRole):
     session_env = THREAD_ENV
+    batch_completions = True
+
+    @override
+    def push_ready(self, owner: Owner) -> bool:
+        path = rollout(owner.session, codex_home()) if owner.session else None
+        if path is None:
+            return True
+        active = False
+        with path.open() as log:
+            for line in log:
+                try:
+                    frame = json.loads(line)
+                except ValueError:
+                    continue
+                if frame.get("type") != "event_msg":
+                    continue
+                kind = frame.get("payload", {}).get("type")
+                if kind == "task_started":
+                    active = True
+                elif kind in ("task_complete", "turn_aborted"):
+                    active = False
+        return not active
 
     def __init__(self, command: Sequence[str] = COMMAND) -> None:
         self.command = tuple(command)

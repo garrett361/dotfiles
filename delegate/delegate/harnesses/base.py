@@ -138,6 +138,10 @@ class WorkerRole(ABC):
 
 class OrchestratorRole(ABC):
     session_env: str | None = None
+    batch_completions: bool = False
+
+    def push_ready(self, owner: Owner) -> bool:
+        return True
 
     @abstractmethod
     def capabilities(self, version: str) -> OrchestratorCapabilities: ...
