@@ -31,6 +31,7 @@ FailureKind = Literal[
 
 ErrorKind = Literal[
     "state_version",
+    "control_version",
     "unknown_target",
     "model_unknown",
     "model_ambiguous",
@@ -71,6 +72,7 @@ MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
 
 ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "state_version": frozenset({"detail"}),
+    "control_version": frozenset(),
     "unknown_target": frozenset({"target", "targets"}),
     "model_unknown": MODEL_FIELDS,
     "model_ambiguous": MODEL_FIELDS,

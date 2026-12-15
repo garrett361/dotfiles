@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import hashlib
+import json
 import os
 import socket
 import stat
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 FORBID = {"extra": "forbid", "cache_strings": False}
+CONTROL_VERSION = 2
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
 LOCAL_PEERCRED = 1
@@ -180,7 +182,8 @@ def encode(record: Request | Response) -> bytes:
         data = response_adapter().dump_json(record, exclude_none=True)
     else:
         data = request_adapter().dump_json(record)
-    return data + b"\n"
+    prefix = f'{{"protocol_version":{CONTROL_VERSION}'.encode()
+    return prefix + (b"," + data[1:] if data != b"{}" else b"}") + b"\n"
 
 
 async def connection(
@@ -193,8 +196,13 @@ async def connection(
         if uid is not None and uid != os.getuid():
             return
         try:
-            request = request_adapter().validate_json(await reader.readline())
-        except ValidationError:
+            raw = json.loads(await reader.readline())
+            if raw.pop("protocol_version", 1) != CONTROL_VERSION:
+                writer.write(encode(version_refusal()))
+                await writer.drain()
+                return
+            request = request_adapter().validate_python(raw)
+        except (ValidationError, ValueError, AttributeError):
             return
         async with asyncio.TaskGroup() as group:
             answer = group.create_task(handle(request, pid))
@@ -246,5 +254,12 @@ async def call(path: Path, request: Request, timeout_s: float | None = None) -> 
     finally:
         writer.close()
     if not line:
-        raise Unreachable(path)
-    return response_adapter().validate_json(line)
+        return version_refusal()
+    raw = json.loads(line)
+    if raw.pop("protocol_version", 1) != CONTROL_VERSION:
+        return version_refusal()
+    return response_adapter().validate_python(raw)
+
+
+def version_refusal() -> Response:
+    return Response(refusal=Refusal(kind="control_version", fields={}))
