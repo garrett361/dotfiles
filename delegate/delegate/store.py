@@ -198,6 +198,11 @@ class Store:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder.chmod(0o700)
 
+    def group_folder(self, name: str) -> Path:
+        from urllib.parse import quote
+
+        return self.root / "groups" / quote(name, safe="").replace(".", "%2E")
+
     def group_path(self, owner: Owner, name: str) -> Path:
         key = hashlib.sha256((owner_key(owner) + ":" + name).encode()).hexdigest()
         return self.root / "groups" / f"{key}.json"
@@ -215,6 +220,12 @@ class Store:
         if task_id in group.members:
             return
         path.parent.mkdir(mode=0o700, exist_ok=True)
+        folder = self.group_folder(name) / task_id
+        folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        scratch = self.task_dir(task_id) / "scratch"
+        if not scratch.is_symlink():
+            scratch.rename(folder)
+            scratch.symlink_to(folder.resolve(), target_is_directory=True)
         write_atomic(
             path,
             versioned(group_adapter().dump_json(replace(group, members=(*group.members, task_id)))),
@@ -303,7 +314,7 @@ class Store:
         self.save(task)
 
     def scratch(self, task_id: TaskId) -> Path:
-        return self.task_dir(task_id) / "scratch"
+        return (self.task_dir(task_id) / "scratch").resolve()
 
     def exists(self, task_id: TaskId) -> bool:
         return (self.task_dir(task_id) / TASK_FILE).exists()

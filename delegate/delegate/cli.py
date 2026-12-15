@@ -1011,7 +1011,8 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     ]
     if members is not None:
         keys = args.fields.split(",") if args.fields is not None else []
-        lines = []
+        folder = str(ctx.store.group_folder(args.group))
+        lines = [folder]
         for row, (task, _thread) in zip(rows, entries, strict=True):
             selected = {key: (task.result_json or {}).get(key) for key in keys}
             row["fields"] = selected
@@ -1034,6 +1035,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "ok": True,
                 "tasks": rows,
                 "total": bucket_json(total),
+                "folder": folder,
                 "unreadable": list(unreadable),
             },
             text="\n".join(lines),

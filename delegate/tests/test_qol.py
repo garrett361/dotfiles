@@ -168,7 +168,8 @@ def test_group_digest_selects_structured_fields(world: World) -> None:
     world.settled(task_id)
     digest = owner.dg("ls", "--group", "digest", "--fields", "score", json_output=False)
     assert digest.code == 0, digest
-    assert len(digest.stdout.strip().splitlines()) == 1
+    assert digest.stdout.splitlines()[0] == str(world.store.group_folder("digest"))
+    assert len(digest.stdout.strip().splitlines()) == 2
     assert "score=3" in digest.stdout
     assert "completed" in digest.stdout
     plain = owner.dg("ls", "--group", "digest", json_output=False)

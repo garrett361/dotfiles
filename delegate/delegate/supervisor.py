@@ -410,7 +410,11 @@ class Shell:
                 thread,
                 task_id,
                 self.deps.environ,
-                scratch=(self.store.thread_dir(thread.id) / "scratch").absolute(),
+                scratch=(
+                    self.store.scratch(task_id)
+                    if (self.store.task_dir(task_id) / "scratch").is_symlink()
+                    else (self.store.thread_dir(thread.id) / "scratch").absolute()
+                ),
             ),
             route=route_env,
             runtime_mode=thread.runtime_mode,
