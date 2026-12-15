@@ -236,6 +236,23 @@ def exited(proc: ProcRef) -> bool:
     return zombie or not is_running(proc)
 
 
+PLATFORMS = {"linux": "linux", "macos": "darwin"}
+
+
+def other_platform(item: pytest.Item, platform: str = sys.platform) -> str | None:
+    """The marker naming a platform other than this one, if the test carries one."""
+    for marker, name in PLATFORMS.items():
+        if item.get_closest_marker(marker) and not platform.startswith(name):
+            return marker
+    return None
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if (marker := other_platform(item)) is not None:
+            item.add_marker(pytest.mark.skip(reason=f"needs {marker}"))
+
+
 @pytest.fixture
 def world(tmp_path: Path) -> Iterator[World]:
     runtime = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgt-"))

@@ -298,11 +298,18 @@ def test_psutils_private_unshifted_start_time_still_exists() -> None:
     assert start > 0
 
 
-def test_a_clock_step_leaves_a_live_process_running(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "module",
+    [
+        pytest.param("psutil._psosx", marks=pytest.mark.macos),
+        pytest.param("psutil._pslinux", marks=pytest.mark.linux),
+    ],
+)
+def test_a_clock_step_leaves_a_live_process_running(
+    monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
     me = proc_ref()
-    platform = importlib.import_module(
-        "psutil._psosx" if sys.platform == "darwin" else "psutil._pslinux"
-    )
+    platform = importlib.import_module(module)
     stepped = platform.boot_time() - 5.0
     monkeypatch.setattr(platform, "boot_time", lambda: stepped)
     if hasattr(platform, "INIT_BOOT_TIME"):

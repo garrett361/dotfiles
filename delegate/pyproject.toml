@@ -57,6 +57,8 @@ xfail_strict = true
 markers = [
     "live: drives a real harness; needs its binary, login and network",
     "perf: timing and memory measurements, run at stage gates",
+    "linux: runs only on Linux, skipped elsewhere",
+    "macos: runs only on macOS, skipped elsewhere",
     "slow: subprocess lifecycle and soak checks, run at stage gates",
 ]
 

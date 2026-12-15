@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import World, exited
+from conftest import Orchestrator, World, exited
 
 from delegate import supervisor as supervisor_module
 from delegate.config import load_config
@@ -20,7 +20,7 @@ from delegate.model import Owner, Task
 from delegate.routes.native import NativeRoute
 from delegate.store import Store, is_running, proc_ref
 from delegate.supervisor import Deps, supervise
-from delegate.types import ThreadId, TurnStarted
+from delegate.types import ProcRef, ThreadId, TurnStarted
 
 RESET_AT = 1797400000.0
 
@@ -64,7 +64,7 @@ def test_the_owner_exiting_interrupts_the_task_and_stops_every_process(world: Wo
     ended_cleanly(world, task_id, "interrupted")
 
 
-def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: World) -> None:
+def kill_hung_supervisor(world: World) -> tuple[Orchestrator, str, ProcRef]:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@hang")
     thread_id = world.task(task_id).thread_id
@@ -81,10 +81,12 @@ def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: Wo
     while is_running(supervisor):
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    if sys.platform == "linux":
-        world.until(lambda: not is_running(worker))
-    else:
-        assert is_running(worker)
+    return orchestrator, task_id, worker
+
+
+def assert_found_lost_and_worker_stopped(
+    world: World, orchestrator: Orchestrator, task_id: str, worker: ProcRef
+) -> None:
     ran = orchestrator.dg("status", task_id)
     assert ran.code == 1
     lost = ran.json["task"]
@@ -92,6 +94,22 @@ def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: Wo
     assert not is_running(worker)
     orchestrator.kill()
     assert world.all_gone()
+
+
+@pytest.mark.linux
+def test_a_killed_supervisor_takes_its_worker_with_it_on_linux(world: World) -> None:
+    orchestrator, task_id, worker = kill_hung_supervisor(world)
+    world.until(lambda: not is_running(worker))
+    assert_found_lost_and_worker_stopped(world, orchestrator, task_id, worker)
+
+
+@pytest.mark.macos
+def test_a_killed_supervisor_leaves_its_hung_worker_for_the_next_command_on_macos(
+    world: World,
+) -> None:
+    orchestrator, task_id, worker = kill_hung_supervisor(world)
+    assert is_running(worker)
+    assert_found_lost_and_worker_stopped(world, orchestrator, task_id, worker)
 
 
 def test_a_turn_ending_late_after_a_restart_does_not_settle_the_task(world: World) -> None:
@@ -393,7 +411,6 @@ def test_open_records_procs_even_when_native_id_save_fails(
     from collections.abc import Iterable
 
     from delegate.model import Thread
-    from delegate.types import ProcRef
 
     store, deps, task = in_process(world, "@gate", time.time)
     original_save = store.save
@@ -468,7 +485,7 @@ def test_owner_exit_notification_waits_for_process_death(
         False,
         pytest.param(
             True,
-            marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper adoption"),
+            marks=pytest.mark.linux,
         ),
     ],
 )
@@ -587,7 +604,7 @@ def test_a_session_that_fails_to_reopen_reports_the_harness_error(
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper adoption")
+@pytest.mark.linux
 def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
     import psutil
 
@@ -606,7 +623,7 @@ def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
     assert process.is_running() and process.status() != psutil.STATUS_ZOMBIE
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper adoption")
+@pytest.mark.linux
 def test_adopted_zombies_are_reaped_and_workers_and_helpers_left() -> None:
     import subprocess
 

@@ -73,6 +73,7 @@ Metrics belong in the private state folder, or a private `metrics_dir` / `DG_MET
 
 - Tests assert behavior (outputs, state changes, exceptions, side effects), not existence.
 - `slow` marks measured subprocess workflows and soak checks; they remain mandatory in the full gate.
+- `linux` and `macos` mark tests for one platform; `tests/conftest.py` skips them on the other (`tests/test_platform_markers.py`).
 - `live` tests drive real harnesses and skip without their private values; `perf` tests measure time and memory.
 - Process tests run `dg` under the fake harness (`DG_FAKE=1`; `DG_FAKE=<harness>` keeps that real one beside it) and its fake orchestrator through `tests/conftest.py`; a brief's `@` lines script the worker. `uv run python tests/smoke.py` runs end to end.
 - Fix bugs red/green: failing test first, then the fix. A known bug is a `@pytest.mark.xfail(strict=True, reason=...)` test whose reason is a self-contained work item; the fix removes the marker.
