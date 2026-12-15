@@ -163,7 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
             selection.add_argument("--session", action="store_true")
         selection.add_argument("--group")
     gc = add("gc")
-    gc.add_argument("--older-than", default="14d")
+    gc.add_argument("--older-than")
     gc.add_argument("--scratch", action="store_true")
     add("config").add_argument("action", choices=("check",))
     hook = add("hook")
@@ -954,13 +954,15 @@ def duration_s(text: str) -> float:
     return int(number) * DURATION_UNITS[unit]
 
 
-def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome:
+def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import clear_scratch, collect
 
+    if args.scratch and args.older_than is not None:
+        return Refusal(kind="bad_arguments", fields={"detail": "--scratch/--older-than"})
     deleted = (
         clear_scratch(ctx.store)
         if args.scratch
-        else collect(ctx.store, duration_s(args.older_than))
+        else collect(ctx.store, duration_s(args.older_than or "14d"))
     )
     return Outcome(envelope={"ok": True, "deleted": deleted}, text="\n".join(deleted))
 

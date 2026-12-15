@@ -321,3 +321,15 @@ def test_multi_target_refuses_the_whole_batch_over_max_running(world: World) -> 
     assert world.store.tasks().tasks == ()
     assert list(world.store.tasks_dir.iterdir()) == []
     assert list(world.store.threads_dir.iterdir()) == []
+
+
+def test_gc_scratch_refuses_older_than(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    world.settled(task_id)
+    note = world.store.scratch(task_id) / "note"
+    note.write_text("keep")
+    result = owner.dg("gc", "--scratch", "--older-than", "7d")
+    assert result.code != 0
+    assert result.json["error"]["kind"] == "bad_arguments"
+    assert note.read_text() == "keep"
