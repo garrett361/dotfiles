@@ -217,7 +217,7 @@ class FakeWorker(WorkerRole):
 
     @override
     def list_models(self, route: RouteEnv) -> list[ModelInfo]:
-        return [ModelInfo(id=model, price=PRICE, efforts=EFFORTS) for model in MODELS]
+        return [ModelInfo(id=model, price=PRICE) for model in MODELS]
 
     @override
     def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:

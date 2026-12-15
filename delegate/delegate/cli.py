@@ -394,33 +394,22 @@ def parse_effort(raw: str | None) -> str | int | None:
     text = raw.strip()
     if not text:
         raise BadArguments("--effort")
-    if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+    if text.isdecimal() or (text.startswith("-") and text[1:].isdecimal()):
         return int(text)
     return text
 
 
-def format_target_line(target: Mapping[str, object]) -> str:
-    parts = [str(target["name"]), str(target["harness"]), str(target["model"])]
-    if target["effort"] is not None:
-        parts.append(f"effort={target['effort']}")
-    accepted = target["accepted_efforts"]
-    if isinstance(accepted, list) and accepted:
-        parts.append(f"efforts={','.join(str(v) for v in accepted)}")
-    note = str(target["note"])
-    if note:
-        parts.append(note)
-    return "  " + "  ".join(parts)
-
-
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate import registry
-    from delegate.config import config_dir
+    from delegate.config import ConfigIssue, config_dir
     from delegate.delegate import (
         available_targets,
         config_issues,
         orchestrator_caps,
+        resolve_effort,
         target_efforts,
     )
+    from delegate.harnesses.base import EffortDiscoveryError
     from delegate.prompts.render import render_issue
 
     owner = agent_owner(ctx)
@@ -441,15 +430,36 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "push": bool(caps and caps.can_receive_push),
             "wait_command": wait_for(ctx, owner, ["ID"]),
         }
-    issues = config_issues(ctx.config, ctx.harnesses)
-    unavailable = {
-        issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
-        for issue in issues
-    }
+    issues = list(config_issues(ctx.config, ctx.harnesses))
     route_map = registry.routes(ctx.config, ctx.environ)
     targets = []
+    target_lines: list[str] = []
     for target in available_targets(ctx.config, ctx.harnesses):
-        accepted = target_efforts(target, ctx.harnesses, route_map)
+        effort_error: str | None = None
+        try:
+            accepted = target_efforts(target, ctx.harnesses, route_map)
+        except EffortDiscoveryError as error:
+            accepted = None
+            effort_error = error.detail
+            issues.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=error.detail,
+                )
+            )
+        else:
+            if target.effort is not None:
+                checked = resolve_effort(target.effort, target, accepted)
+                if isinstance(checked, Refusal):
+                    issues.append(
+                        ConfigIssue(
+                            kind="invalid_value",
+                            where=f"targets.{target.name}.effort",
+                            detail=f"{target.effort} not in {checked.fields['accepted']}",
+                        )
+                    )
+        effective_mode = target.mode or target.mode_limit
         targets.append(
             {
                 "name": target.name,
@@ -458,11 +468,29 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "route": target.route,
                 "mode": target.mode,
                 "mode_limit": target.mode_limit,
+                "effective_mode": effective_mode,
                 "effort": target.effort,
                 "accepted_efforts": None if accepted is None else list(accepted),
+                "effort_error": effort_error,
                 "note": target.note,
             }
         )
+        parts = [target.name, target.harness, target.model]
+        if target.mode is not None:
+            parts.append(f"mode={effective_mode}")
+        if target.effort is not None:
+            parts.append(f"effort={target.effort}")
+        if accepted:
+            parts.append(f"efforts={','.join(str(v) for v in accepted)}")
+        elif effort_error is not None:
+            parts.append(f"effort_error={effort_error}")
+        if target.note:
+            parts.append(target.note)
+        target_lines.append("  " + "  ".join(parts))
+    unavailable = {
+        issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
+        for issue in issues
+    }
     after = say(ctx, PromptKey.NEXT_DELEGATE)
     envelope = {
         "ok": True,
@@ -483,7 +511,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")
     lines.append("targets:")
-    lines += [format_target_line(t) for t in targets]
+    lines += target_lines
     lines += [f"unavailable: {message}" for message in unavailable.values()]
     lines.append(f"next: {after}")
     return Outcome(envelope=envelope, text="\n".join(lines))
@@ -521,7 +549,6 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome:
                     "id": model.id,
                     "endpoint": model.endpoint,
                     "price": price,
-                    "efforts": list(model.efforts),
                 }
             )
     rows = [
@@ -530,7 +557,6 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome:
                 str(m["harness"]),
                 str(m["id"]),
                 str(m["endpoint"] or ""),
-                ",".join(str(v) for v in m["efforts"]) if isinstance(m["efforts"], list) else "",
             ]
         ).rstrip("\t")
         for m in found
@@ -808,11 +834,13 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome:
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
     from delegate.config import ConfigIssue, check_config, config_path
+    from delegate.delegate import target_effort_issues
     from delegate.prompts.render import render_issue
 
     config, issues = check_config(environ=environ)
     if config is not None:
         harnesses = registry.harnesses(environ)
+        routes = registry.routes(config, environ)
         issues = (
             *issues,
             *(
@@ -820,6 +848,7 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
                 for name, target in config.targets.items()
                 if target.harness not in harnesses
             ),
+            *target_effort_issues(config, harnesses, routes),
         )
     prompts_dir = config.prompts_dir if config else None
     found = [

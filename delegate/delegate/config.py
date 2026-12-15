@@ -9,7 +9,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from delegate.types import FORBID, ConfigIssueKind, Effort, RuntimeMode
+from delegate.types import FORBID, RUNTIME_MODES, ConfigIssueKind, Effort, RuntimeMode
 
 if TYPE_CHECKING:
     from pydantic import SecretStr, TypeAdapter
@@ -179,6 +179,7 @@ def check_config(
     if config is not None:
         config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
+        issues += pinned_mode_issues(config)
     refused = any(issue.refuses for issue in issues)
     return (None if refused else config), tuple(issues)
 
@@ -321,8 +322,6 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
                         detail="invalid effort",
                     )
                 )
-        if any(issue.refuses for issue in issues):
-            return None
     if isinstance(shaped.get("prompts_dir"), str):
         shaped["prompts_dir"] = str(Path(shaped["prompts_dir"]).expanduser())
     try:
@@ -348,6 +347,19 @@ def unknown_routes(config: Config) -> list[ConfigIssue]:
         ConfigIssue(kind="unknown_route", where=where, detail=route)
         for where, route in uses
         if route != NATIVE_ROUTE and route not in config.routes
+    ]
+
+
+def pinned_mode_issues(config: Config) -> list[ConfigIssue]:
+    return [
+        ConfigIssue(
+            kind="invalid_value",
+            where=f"targets.{name}.mode",
+            detail=f"{target.mode} > {target.mode_limit}",
+        )
+        for name, target in config.targets.items()
+        if target.mode is not None
+        and RUNTIME_MODES.index(target.mode) > RUNTIME_MODES.index(target.mode_limit)
     ]
 
 

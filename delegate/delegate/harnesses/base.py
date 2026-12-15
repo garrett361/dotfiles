@@ -57,12 +57,19 @@ class ProcInfo:
     exe: str
 
 
+class EffortDiscoveryError(RuntimeError):
+    """A harness probe failed, so accepted effort values could not be checked."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ModelInfo:
     id: str
     endpoint: str | None = None
     price: Price | None = None
-    efforts: tuple[Effort, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

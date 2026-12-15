@@ -1,5 +1,6 @@
 """prime-agent: its command, capabilities and orchestrator role."""
 
+import asyncio
 import contextlib
 import json
 import os
@@ -27,14 +28,13 @@ from delegate.harnesses.acp import (
     option_value,
     passed_env,
     probe_acp,
-    read_effort_cache,
+    probe_cached,
     run_command,
-    run_probe,
     set_effort,
     text_of,
-    write_effort_cache,
 )
 from delegate.harnesses.base import (
+    EffortDiscoveryError,
     Harness,
     OrchestratorCapabilities,
     OrchestratorRole,
@@ -100,60 +100,64 @@ class PrimeAgentWorker(AcpWorker):
 
     def __init__(self, binary: str = BINARY) -> None:
         super().__init__(binary)
-        self._probed: dict[str, tuple[Effort, ...]] = {}
+        self._probed: dict[str, tuple[Effort, ...] | EffortDiscoveryError | None] = {}
 
     @override
     def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
         provider = target.options.get(PROVIDER_OPTION)
         key = f"{provider or ''}:{target.model}"
         if key in self._probed:
-            return self._probed[key]
+            cached = self._probed[key]
+            if isinstance(cached, EffortDiscoveryError):
+                raise cached
+            return cached
         version = installed_version(self.binary) if self.binary == BINARY else ""
-        cached = read_effort_cache(NAME, version) if version else {}
-        if key in cached:
-            self._probed |= cached
-            return cached[key]
-        folder = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgpa-"))
-        socket = folder / "d.sock"
-        sessions = folder / "sessions"
-        sessions.mkdir()
-        env = {
-            **os.environ,
-            **passed_env(target.options),
-            SOCKET_ENV: str(socket),
-            SESSION_DIR_ENV: str(sessions),
-        }
-        argv = [self.binary, "--mode", "acp", "--model", target.model]
-        if provider:
-            argv += ["--provider", provider]
-        argv += ["--daemon-socket", str(socket)]
+
+        def run() -> dict[str, tuple[Effort, ...]] | None:
+            folder = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgpa-"))
+            socket = folder / "d.sock"
+            sessions = folder / "sessions"
+            sessions.mkdir()
+            env = {
+                **os.environ,
+                **passed_env(target.options),
+                SOCKET_ENV: str(socket),
+                SESSION_DIR_ENV: str(sessions),
+            }
+            argv = [self.binary, "--mode", "acp", "--model", target.model]
+            if provider:
+                argv += ["--provider", provider]
+            argv += ["--daemon-socket", str(socket)]
+            try:
+                found = asyncio.run(
+                    probe_acp(
+                        argv,
+                        env=env,
+                        cwd=folder,
+                        model_select=lambda opt: model_value(opt, target.model, provider),
+                    )
+                )
+            finally:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(
+                        [self.binary, "shutdown", "--force"],
+                        env=env,
+                        capture_output=True,
+                        timeout=QUERY_TIMEOUT_S,
+                        check=False,
+                    )
+                shutil.rmtree(folder, ignore_errors=True)
+            if not found or "" not in found:
+                return None
+            return {key: found[""]}
+
         try:
-            found = run_probe(
-                probe_acp(
-                    argv,
-                    env=env,
-                    cwd=folder,
-                    model_select=lambda opt: model_value(opt, target.model, provider),
-                )
-            )
-        finally:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
-                    [self.binary, "shutdown", "--force"],
-                    env=env,
-                    capture_output=True,
-                    timeout=QUERY_TIMEOUT_S,
-                    check=False,
-                )
-            shutil.rmtree(folder, ignore_errors=True)
-        if not found:
-            return None
-        values = found.get("")
-        if values is None:
-            return None
+            found = probe_cached(NAME, version, run, key=key)
+        except EffortDiscoveryError as error:
+            self._probed[key] = error
+            raise
+        values = found.get(key) if found else None
         self._probed[key] = values
-        if version:
-            write_effort_cache(NAME, version, {**cached, **self._probed})
         return values
 
     @override
@@ -232,7 +236,7 @@ class PrimeAgentWorker(AcpWorker):
                 raise HarnessError("protocol", spec.target.model)
             params = {"sessionId": session.native_id, "configId": MODEL_CONFIG, "value": value}
             reply = await session.request("session/set_config_option", params)
-            options = [as_dict(o) for o in as_list(as_dict(reply).get("configOptions"))] or options
+            options = [as_dict(o) for o in as_list(as_dict(reply).get("configOptions"))]
         await set_effort(session, options)
 
     async def listed(self, spec: SessionSpec, native_id: str) -> Json | None:

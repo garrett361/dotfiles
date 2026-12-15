@@ -833,7 +833,7 @@ class CodexWorker(WorkerRole):
         if route.base_url:
             return []
         return [
-            ModelInfo(id=str(model["slug"]), efforts=model_efforts(model))
+            ModelInfo(id=str(model["slug"]))
             for model in cached_models()
             if model.get("visibility") == "list"
         ]

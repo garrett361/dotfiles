@@ -1,25 +1,27 @@
 """The Agent Client Protocol worker client shared by agy and prime-agent."""
 
 import asyncio
-import concurrent.futures
 import contextlib
+import fcntl
 import itertools
 import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 from abc import abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal, TypeVar
+from typing import IO, TYPE_CHECKING, Any, Literal
 
 from typing_extensions import override
 
 from delegate.harnesses.base import (
+    EffortDiscoveryError,
     ModelInfo,
     Session,
     SessionSpec,
@@ -56,12 +58,12 @@ if TYPE_CHECKING:
 Json = dict[str, Any]
 Disposition = Literal["allow", "ask", "deny"]
 Outcome = Literal["completed", "failed", "interrupted"]
-T = TypeVar("T")
 
 PROTOCOL_VERSION = 1
 CLIENT_INFO = {"name": "dg", "version": "1"}
 RECORD_ENV = "DG_RECORD_DIR"
 STATE_ENV = "DG_STATE_DIR"
+DEFAULT_STATE = "~/.local/state/delegate"
 EFFORT_CACHE_FILE = "efforts.json"
 EFFORT_IDS = ("thought_level", "reasoningEffort", "reasoning_effort")
 EFFORT_CATEGORIES = ("thought_level",)
@@ -916,16 +918,6 @@ def installed_version(binary: str) -> str:
     return found.stdout.strip()
 
 
-def run_probe(coro: Coroutine[Any, Any, T]) -> T:
-    """Run an async probe even when called from an active event loop."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
 async def probe_acp(
     argv: Sequence[str],
     *,
@@ -941,8 +933,8 @@ async def probe_acp(
 
     try:
         process = await spawn(argv, env=env, cwd=cwd)
-    except OSError:
-        return None
+    except OSError as error:
+        raise EffortDiscoveryError(str(error) or type(error).__name__) from error
     conn: Connection | None = None
     try:
         assert process.stdin is not None and process.stdout is not None
@@ -986,10 +978,10 @@ async def probe_acp(
                             conn.send_request("session/set_config_option", params), PROBE_TIMEOUT_S
                         )
                     )
-                    model_opts = [
-                        as_dict(o) for o in as_list(reply.get("configOptions"))
-                    ] or options
+                    model_opts = [as_dict(o) for o in as_list(reply.get("configOptions"))]
                     current = model
+                    if not model_opts:
+                        continue
                 opt = effort_option(model_opts)
                 found[model] = option_values(opt) if opt is not None else ()
             return found
@@ -1004,11 +996,14 @@ async def probe_acp(
                         conn.send_request("session/set_config_option", params), PROBE_TIMEOUT_S
                     )
                 )
-                options = [as_dict(o) for o in as_list(reply.get("configOptions"))] or options
+                model_opts = [as_dict(o) for o in as_list(reply.get("configOptions"))]
+                if not model_opts:
+                    return None
+                options = model_opts
         opt = effort_option(options)
         return {"": option_values(opt) if opt is not None else ()}
-    except (OSError, TimeoutError, ConnectionError, RequestError, ValueError):
-        return None
+    except (OSError, TimeoutError, ConnectionError, RequestError, ValueError) as error:
+        raise EffortDiscoveryError(str(error) or type(error).__name__) from error
     finally:
         if conn is not None:
             with contextlib.suppress(OSError, ConnectionError):
@@ -1016,17 +1011,34 @@ async def probe_acp(
         await end(process)
 
 
-def cache_path(harness: str) -> Path | None:
-    root = os.environ.get(STATE_ENV)
-    if not root:
-        return None
+def probe_cached(
+    harness: str,
+    version: str,
+    run: Callable[[], dict[str, tuple[Effort, ...]] | None],
+    *,
+    key: str | None = None,
+) -> dict[str, tuple[Effort, ...]] | None:
+    """Read the versioned effort cache, else run the probe and update the cache."""
+    cached = read_effort_cache(harness, version) if version else {}
+    if key is None and cached:
+        return cached
+    if key is not None and key in cached:
+        return cached
+    found = run()
+    if found and version:
+        write_effort_cache(harness, version, found)
+    return found
+
+
+def cache_path(harness: str) -> Path:
+    root = os.environ.get(STATE_ENV) or DEFAULT_STATE
     return Path(root).expanduser() / harness / EFFORT_CACHE_FILE
 
 
 def read_effort_cache(harness: str, version: str) -> dict[str, tuple[Effort, ...]]:
-    path = cache_path(harness)
-    if path is None or not version:
+    if not version:
         return {}
+    path = cache_path(harness)
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -1051,15 +1063,29 @@ def read_effort_cache(harness: str, version: str) -> dict[str, tuple[Effort, ...
 def write_effort_cache(
     harness: str, version: str, entries: Mapping[str, tuple[Effort, ...]]
 ) -> None:
-    path = cache_path(harness)
-    if path is None or not version:
+    if not version:
         return
+    path = cache_path(harness)
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        payload = {"version": version, "entries": {k: list(v) for k, v in entries.items()}}
-        tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(payload))
-        tmp.chmod(0o600)
-        os.replace(tmp, path)
+        lock_path = path.with_suffix(".lock")
+        with lock_path.open("a+") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                merged = {**read_effort_cache(harness, version), **entries}
+                payload = {"version": version, "entries": {k: list(v) for k, v in merged.items()}}
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+                )
+                tmp = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "w") as handle:
+                        handle.write(json.dumps(payload))
+                    tmp.chmod(0o600)
+                    os.replace(tmp, path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
     except OSError:
         return

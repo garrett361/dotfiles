@@ -74,7 +74,7 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     assert "efforts=low,medium,high" in text_caps
 
     models = orchestrator.dg("models", "--harness", "fake").json["models"]
-    assert all(m["efforts"] == ["low", "medium", "high"] for m in models)
+    assert all("efforts" not in m for m in models)
 
     default_id = orchestrator.delegate("@effort", target="smart")
     assert world.settled(default_id).result == '"high"'
@@ -193,10 +193,7 @@ def test_codex_worker_reads_effort_levels_from_cache_and_maps_target_effort(
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     worker = CodexWorker()
     models = worker.list_models(RouteEnv())
-    assert [(m.id, m.efforts) for m in models] == [
-        ("gpt-test-a", ("low", "ultra")),
-        ("gpt-test-b", ("medium", "high")),
-    ]
+    assert [m.id for m in models] == ["gpt-test-a", "gpt-test-b"]
     a = Target(name="a", harness="codex", model="gpt-test-a", effort="ultra")
     assert worker.effort_values(a, RouteEnv()) == ("low", "ultra")
     assert worker.effort_values(a, RouteEnv(base_url="https://llm.example.com/v1")) is None
@@ -426,3 +423,332 @@ def test_prime_agent_worker_discovers_efforts_and_sets_thought_level(tmp_path: P
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     sets = [c["params"] for c in calls if c.get("method") == "session/set_config_option"]
     assert sets == [{"sessionId": "pa1", "configId": "thought_level", "value": "max"}]
+
+
+def test_effort_cache_uses_default_state_dir_when_env_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.harnesses.acp import cache_path, read_effort_cache, write_effort_cache
+
+    monkeypatch.delenv("DG_STATE_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = cache_path("agy")
+    assert path == tmp_path / ".local" / "state" / "delegate" / "agy" / "efforts.json"
+    write_effort_cache("agy", "1.0.0", {"gemini-4-neon": ("low", "medium", "high", "xhigh")})
+    assert path.is_file()
+    assert read_effort_cache("agy", "1.0.0") == {
+        "gemini-4-neon": ("low", "medium", "high", "xhigh")
+    }
+
+
+def test_effort_cache_concurrent_writers_merge_without_corruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from delegate.harnesses.acp import cache_path, read_effort_cache, write_effort_cache
+
+    monkeypatch.setenv("DG_STATE_DIR", str(tmp_path / "state"))
+    workers = 8
+    barrier = threading.Barrier(workers)
+    errors: list[Exception] = []
+
+    def writer(idx: int) -> None:
+        try:
+            barrier.wait()
+            for round_i in range(5):
+                write_effort_cache("agy", "1.0.0", {f"m-{idx}-{round_i}": ("low", "high")})
+        except (OSError, ValueError) as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
+    path = cache_path("agy")
+    assert path is not None and path.is_file()
+    json.loads(path.read_text())
+    leftovers = list(path.parent.glob("*.tmp"))
+    assert leftovers == []
+    loaded = read_effort_cache("agy", "1.0.0")
+    expected_keys = {f"m-{i}-{r}" for i in range(workers) for r in range(5)}
+    assert set(loaded) == expected_keys
+
+
+def test_failed_probe_is_memoized_per_process(tmp_path: Path) -> None:
+    from delegate.harnesses.base import EffortDiscoveryError
+
+    counter = tmp_path / "count.txt"
+    agent = tmp_path / "failing-agy"
+    agent.write_text(
+        textwrap.dedent(
+            f"""\
+            #!/usr/bin/env python3
+            import sys
+            with open({str(counter)!r}, "a") as f:
+                f.write("1\\n")
+            sys.exit(1)
+            """
+        )
+    )
+    agent.chmod(0o755)
+    worker = AgyWorker(binary=str(agent))
+    target = Target(name="neon", harness="agy", model="gemini-4-neon")
+    with pytest.raises(EffortDiscoveryError):
+        worker.effort_values(target, RouteEnv())
+    with pytest.raises(EffortDiscoveryError):
+        worker.effort_values(target, RouteEnv())
+    assert len(counter.read_text().splitlines()) == 1
+
+
+def test_probe_does_not_reuse_stale_options_across_models(tmp_path: Path) -> None:
+    agent = tmp_path / "stale-agy"
+    agent.write_text(
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json, sys
+            for line in sys.stdin:
+                msg = json.loads(line)
+                m, mid = msg.get("method"), msg.get("id")
+                if mid is None:
+                    continue
+                if m == "initialize":
+                    res = {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {},
+                        "agentInfo": {"name": "a", "version": "1.0"},
+                    }
+                elif m == "session/new":
+                    res = {
+                        "sessionId": "s1",
+                        "configOptions": [
+                            {"id": "model", "type": "select", "currentValue": "m1",
+                             "options": [{"value": "m1"}, {"value": "m2"}]},
+                            {"id": "thought_level", "category": "thought_level",
+                             "type": "select", "currentValue": "low",
+                             "options": [{"value": "low"}, {"value": "high"}]},
+                        ],
+                    }
+                elif m == "session/set_config_option":
+                    res = {}
+                else:
+                    res = {}
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+                sys.stdout.flush()
+            """
+        )
+    )
+    agent.chmod(0o755)
+    worker = AgyWorker(binary=str(agent))
+    assert worker.catalog() == {"m1": ("low", "high")}
+
+
+def test_invalid_effort_refuses_fail_fast_with_accepted_in_next_and_no_side_effects(
+    tmp_path: Path,
+) -> None:
+    from delegate.config import Config
+    from delegate.delegate import DelegateRequest, Services, delegate
+    from delegate.harnesses.fake import FakeHarness
+    from delegate.model import Owner
+    from delegate.prompts.render import render_error
+    from delegate.routes.native import NativeRoute
+    from delegate.store import Store
+    from delegate.types import ProcRef, Refusal
+
+    target = Target(
+        name="t",
+        harness="fake",
+        model="m",
+        options={"efforts": "low,medium,high"},
+    )
+    config = Config(targets={"t": target})
+    store = Store(tmp_path / "state")
+    spawned: list[object] = []
+
+    async def fake_spawn(*args: object, **kwargs: object) -> None:
+        spawned.append((args, kwargs))
+
+    services = Services(
+        config=config,
+        store=store,
+        harnesses={"fake": FakeHarness()},
+        routes={"native": NativeRoute()},
+        spawn=fake_spawn,
+        environ={},
+        config_dir=tmp_path,
+    )
+    owner = Owner(
+        harness="fake",
+        session="s1",
+        proc=ProcRef(pid=1, start_key="0", started=0.0, host="local"),
+        parent_thread=None,
+    )
+    req = DelegateRequest(brief="hi", title="hi", cwd=tmp_path, target="t", effort="bogus")
+    result = asyncio.run(delegate(req, owner=owner, services=services))
+    assert isinstance(result, Refusal)
+    assert result.kind == "effort_unsupported"
+    rendered = render_error(result, audience_harness=None, prompts_dir=None)
+    assert "low, medium, high" in rendered.message
+    assert "low, medium, high" in rendered.next
+    assert store.tasks().tasks == ()
+    assert list((tmp_path / "state" / "tasks").iterdir()) == []
+    assert list((tmp_path / "state" / "threads").iterdir()) == []
+    assert spawned == []
+
+
+def test_discovery_failure_refuses_effort_unchecked_without_side_effects(
+    tmp_path: Path,
+) -> None:
+    from delegate.config import Config
+    from delegate.delegate import DelegateRequest, Services, delegate
+    from delegate.harnesses.base import EffortDiscoveryError
+    from delegate.harnesses.fake import FakeHarness
+    from delegate.model import Owner
+    from delegate.routes.native import NativeRoute
+    from delegate.store import Store
+    from delegate.types import Effort, ProcRef, Refusal
+
+    class FailingHarness(FakeHarness):
+        def __init__(self) -> None:
+            super().__init__()
+            self._worker = self.worker
+
+            def fail_efforts(target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+                raise EffortDiscoveryError("probe timed out")
+
+            self._worker.effort_values = fail_efforts  # type: ignore[method-assign]
+
+    target = Target(name="t", harness="fake", model="m")
+    config = Config(targets={"t": target})
+    store = Store(tmp_path / "state")
+    spawned: list[object] = []
+
+    async def fake_spawn(*args: object, **kwargs: object) -> None:
+        spawned.append((args, kwargs))
+
+    services = Services(
+        config=config,
+        store=store,
+        harnesses={"fake": FailingHarness()},
+        routes={"native": NativeRoute()},
+        spawn=fake_spawn,
+        environ={},
+        config_dir=tmp_path,
+    )
+    owner = Owner(
+        harness="fake",
+        session="s1",
+        proc=ProcRef(pid=1, start_key="0", started=0.0, host="local"),
+        parent_thread=None,
+    )
+    req = DelegateRequest(brief="hi", title="hi", cwd=tmp_path, target="t", effort="high")
+    result = asyncio.run(delegate(req, owner=owner, services=services))
+    assert isinstance(result, Refusal)
+    assert result.kind == "effort_unchecked"
+    assert "probe timed out" in result.fields["detail"]
+    assert store.tasks().tasks == ()
+    assert list((tmp_path / "state" / "tasks").iterdir()) == []
+    assert list((tmp_path / "state" / "threads").iterdir()) == []
+    assert spawned == []
+
+
+def test_config_check_reports_unaccepted_default_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    from delegate.cli import main
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.toml").write_text(
+        textwrap.dedent(
+            """\
+            [targets.t]
+            harness = "fake"
+            model = "m"
+            effort = "bogus"
+            [targets.t.options]
+            efforts = "low,high"
+            """
+        )
+    )
+    env = {
+        "DG_FAKE": "1",
+        "DG_CONFIG_DIR": str(cfg_dir),
+        "DG_STATE_DIR": str(tmp_path / "state"),
+    }
+    for key, val in env.items():
+        monkeypatch.setenv(key, val)
+    buf = io.StringIO()
+    monkeypatch.setattr("sys.stdout", buf)
+    main(["config", "check", "--json"])
+    data = json.loads(buf.getvalue())
+    assert any(issue["where"] == "targets.t.effort" for issue in data["issues"])
+
+
+def test_parse_effort_only_parses_decimal_digits_as_int() -> None:
+    from delegate.cli import parse_effort
+
+    assert parse_effort("2") == 2
+    assert parse_effort("-1") == -1
+    assert parse_effort("²") == "²"
+    assert parse_effort("-²") == "-²"
+
+
+def test_config_check_flags_pinned_mode_above_mode_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    from delegate.cli import main
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.toml").write_text(
+        textwrap.dedent(
+            """\
+            [targets.t]
+            harness = "fake"
+            model = "m"
+            mode = "full-access"
+            mode_limit = "approval-required"
+            """
+        )
+    )
+    monkeypatch.setenv("DG_FAKE", "1")
+    monkeypatch.setenv("DG_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setenv("DG_STATE_DIR", str(tmp_path / "state"))
+    buf = io.StringIO()
+    monkeypatch.setattr("sys.stdout", buf)
+    main(["config", "check", "--json"])
+    data = json.loads(buf.getvalue())
+    assert any(issue["where"] == "targets.t.mode" for issue in data["issues"])
+
+
+def test_config_build_reports_other_issues_alongside_blank_effort(tmp_path: Path) -> None:
+    from delegate.config import check_config
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.toml").write_text(
+        textwrap.dedent(
+            """\
+            [limits]
+            max_running = "bad"
+            [targets.t]
+            harness = "fake"
+            model = "m"
+            effort = "   "
+            """
+        )
+    )
+    config, issues = check_config(environ={"DG_CONFIG_DIR": str(cfg_dir)})
+    assert config is None
+    wheres = {issue.where for issue in issues}
+    assert "targets.t.effort" in wheres
+    assert "limits.max_running" in wheres

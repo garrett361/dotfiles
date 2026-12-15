@@ -13,7 +13,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from typing_extensions import TypedDict
 
-from delegate.config import config_dir
+from delegate.config import ConfigIssue, config_dir
 from delegate.delegate import (
     DelegateRequest,
     Services,
@@ -32,6 +32,7 @@ from delegate.delegate import (
 )
 from delegate.delegate import answer as answer_task
 from delegate.delegate import wait as wait_tasks
+from delegate.harnesses.base import EffortDiscoveryError
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
 from delegate.prompts.render import render_issue, render_tool, render_tool_error
@@ -354,12 +355,22 @@ class Tools:
             session=owner.session,
             push=caps is not None and caps.can_receive_push,
         )
-        issues = config_issues(config, services.harnesses)
+        issues = list(config_issues(config, services.harnesses))
         targets = []
         for target in available_targets(config, services.harnesses):
-            accepted = await asyncio.to_thread(
-                target_efforts, target, services.harnesses, services.routes
-            )
+            try:
+                accepted = await asyncio.to_thread(
+                    target_efforts, target, services.harnesses, services.routes
+                )
+            except EffortDiscoveryError as error:
+                accepted = None
+                issues.append(
+                    ConfigIssue(
+                        kind="invalid_value",
+                        where=f"targets.{target.name}.effort",
+                        detail=error.detail,
+                    )
+                )
             targets.append(
                 TargetResult(
                     name=target.name,

@@ -1,1 +1,1 @@
-dg capabilities --json
+dg delegate {target} --effort "{accepted}"

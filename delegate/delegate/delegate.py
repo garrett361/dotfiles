@@ -28,7 +28,12 @@ from delegate.control import (
     call,
     socket_path,
 )
-from delegate.harnesses.base import Harnesses, OrchestratorCapabilities, WorkerCapabilities
+from delegate.harnesses.base import (
+    EffortDiscoveryError,
+    Harnesses,
+    OrchestratorCapabilities,
+    WorkerCapabilities,
+)
 from delegate.machine import Sent, lost, new_task
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
@@ -184,12 +189,9 @@ def target_efforts(
 
 
 def resolve_effort(
-    requested: Effort | None, target: Target, accepted: tuple[Effort, ...] | None
-) -> Effort | Refusal | None:
+    wanted: Effort, target: Target, accepted: tuple[Effort, ...] | None
+) -> Effort | Refusal:
     """Pass through the effective effort unchanged, refusing if not in advertised values."""
-    wanted = target.effort if requested is None else requested
-    if wanted is None:
-        return None
     if accepted is None:
         return wanted
     for choice in accepted:
@@ -203,6 +205,37 @@ def resolve_effort(
         kind="effort_unsupported",
         fields={"effort": str(wanted), "target": target.name, "accepted": listed},
     )
+
+
+def target_effort_issues(
+    config: Config, harnesses: Harnesses, routes: Mapping[str, Route]
+) -> tuple[ConfigIssue, ...]:
+    """Config issues for targets whose configured default effort is unaccepted or unchecked."""
+    found: list[ConfigIssue] = []
+    for target in available_targets(config, harnesses):
+        if target.effort is None:
+            continue
+        try:
+            accepted = target_efforts(target, harnesses, routes)
+        except EffortDiscoveryError as error:
+            found.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=error.detail,
+                )
+            )
+            continue
+        checked = resolve_effort(target.effort, target, accepted)
+        if isinstance(checked, Refusal):
+            found.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=f"{target.effort} not in {checked.fields['accepted']}",
+                )
+            )
+    return tuple(found)
 
 
 def match_model(model: str, known: Sequence[str], harness: str) -> str | Refusal:
@@ -418,8 +451,14 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         return modes
     wanted_effort = target.effort if req.effort is None else req.effort
     if wanted_effort is not None:
-        accepted = await asyncio.to_thread(target_efforts, target, harnesses, routes)
-        effort = resolve_effort(req.effort, target, accepted)
+        try:
+            accepted = await asyncio.to_thread(target_efforts, target, harnesses, routes)
+        except EffortDiscoveryError as error:
+            return Refusal(
+                kind="effort_unchecked",
+                fields={"target": target.name, "detail": error.detail},
+            )
+        effort = resolve_effort(wanted_effort, target, accepted)
         if isinstance(effort, Refusal):
             return effort
         target = replace(target, effort=effort)
