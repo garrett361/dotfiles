@@ -1,0 +1,13 @@
+{"type": "transcript_start", "provider": "claude", "protocol": "stream-json", "version": "2.1.347", "scenario": "usage_limit"}
+{"type": "expect_outbound", "frame": {"type": "spawn", "argv": ["claude", "--output-format", "stream-json", "--verbose", "--model=claude-haiku-5-5", "--permission-prompt-tool=stdio", "--permission-mode=bypassPermissions", "--session-id=<id:1>", "--setting-sources=user,project,local", "--allow-dangerously-skip-permissions", "--input-format", "stream-json"]}}
+{"type": "expect_outbound", "frame": {"type": "control_request", "request_id": "<id:2>", "request": {"subtype": "initialize", "hooks": null}}}
+{"type": "emit_inbound", "frame": {"type": "control_response", "response": {"subtype": "success", "request_id": "<id:2>"}}}
+{"type": "expect_outbound", "frame": {"type": "user", "message": {"role": "user", "content": "Reply with exactly the word PONG."}, "parent_tool_use_id": null, "session_id": "<id:1>", "uuid": "<id:3>"}}
+{"type": "emit_inbound", "frame": {"type": "command_lifecycle", "command_uuid": "<id:3>", "state": "queued"}}
+{"type": "emit_inbound", "frame": {"type": "command_lifecycle", "command_uuid": "<id:3>", "state": "started"}}
+{"type": "emit_inbound", "frame": {"type": "system", "subtype": "init", "session_id": "<id:1>", "model": "claude-haiku-5-5", "apiKeySource": "none", "permissionMode": "bypassPermissions", "user_message_uuids": ["<id:3>"]}}
+{"type": "emit_inbound", "frame": {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 2000000000}}}
+{"type": "emit_inbound", "frame": {"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit", "user_message_uuids": ["<id:3>"], "api_error_params": {"rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 2000003600}}, "message": {"content": [{"type": "text", "text": "You've hit your session limit"}]}}}
+{"type": "emit_inbound", "frame": {"type": "result", "subtype": "success", "is_error": true, "user_message_uuid": "<id:3>", "user_message_uuids": ["<id:3>"], "terminal_reason": "api_error", "api_error_status": 429, "modelUsage": {}, "model_usage_since_last_result": {}}}
+{"type": "emit_inbound", "frame": {"type": "command_lifecycle", "command_uuid": "<id:3>", "state": "completed"}}
+{"type": "runtime_exit", "status": "cancelled"}
