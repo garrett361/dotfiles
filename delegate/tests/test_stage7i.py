@@ -217,7 +217,7 @@ def test_reducer_prompt_names_inputs(world: World) -> None:
     from tests.test_failure_paths import in_process
 
     store, deps, task = in_process(world, "@say reduce", time.time)
-    source = replace(task, status="completed", result="input")
+    source = replace(task, status="completed", result="input", delivery="read")
     store.save(source)
     task = replace(task, after=(source.id,))
 
@@ -437,3 +437,20 @@ def test_agy_steer_final_usage_is_complete(tmp_path: Path) -> None:
     assert usage is not None
     assert usage.status == "complete"
     assert (usage.input_tokens, usage.output_tokens) == (10, 2)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_reducer_consumes_source_delivery(world: World, closed: bool) -> None:
+    owner = world.orchestrator()
+    owner.inbox_path.mkdir()
+    source = owner.dg("delegate", "fake", input="@say input").json["task_id"]
+    world.settled(source)
+    world.until(lambda: world.task(source).delivery == "pending")
+    if closed:
+        owner.dg("close", source)
+    reducer = owner.dg("delegate", "fake", "--after", source, input="@say reduced").json["task_id"]
+    world.settled(reducer)
+    assert world.task(source).delivery == "read"
+    assert source not in {row["task_id"] for row in owner.dg("ls", "--pending").json["tasks"]}
+    result = owner.dg("wait", "--timeout", "0.1")
+    assert {task["id"] for task in result.json["tasks"]} == {reducer}

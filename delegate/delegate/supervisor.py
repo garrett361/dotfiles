@@ -597,6 +597,27 @@ class Shell:
                     return self.store.mark_lost(task.id, lost)
                 await asyncio.sleep(0.05)
 
+    async def consume(self, task: Task) -> None:
+        async with asyncio.timeout(EFFECT_TIMEOUT_S):
+            while self.store.task(task.id).delivery == "pending":
+                try:
+                    response = await call(
+                        socket_path(self.store.root, task.thread_id, self.deps.environ),
+                        WaitRequest(task_id=task.id),
+                        EFFECT_TIMEOUT_S,
+                    )
+                    if response.task is not None:
+                        return
+                except (Unreachable, TimeoutError):
+                    pass
+                with self.store.lock(self.store.thread(task.thread_id).owner):
+                    latest = self.store.latest(task.thread_id)
+                    if latest.supervisor is None or provably_dead(latest.supervisor):
+                        found = self.store.task(task.id)
+                        self.store.save(replace(found, delivery="read"))
+                        return
+                await asyncio.sleep(0.05)
+
     async def begin(self, task: Task) -> None:
         inputs = await asyncio.gather(*(self.dependency(task_id) for task_id in task.after))
         if inputs:
@@ -616,6 +637,7 @@ class Shell:
                     }
                 )
             write_atomic(folder / "manifest.json", json.dumps(manifest))
+            await asyncio.gather(*(self.consume(source) for source in inputs))
         text = self.store.prompt(task.id)
         if inputs:
             text += "\n\n" + render(
