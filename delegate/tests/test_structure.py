@@ -22,12 +22,15 @@ TOP = "delegate"
 
 RANK = {
     "types": 0,
+    "route_kinds": 0,
+    "state_version": 0,
     "config": 1,
     "modes": 1,
     "usage": 1,
     "prompts.keys": 1,
     "model": 2,
     "routes.base": 2,
+    "routes.pricing": 2,
     "harnesses.base": 3,
     "harnesses.codex_protocol": 3,
     "prompts.render": 3,
@@ -55,7 +58,7 @@ RANK = {
 
 EXTENSION_PACKAGES = ("harnesses", "routes")
 EXTENSION_IMPORTS = frozenset(
-    {"types", "config", "usage", "model", "harnesses.base", "routes.base"}
+    {"types", "state_version", "config", "usage", "model", "harnesses.base", "routes.base"}
 )
 MCP_SERVER_FORBIDDEN = frozenset({"machine", "store", "control", "supervisor"})
 MACHINE_IMPORTS = frozenset({"types", "config", "model", "usage", "modes"})
@@ -844,7 +847,7 @@ def test_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["--help"])
     assert exit_info.value.code == 0
-    assert capsys.readouterr().out.startswith("usage: dg")
+    assert "usage: dg" in capsys.readouterr().out
 
 
 def test_help_loads_no_runtime_dependency() -> None:

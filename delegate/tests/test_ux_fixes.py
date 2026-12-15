@@ -1,0 +1,415 @@
+import asyncio
+import importlib
+
+import pytest
+from conftest import World
+
+
+def test_queued_wait_attaches_once(world: World) -> None:
+    owner = world.orchestrator()
+    first = owner.delegate("@gate\n@say first")
+    world.started(first)
+    queued = owner.dg("send", first, "--mode", "queue", input="@say second").json["task_id"]
+    waiting = owner.background("wait", queued, "--timeout", "0.6")
+    world.until(lambda: any(row.get("background") == waiting for row in owner.inbox()))
+    assert world.thread_file(first, "supervisor.log").count("input=WaitCmd") <= 1
+    world.gate(first)
+    assert world.settled(queued).result == "second"
+
+
+def test_wait_surfaces_socket_refusal(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.control import Response
+    from delegate.types import Refusal
+
+    operations = importlib.import_module("delegate.delegate")
+    owner = world.orchestrator()
+    task_id = owner.delegate("@gate")
+    refusal = Refusal(kind="task_settled", fields={"task_id": task_id})
+
+    async def refused(*args: object, **kwargs: object) -> Response:
+        return Response(refusal=refusal)
+
+    monkeypatch.setattr(operations, "ask", refused)
+
+    async def scenario() -> object:
+        return await asyncio.wait_for(operations.wait_one(world.store, task_id), 0.3)
+
+    assert asyncio.run(scenario()) == refusal
+
+
+def test_cancel_queued_leaves_predecessor_running(world: World) -> None:
+    owner = world.orchestrator()
+    first = owner.delegate("@gate\n@say first")
+    world.started(first)
+    queued = owner.dg("send", first, "--mode", "queue", input="@say second").json["task_id"]
+    assert owner.dg("cancel", queued).code == 0
+    assert world.task(queued).status == "cancelled"
+    assert world.task(first).status == "running"
+    world.gate(first)
+    assert world.settled(first).result == "first"
+
+
+def test_outstanding_is_only_the_callers_direct_tasks(world: World) -> None:
+    from dataclasses import replace
+
+    from delegate.delegate import outstanding
+
+    root = world.orchestrator()
+    worker = world.orchestrator()
+    first = root.delegate("@gate")
+    sibling = root.delegate("@gate")
+    child = worker.delegate("@gate")
+    store = world.store
+    child_thread = store.thread(world.task(child).thread_id)
+    worker_owner = replace(child_thread.owner, parent_thread=world.task(first).thread_id)
+    store.save(replace(child_thread, owner=worker_owner))
+    root_owner = store.thread(world.task(first).thread_id).owner
+    assert set(outstanding(store, worker_owner)) == {child}
+    assert set(outstanding(store, root_owner)) == {first, sibling}
+
+
+def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
+    from dataclasses import replace
+
+    from delegate.delegate import wait_one
+
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say unique")
+    world.settled(task_id)
+    owner.kill()
+    assert world.all_gone()
+    store = world.store
+    store.save(replace(world.task(task_id), delivery="pending"))
+
+    async def scenario() -> list:
+        return await asyncio.gather(wait_one(store, task_id), wait_one(store, task_id))
+
+    results = asyncio.run(scenario())
+    assert sum(task.result == "unique" for task in results) == 1
+
+
+def test_close_with_a_queue_cannot_resume(world: World) -> None:
+    owner = world.orchestrator()
+    first = owner.delegate("@gate")
+    world.started(first)
+    queued = owner.dg("send", first, "--mode", "queue", input="@say second").json["task_id"]
+    assert owner.dg("close", first).code == 0
+    result = owner.dg("send", queued, input="@say reopened")
+    assert result.json["error"]["kind"] == "thread_ended"
+
+
+def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
+    import os
+    import signal
+
+    owner = world.orchestrator()
+    first = owner.delegate("@gate")
+    world.started(first)
+    queued = owner.dg("send", first, "--mode", "queue", input="@say queued").json["task_id"]
+    task = world.task(queued)
+    assert world.store.prompt(task.id).endswith("@say queued")
+    assert task.supervisor is not None
+    os.kill(task.supervisor.pid, signal.SIGKILL)
+    world.until(lambda: not importlib.import_module("delegate.store").is_running(task.supervisor))
+    sent = owner.dg("send", first, "--mode", "queue", input="@say later")
+    assert sent.code == 0, sent
+    assert world.settled(queued).result == "queued"
+
+
+@pytest.mark.parametrize("directive", ["@ask ready?", "@approve deploy"])
+def test_implicit_wait_reports_requests_once(world: World, directive: str) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate(directive)
+    world.until(lambda: world.task(task_id).status == "waiting")
+    assert owner.dg("wait", "--timeout", "0.2").code == 3
+    repeated = owner.dg("wait", "--all", "--timeout", "0.2")
+    assert repeated.code == 4, repeated
+
+
+def test_wait_timeout_detaches_from_machine(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@gate")
+    assert owner.dg("wait", task_id, "--timeout", "0.2").code == 4
+    world.until(lambda: world.logged(task_id, "input=WaitGone"), timeout_s=1)
+
+
+def test_disconnected_peer_is_unreachable(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    from delegate import control
+
+    def disconnected(sock: object) -> tuple[int | None, int | None]:
+        raise OSError(errno.ENOTCONN, "disconnected")
+
+    async def scenario() -> None:
+        from pathlib import Path
+
+        path = Path(world.env["DG_RUNTIME_DIR"]) / "peer.sock"
+        server = await asyncio.start_unix_server(lambda reader, writer: writer.close(), path)
+        async with server:
+            monkeypatch.setattr(control, "peer", disconnected)
+            with pytest.raises(control.Unreachable):
+                await control.call(path, control.CloseRequest())
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reason", ["depth_limit", "running_limit", "lineage_mismatch"])
+def test_adoption_checks_new_tree_before_mutation(world: World, reason: str) -> None:
+    from dataclasses import replace
+
+    from delegate.delegate import adopt
+    from delegate.types import Refusal
+
+    world.configure("max_running = 1")
+    first = world.orchestrator()
+    old = first.delegate("@say old")
+    world.settled(old)
+    first.kill()
+    assert world.all_gone()
+    second = world.orchestrator()
+    active = second.delegate("@gate")
+    store = world.store
+    thread = store.thread(world.task(old).thread_id)
+    owner = store.thread(world.task(active).thread_id).owner
+    if reason == "depth_limit":
+        owner = replace(owner, parent_thread=world.task(active).thread_id)
+    if reason == "lineage_mismatch":
+        owner = replace(owner, parent_thread=thread.id)
+    result = asyncio.run(adopt(store, thread, owner))
+    assert isinstance(result, Refusal), result
+    assert result.kind == reason
+    assert store.thread(thread.id) == thread
+
+
+def test_worker_env_preserves_record_directory() -> None:
+    from test_process_parts import thread
+
+    from delegate.env import worker_env
+    from delegate.harnesses.fake import FakeWorker
+    from delegate.routes.base import RouteEnv
+    from delegate.types import TaskId
+
+    env = worker_env(FakeWorker(), RouteEnv(), thread(), TaskId("a"), {"DG_RECORD_DIR": "/records"})
+    assert env["DG_RECORD_DIR"] == "/records"
+
+
+def test_negative_float_argument_reaches_validation() -> None:
+    from delegate.cli import build_parser
+
+    args = build_parser().parse_args(["wait", "--timeout", "-1.5", "abcd"])
+    assert args.timeout == -1.5
+
+
+def test_empty_message_activity_stays_empty(world: World) -> None:
+    from delegate.delegate import activity
+    from delegate.types import Message
+
+    owner = world.orchestrator()
+    task_id = owner.delegate("@gate")
+    world.started(task_id)
+    task = world.task(task_id)
+    world.store.append_event(task.thread_id, Message(turn_id="one", text=""), task.id)
+    result = activity(world.store.task_events(task), task)
+    assert result is not None
+    assert result.text == ""
+
+
+def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import idle_out, in_process, until
+
+    from delegate.machine import new_task
+    from delegate.supervisor import supervise
+
+    world.configure("idle_close_s = 60")
+    now = [1000.0]
+    store, deps, first = in_process(world, "@say parent", lambda: now[0])
+    parent = store.thread(first.thread_id)
+    child_thread = replace(
+        parent, id=store.new_thread_id(), owner=replace(parent.owner, parent_thread=parent.id)
+    )
+    child = new_task(
+        task_id=store.new_task_id(),
+        thread_id=child_thread.id,
+        title="child",
+        role="general",
+        created=1001,
+    )
+    store.create(child_thread, child, "@gate", "@gate", None)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(parent.id, deps))
+            await until(lambda: store.task(first.id).status == "completed")
+            now[0] += 1000
+            await asyncio.sleep(0.1)
+            now[0] += 1000
+            await asyncio.sleep(0.1)
+            assert not running.done()
+            store.save(replace(child, status="cancelled"))
+            await idle_out(running, now)
+
+    asyncio.run(scenario())
+
+
+def test_approval_capability_uses_resolved_target_mode() -> None:
+    from delegate.config import Target
+    from delegate.delegate import may_request_approval
+    from delegate.harnesses.agy import AgyHarness
+    from delegate.harnesses.codex import CodexHarness
+    from delegate.harnesses.prime_agent import PrimeAgentHarness
+
+    harnesses = {h.name: h for h in (AgyHarness(), CodexHarness(), PrimeAgentHarness())}
+    targets = [
+        Target(name="ask", harness=AgyHarness.name, model="example"),
+        Target(name="client", harness=CodexHarness.name, model="example", ignore_mode_ceiling=True),
+        Target(
+            name="none", harness=PrimeAgentHarness.name, model="example", ignore_mode_ceiling=True
+        ),
+    ]
+    assert [may_request_approval(target, harnesses) for target in targets] == [True, False, False]
+
+
+def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
+    import io
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.machine import IdleTick, initial_state
+    from delegate.supervisor import Shell
+    from delegate.types import Message, TurnStarted
+
+    store, deps, first = in_process(world, "@say first", lambda: 1.0)
+    thread = store.thread(first.thread_id)
+    store.append_event(thread.id, TurnStarted(turn_id="old"), first.id)
+    newer = replace(first, id=store.new_task_id(), status="completed", created=2.0)
+    store.save(newer)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(thread, deps, group, io.StringIO())
+            shell.backlog.extend((Message(turn_id="old", text="late"), IdleTick(now=1000)))
+            await shell.run(replace(initial_state(newer), idle_since=1.0))
+
+    asyncio.run(scenario())
+    assert not any(event.get("text") == "late" for event in store.task_events(newer))
+    assert any(event.get("text") == "late" for event in store.task_events(first))
+
+
+def test_adoption_inherits_parent_limits(world: World) -> None:
+    from dataclasses import replace
+
+    from delegate.delegate import adopt
+    from delegate.model import Thread
+
+    world.configure("max_depth = 3")
+    first = world.orchestrator()
+    old = first.delegate("@say old")
+    world.settled(old)
+    first.kill()
+    assert world.all_gone()
+    second = world.orchestrator()
+    parent_id = second.delegate("@gate")
+    store = world.store
+    parent = store.thread(world.task(parent_id).thread_id)
+    parent = replace(
+        parent, limits=replace(parent.limits, max_cost_usd=0.1), runtime_mode="approval-required"
+    )
+    store.save(parent)
+    thread = store.thread(world.task(old).thread_id)
+    owner = replace(parent.owner, parent_thread=parent.id)
+    adopted = asyncio.run(adopt(store, thread, owner))
+    assert isinstance(adopted, Thread)
+    assert adopted.limits == parent.limits
+    assert adopted.depth == parent.depth + 1
+    assert adopted.max_depth == parent.max_depth
+    assert adopted.runtime_mode == "approval-required"
+
+
+def test_nonresumable_adoption_refuses_without_writes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.delegate import Services, send
+    from delegate.harnesses.fake import FakeWorker
+    from delegate.types import NativeSessionId, Refusal
+
+    store, deps, task = in_process(world, "@say old", lambda: 1.0)
+    thread = store.thread(task.thread_id)
+    adopter = thread.owner
+    old = replace(
+        thread,
+        owner=replace(adopter, proc=replace(adopter.proc, pid=99999999)),
+        native_id=NativeSessionId("old"),
+    )
+    store.save(old)
+    caps = FakeWorker().capabilities("")
+    monkeypatch.setattr(
+        FakeWorker, "capabilities", lambda self, version: replace(caps, can_resume=False)
+    )
+    services = Services(
+        config=deps.config,
+        store=store,
+        harnesses=deps.harnesses,
+        routes=deps.routes,
+        spawn=lambda _: False,
+        environ=world.env,
+    )
+    result = asyncio.run(send(task.id, "resume", "auto", owner=adopter, services=services))
+    assert isinstance(result, Refusal)
+    assert result.kind == "thread_ended"
+    assert store.thread(thread.id) == old
+    assert store.task(task.id) == task
+
+
+def test_rejected_steer_persists_queued_prompt(world: World) -> None:
+    import io
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.machine import EffectFailed, SendCmd, Steer
+    from delegate.supervisor import Shell
+    from delegate.types import TaskId
+
+    store, deps, task = in_process(world, "first", lambda: 1.0)
+    queued = replace(task, id=TaskId("abcd"))
+    command = SendCmd(call=None, text="@say queued", mode="auto", now=2, new_task_id=queued.id)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell.record(queued, EffectFailed(effect=Steer(send=command), kind="steer_rejected"))
+
+    asyncio.run(scenario())
+    assert store.prompt(queued.id) == command.text
+
+
+def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
+    import json
+
+    world.configure("max_running = 1")
+    first = world.orchestrator()
+    old = []
+    for _ in range(2):
+        task_id = first.delegate("@say old")
+        world.settled(task_id)
+        old.append(task_id)
+    first.kill()
+    assert world.all_gone()
+    second = world.orchestrator()
+    calls = {second.background("send", task_id, input="@gate") for task_id in old}
+    world.until(lambda: sum(row.get("background") in calls for row in second.inbox()) == 2)
+    results = [
+        json.loads(row["stdout"]) for row in second.inbox() if row.get("background") in calls
+    ]
+    assert sum(result.get("delivery") == "started" for result in results) == 1, results
+    assert sum(result.get("error", {}).get("kind") == "running_limit" for result in results) == 1, (
+        results
+    )

@@ -94,14 +94,14 @@ def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: Wo
 
 def test_a_turn_ending_late_after_a_restart_does_not_settle_the_task(world: World) -> None:
     orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate("@say first\n@sleep 0.5")
+    task_id = orchestrator.delegate("@say first\n@gate")
     deadline = time.monotonic() + 10
     while world.task(task_id).status != "running":
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    time.sleep(0.1)
+    world.until(lambda: "first" in world.thread_file(task_id, "events.jsonl"))
     ran = orchestrator.dg("send", task_id, "--mode", "restart", input="@say second")
-    assert ran.json["delivery"] == "restarted"
+    assert ran.json.get("delivery") == "restarted", ran
     task = world.settled(task_id)
     assert (task.status, task.result) == ("completed", "second")
     events = (world.store.thread_dir(task.thread_id) / "events.jsonl").read_text()
@@ -268,10 +268,13 @@ def test_a_steer_the_turn_rejects_is_queued_for_the_next_turn(world: World) -> N
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
     ran = orchestrator.dg("send", task_id, "--mode", "steer", input="@say second")
-    assert (ran.json["delivery"], ran.json["task_id"]) == ("queued", task_id)
+    assert ran.json["delivery"] == "queued"
+    assert ran.json["task_id"] != task_id
     world.gate(task_id)
     task = world.settled(task_id)
-    assert (task.status, task.result, task.usage.turns) == ("completed", "second", 2)
+    assert (task.status, task.result, task.usage.turns) == ("completed", "first", 1)
+    second = world.settled(ran.json["task_id"])
+    assert (second.status, second.result, second.usage.turns) == ("completed", "second", 1)
 
 
 def turn_started(store: Store, thread_id: str) -> bool:
@@ -375,3 +378,49 @@ def test_a_follow_up_never_writes_over_another_threads_task(
 
     asyncio.run(asyncio.wait_for(scenario(), 20))
     assert (store.task_dir(other.id) / "task.json").read_text() == before
+
+
+@pytest.mark.parametrize("save_fails", [True, False])
+def test_open_records_procs_even_when_native_id_save_fails(
+    world: World, monkeypatch: pytest.MonkeyPatch, save_fails: bool
+) -> None:
+    import io
+    from collections.abc import Iterable
+
+    from delegate.model import Thread
+    from delegate.types import ProcRef
+
+    store, deps, task = in_process(world, "@gate", time.time)
+    original_save = store.save
+    original_record = store.record_procs
+
+    def save(record: Task | Thread) -> None:
+        if save_fails and isinstance(record, Thread) and record.native_id is not None:
+            raise OSError("save")
+        original_save(record)
+
+    def record(thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:
+        if not save_fails:
+            assert store.thread(thread_id).native_id is not None
+        original_record(thread_id, procs)
+
+    monkeypatch.setattr(store, "save", save)
+    monkeypatch.setattr(store, "record_procs", record)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = supervisor_module.Shell(
+                store.thread(task.thread_id), deps, group, io.StringIO()
+            )
+            try:
+                if save_fails:
+                    with pytest.raises(OSError):
+                        await shell.open(task.id)
+                else:
+                    await shell.open(task.id)
+                assert store.procs(task.thread_id)
+            finally:
+                await shell.close()
+
+    asyncio.run(scenario())
+    assert all(exited(proc) for proc in store.procs(task.thread_id))

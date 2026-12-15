@@ -54,6 +54,7 @@ from delegate.types import (
     TurnEnded,
     TurnStarted,
     Usage,
+    UsageUpdated,
 )
 from delegate.usage import Price
 
@@ -193,6 +194,8 @@ async def open_session(spec: SessionSpec) -> AsyncGenerator[Session]:
 
 
 class FakeWorker(WorkerRole):
+    option_names = frozenset({SESSIONS_OPTION, STEER_OPTION})
+
     credential_env = (KEY_ENV,)
 
     @override
@@ -417,6 +420,7 @@ class FakeWorkerProcess:
                 final = await self.act(turn_id, verb, arg, final)
                 if verb == "usage":
                     turn_usage = usage(self.model, arg)
+                    emit(UsageUpdated(turn_id=turn_id, usage=turn_usage))
         except asyncio.CancelledError:
             emit(TurnEnded(turn_id=turn_id, outcome="interrupted", usage=None))
             raise

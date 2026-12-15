@@ -2,10 +2,12 @@
 
 from collections.abc import Mapping
 from functools import partial
+from importlib import import_module
 
 from delegate.config import NATIVE_ROUTE, Config
 from delegate.delegate import Spawner, start_supervisor
 from delegate.harnesses.base import Harness
+from delegate.route_kinds import ROUTE_KINDS
 from delegate.routes.base import Route
 from delegate.store import Store, state_dir
 from delegate.supervisor import Deps
@@ -39,20 +41,18 @@ def harnesses(environ: Mapping[str, str]) -> dict[str, Harness]:
 
 def routes(config: Config, environ: Mapping[str, str]) -> dict[str, Route]:
     """The native route and one per configured route of a kind this build knows."""
-    from delegate.routes.gemini_translator import GeminiTranslatorRoute
-    from delegate.routes.native import DirectRoute, NativeRoute
+    from delegate.routes.native import NativeRoute
 
     found: dict[str, Route] = {NATIVE_ROUTE: NativeRoute()}
     for name, entry in config.routes.items():
-        if entry.kind == GeminiTranslatorRoute.kind:
-            found[name] = GeminiTranslatorRoute(entry, state_dir(environ), environ=environ)
-        elif entry.kind == DirectRoute.kind:
-            found[name] = DirectRoute(entry, environ)
+        module, constructor = ROUTE_KINDS[entry.kind]
+        factory = getattr(import_module(module), constructor)
+        found[name] = factory(entry, state=state_dir(environ), environ=environ)
     return found
 
 
 def store(environ: Mapping[str, str]) -> Store:
-    return Store(state_dir(environ))
+    return Store(state_dir(environ), initialize=False)
 
 
 def spawner(environ: Mapping[str, str]) -> Spawner:

@@ -3,15 +3,15 @@
 import asyncio
 import signal
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
 from pydantic import Field
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, override
 
 from delegate.config import config_dir
 from delegate.delegate import (
@@ -19,21 +19,25 @@ from delegate.delegate import (
     Services,
     advice,
     available_targets,
+    caller_key,
     cancel,
     config_issues,
     delegate,
     delivered,
+    may_request_approval,
     orchestrator_caps,
+    outstanding,
     send,
     status,
     teardown,
     title_of,
 )
 from delegate.delegate import answer as answer_task
+from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
-from delegate.prompts.render import render_issue, render_tool, render_tool_error
+from delegate.prompts.render import render_guide, render_issue, render_tool, render_tool_error
 from delegate.types import (
     Approval,
     InteractionMode,
@@ -43,6 +47,7 @@ from delegate.types import (
     RuntimeMode,
     SendDelivery,
     SendMode,
+    TaskId,
 )
 
 NAME = "dg"
@@ -82,8 +87,11 @@ class TaskResult(TypedDict):
     title: str
     status: Status
     summary: str | None
+    messages: tuple[str, ...]
     output: Mapping[str, object] | None
     failure: Failure | None
+    usage: Mapping[str, int | float | str]
+    silentSince: float | None
     hasPendingQuestion: bool
     questions: tuple[QuestionResult, ...]
     pendingApproval: ApprovalResult | None
@@ -120,12 +128,14 @@ class TargetResult(TypedDict):
     harness: str
     model: str
     route: str
+    mayRequestApproval: bool
     modeLimit: RuntimeMode
     ignoreModeCeiling: bool
     note: str
 
 
 class CapabilitiesResult(TypedDict):
+    guide: str
     orchestrator: OrchestratorResult
     targets: tuple[TargetResult, ...]
     harnesses: tuple[str, ...]
@@ -205,8 +215,13 @@ class Tools:
             title=task.title,
             status=task.status,
             summary=task.result,
+            messages=(),
             output=task.result_json,
             failure=task.failure,
+            usage=asdict(task.usage),
+            silentSince=task.last_event_at
+            if task.stall_at is not None and task.status == "running"
+            else None,
             hasPendingQuestion=bool(questions),
             questions=questions,
             pendingApproval=next(approvals, None),
@@ -234,21 +249,27 @@ class Tools:
         target: str | None = None,
         harness: str | None = None,
         model: str | None = None,
-        title: str | None = None,
+        title: Text | None = None,
         role: Role = "general",
         mode: Literal["async", "wait"] = "async",
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
         runtimeMode: RuntimeMode | Literal["inherit"] | None = None,
         interactionMode: InteractionMode | Literal["inherit"] | None = None,
-        cwd: str | None = None,
+        cwd: Text | None = None,
         maxDepth: Annotated[int, Field(ge=1)] | None = None,
         skills: tuple[str, ...] = (),
         outputSchema: Mapping[str, object] | None = None,
         clientRequestId: ClientRequestId | None = None,
+        group: str | None = None,
+        after: tuple[str, ...] = (),
+        taskTimeoutMs: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None,
     ) -> TaskResult:
         owner = self.caller(ctx)
         request = DelegateRequest(
             brief=task,
+            group=group,
+            timeout_s=taskTimeoutMs / MS_PER_S if taskTimeoutMs is not None else None,
+            after=tuple(TaskId(task_id) for task_id in after),
             title=title or title_of(task),
             cwd=working_dir(cwd),
             target=target,
@@ -271,9 +292,18 @@ class Tools:
         )
         return self.task_result(owner, delivered(waited.tasks[0]), timed_out=waited.timed_out)
 
-    async def task_status(self, ctx: Context, taskId: str) -> TaskResult:
+    async def task_status(
+        self, ctx: Context, taskId: str, messages: str | None = None
+    ) -> TaskResult:
+        if messages is not None:
+            self.ok(task_messages((), messages))
         task = self.ok(status(self.services.store, taskId))
-        return self.task_result(self.caller(ctx), task, timed_out=False)
+        result = self.task_result(self.caller(ctx), task, timed_out=False)
+        if messages is not None:
+            result["messages"] = self.ok(
+                task_messages(self.services.store.task_events(task), messages)
+            )
+        return result
 
     async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
         reply = self.ok(await cancel(self.services.store, taskId, include_followups=True))
@@ -287,31 +317,42 @@ class Tools:
         owner = self.caller(ctx)
         services = self.services
         reply = self.ok(await send(taskId, message, mode, owner=owner, services=services))
+        task_ids = (
+            ([reply.id] if reply.status in UNSETTLED else [])
+            if isinstance(reply, Task)
+            else [reply.task_id]
+        )
+        after = self.advice(owner, task_ids)
         if isinstance(reply, Task):
-            unsettled = [reply.id] if reply.status in UNSETTLED else []
             return SendResult(
                 taskId=reply.id,
                 delivery=None,
                 status=reply.status,
-                next=self.advice(owner, unsettled),
+                next=after,
             )
         return SendResult(
             taskId=reply.task_id,
             delivery=reply.delivery,
             status=None,
-            next=self.advice(owner, [reply.task_id]),
+            next=after,
         )
 
     async def wait(
         self,
         ctx: Context,
-        taskIds: Annotated[tuple[str, ...], Field(min_length=1)],
-        any: bool = False,
+        taskIds: tuple[str, ...] = (),
+        any: bool | None = None,
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
     ) -> WaitResult:
         owner = self.caller(ctx)
         waited = self.ok(
-            await wait_tasks(self.services.store, taskIds, any_=any, timeout_s=seconds(timeoutMs))
+            await wait_tasks(
+                self.services.store,
+                taskIds or outstanding(self.services.store, owner),
+                caller=caller_key(owner) if not taskIds else None,
+                any_=(not taskIds if any is None else any),
+                timeout_s=seconds(timeoutMs),
+            )
         )
         tasks = tuple(
             self.task_result(owner, delivered(task), timed_out=False) for task in waited.tasks
@@ -354,12 +395,22 @@ class Tools:
                 model=target.model,
                 route=target.route,
                 modeLimit=target.mode_limit,
+                mayRequestApproval=may_request_approval(
+                    target,
+                    services.harnesses,
+                    limits=config.limits,
+                    owner=owner,
+                    parent=services.store.thread(owner.parent_thread)
+                    if owner.parent_thread
+                    else None,
+                ),
                 ignoreModeCeiling=target.ignore_mode_ceiling,
                 note=target.note,
             )
             for target in available_targets(config, services.harnesses)
         )
         return CapabilitiesResult(
+            guide=render_guide(),
             orchestrator=orchestrator,
             targets=targets,
             harnesses=tuple(sorted(services.harnesses)),
@@ -371,10 +422,31 @@ class Tools:
         )
 
 
+class Server(MCPServer):
+    @override
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import ValidationError
+
+        registered = next((tool for tool in await self.list_tools() if tool.name == name), None)
+        if registered is not None:
+            schema = {**registered.input_schema, "additionalProperties": False}
+            try:
+                Draft202012Validator(schema).validate(arguments)
+            except ValidationError as error:
+                refusal = Refusal(kind="bad_arguments", fields={"detail": error.message})
+                raise ToolError(
+                    render_tool_error(refusal, audience_harness=None, prompts_dir=None)
+                ) from error
+        return await super().call_tool(name, arguments, context)
+
+
 def build(services: Services, owner: Owner) -> MCPServer:
     """The server with every tool, each described by its template in prompts/."""
     tools = Tools(services, owner)
-    server = MCPServer(NAME, log_level=LOG_LEVEL)
+    server = Server(NAME, log_level=LOG_LEVEL)
     registered: tuple[tuple[Tool, Callable[..., object], ToolAnnotations], ...] = (
         ("delegate_task", tools.delegate_task, OPEN_WORLD),
         ("task_status", tools.task_status, READ),

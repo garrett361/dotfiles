@@ -145,8 +145,8 @@ def test_agy_start_reports_the_reply_and_the_turns_usage(tmp_path: Path) -> None
     events = asyncio.run(
         replay(tmp_path, agy(tmp_path, "start"), spec, prompt_texts("agy", "start")[0])
     )
-    assert kinds(events) == ["TurnStarted", "Message", "TurnEnded"]
-    assert isinstance(events[1], Message) and events[1].text == "pong"
+    assert kinds(events) == ["TurnStarted", "UsageUpdated", "Message", "TurnEnded"]
+    assert isinstance(events[2], Message) and events[2].text == "pong"
     ended = events[-1]
     assert isinstance(ended, TurnEnded) and ended.outcome == "completed"
     reported = next(
@@ -157,7 +157,7 @@ def test_agy_start_reports_the_reply_and_the_turns_usage(tmp_path: Path) -> None
     assert ended.usage is not None
     assert ended.usage.input_tokens == reported["inputTokens"] + reported["cachedReadTokens"]
     assert ended.usage.output_tokens == reported["outputTokens"]
-    assert ended.usage.billing == "api" and ended.usage.reported_cost_usd is None
+    assert ended.usage.billing == "metered" and ended.usage.reported_cost_usd is None
     assert misses(tmp_path) == []
 
 
@@ -263,7 +263,7 @@ def test_prime_agent_start_reports_cost_and_stops_its_daemon_session(tmp_path: P
     spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
     text = prompt_texts("prime-agent", "start")[0]
     events = asyncio.run(replay(tmp_path, prime_agent(tmp_path, "start"), spec, text))
-    assert kinds(events) == ["TurnStarted", "Message", "TurnEnded"]
+    assert kinds(events) == ["TurnStarted", "UsageUpdated", "Message", "TurnEnded"]
     ended = events[-1]
     assert isinstance(ended, TurnEnded) and ended.usage is not None
     assert ended.usage.reported_cost_usd == 0.0 and ended.usage.reasoning_tokens is None

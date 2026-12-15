@@ -30,6 +30,9 @@ from typing_extensions import override
 
 from delegate.config import RouteConfig, Target, load_config, resolve_secret
 from delegate.routes.base import Route, RouteDown, RouteEnv, RouteProcess
+from delegate.routes.pricing import route_prices
+from delegate.state_version import unversioned, versioned
+from delegate.usage import Price
 
 if TYPE_CHECKING:
     from http.client import HTTPResponse
@@ -414,6 +417,8 @@ def usage_metadata(usage: Json | None) -> Json:
         "candidatesTokenCount": max(completion - reasoning, 0),
         "totalTokenCount": usage.get("total_tokens", prompt + completion),
     }
+    if usage.get("cost") is not None:
+        metadata["cost"] = usage["cost"]
     if reasoning:
         metadata["thoughtsTokenCount"] = reasoning
     if cached:
@@ -688,6 +693,10 @@ class GeminiTranslatorRoute(Route):
         self.folder = state / RECORDS
         self.uid = os.getuid() if uid is None else uid
 
+    @override
+    def prices(self) -> dict[str, Price]:
+        return route_prices(self.config, self.environ, self.folder.parent)
+
     @property
     def record_path(self) -> Path:
         return self.folder / f"{self.name}.json"
@@ -701,11 +710,11 @@ class GeminiTranslatorRoute(Route):
         return self.folder / f"{self.name}.log"
 
     def record(self) -> Record | None:
-        from pydantic import TypeAdapter, ValidationError
+        from pydantic import TypeAdapter
 
         try:
-            return TypeAdapter(Record).validate_json(self.record_path.read_text())
-        except (OSError, ValidationError):
+            return TypeAdapter(Record).validate_python(unversioned(self.record_path.read_text()))
+        except (OSError, ValueError):
             return None
 
     def running(self) -> Record | None:
@@ -783,7 +792,7 @@ class GeminiTranslatorRoute(Route):
                 and health.get("route") == self.name
             ):
                 record = Record(pid=process.pid, port=port, fingerprint=fingerprint(self.config))
-                write_atomic(self.record_path, json.dumps(asdict(record)))
+                write_atomic(self.record_path, versioned(json.dumps(asdict(record))))
                 return RouteProcess(pid=process.pid, port=port)
             time.sleep(POLL_S)
         if process.poll() is None:

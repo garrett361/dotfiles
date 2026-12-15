@@ -1,6 +1,7 @@
 """render(): the only path from typed values to text a model reads."""
 
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,23 @@ class TemplateError(LookupError):
 class ErrorText:
     message: str
     next: str
+
+
+def override_issues(folder: Path | None) -> tuple[ConfigIssue, ...]:
+    if folder is None:
+        return ()
+    issues = []
+    declared = template_fields()
+    for path in folder.glob("*/**/*.md"):
+        name = "/".join(path.relative_to(folder).parts[1:]).removesuffix(".md")
+        fields = declared.get(name)
+        if fields is None:
+            continue
+        try:
+            path.read_text().format_map({key: "" for key in fields})
+        except (OSError, UnicodeError, ValueError, KeyError, IndexError, AttributeError):
+            issues.append(ConfigIssue(kind="invalid_value", where=str(path)))
+    return tuple(issues)
 
 
 def find(name: str, audience_harness: str | None, prompts_dir: Path | None) -> Path:
@@ -101,6 +119,10 @@ def render_issue(
     )
 
 
+def render_guide() -> str:
+    return (PROMPTS / "help" / "guide.md").read_text().removesuffix("\n")
+
+
 def render_help(command: Command, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
     return fill(
         help_template(command), {}, audience_harness=audience_harness, prompts_dir=prompts_dir
@@ -154,16 +176,22 @@ def render_results(
     budget_bytes: int,
     audience_harness: str | None,
     prompts_dir: Path | None,
+    now: float | None = None,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer."""
+    now = time.time() if now is None else now
     remaining = budget_bytes
     parts = []
     for task in tasks:
+        finished = task.finished_at if task.finished_at is not None else now
         label = {
             "task_id": task.id,
             "title": task.title,
             "thread_id": task.thread_id,
             "status": task.status,
+            "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
+            "cost_usd": f"{task.usage.cost_usd:.4f}",
+            "wall_s": f"{max(0, finished - task.created):.1f}",
         }
         if task.result is not None:
             whole = fill(
@@ -217,6 +245,19 @@ def render_delivery(
     prompts_dir: Path | None,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
+    stalls = [
+        fill(
+            PromptKey.STALL,
+            {
+                "task_id": task.id,
+                "minutes": str(int(max(0, time.time() - task.last_event_at) // 60)),
+            },
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
+        for task in tasks
+        if task.stall_at is not None and task.last_event_at is not None and task.status == "running"
+    ]
     finished = [task for task in tasks if task.status in TERMINAL]
     parts = (
         [
@@ -235,4 +276,4 @@ def render_delivery(
         for task in tasks
         for request in task.pending
     ]
-    return SEPARATOR.join(parts)
+    return SEPARATOR.join([*parts, *stalls])

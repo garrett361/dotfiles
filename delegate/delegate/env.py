@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 from delegate.harnesses.base import WorkerRole
 from delegate.model import Thread
@@ -9,7 +10,13 @@ from delegate.routes.base import RouteEnv
 from delegate.types import TaskId
 
 BASE = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR")
-OWN_PREFIX = "DG_"
+OWN = (
+    "DG_CONFIG_DIR",
+    "DG_FAKE",
+    "DG_STATE_DIR",
+    "DG_RUNTIME_DIR",
+    "DG_RECORD_DIR",
+)
 
 
 def worker_env(
@@ -18,12 +25,14 @@ def worker_env(
     thread: Thread,
     task_id: TaskId,
     environ: Mapping[str, str] | None = None,
+    *,
+    scratch: Path | None = None,
 ) -> dict[str, str]:
     """Only the base variables, dg's own settings, the harness's credentials and the route's."""
     env = os.environ if environ is None else environ
     kept = (*BASE, *role.credential_env)
     clean = {name: env[name] for name in kept if name in env}
-    clean |= {name: value for name, value in env.items() if name.startswith(OWN_PREFIX)}
+    clean |= {name: env[name] for name in OWN if name in env}
     clean |= route.env
     clean |= {
         "DG_THREAD_ID": thread.id,
@@ -31,4 +40,6 @@ def worker_env(
         "DG_DEPTH": str(thread.depth),
         "DG_MAX_DEPTH": str(thread.max_depth),
     }
+    if scratch is not None:
+        clean["DG_SCRATCH"] = str(scratch)
     return clean

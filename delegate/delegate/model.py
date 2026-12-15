@@ -26,7 +26,7 @@ Status = Literal[
 TERMINAL: frozenset[Status] = frozenset({"completed", "failed", "cancelled", "interrupted"})
 Delivery = Literal["pending", "pushed", "read"]
 Role = Literal["implementation", "research", "review", "design", "test", "general"]
-Failure = FailureKind | Literal["supervisor_lost", "output_invalid"]
+Failure = FailureKind | Literal["supervisor_lost", "output_invalid", "deadline"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -37,6 +37,15 @@ class Owner:
     harness: str | None
     parent_thread: ThreadId | None
     session: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Group:
+    __pydantic_config__ = FORBID
+
+    name: str
+    owner: Owner
+    members: tuple[TaskId, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -55,6 +64,7 @@ class Thread:
     max_depth: int
     created: float
     native_id: NativeSessionId | None = None
+    usage_model: str | None = None
     limits: Limits = field(default_factory=Limits)
     config_dir: Path | None = None
 
@@ -79,10 +89,22 @@ class Task:
     usage: UsageTotals = field(default_factory=UsageTotals)
     failure: Failure | None = None
     reset_at: float | None = None
+    finished_at: float | None = None
+    timeout_s: float | None = None
+    after: tuple[TaskId, ...] = ()
+    seen_requests: tuple[tuple[str, str], ...] = ()
+    last_event_at: float | None = None
+    stall_at: float | None = None
+    seen_stalls: tuple[tuple[str, float], ...] = ()
     dropped_sends: int = 0
+    thread_phase: Literal["closed", "ended"] = "closed"
 
     def __post_init__(self) -> None:
-        if self.failure is not None and self.status != "failed":
+        if (
+            self.failure is not None
+            and self.status != "failed"
+            and (self.status, self.failure) != ("cancelled", "deadline")
+        ):
             raise ValueError("failure", self.status)
         if self.reset_at is not None and self.failure != "usage_limit":
             raise ValueError("reset_at", self.failure)

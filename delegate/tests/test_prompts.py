@@ -111,9 +111,9 @@ def test_a_refusal_accepts_exactly_its_kinds_fields(kind: ErrorKind) -> None:
 
 
 def test_a_refusal_renders_into_a_message_and_a_next_command() -> None:
-    refusal = Refusal(kind="unknown_target", fields={"target": "astra2"})
+    refusal = Refusal(kind="unknown_target", fields={"target": "astra2", "targets": "astra"})
     assert render_error(refusal, audience_harness=None, prompts_dir=None) == ErrorText(
-        message="No target named astra2.", next="dg capabilities --json"
+        message="No target named astra2. Use one of: astra.", next="dg capabilities --json"
     )
 
 
@@ -185,16 +185,20 @@ def finished(task_id: str, result: str | None) -> Task:
     task = new_task(
         task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
     )
-    return replace(task, status="completed", result=result)
+    return replace(task, status="completed", result=result, finished_at=task.created)
 
 
 def whole(task_id: str, result: str) -> str:
-    return f"Delegated task {task_id} (t) in child thread b7e2 [completed]:\n{result}"
+    return (
+        f"Delegated task {task_id} (t) in child thread b7e2 "
+        f"(0 tokens, $0.0000, wall=0.0s) [completed]:\n{result}"
+    )
 
 
 def pointer(task_id: str) -> str:
     return (
-        f"Delegated task {task_id} (t) in child thread b7e2 [completed]. "
+        f"Delegated task {task_id} (t) in child thread b7e2 "
+        "(0 tokens, $0.0000, wall=0.0s) [completed]. "
         f"Use dg status {task_id} to read the result."
     )
 
@@ -229,3 +233,14 @@ def test_results_are_whole_until_the_shared_budget_runs_out(
     ]
     text = render_results(tasks, budget_bytes=budget, audience_harness=None, prompts_dir=None)
     assert text == "\n\n".join(expected)
+
+
+def test_result_wall_uses_now_for_a_lost_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    monkeypatch.setattr(time, "time", lambda: 61.0)
+    task = replace(
+        finished("a41c", None), status="failed", failure="supervisor_lost", finished_at=None
+    )
+    text = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    assert "wall=60.0s" in text

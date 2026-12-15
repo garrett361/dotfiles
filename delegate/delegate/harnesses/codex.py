@@ -53,6 +53,7 @@ from delegate.types import (
     TurnEnded,
     TurnStarted,
     Usage,
+    UsageUpdated,
 )
 from delegate.usage import delta
 
@@ -94,8 +95,8 @@ DECISIONS: Mapping[str, wire.Decision] = {
 }
 BILLING: Mapping[str, Billing] = {
     "chatgpt": "subscription",
-    "apiKey": "api",
-    "amazonBedrock": "api",
+    "apiKey": "metered",
+    "amazonBedrock": "metered",
 }
 SKILL_FILE = "SKILL.md"
 CONTEXT_MARKER = '"turn_context"'
@@ -210,8 +211,8 @@ def thread_config(spec: SessionSpec) -> dict[str, object]:
 
 
 def billing(account: wire.AccountResult, route: RouteEnv) -> Billing:
-    if route.base_url:
-        return "api"
+    if route.base_url or route.api_key is not None:
+        return "metered"
     if account.account is None:
         return "unknown"
     return BILLING.get(account.account.type, "unknown")
@@ -444,7 +445,9 @@ class CodexSession(Session):
         account = await self.must("account/read", wire.AccountParams(), wire.AccountResult)
         if account.account is None and account.requiresOpenaiAuth:
             raise HarnessError("auth")
-        self.billing = billing(account, self.spec.route)
+        self.billing = (
+            "metered" if self.spec.env.get("OPENAI_API_KEY") else billing(account, self.spec.route)
+        )
         spec = self.spec
         if spec.resume is None:
             started = wire.ThreadStartParams(
@@ -649,6 +652,9 @@ class CodexSession(Session):
         state = self.turn_state(update.turnId)
         first = state.counts or (before(counts.total, counts.last), counts.total)
         self.turns[update.turnId] = replace(state, counts=(first[0], counts.total))
+        usage = self.usage(update.turnId)
+        if usage is not None and self.turn == update.turnId:
+            self.put(UsageUpdated(turn_id=update.turnId, usage=usage))
 
     def usage(self, turn_id: str) -> Usage | None:
         """The turn's usage: the thread's totals at its last update less those before it began."""
@@ -781,6 +787,8 @@ async def open_session(
 
 
 class CodexWorker(WorkerRole):
+    option_names = frozenset({EFFORT_OPTION})
+
     credential_env = (HOME_ENV, "OPENAI_API_KEY")
 
     def __init__(self, command: Sequence[str] = COMMAND) -> None:

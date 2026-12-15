@@ -44,6 +44,7 @@ class WorkerCapabilities:
     can_resume: bool
     modes: tuple[RuntimeMode, ...]
     can_plan: bool
+    approval_modes: tuple[RuntimeMode, ...] = ("approval-required", "auto-accept-edits", "auto")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -103,6 +104,7 @@ class Session(ABC):
 
 
 class WorkerRole(ABC):
+    option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
 
     @abstractmethod

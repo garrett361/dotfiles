@@ -8,6 +8,9 @@ from delegate.types import CONFIG_ISSUE_KINDS, ERROR_FIELDS, ConfigIssueKind, Er
 
 
 class PromptKey(StrEnum):
+    STALL = "stall"
+    SILENT = "silent"
+    ACTIVITY = "activity"
     SENT_BY = "sent_by"
     ROLE = "role"
     RESULT = "result"
@@ -20,6 +23,7 @@ class PromptKey(StrEnum):
     OUTPUT_SCHEMA = "output_schema"
     OUTPUT_REJECTED = "output_rejected"
     ERROR = "error"
+    NEXT_CONFIG_HELP = "next_config_help"
     NEXT_WAIT = "next_wait"
     NEXT_WAIT_TIMEOUT = "next_wait_timeout"
     NEXT_STATUS = "next_status"
@@ -48,6 +52,7 @@ Command = Literal[
     "approve",
     "deny",
     "cancel",
+    "close",
     "ls",
     "gc",
     "usage",
@@ -70,7 +75,9 @@ TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
     "cannot_approve",
 )
 
-RESULT_FIELDS = frozenset({"task_id", "title", "thread_id", "status"})
+RESULT_FIELDS = frozenset(
+    {"task_id", "title", "thread_id", "status", "tokens", "cost_usd", "wall_s"}
+)
 USAGE_FIELDS = frozenset(
     {
         "label",
@@ -88,6 +95,9 @@ USAGE_FIELDS = frozenset(
 )
 
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
+    PromptKey.STALL: frozenset({"task_id", "minutes"}),
+    PromptKey.SILENT: frozenset({"minutes"}),
+    PromptKey.ACTIVITY: frozenset({"text", "age"}),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
@@ -100,6 +110,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
     PromptKey.OUTPUT_REJECTED: frozenset({"detail"}),
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
+    PromptKey.NEXT_CONFIG_HELP: frozenset(),
     PromptKey.NEXT_WAIT: frozenset({"task_ids"}),
     PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
     PromptKey.NEXT_STATUS: frozenset({"task_id"}),

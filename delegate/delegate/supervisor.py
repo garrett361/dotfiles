@@ -19,11 +19,16 @@ from typing import IO, assert_never, get_args
 from delegate.config import Config
 from delegate.control import (
     CancelRequest,
+    CloseRequest,
+    ReownRequest,
     ReplyRequest,
     Request,
     Response,
     SendRequest,
+    Unreachable,
     WaitRequest,
+    WatchRequest,
+    call,
     serve,
     socket_path,
 )
@@ -36,6 +41,9 @@ from delegate.machine import (
     Caps,
     Check,
     Close,
+    CloseCmd,
+    Deadline,
+    DependenciesReady,
     Effect,
     EffectFailed,
     IdleTick,
@@ -47,7 +55,10 @@ from delegate.machine import (
     OwnerGone,
     Prompt,
     Push,
+    Queued,
     Record,
+    Reown,
+    ReownCmd,
     ReplyCmd,
     Respond,
     SendCmd,
@@ -56,6 +67,8 @@ from delegate.machine import (
     Steer,
     ThreadState,
     WaitCmd,
+    WaitGone,
+    WatchCmd,
     initial_state,
     lost,
     step,
@@ -66,7 +79,8 @@ from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
-from delegate.store import Store, proc_ref
+from delegate.state_version import SCHEMA_VERSION
+from delegate.store import Store, is_running, proc_ref, provably_dead, write_atomic
 from delegate.types import (
     Answer,
     CallId,
@@ -78,6 +92,9 @@ from delegate.types import (
     Reply,
     TaskId,
     ThreadId,
+    TurnEnded,
+    TurnStarted,
+    UsageUpdated,
 )
 from delegate.usage import Price
 
@@ -176,7 +193,11 @@ class Shell:
         self.live: Live | None = None
         self.task_id: TaskId = TaskId("")
         self.has_schema = False
-        self.can_resume = self.worker.capabilities(self.harness_version()).can_resume
+        self.turn_tasks = {
+            event["turn_id"]: TaskId(event["task_id"])
+            for event in self.store.thread_events(thread.id)
+            if event["type"] == "TurnStarted" and event.get("task_id") is not None
+        }
         self.can_push = self.owner_can_push()
         self.prices = self.model_prices()
 
@@ -195,17 +216,22 @@ class Shell:
         if route is None:
             return {}
         models = self.worker.list_models(route.env(self.thread.target))
-        return {model.id: model.price for model in models if model.price is not None}
+        return {
+            model.id: model.price for model in models if model.price is not None
+        } | route.prices()
 
     def caps(self) -> Caps:
         live = self.live
         return Caps(
             can_steer=live is not None and live.session.steering is not None,
-            can_resume=self.can_resume,
             can_push=self.can_push,
             has_schema=self.has_schema,
             idle_close_s=self.thread.limits.idle_close_s,
+            stall_s=self.thread.target.stall_s
+            if self.thread.target.stall_s is not None
+            else self.thread.limits.stall_s,
             prices=self.prices,
+            now=self.deps.clock(),
         )
 
     def note(self, event: str, **fields: object) -> None:
@@ -225,9 +251,31 @@ class Shell:
     async def run(self, state: ThreadState) -> ThreadState:
         """Feed inputs to step() until the thread ends and its failures are stepped."""
         while state.phase != "ended" or self.backlog:
-            item = self.backlog.popleft() if self.backlog else await self.inputs.get()
+            remaining = None
+            if state.task.status not in TERMINAL and state.task.timeout_s is not None:
+                remaining = max(0, state.task.created + state.task.timeout_s - self.deps.clock())
+            if remaining == 0:
+                item = Deadline()
+            elif self.backlog:
+                item = self.backlog.popleft()
+            else:
+                try:
+                    item = await asyncio.wait_for(self.inputs.get(), remaining)
+                except TimeoutError:
+                    item = Deadline()
+            if isinstance(item, IdleTick) and state.task.status == "starting" and state.task.after:
+                continue
+            if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
+                continue
+            if isinstance(item, (WaitCmd, WatchCmd)) and item.task_id != state.task.id:
+                item = replace(item, known=self.store.task(item.task_id))
             if isinstance(item, EVENT_TYPES):
-                self.store.append_event(self.thread.id, item)
+                turn_id = getattr(item, "turn_id", None)
+                if isinstance(item, TurnStarted):
+                    self.turn_tasks.setdefault(item.turn_id, state.task.id)
+                self.store.append_event(
+                    self.thread.id, item, self.turn_tasks.get(turn_id, state.task.id)
+                )
             state, effects = step(state, item, self.caps())
             self.follow(state.task.id)
             self.note(
@@ -255,6 +303,11 @@ class Shell:
         if task_id != self.task_id:
             self.task_id = task_id
             self.has_schema = self.store.schema(task_id) is not None
+            alias = self.store.thread_dir(self.thread.id) / "scratch"
+            pending = alias.with_suffix(".next")
+            pending.unlink(missing_ok=True)
+            pending.symlink_to(self.store.scratch(task_id).resolve(), target_is_directory=True)
+            os.replace(pending, alias)
 
     def check(self, task_id: TaskId, text: str | None) -> None:
         """Validate a schema task's last message and feed step() the verdict."""
@@ -278,6 +331,10 @@ class Shell:
 
     async def carry_out(self, effect: Effect, state: ThreadState, item: Input) -> None:
         match effect:
+            case Reown(thread=thread):
+                self.thread = replace(thread, native_id=self.thread.native_id)
+                self.store.save(self.thread)
+                self.can_push = self.owner_can_push()
             case Open():
                 await self.open(state.task.id)
             case Prompt(text=text):
@@ -309,6 +366,7 @@ class Shell:
                 assert_never(effect)
 
     async def open(self, task_id: TaskId) -> None:
+        self.follow(task_id)
         thread = self.thread
         route = self.deps.routes.get(thread.target.route)
         if route is None:
@@ -318,7 +376,14 @@ class Shell:
         spec = SessionSpec(
             target=thread.target,
             cwd=thread.cwd,
-            env=worker_env(self.worker, route_env, thread, task_id, self.deps.environ),
+            env=worker_env(
+                self.worker,
+                route_env,
+                thread,
+                task_id,
+                self.deps.environ,
+                scratch=(self.store.thread_dir(thread.id) / "scratch").absolute(),
+            ),
             route=route_env,
             runtime_mode=thread.runtime_mode,
             interaction_mode=thread.interaction_mode,
@@ -338,10 +403,12 @@ class Shell:
         self.live = Live(
             session=session, stack=stack, pump=self.group.create_task(self.pump(session))
         )
-        self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
-        if session.native_id != thread.native_id:
-            self.thread = replace(thread, native_id=session.native_id)
-            self.store.save(self.thread)
+        try:
+            if session.native_id != thread.native_id:
+                self.thread = replace(thread, native_id=session.native_id)
+                self.store.save(self.thread)
+        finally:
+            self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
         self.note("opened", pids=",".join(str(pid) for pid in session.pids))
         self.backlog.append(SessionOpened())
 
@@ -350,6 +417,16 @@ class Shell:
         ended = HarnessFailed(kind="crashed")
         try:
             async for event in session.events():
+                if isinstance(event, (TurnEnded, UsageUpdated)) and event.usage is not None:
+                    usage = event.usage
+                    route = self.deps.config.routes.get(self.thread.target.route)
+                    if route is not None:
+                        usage = replace(
+                            usage,
+                            model=route.models.get(self.thread.target.model, usage.model),
+                            billing="metered",
+                        )
+                    event = replace(event, usage=usage)
                 await self.inputs.put(event)
         except HarnessError as error:
             ended = HarnessFailed(kind=error.kind)
@@ -367,7 +444,12 @@ class Shell:
     def record(self, task: Task, item: Input) -> None:
         """Save the task; a follow-up's folder is created exclusively, never over another task."""
         if not self.store.exists(task.id):
-            self.store.follow_up(task, item.text if isinstance(item, SendCmd) else "")
+            source = (
+                item.effect.send
+                if isinstance(item, EffectFailed) and isinstance(item.effect, Steer)
+                else item
+            )
+            self.store.follow_up(task, source.text if isinstance(source, SendCmd) else "")
         elif self.store.task(task.id).thread_id == task.thread_id:
             self.store.save(task)
         else:
@@ -416,10 +498,16 @@ class Shell:
                     fields = {"task_id": self.task_id, "request_id": request.request_id}
                     return Response(refusal=Refusal(kind="cannot_approve", fields=fields))
                 item = ReplyCmd(call=call, reply=reply)
+            case CloseRequest():
+                item = CloseCmd(call=call)
+            case ReownRequest(thread=thread):
+                item = ReownCmd(call=call, thread=thread)
             case CancelRequest():
-                item = CancelCmd(call=call)
+                item = CancelCmd(call=call, task_id=request.task_id)
+            case WatchRequest(task_id=task_id):
+                item = WatchCmd(call=call, task_id=task_id)
             case WaitRequest(task_id=task_id):
-                item = WaitCmd(call=call, task_id=task_id)
+                item = WaitCmd(call=call, task_id=task_id, caller=request.caller)
             case _:
                 assert_never(request)
         future: asyncio.Future[Response] = asyncio.get_running_loop().create_future()
@@ -429,6 +517,8 @@ class Shell:
             return await future
         finally:
             self.calls.pop(call, None)
+            if isinstance(request, (WaitRequest, WatchRequest)):
+                self.inputs.put_nowait(WaitGone(call=call))
 
     async def drain(self, state: ThreadState) -> ThreadState:
         """Answer the inputs still queued once the thread has ended, as step() decides."""
@@ -446,18 +536,76 @@ class Shell:
         for future in self.calls.values():
             future.cancel()
 
+    async def dependency(self, task_id: TaskId) -> Task:
+        while True:
+            task = self.store.task(task_id)
+            if task.status in TERMINAL:
+                return task
+            try:
+                reply = await call(
+                    socket_path(self.store.root, task.thread_id, self.deps.environ),
+                    WatchRequest(task_id=task_id),
+                )
+                if reply.task is not None and reply.task.status in TERMINAL:
+                    return reply.task
+            except Unreachable:
+                if provably_dead(task.supervisor):
+                    return self.store.mark_lost(task.id, lost)
+                await asyncio.sleep(0.05)
+
+    async def begin(self, task: Task) -> None:
+        inputs = await asyncio.gather(*(self.dependency(task_id) for task_id in task.after))
+        if inputs:
+            folder = self.store.scratch(task.id) / "inputs"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            manifest = []
+            for source in inputs:
+                write_atomic(folder / f"{source.id}.md", source.result or "")
+                manifest.append(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "task": source.id,
+                        "target": self.store.thread(source.thread_id).target.name,
+                        "title": source.title,
+                        "status": source.status,
+                        "failure": source.failure,
+                    }
+                )
+            write_atomic(folder / "manifest.json", json.dumps(manifest))
+        text = self.store.prompt(task.id)
+        await self.inputs.put(DependenciesReady(task_id=task.id, text=text, now=self.deps.clock()))
+
     async def tick(self) -> None:
         limits = self.thread.limits
         low, high = TICK_RANGE_S
-        interval = self.deps.tick_s or min(max(limits.idle_close_s / TICKS_PER_CLOSE, low), high)
+        stall_s = (
+            self.thread.target.stall_s if self.thread.target.stall_s is not None else limits.stall_s
+        )
+        interval = self.deps.tick_s or min(
+            max(min(limits.idle_close_s / TICKS_PER_CLOSE, stall_s), low), high
+        )
         while True:
             await asyncio.sleep(interval)
-            await self.inputs.put(IdleTick(now=self.deps.clock()))
+            children = (
+                task
+                for task in self.store.tasks().tasks
+                if task.status not in TERMINAL
+                and self.store.thread(task.thread_id).owner.parent_thread == self.thread.id
+            )
+            if not any(children) or (
+                self.task_id and self.store.task(self.task_id).status == "running"
+            ):
+                await self.inputs.put(IdleTick(now=self.deps.clock()))
 
     async def watch_owner(self) -> None:
-        await gone(self.thread.owner.proc)
-        self.note("owner_gone", pid=self.thread.owner.proc.pid)
-        await self.inputs.put(OwnerGone())
+        while True:
+            owner = self.thread.owner
+            await gone(owner.proc)
+            if owner != self.thread.owner:
+                continue
+            self.note("owner_gone", pid=owner.proc.pid)
+            await self.inputs.put(OwnerGone())
+            return
 
 
 @contextlib.contextmanager
@@ -486,9 +634,26 @@ async def supervise(
 async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -> Task:
     store = deps.store
     thread = store.thread(thread_id)
-    state = initial_state(store.latest(thread_id))
-    state = replace(state, task=replace(state.task, supervisor=proc_ref()))
-    store.save(state.task)
+    with store.lock(thread.owner):
+        tasks = sorted(
+            (task for task in store.tasks().tasks if task.thread_id == thread_id),
+            key=lambda task: task.created,
+        )
+        pending = [task for task in tasks if task.status == "starting"]
+        supervisor = proc_ref()
+        for task in tasks:
+            if task.status in ("running", "waiting"):
+                store.save(lost(task))
+        recovered = tuple(replace(task, supervisor=supervisor) for task in pending)
+        state = initial_state(recovered[0] if recovered else tasks[-1])
+        state = replace(
+            state,
+            task=replace(state.task, supervisor=supervisor),
+            queue=tuple(Queued(task=task, text=store.prompt(task.id)) for task in recovered[1:]),
+        )
+        for task in recovered:
+            store.save(task)
+        store.save(state.task)
     log_path = store.thread_dir(thread_id) / LOG_FILE
     log_path.touch(mode=0o600)
     with log_path.open("a") as log:
@@ -506,9 +671,17 @@ async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -
                     shell.note("ready", pid=os.getpid(), task=state.task.id)
                     ready()
                     if state.task.status == "starting":
-                        text = store.prompt(state.task.id)
-                        first = SendCmd(call=None, text=text, mode="queue", now=deps.clock())
-                        shell.backlog.append(first)
+                        if state.task.after:
+                            background = (*background, group.create_task(shell.begin(state.task)))
+                        else:
+                            shell.backlog.append(
+                                SendCmd(
+                                    call=None,
+                                    text=store.prompt(state.task.id),
+                                    mode="queue",
+                                    now=deps.clock(),
+                                )
+                            )
                     state = await shell.run(state)
                     await shell.close()
                     for task in background:

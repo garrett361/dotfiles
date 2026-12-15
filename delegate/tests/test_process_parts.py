@@ -205,3 +205,16 @@ def test_stop_kills_a_group_that_ignores_sigterm_after_the_grace() -> None:
     finally:
         if stubborn.poll() is None:
             stubborn.kill()
+
+
+def test_unknown_dg_variables_do_not_reach_workers() -> None:
+    env = worker_env(
+        FakeWorker(),
+        RouteEnv(),
+        thread(),
+        TaskId("a41c"),
+        {"DG_UNLISTED": "private", "DG_CONFIG_DIR": "/config", "DG_RUNTIME_DIR": "/runtime"},
+    )
+    assert "DG_UNLISTED" not in env
+    assert env["DG_CONFIG_DIR"] == "/config"
+    assert env["DG_RUNTIME_DIR"] == "/runtime"

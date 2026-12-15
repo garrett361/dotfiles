@@ -110,6 +110,8 @@ def ensure_key_settings(folder: Path) -> None:
 class AgyWorker(AcpWorker):
     """agy acp: modes from session/new, client-side approvals, questions as form elicitations."""
 
+    option_names = frozenset({DATA_OPTION})
+
     harness = NAME
 
     def __init__(self, binary: str = BINARY) -> None:
@@ -135,7 +137,7 @@ class AgyWorker(AcpWorker):
 
     @override
     def billing(self, route: RouteEnv) -> Billing:
-        return "api" if route.api_key is not None else "subscription"
+        return "metered"
 
     @override
     def client_capabilities(self) -> Json:

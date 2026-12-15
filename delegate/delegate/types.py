@@ -29,11 +29,13 @@ FailureKind = Literal[
 ]
 
 ErrorKind = Literal[
+    "state_version",
     "unknown_target",
     "model_unknown",
     "model_ambiguous",
     "skill_unavailable",
     "owner_not_found",
+    "owner_alive",
     "depth_limit",
     "budget_exceeded",
     "budget_unpriced",
@@ -41,6 +43,7 @@ ErrorKind = Literal[
     "mode_unsupported",
     "no_running_turn",
     "send_blocked",
+    "queue_full",
     "cannot_approve",
     "request_required",
     "request_unknown",
@@ -63,17 +66,20 @@ ErrorKind = Literal[
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
 
 ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
-    "unknown_target": frozenset({"target"}),
+    "state_version": frozenset({"detail"}),
+    "unknown_target": frozenset({"target", "targets"}),
     "model_unknown": MODEL_FIELDS,
     "model_ambiguous": MODEL_FIELDS,
     "skill_unavailable": frozenset({"skill", "harness"}),
     "owner_not_found": frozenset(),
+    "owner_alive": frozenset({"thread_id"}),
     "depth_limit": frozenset({"depth", "max_depth"}),
     "budget_exceeded": frozenset({"spent", "limit"}),
     "budget_unpriced": frozenset({"model", "limit"}),
     "mode_refused": frozenset({"axis", "mode", "limit"}),
     "mode_unsupported": frozenset({"mode", "supported"}),
     "no_running_turn": frozenset({"task_id"}),
+    "queue_full": frozenset({"thread_id", "task_id"}),
     "send_blocked": frozenset({"thread_id", "task_id", "request_id"}),
     "cannot_approve": frozenset({"task_id", "request_id"}),
     "request_required": frozenset({"task_id", "request_ids"}),
@@ -192,7 +198,22 @@ class HarnessFailed:
     reset_at: float | None = None
 
 
-Event = TurnStarted | Message | ToolCall | Question | Approval | TurnEnded | HarnessFailed
+@dataclass(frozen=True, kw_only=True, slots=True)
+class UsageUpdated:
+    turn_id: str
+    usage: Usage
+
+
+Event = (
+    TurnStarted
+    | Message
+    | ToolCall
+    | Question
+    | Approval
+    | TurnEnded
+    | HarnessFailed
+    | UsageUpdated
+)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

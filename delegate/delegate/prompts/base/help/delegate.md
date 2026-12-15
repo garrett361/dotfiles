@@ -4,4 +4,16 @@ TARGET is a name from dg capabilities; or give --harness H --model M, picking th
 --mode narrows the runtime mode; --plan runs it in plan mode; --max-depth lets it delegate further, only when the user asked.
 --skill NAME has it use a skill (repeatable); --output-schema FILE makes it end with JSON matching that JSON Schema.
 --request-id ID makes a re-run return the same task instead of starting another.
---wait blocks until it settles or asks, and prints the result; --timeout S bounds that wait.
+--wait blocks until it settles or asks, and prints the result.
+
+Use --group NAME to join an owner-scoped group.
+
+Name several targets to validate them all before starting a task per target. They join --group NAME, or a group named after --title.
+
+Repeat --brief-file to join files in argument order, separated by a blank line.
+
+Use after (CLI: --after ID,ID) to start only when every input settles, including failures and cancellations. Input results and manifest.json are written under the task scratch inputs folder.
+
+Set a task deadline with --timeout DURATION (seconds, or s/m/h/d suffix), or taskTimeoutMs in MCP. It cancels the task when its lifetime reaches the limit, including time waiting for inputs.
+
+Use dg wait --timeout to bound only how long you wait without cancelling the task.

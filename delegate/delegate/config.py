@@ -1,5 +1,6 @@
 """Target, Limits and load_config()."""
 
+import math
 import os
 import re
 import tomllib
@@ -8,7 +9,9 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
+from delegate.route_kinds import ROUTE_KINDS
 from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
 
 if TYPE_CHECKING:
@@ -55,6 +58,7 @@ class Target:
     mode_limit: RuntimeMode = "full-access"
     ignore_mode_ceiling: bool = False
     note: str = ""
+    stall_s: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -76,7 +80,8 @@ class Limits:
     default_runtime_mode: RuntimeMode = "auto"
     max_depth: int = 1
     max_running: int = 8
-    idle_close_s: int = 1800
+    idle_close_s: int = 120
+    stall_s: float = 600
     result_budget_bytes: int = 16_000
     max_cost_usd: float | None = None
 
@@ -164,7 +169,7 @@ def check_config(
         return Config(), ()
     try:
         raw = tomllib.loads(resolved.read_text())
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
     issues: list[ConfigIssue] = []
     shaped, unavailable = expand_config(raw, env, issues)
@@ -178,8 +183,79 @@ def check_config(
     if config is not None:
         config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
+        for section, entries in (("targets", config.targets), ("harnesses", config.harnesses)):
+            for name, entry in entries.items():
+                if entry.model is not None and not entry.model.strip():
+                    issues.append(
+                        ConfigIssue(kind="invalid_value", where=f"{section}.{name}.model")
+                    )
+        for name, route in config.routes.items():
+            if (
+                name == NATIVE_ROUTE
+                or not re.fullmatch(r"[A-Za-z0-9._-]+", name)
+                or name in (".", "..")
+            ):
+                issues.append(
+                    ConfigIssue(kind="invalid_value", where=f"routes.{name}", detail=name)
+                )
+            if (
+                route.upstream is not None or route.kind == "gemini-translator"
+            ) and not valid_endpoint(route.upstream):
+                issues.append(ConfigIssue(kind="invalid_value", where=f"routes.{name}.upstream"))
+
+        for name, target in config.targets.items():
+            if target.stall_s is not None and (
+                not math.isfinite(target.stall_s) or target.stall_s <= 0
+            ):
+                issues.append(ConfigIssue(kind="invalid_value", where=f"targets.{name}.stall_s"))
+
+        for name, minimum in (
+            ("max_depth", 1),
+            ("max_running", 1),
+            ("idle_close_s", 0),
+            ("stall_s", 0.001),
+            ("result_budget_bytes", 1),
+            ("max_cost_usd", 0),
+        ):
+            value = getattr(config.limits, name)
+            if value is not None and (not math.isfinite(value) or value < minimum):
+                issues.append(
+                    ConfigIssue(
+                        kind="invalid_value",
+                        where=f"limits.{name}",
+                        detail=f"{value}; >= {minimum}",
+                    )
+                )
+        issues += [
+            ConfigIssue(kind="invalid_value", where=f"routes.{name}.prices", detail="upstream")
+            for name, route in config.routes.items()
+            if route.prices == "upstream" and not valid_endpoint(route.upstream)
+        ]
+        issues += [
+            ConfigIssue(
+                kind="invalid_value",
+                where=f"routes.{name}.kind",
+                detail=f"{route.kind}: {', '.join(ROUTE_KINDS)}",
+            )
+            for name, route in config.routes.items()
+            if route.kind not in ROUTE_KINDS
+        ]
     refused = any(issue.refuses for issue in issues)
     return (None if refused else config), tuple(issues)
+
+
+def valid_endpoint(endpoint: str | None) -> bool:
+    if endpoint is None:
+        return False
+    try:
+        parsed = urlsplit(endpoint)
+        return (
+            parsed.scheme in ("http", "https")
+            and bool(parsed.hostname)
+            and (parsed.port is None or parsed.port > 0)
+        )
+    except ValueError:
+        return False
 
 
 def expand_config(

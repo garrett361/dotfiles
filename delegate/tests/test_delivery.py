@@ -59,7 +59,6 @@ def test_a_wait_after_a_push_keeps_the_result_marked_pushed() -> None:
     pushed = replace(started, status="completed", result="done", delivery="pushed")
     caps = Caps(
         can_steer=True,
-        can_resume=True,
         can_push=True,
         has_schema=False,
         idle_close_s=100,
