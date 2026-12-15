@@ -668,6 +668,7 @@ def status(store: Store, task_id: str) -> Task | Refusal:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Activity:
+    kind: str
     text: str
     age_s: float
 
@@ -682,7 +683,11 @@ def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
                 if event["type"] == "ToolCall"
                 else event["text"]
             )
-            return Activity(text=text[:240], age_s=max(0, time.time() - event["at"]))
+            return Activity(
+                kind="tool" if event["type"] == "ToolCall" else "message",
+                text=text[:240],
+                age_s=max(0, time.time() - event["at"]),
+            )
     return None
 
 

@@ -43,7 +43,18 @@ NOTES = "NOTES.md"
 README = "README.md"
 TOTAL = "total"
 Result = TypeVar("Result")
-COLUMNS = ("ID", "TITLE", "TARGET", "STATUS", "AGE", "USAGE", "HOST", "ASKS", "OWNER_GONE")
+COLUMNS = (
+    "ID",
+    "TITLE",
+    "TARGET",
+    "STATUS",
+    "AGE",
+    "USAGE",
+    "ACTIVITY",
+    "HOST",
+    "ASKS",
+    "OWNER_GONE",
+)
 
 
 class BadArguments(Exception):
@@ -814,7 +825,7 @@ def request_text(request: Question | Approval) -> str:
 
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import listed, usage
+    from delegate.delegate import activity, listed, usage
     from delegate.store import owner_key, provably_dead
 
     if args.fields is not None and (
@@ -838,6 +849,11 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             and (task.status in (*UNSETTLED, "waiting") or task.delivery == "pending")
         ]
     now = time.time()
+    activities = {task.id: activity(ctx.store.task_events(task), task) for task, _ in entries}
+    labels = {
+        task_id: f"{latest.kind} {age(latest.age_s)}" if latest is not None else ""
+        for task_id, latest in activities.items()
+    }
     rows = [
         {
             "task_id": task.id,
@@ -854,6 +870,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "mode_ceiling_ignored": thread.target.ignore_mode_ceiling,
             "status": task.status,
             "silent": silence(ctx, task),
+            "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
             "age_s": round(now - task.created),
             "usage": asdict(task.usage),
             "host": task.supervisor.host if task.supervisor else "",
@@ -878,7 +895,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             )
             lines.append(
                 f"{task.id} {task.status} {age((task.finished_at or now) - task.created)} "
-                f"{usage_field(ctx, task.usage)} {silence(ctx, task)} {result}"
+                f"{usage_field(ctx, task.usage)} {silence(ctx, task)} {labels[task.id]} {result}"
             )
         total, _ = usage(ctx.store, owner, members, config=ctx.config)
         return Outcome(
@@ -898,6 +915,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             " ".join(part for part in (task.status, silence(ctx, task)) if part),
             age(now - task.created),
             usage_field(ctx, task.usage),
+            labels[task.id],
             task.supervisor.host if task.supervisor else "",
             "; ".join(request_text(request) for request in task.pending),
             str(provably_dead(thread.owner.proc)).lower(),
