@@ -319,6 +319,43 @@ def test_answer_on_an_old_protocol_task_is_refused_with_the_new_wording(world: W
     assert "older dg build" in ran.json["error"]["message"]
 
 
+def test_wait_collects_a_settled_task_from_an_unresumable_old_protocol_thread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    task_id = owner.delegate("@say done")
+    settled = world.settled(task_id)
+    old_protocol_supervisor(world, task_id)
+    thread = world.store.thread(settled.thread_id)
+    world.store.save(replace(thread, native_id=None))
+
+    ran = owner.dg("wait", task_id)
+
+    assert ran.code == 0, ran
+    assert ran.json["tasks"][0]["result"] == "done"
+    assert world.task(task_id).delivery == "pending"
+
+
+def test_wait_uses_an_old_supervisor_that_speaks_the_same_protocol(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    task_id = owner.delegate("@say done")
+    settled = world.settled(task_id)
+    old = stale_supervisor(world, task_id)
+    thread = world.store.thread(settled.thread_id)
+    world.store.save(replace(thread, native_id=None))
+
+    ran = owner.dg("wait", task_id)
+
+    assert ran.code == 0, ran
+    assert ran.json["tasks"][0]["result"] == "done"
+    assert is_running(old)
+    assert world.task(task_id).delivery == "read"
+
+
 def test_an_idle_thread_that_cannot_resume_is_refused(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,7 +374,7 @@ def test_an_idle_thread_that_cannot_resume_is_refused(
 
     sent, waited = asyncio.run(scenario())
     assert isinstance(sent, Refusal) and sent.kind == "unresumable"
-    assert isinstance(waited, Refusal) and waited.kind == "unresumable"
+    assert isinstance(waited, Task) and waited.result == "done"
 
 
 def test_a_running_task_keeps_its_stale_supervisor(
@@ -391,23 +428,24 @@ def test_a_running_task_on_a_thread_that_cannot_resume_keeps_working(
     world.settled(reply.sent.task_id)
 
 
-def test_wait_on_an_ended_thread_returns_the_refusal(
+def test_wait_collects_a_settled_task_on_an_ended_thread(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
-    owner = world.orchestrator()
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     task_id = owner.delegate("@say done")
     world.settled(task_id)
     old_protocol_supervisor(world, task_id)
     world.store.save(replace(world.task(task_id), thread_phase="ended"))
 
-    async def scenario() -> Refusal:
+    async def scenario() -> Task:
         waited = await asyncio.wait_for(wait_one(world.store, TaskId(task_id)), 10.0)
-        assert isinstance(waited, Refusal)
+        assert isinstance(waited, Task)
         return waited
 
     result = asyncio.run(scenario())
-    assert result.kind == "control_version"
+    assert result.status == "completed"
+    assert result.result == "done"
 
 
 def test_wait_replaces_a_supervisor_that_answers_another_protocol(

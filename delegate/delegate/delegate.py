@@ -945,7 +945,7 @@ async def ask(
         spawn = await resolve_upgrade(upgrade)
         if spawn is not None:
             await asyncio.to_thread(upgrade_supervisor, store, task.thread_id, spawn, own)
-        elif isinstance(message, (SendRequest, WaitRequest)) and is_running(stale_one):
+        elif isinstance(message, SendRequest) and is_running(stale_one):
             return Refusal(
                 kind="unresumable", fields={"thread_id": task.thread_id, "task_id": task.id}
             )
@@ -1386,10 +1386,19 @@ def thread_upgrade(store: Store, task_id: TaskId, services: Services | None) -> 
     return resolve
 
 
+def collect_settled(store: Store, task_id: TaskId) -> Task | None:
+    """A settled task as a waiter gets it, straight from its record, not its supervisor."""
+    task = store.task(task_id)
+    if task.status not in TERMINAL:
+        return None
+    if task.delivery == "read":
+        return replace(task, result=None, result_json=None)
+    return task
+
+
 async def wait_one(
     store: Store, task_id: TaskId, caller: str | None = None, *, upgrade: Upgrader | None = None
 ) -> Task | Refusal:
-    upgrades = 0
     while True:
         task = store.task(task_id)
         reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller), upgrade=upgrade)
@@ -1403,20 +1412,10 @@ async def wait_one(
                 if current.status == "waiting":
                     return current
                 if current.status in TERMINAL:
-                    if upgrades >= RESUMES or current.supervisor is None:
-                        return reply.refusal
-                    upgrades += 1
-                    spawn = await resolve_upgrade(upgrade)
-                    if spawn is not None:
-                        await asyncio.to_thread(
-                            upgrade_supervisor,
-                            store,
-                            task.thread_id,
-                            spawn,
-                            own_build_id(),
-                            observed=current.supervisor,
-                        )
-                    continue
+                    collected = await asyncio.to_thread(collect_settled, store, task_id)
+                    if collected is not None:
+                        return collected
+                    return reply.refusal
                 await asyncio.sleep(RETRY_S)
                 continue
             if reply.task is not None:
