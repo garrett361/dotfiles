@@ -63,6 +63,7 @@ Command = Literal[
     "ls",
     "gc",
     "usage",
+    "stats",
     "skills",
     "config",
     "hook",

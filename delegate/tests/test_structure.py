@@ -27,6 +27,7 @@ RANK = {
     "config": 1,
     "modes": 1,
     "usage": 1,
+    "stats": 1,
     "prompts.keys": 1,
     "model": 2,
     "routes.base": 2,

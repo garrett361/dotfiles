@@ -100,6 +100,27 @@ def summary(command: Command) -> str:
     return help_text(command).split("\n", 1)[0]
 
 
+def stats_by(value: str) -> tuple[str, ...]:
+    from delegate.stats import GROUP_KEYS
+
+    keys = tuple(value.split(","))
+    if len(set(keys)) != len(keys) or any(key not in GROUP_KEYS for key in keys):
+        raise BadArguments(f"--by={value}; accepted={','.join(GROUP_KEYS)}; next=dg stats --help")
+    return keys
+
+
+def stats_since(value: str) -> object:
+    import re
+    from datetime import UTC, datetime
+
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError(value)
+        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError as error:
+        raise BadArguments(f"--since={value}; accepted=YYYY-MM-DD; next=dg stats --help") from error
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = Parser(prog=PROG)
     parser.add_argument("--config-dir", type=Path)
@@ -119,6 +140,9 @@ def build_parser() -> argparse.ArgumentParser:
     skills.add_argument("--install", action="store_true")
     skills.add_argument("--dir", type=Path)
     skills.add_argument(SETTINGS_OPTION, dest="settings", type=Path)
+    stats = add("stats")
+    stats.add_argument("--by", type=stats_by, default=())
+    stats.add_argument("--since", type=stats_since)
     add("capabilities")
     models = add("models")
     models.add_argument("--harness")
@@ -1141,6 +1165,49 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
+def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
+    from delegate.metrics import metrics_dir
+    from delegate.stats import aggregate, read
+
+    root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
+    rows = aggregate(read(root, args.since), args.by)
+    columns = (
+        *args.by,
+        "count",
+        "success_rate",
+        "median_wall_s",
+        "p90_wall_s",
+        "turns",
+        "input_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "reasoning_cost_usd",
+        "reasoning_output_share",
+        "cost_usd",
+        "notional_usd",
+    )
+    table = [columns]
+    for row in rows:
+        table.append(
+            tuple(
+                "unknown"
+                if row[key] is None
+                else format(row[key], ".6g")
+                if isinstance(row[key], float)
+                else str(row[key])
+                for key in columns
+            )
+        )
+    widths = [max(len(row[index]) for row in table) for index in range(len(columns))]
+    text = "\n".join(
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in table
+    )
+    return Outcome(envelope={"ok": True, "metrics_dir": str(root), "rows": rows}, text=text)
+
+
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import readable_tasks, root_owner, usage
 
@@ -1369,6 +1436,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "close": close_command,
     "ls": ls_command,
     "usage": usage_command,
+    "stats": stats_command,
     "gc": gc_command,
     "route": route_command,
     "hook": hook_command,
