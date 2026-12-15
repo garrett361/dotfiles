@@ -93,6 +93,7 @@ GENERIC: dict[str, re.Pattern[str]] = {
         r"(?![A-Z][A-Z0-9_]*[\"'])(?!\$)[^\"'\s]{8,}[\"']"
     ),
 }
+ARCHIVE_SKIP = frozenset({".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "build", "dist"})
 GENERIC_SKIP = frozenset({"tests/test_structure.py"})
 MODEL_DECORATORS = frozenset({"tool", "prompt", "resource"})
 
@@ -503,9 +504,15 @@ def project_files(root: Path) -> Iterator[tuple[str, str]]:
     if listed.returncode == 0:
         rels = sorted(rel for rel in listed.stdout.split("\0") if rel)
     else:
-        rels = sorted(
-            path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()
-        )
+        rels = []
+        for folder, directories, files in os.walk(root):
+            directories[:] = [
+                name
+                for name in directories
+                if name not in ARCHIVE_SKIP and not name.endswith(".egg-info")
+            ]
+            rels.extend((Path(folder) / name).relative_to(root).as_posix() for name in files)
+        rels.sort()
     for rel in rels:
         path = root / rel
         if path.is_file():
@@ -917,3 +924,30 @@ def test_private_scan_reports_planted_leaks(tmp_path: Path) -> None:
     ]
     (root / "uv.lock").write_text("url = example.com\n")
     assert leaks(root, load_patterns(patterns / "patterns.txt")) == []
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "build", "dist", "pkg.egg-info"],
+)
+def test_archive_leak_scans_skip_generated_directories(tmp_path: Path, folder: str) -> None:
+    root = write_tree(
+        tmp_path,
+        {
+            f"{folder}/cached.txt": "https://private.invalid/token\narchive-canary\n",
+            "delegate/source.py": "archive-canary\n",
+        },
+    )
+    assert leaks(root, generic_patterns(), GENERIC_SKIP) == []
+    assert leaks(root, {"private": re.compile("archive-canary")}) == [
+        "delegate/source.py:1: private"
+    ]
+
+
+def test_git_tracked_cache_files_are_still_scanned(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    write_tree(tmp_path, {".venv/tracked.txt": "archive-canary\n"})
+    subprocess.run(["git", "add", "-f", ".venv/tracked.txt"], cwd=tmp_path, check=True)
+    assert leaks(tmp_path, {"private": re.compile("archive-canary")}) == [
+        ".venv/tracked.txt:1: private"
+    ]
