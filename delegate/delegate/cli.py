@@ -157,8 +157,11 @@ def build_parser() -> argparse.ArgumentParser:
         if verb == "ls":
             command.add_argument("--fields")
             command.add_argument("--pending", action="store_true")
-        command.add_argument("--all", action="store_true")
-        command.add_argument("--group")
+        selection = command.add_mutually_exclusive_group()
+        selection.add_argument("--all", action="store_true")
+        if verb == "usage":
+            selection.add_argument("--session", action="store_true")
+        selection.add_argument("--group")
     gc = add("gc")
     gc.add_argument("--older-than", default="14d")
     gc.add_argument("--scratch", action="store_true")
@@ -330,7 +333,7 @@ def usage_field(ctx: Context, usage: UsageTotals) -> str:
     return say(ctx, PromptKey.TASK_USAGE, tokens=tokens, cost_usd=cost, notional_usd=notional)
 
 
-def usage_row(ctx: Context, label: str, bucket: Bucket) -> str:
+def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
     usage = bucket.usage
     flags = ""
     if usage.unpriced_turns or usage.incomplete_turns:
@@ -343,7 +346,7 @@ def usage_row(ctx: Context, label: str, bucket: Bucket) -> str:
     return say(
         ctx,
         PromptKey.USAGE_ROW,
-        label=label,
+        label=label.ljust(width),
         tasks=bucket.tasks,
         turns=usage.turns,
         input_tokens=usage.input_tokens,
@@ -854,7 +857,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 f"{task.id} {task.status} {age((task.finished_at or now) - task.created)} "
                 f"{usage_field(ctx, task.usage)} {result}"
             )
-        total, _ = usage(ctx.store, owner, members)
+        total, _ = usage(ctx.store, owner, members, config=ctx.config)
         return Outcome(
             envelope={
                 "ok": True,
@@ -884,7 +887,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
         for line in table
     ]
-    total, _ = usage(ctx.store, owner, members)
+    total, _ = usage(ctx.store, owner, members, config=ctx.config)
     lines.append(usage_row(ctx, TOTAL, total))
     envelope = {
         "ok": True,
@@ -896,15 +899,33 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import usage
+    from delegate.delegate import root_owner, usage
 
     owner = None if args.all else agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
-    total, buckets = usage(ctx.store, owner, members)
-    lines = [usage_row(ctx, TOTAL, total)]
-    lines += [usage_row(ctx, f"{b.harness}/{b.model}", b) for b in buckets]
+    if args.session:
+        if owner is None:
+            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
+        root = root_owner(ctx.store, owner)
+        if not root.session:
+            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
+        members = tuple(
+            task.id
+            for task in ctx.store.tasks().tasks
+            if (found := root_owner(ctx.store, ctx.store.thread(task.thread_id).owner)).harness
+            == root.harness
+            and found.session == root.session
+        )
+        owner = None
+    total, buckets = usage(ctx.store, owner, members, config=ctx.config)
+    labels = [f"{bucket.harness}/{bucket.model}" for bucket in buckets]
+    width = max([30, *(len(label) for label in labels)])
+    lines = [usage_row(ctx, TOTAL, total, width)]
+    lines += [
+        usage_row(ctx, label, bucket, width) for label, bucket in zip(labels, buckets, strict=True)
+    ]
     envelope = {
         "ok": True,
         "total": bucket_json(total),

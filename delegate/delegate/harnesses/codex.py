@@ -94,8 +94,8 @@ DECISIONS: Mapping[str, wire.Decision] = {
 }
 BILLING: Mapping[str, Billing] = {
     "chatgpt": "subscription",
-    "apiKey": "api",
-    "amazonBedrock": "api",
+    "apiKey": "metered",
+    "amazonBedrock": "metered",
 }
 SKILL_FILE = "SKILL.md"
 CONTEXT_MARKER = '"turn_context"'
@@ -210,8 +210,8 @@ def thread_config(spec: SessionSpec) -> dict[str, object]:
 
 
 def billing(account: wire.AccountResult, route: RouteEnv) -> Billing:
-    if route.base_url:
-        return "api"
+    if route.base_url or route.api_key is not None:
+        return "metered"
     if account.account is None:
         return "unknown"
     return BILLING.get(account.account.type, "unknown")
@@ -444,7 +444,9 @@ class CodexSession(Session):
         account = await self.must("account/read", wire.AccountParams(), wire.AccountResult)
         if account.account is None and account.requiresOpenaiAuth:
             raise HarnessError("auth")
-        self.billing = billing(account, self.spec.route)
+        self.billing = (
+            "metered" if self.spec.env.get("OPENAI_API_KEY") else billing(account, self.spec.route)
+        )
         spec = self.spec
         if spec.resume is None:
             started = wire.ThreadStartParams(

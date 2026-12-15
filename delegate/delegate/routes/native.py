@@ -8,6 +8,8 @@ from typing_extensions import override
 
 from delegate.config import NATIVE_ROUTE, RouteConfig, Target
 from delegate.routes.base import Route, RouteEnv
+from delegate.routes.pricing import route_prices
+from delegate.usage import Price
 
 DIRECT_KIND = "direct"
 
@@ -37,9 +39,16 @@ class DirectRoute(Route):
         *,
         state: Path | None = None,
     ) -> None:
+        self.state = state
         self.config = config
         self.name = config.name
         self.environ = os.environ if environ is None else environ
+
+    @override
+    def prices(self) -> dict[str, Price]:
+        if self.state is None:
+            return {}
+        return route_prices(self.config, self.environ, self.state)
 
     @override
     def env(self, target: Target) -> RouteEnv:

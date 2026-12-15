@@ -135,7 +135,7 @@ class AgyWorker(AcpWorker):
 
     @override
     def billing(self, route: RouteEnv) -> Billing:
-        return "api" if route.api_key is not None else "subscription"
+        return "metered"
 
     @override
     def client_capabilities(self) -> Json:

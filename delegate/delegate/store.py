@@ -264,7 +264,7 @@ class Store:
         self.save(task)
 
     def follow_up(self, task: Task, brief: str) -> None:
-        """Create a follow-up task's folder exclusively, then its brief and record."""
+        """Create a follow-up task's folder exclusively, then its brief, prompt and record."""
         folder = self.task_dir(task.id)
         folder.mkdir(mode=0o700)
         write_atomic(folder / BRIEF_FILE, brief)

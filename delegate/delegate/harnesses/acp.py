@@ -724,7 +724,7 @@ class AcpWorker(WorkerRole):
         return {**spec.env, **passed_env(spec.target.options)}
 
     def billing(self, route: RouteEnv) -> Billing:
-        return "api"
+        return "metered"
 
     def client_capabilities(self) -> Json:
         return {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}

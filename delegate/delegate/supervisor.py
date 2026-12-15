@@ -89,6 +89,7 @@ from delegate.types import (
     Reply,
     TaskId,
     ThreadId,
+    TurnEnded,
     TurnStarted,
 )
 from delegate.usage import Price
@@ -211,7 +212,9 @@ class Shell:
         if route is None:
             return {}
         models = self.worker.list_models(route.env(self.thread.target))
-        return {model.id: model.price for model in models if model.price is not None}
+        return {
+            model.id: model.price for model in models if model.price is not None
+        } | route.prices()
 
     def caps(self) -> Caps:
         live = self.live
@@ -405,6 +408,16 @@ class Shell:
         ended = HarnessFailed(kind="crashed")
         try:
             async for event in session.events():
+                if isinstance(event, TurnEnded) and event.usage is not None:
+                    usage = event.usage
+                    route = self.deps.config.routes.get(self.thread.target.route)
+                    if route is not None:
+                        usage = replace(
+                            usage,
+                            model=route.models.get(self.thread.target.model, usage.model),
+                            billing="metered",
+                        )
+                    event = replace(event, usage=usage)
                 await self.inputs.put(event)
         except HarnessError as error:
             ended = HarnessFailed(kind=error.kind)

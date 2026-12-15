@@ -974,7 +974,13 @@ class ClaudeSession(Session):
         if frame.session_id:
             self.native_id = NativeSessionId(frame.session_id)
         self.model = frame.model or self.model
-        self.billing = "subscription" if frame.apiKeySource == SUBSCRIPTION_KEY_SOURCE else "api"
+        native_login = (
+            frame.apiKeySource == SUBSCRIPTION_KEY_SOURCE
+            and not self.spec.route.base_url
+            and self.spec.route.api_key is None
+            and not self.spec.env.get(API_KEY_ENV)
+        )
+        self.billing = "subscription" if native_login else "metered"
         if not frame.user_message_uuids and not self.turns:
             self.wake = Turn(new_id())
 

@@ -64,6 +64,7 @@ class Thread:
     max_depth: int
     created: float
     native_id: NativeSessionId | None = None
+    usage_model: str | None = None
     limits: Limits = field(default_factory=Limits)
     config_dir: Path | None = None
 

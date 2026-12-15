@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from delegate.config import Target
+from delegate.usage import Price
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -42,6 +43,9 @@ class Route(ABC):
 
     @abstractmethod
     async def health(self) -> None: ...
+
+    def prices(self) -> dict[str, Price]:
+        return {}
 
     def start(self) -> RouteProcess | None:
         """Start what the route runs, if anything; None when it runs nothing."""

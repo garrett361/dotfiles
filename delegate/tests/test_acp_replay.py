@@ -157,7 +157,7 @@ def test_agy_start_reports_the_reply_and_the_turns_usage(tmp_path: Path) -> None
     assert ended.usage is not None
     assert ended.usage.input_tokens == reported["inputTokens"] + reported["cachedReadTokens"]
     assert ended.usage.output_tokens == reported["outputTokens"]
-    assert ended.usage.billing == "api" and ended.usage.reported_cost_usd is None
+    assert ended.usage.billing == "metered" and ended.usage.reported_cost_usd is None
     assert misses(tmp_path) == []
 
 

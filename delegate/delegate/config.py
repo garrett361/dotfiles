@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from delegate.route_kinds import ROUTE_KINDS
 from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
@@ -180,12 +181,27 @@ def check_config(
         config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
         issues += [
+            ConfigIssue(kind="invalid_value", where=f"routes.{name}.prices", detail="upstream")
+            for name, route in config.routes.items()
+            if route.prices == "upstream" and not valid_endpoint(route.upstream)
+        ]
+        issues += [
             ConfigIssue(kind="invalid_value", where=f"routes.{name}.kind", detail=route.kind)
             for name, route in config.routes.items()
             if route.kind not in ROUTE_KINDS
         ]
     refused = any(issue.refuses for issue in issues)
     return (None if refused else config), tuple(issues)
+
+
+def valid_endpoint(endpoint: str | None) -> bool:
+    if endpoint is None:
+        return False
+    try:
+        parsed = urlsplit(endpoint)
+        return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+    except ValueError:
+        return False
 
 
 def expand_config(

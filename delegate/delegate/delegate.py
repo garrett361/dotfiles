@@ -396,6 +396,10 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         return target
     if not await route_up(routes.get(target.route)):
         return Refusal(kind="route_down", fields={"route": target.route})
+    try:
+        await asyncio.to_thread(routes[target.route].prices)
+    except (OSError, ValueError):
+        return Refusal(kind="bad_arguments", fields={"detail": f"routes.{target.route}.prices"})
     harness = harnesses[target.harness]
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
@@ -460,6 +464,9 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
             depth=depth,
             max_depth=max_depth,
             created=now,
+            usage_model=config.routes[target.route].models.get(target.model, target.model)
+            if target.route in config.routes
+            else target.model,
             limits=limits,
             config_dir=config_dir if parent is None else parent.config_dir,
         )
@@ -1150,13 +1157,23 @@ class Bucket:
 
 
 def usage(
-    store: Store, owner: Owner | None, members: tuple[TaskId, ...] | None = None
+    store: Store,
+    owner: Owner | None,
+    members: tuple[TaskId, ...] | None = None,
+    *,
+    config: Config | None = None,
 ) -> tuple[Bucket, tuple[Bucket, ...]]:
     """The total and one bucket per (harness, model), over the owner's tree or every task."""
     entries, _ = listed(store, owner, members)
     groups: dict[tuple[str, str], list[Task]] = {}
     for task, thread in entries:
-        groups.setdefault((thread.target.harness, thread.target.model), []).append(task)
+        route = config.routes.get(thread.target.route) if config is not None else None
+        model = thread.usage_model or (
+            route.models.get(thread.target.model, thread.target.model)
+            if route is not None
+            else thread.target.model
+        )
+        groups.setdefault((thread.target.harness, model), []).append(task)
     buckets = tuple(
         Bucket(
             harness=harness,

@@ -211,7 +211,7 @@ async def start(run: Drive, spec: SessionSpec) -> None:
     assert "PONG" in last_text(events)
     assert turn.usage is not None
     assert turn.usage.model == MODEL
-    assert turn.usage.billing in ("subscription", "api")
+    assert turn.usage.billing in ("subscription", "metered")
     assert turn.usage.output_tokens > 0
     assert turn.usage.input_tokens >= turn.usage.cache_read_tokens + turn.usage.cache_write_tokens
 
