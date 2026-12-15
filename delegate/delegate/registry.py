@@ -20,9 +20,10 @@ def harnesses(environ: Mapping[str, str]) -> dict[str, Harness]:
 
         return {FakeHarness.name: FakeHarness()}
     from delegate.harnesses.claude import ClaudeHarness
+    from delegate.harnesses.codex import CodexHarness
 
     claude = ClaudeHarness(state_dir(environ))
-    return {claude.name: claude}
+    return {claude.name: claude, CodexHarness.name: CodexHarness()}
 
 
 def routes(config: Config) -> dict[str, Route]:

@@ -29,6 +29,7 @@ RANK = {
     "model": 2,
     "routes.base": 2,
     "harnesses.base": 3,
+    "harnesses.codex_protocol": 3,
     "prompts.render": 3,
     "machine": 3,
     "store": 3,

@@ -1,0 +1,237 @@
+{
+ "provider": "codex",
+ "protocol": "codex.app-server",
+ "version": "0.154.0",
+ "scenario": "crash",
+ "metadata": {
+  "model": "gpt-5.6-luna",
+  "effort": "low"
+ },
+ "entries": [
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "dg",
+      "version": "1"
+     },
+     "capabilities": {
+      "experimentalApi": true,
+      "optOutNotificationMethods": [
+       "item/agentMessage/delta",
+       "item/plan/delta",
+       "item/reasoning/summaryTextDelta",
+       "item/reasoning/summaryPartAdded",
+       "item/reasoning/textDelta",
+       "item/commandExecution/outputDelta",
+       "item/fileChange/outputDelta",
+       "turn/diff/updated"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 1,
+    "result": {
+     "userAgent": "dg/0.154.0 (os)",
+     "codexHome": "~/.codex",
+     "platformFamily": "unix",
+     "platformOs": "macos"
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "method": "initialized"
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 2,
+    "method": "account/read",
+    "params": {
+     "refreshToken": false
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 2,
+    "result": {
+     "account": {
+      "type": "chatgpt",
+      "email": null,
+      "planType": null
+     },
+     "requiresOpenaiAuth": true
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 3,
+    "method": "thread/start",
+    "params": {
+     "cwd": "/work",
+     "model": "gpt-5.6-luna",
+     "config": {
+      "model_reasoning_effort": "low"
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 3,
+    "result": {
+     "thread": {
+      "id": "id-1",
+      "environments": [
+       {
+        "environmentId": "local",
+        "cwd": "/work",
+        "runtimeWorkspaceRoots": [
+         "/work"
+        ]
+       }
+      ],
+      "extra": null,
+      "sessionId": "id-1",
+      "forkedFromId": null,
+      "parentThreadId": null,
+      "preview": "",
+      "ephemeral": false,
+      "section": null,
+      "sectionEnteredAt": null,
+      "projectId": null,
+      "historyMode": "paginated",
+      "modelProvider": "openai",
+      "model": "gpt-5.6-luna",
+      "reasoningEffort": "low",
+      "createdAt": 0,
+      "updatedAt": 0,
+      "recencyAt": 0,
+      "status": {
+       "type": "idle"
+      },
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T01-30-46-id-1.jsonl",
+      "cwd": "/work",
+      "cliVersion": "0.154.0",
+      "originator": "dg",
+      "source": "vscode",
+      "canAcceptDirectInput": true,
+      "threadSource": null,
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": null,
+      "daybreakEnabled": null,
+      "turns": []
+     },
+     "model": "gpt-5.6-luna",
+     "modelProvider": "openai",
+     "serviceTier": null,
+     "cwd": "/work",
+     "runtimeWorkspaceRoots": [
+      "/work"
+     ],
+     "instructionSources": [],
+     "approvalPolicy": "on-request",
+     "approvalsReviewer": "auto_review",
+     "sandbox": {
+      "type": "readOnly",
+      "networkAccess": false
+     },
+     "activePermissionProfile": {
+      "id": ":read-only",
+      "extends": null
+     },
+     "reasoningEffort": "low",
+     "multiAgentMode": "explicitRequestOnly"
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 4,
+    "method": "turn/start",
+    "params": {
+     "threadId": "id-1",
+     "input": [
+      {
+       "type": "text",
+       "text": "Run the shell command `sleep 20` and then reply with exactly the word FIRST."
+      }
+     ],
+     "approvalPolicy": "never",
+     "approvalsReviewer": "user",
+     "sandboxPolicy": {
+      "type": "dangerFullAccess"
+     },
+     "collaborationMode": {
+      "mode": "default",
+      "settings": {
+       "model": "gpt-5.6-luna",
+       "reasoning_effort": "low"
+      }
+     },
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 4,
+    "result": {
+     "turn": {
+      "id": "id-2",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": null,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "turn/started",
+    "params": {
+     "threadId": "id-1",
+     "turn": {
+      "id": "id-2",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 0,
+      "completedAt": null,
+      "durationMs": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "runtime_exit",
+   "status": "error"
+  }
+ ]
+}

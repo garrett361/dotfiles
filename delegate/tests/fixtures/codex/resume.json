@@ -1,0 +1,473 @@
+{
+ "provider": "codex",
+ "protocol": "codex.app-server",
+ "version": "0.154.0",
+ "scenario": "resume",
+ "metadata": {
+  "model": "gpt-5.6-luna",
+  "effort": "low",
+  "resume": "id-1"
+ },
+ "entries": [
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "dg",
+      "version": "1"
+     },
+     "capabilities": {
+      "experimentalApi": true,
+      "optOutNotificationMethods": [
+       "item/agentMessage/delta",
+       "item/plan/delta",
+       "item/reasoning/summaryTextDelta",
+       "item/reasoning/summaryPartAdded",
+       "item/reasoning/textDelta",
+       "item/commandExecution/outputDelta",
+       "item/fileChange/outputDelta",
+       "turn/diff/updated"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 1,
+    "result": {
+     "userAgent": "dg/0.154.0 (os)",
+     "codexHome": "~/.codex",
+     "platformFamily": "unix",
+     "platformOs": "macos"
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "method": "initialized"
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 2,
+    "method": "account/read",
+    "params": {
+     "refreshToken": false
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 2,
+    "result": {
+     "account": {
+      "type": "chatgpt",
+      "email": null,
+      "planType": null
+     },
+     "requiresOpenaiAuth": true
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 3,
+    "method": "thread/resume",
+    "params": {
+     "threadId": "id-1",
+     "cwd": "/work",
+     "model": "gpt-5.6-luna",
+     "config": {
+      "model_reasoning_effort": "low"
+     },
+     "excludeTurns": true
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 3,
+    "result": {
+     "thread": {
+      "id": "id-1",
+      "environments": [
+       {
+        "environmentId": "local",
+        "cwd": "/work",
+        "runtimeWorkspaceRoots": [
+         "/work"
+        ]
+       }
+      ],
+      "extra": null,
+      "sessionId": "id-1",
+      "forkedFromId": null,
+      "parentThreadId": null,
+      "preview": "Remember the word ZEBRA. Reply with exactly the word OK.",
+      "ephemeral": false,
+      "section": null,
+      "sectionEnteredAt": null,
+      "projectId": null,
+      "historyMode": "paginated",
+      "modelProvider": "openai",
+      "model": "gpt-5.6-luna",
+      "reasoningEffort": "low",
+      "createdAt": 0,
+      "updatedAt": 0,
+      "recencyAt": 0,
+      "status": {
+       "type": "idle"
+      },
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T01-30-42-id-1.jsonl",
+      "cwd": "/work",
+      "cliVersion": "0.154.0",
+      "originator": "dg",
+      "source": "vscode",
+      "canAcceptDirectInput": true,
+      "threadSource": null,
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": null,
+      "daybreakEnabled": null,
+      "turns": []
+     },
+     "model": "gpt-5.6-luna",
+     "modelProvider": "openai",
+     "serviceTier": null,
+     "cwd": "/work",
+     "runtimeWorkspaceRoots": [
+      "/work"
+     ],
+     "instructionSources": [],
+     "approvalPolicy": "never",
+     "approvalsReviewer": "user",
+     "sandbox": {
+      "type": "readOnly",
+      "networkAccess": false
+     },
+     "activePermissionProfile": {
+      "id": ":read-only",
+      "extends": null
+     },
+     "reasoningEffort": "low",
+     "multiAgentMode": "explicitRequestOnly",
+     "initialTurnsPage": null,
+     "turnsBackwardsCursor": "{\"requestedThreadId\":\"id-1\",\"rolloutOrdinal\":1,\"includeAnchor\":true,\"scope\":{\"kind\":\"turns\"}}",
+     "itemsBackwardsCursor": "{\"requestedThreadId\":\"id-1\",\"rolloutOrdinal\":8,\"includeAnchor\":true,\"scope\":{\"kind\":\"itemsByCreatedAtOrdinal\"}}"
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 4,
+    "method": "turn/start",
+    "params": {
+     "threadId": "id-1",
+     "input": [
+      {
+       "type": "text",
+       "text": "Which word did I ask you to remember? Reply with only that word."
+      }
+     ],
+     "approvalPolicy": "never",
+     "approvalsReviewer": "user",
+     "sandboxPolicy": {
+      "type": "dangerFullAccess"
+     },
+     "collaborationMode": {
+      "mode": "default",
+      "settings": {
+       "model": "gpt-5.6-luna",
+       "reasoning_effort": "low"
+      }
+     },
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "id-1",
+     "turnId": "id-2",
+     "tokenUsage": {
+      "total": {
+       "totalTokens": 15531,
+       "inputTokens": 15526,
+       "cachedInputTokens": 10112,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0
+      },
+      "last": {
+       "totalTokens": 15531,
+       "inputTokens": 15526,
+       "cachedInputTokens": 10112,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0
+      },
+      "modelContextWindow": 258400
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 4,
+    "result": {
+     "turn": {
+      "id": "id-3",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": null,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "turn/started",
+    "params": {
+     "threadId": "id-1",
+     "turn": {
+      "id": "id-3",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 0,
+      "completedAt": null,
+      "durationMs": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-4",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "Which word did I ask you to remember? Reply with only that word.",
+        "text_elements": []
+       }
+      ]
+     },
+     "threadId": "id-1",
+     "turnId": "id-3",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-4",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "Which word did I ask you to remember? Reply with only that word.",
+        "text_elements": []
+       }
+      ]
+     },
+     "threadId": "id-1",
+     "turnId": "id-3",
+     "completedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "id": "item-5",
+      "text": "",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "threadId": "id-1",
+     "turnId": "id-3",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "id": "item-5",
+      "text": "ZEBRA",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "threadId": "id-1",
+     "turnId": "id-3",
+     "completedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "id-1",
+     "turnId": "id-3",
+     "tokenUsage": {
+      "total": {
+       "totalTokens": 31090,
+       "inputTokens": 31078,
+       "cachedInputTokens": 25635,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 12,
+       "reasoningOutputTokens": 0
+      },
+      "last": {
+       "totalTokens": 15559,
+       "inputTokens": 15552,
+       "cachedInputTokens": 15523,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 7,
+       "reasoningOutputTokens": 0
+      },
+      "modelContextWindow": 258400
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 0,
+       "windowDurationMins": 300,
+       "resetsAt": 1797327432
+      },
+      "secondary": {
+       "usedPercent": 0,
+       "windowDurationMins": 10080,
+       "resetsAt": 1797914232
+      },
+      "credits": {
+       "hasCredits": true,
+       "unlimited": false,
+       "balance": null
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": null,
+      "rateLimitReachedType": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "id-1",
+     "turn": {
+      "id": "id-3",
+      "items": [
+       {
+        "type": "agentMessage",
+        "id": "item-5",
+        "text": "ZEBRA",
+        "phase": "final_answer",
+        "memoryCitation": null,
+        "delivery": null,
+        "questions": null
+       }
+      ],
+      "itemsView": "summary",
+      "status": "completed",
+      "error": null,
+      "startedAt": 0,
+      "completedAt": 0,
+      "durationMs": 0
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 5,
+    "method": "thread/backgroundTerminals/clean",
+    "params": {
+     "threadId": "id-1"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 5,
+    "result": {}
+   }
+  },
+  {
+   "type": "runtime_exit",
+   "status": "success"
+  }
+ ]
+}
