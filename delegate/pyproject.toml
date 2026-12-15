@@ -1,0 +1,61 @@
+[project]
+name = "delegate"
+version = "0.1.0"
+description = "Hand work from one coding agent to others, on any harness and model"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "agent-client-protocol>=1.1,<2",
+    "claude-agent-sdk>=0.2.194,<0.3",
+    "jsonschema>=4.26",
+    "mcp>=2.3,<3",
+    "psutil>=7.2",
+    "pydantic>=2.14",
+    "typing-extensions>=4.4",
+]
+
+[project.scripts]
+dg = "delegate.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.17,<0.18", "ty>=0.0.65"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "TC", "ASYNC", "ANN", "BLE", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["delegate"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["TC"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+xfail_strict = true
+markers = [
+    "live: drives a real harness; needs its binary, login and network",
+    "perf: timing and memory measurements, run at stage gates",
+]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.rules]
+missing-override-decorator = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
