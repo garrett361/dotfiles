@@ -81,8 +81,8 @@ from delegate.types import (
 )
 from delegate.usage import Price
 
-QUEUE_SIZE = 256
-PUSH_TIMEOUT_S = 30.0
+EFFECT_TIMEOUT_S = 10.0
+OPEN_TIMEOUT_S = 60.0
 TICKS_PER_CLOSE = 10
 TICK_RANGE_S = (0.05, 30.0)
 READY = b"ready\n"
@@ -172,7 +172,7 @@ class Shell:
         self.group = group
         self.log = log
         self.worker = deps.harnesses[thread.target.harness].worker
-        self.inputs: asyncio.Queue[Input] = asyncio.Queue(QUEUE_SIZE)
+        self.inputs: asyncio.Queue[Input] = asyncio.Queue()
         self.backlog: deque[Input] = deque()
         self.calls: dict[CallId, asyncio.Future[Response]] = {}
         self.ids = itertools.count(1)
@@ -243,8 +243,10 @@ class Shell:
             )
             failures: list[EffectFailed] = []
             for effect in effects:
+                budget = OPEN_TIMEOUT_S if isinstance(effect, Open) else EFFECT_TIMEOUT_S
                 try:
-                    await self.carry_out(effect, state)
+                    async with asyncio.timeout(budget):
+                        await self.carry_out(effect, state)
                 except Exception as error:
                     self.failure(error)
                     failures.append(EffectFailed.from_error(effect, error))
@@ -382,7 +384,7 @@ class Shell:
             audience_harness=owner.harness,
             prompts_dir=self.deps.config.prompts_dir,
         )
-        await asyncio.wait_for(harness.orchestrator.push(owner, text), PUSH_TIMEOUT_S)
+        await harness.orchestrator.push(owner, text)
 
     def answer(self, call: CallId, reply: Response) -> bool:
         future = self.calls.pop(call, None)
@@ -420,7 +422,7 @@ class Shell:
                 reply = self.reply(request, peer)
                 if reply is None:
                     fields = {"task_id": self.task_id, "request_id": request.request_id}
-                    return Response(refusal=Refusal(kind="user_only", fields=fields))
+                    return Response(refusal=Refusal(kind="cannot_approve", fields=fields))
                 item = ReplyCmd(call=call, reply=reply)
             case CancelRequest():
                 item = CancelCmd(call=call)

@@ -192,6 +192,20 @@ def task_json(task: Task) -> dict[str, object]:
     return task_adapter().dump_python(task, mode="json")
 
 
+def rooted(ctx: Context, owner: Owner | None) -> Context | Refusal:
+    """Inside a worker, the context with the config its tree started with, whatever the env says."""
+    from delegate.config import CONFIG_DIR_ENV
+
+    if owner is None or owner.parent_thread is None:
+        return ctx
+    recorded = ctx.store.thread(owner.parent_thread).config_dir
+    environ = {key: value for key, value in ctx.environ.items() if key != CONFIG_DIR_ENV}
+    if recorded is not None:
+        environ[CONFIG_DIR_ENV] = str(recorded)
+    found = context(environ)
+    return found if isinstance(found, Refusal) else replace(found, harnesses=ctx.harnesses)
+
+
 def find_owner(ctx: Context) -> Owner | Refusal:
     from delegate.owner import find_owner as find
 
@@ -257,11 +271,15 @@ def agent_owner(ctx: Context) -> Owner | None:
     return None if isinstance(found, Refusal) else found
 
 
-def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome:
+def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.config import config_dir
     from delegate.delegate import orchestrator_caps, wait_command
 
     owner = agent_owner(ctx)
+    found = rooted(ctx, owner)
+    if isinstance(found, Refusal):
+        return found
+    ctx = found
     caps = orchestrator_caps(owner, ctx.harnesses)
     orchestrator = None
     if owner is not None:
@@ -331,12 +349,17 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome:
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate import registry
+    from delegate.config import config_dir
     from delegate.delegate import DelegateRequest, advice, delegate, wait
     from delegate.types import RequestId
 
     owner = find_owner(ctx)
     if isinstance(owner, Refusal):
         return owner
+    found = rooted(ctx, owner)
+    if isinstance(found, Refusal):
+        return found
+    ctx = found
     brief = read_text("delegate", args.brief_file)
     if isinstance(brief, Refusal):
         return brief
@@ -370,6 +393,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         routes=registry.routes(ctx.config),
         spawn=registry.spawner(ctx.environ),
         environ=ctx.environ,
+        config_dir=config_dir(ctx.environ),
     )
     if isinstance(task, Refusal):
         return task
@@ -700,6 +724,7 @@ def duration_s(text: str) -> float:
 def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     """Delete threads on this host whose every task settled before the cutoff."""
     from delegate.model import TERMINAL
+    from delegate.procs import stop
     from delegate.store import hostname, is_running
 
     cutoff = time.time() - duration_s(args.older_than)
@@ -714,6 +739,7 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome:
             continue
         if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
             continue
+        stop(ctx.store.procs(ThreadId(thread_id)))
         for task in tasks:
             shutil.rmtree(ctx.store.task_dir(task.id), ignore_errors=True)
         shutil.rmtree(ctx.store.thread_dir(ThreadId(thread_id)), ignore_errors=True)

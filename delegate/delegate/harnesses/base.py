@@ -117,14 +117,13 @@ class WorkerRole(ABC):
 
 
 class OrchestratorRole(ABC):
+    session_env: str | None = None
+
     @abstractmethod
     def capabilities(self, version: str) -> OrchestratorCapabilities: ...
 
     @abstractmethod
     def is_me(self, proc: ProcInfo) -> bool: ...
-
-    @abstractmethod
-    def session_id(self, environ: Mapping[str, str]) -> str | None: ...
 
     @abstractmethod
     def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]: ...

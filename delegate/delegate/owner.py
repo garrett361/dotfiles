@@ -17,7 +17,6 @@ from delegate.types import ProcRef, Refusal, ThreadId
 if TYPE_CHECKING:
     import psutil
 
-HINTS = ("DG_THREAD_ID", "DG_DEPTH", "DG_MAX_DEPTH")
 SUPERVISE = ("-m", "delegate", "supervise")
 POLL_S = 2.0
 NOT_FOUND = Refusal(kind="owner_not_found", fields={})
@@ -88,27 +87,24 @@ def find_owner(
     for proc in chain:
         for thread_id, recorded in records.get(proc.pid, []):
             if is_running(recorded):
-                return worker_owner(store, thread_id, recorded, env)
-    if any(name in env for name in HINTS):
-        return NOT_FOUND
+                thread = store.thread(thread_id)
+                session = thread.native_id
+                return Owner(
+                    proc=recorded,
+                    harness=thread.target.harness,
+                    parent_thread=thread.id,
+                    session=session,
+                )
+    supervised = next((found for proc in chain if (found := supervised_thread(proc.argv))), None)
+    if supervised is not None:
+        return Refusal(kind="lineage_mismatch", fields={"thread_id": supervised})
     for proc in chain:
         name = orchestrator_of(proc, harnesses)
         if name is not None:
-            session = harnesses[name].orchestrator.session_id(env)
+            variable = harnesses[name].orchestrator.session_env
+            session = env.get(variable) if variable else None
             return Owner(proc=proc_ref(proc.pid), harness=name, parent_thread=None, session=session)
     return NOT_FOUND
-
-
-def worker_owner(
-    store: Store, thread_id: ThreadId, proc: ProcRef, env: Mapping[str, str]
-) -> Owner | Refusal:
-    thread = store.thread(thread_id)
-    recorded = dict(zip(HINTS, (thread.id, str(thread.depth), str(thread.max_depth)), strict=True))
-    if any(name in env and env[name] != value for name, value in recorded.items()):
-        return Refusal(kind="lineage_mismatch", fields={"thread_id": thread.id})
-    return Owner(
-        proc=proc, harness=thread.target.harness, parent_thread=thread.id, session=thread.native_id
-    )
 
 
 def is_agent(proc: ProcInfo, harnesses: Harnesses) -> bool:

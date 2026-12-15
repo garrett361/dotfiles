@@ -56,6 +56,7 @@ class Thread:
     created: float
     native_id: NativeSessionId | None = None
     limits: Limits = field(default_factory=Limits)
+    config_dir: Path | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

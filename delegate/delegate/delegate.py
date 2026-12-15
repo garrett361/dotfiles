@@ -228,15 +228,6 @@ def tree(store: Store, root: Owner) -> list[Task]:
     return [task for task in tasks if owner_key(roots[task.thread_id]) == key]
 
 
-def refreshed(store: Store, task: Task) -> Task:
-    """The task, marked lost if its supervisor provably died; under whichever lock it needs."""
-    if task.status in TERMINAL:
-        return task
-    if owner_key(store.thread(task.thread_id).owner) in store.held:
-        return store.lose_if_dead(task.id, lost)
-    return store.mark_lost(task.id, lost)
-
-
 @contextlib.contextmanager
 def tree_locks(store: Store, root: Owner, owner: Owner) -> Generator[None, None, None]:
     """The root's lock, which serializes the tree's checks, then the owner's if it differs."""
@@ -287,6 +278,7 @@ def delegate(
     routes: Mapping[str, Route],
     spawn: Spawner,
     environ: Mapping[str, str] | None = None,
+    config_dir: Path | None = None,
 ) -> Task | Refusal:
     """Check, record and start one task on a new thread; its supervisor reports ready first."""
     target = resolve_target(
@@ -318,7 +310,7 @@ def delegate(
             if earlier != task_id:
                 discard(store, thread_id, task_id)
                 return store.task(earlier)
-        mine = [refreshed(store, task) for task in tree(store, root)]
+        mine = [settle_lost(store, task) for task in tree(store, root)]
         running = [task for task in mine if task.status not in TERMINAL]
         spent = sum((task.usage for task in mine), UsageTotals())
         refusal = over_budget(spent, limits.max_cost_usd)
@@ -342,6 +334,7 @@ def delegate(
             max_depth=max_depth,
             created=now,
             limits=limits,
+            config_dir=config_dir if parent is None else parent.config_dir,
         )
         task = new_task(
             task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
@@ -405,11 +398,11 @@ def advice(
 
 def settle_lost(store: Store, task: Task) -> Task:
     """A task whose supervisor is provably dead here: stop its processes and mark it lost."""
-    if task.status in TERMINAL:
-        return task
-    if not provably_dead(task.supervisor):
+    if task.status in TERMINAL or not provably_dead(task.supervisor):
         return task
     stop(store.procs(task.thread_id))
+    if owner_key(store.thread(task.thread_id).owner) in store.held:
+        return store.lose_if_dead(task.id, lost)
     return store.mark_lost(task.id, lost)
 
 

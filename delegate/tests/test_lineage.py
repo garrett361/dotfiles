@@ -56,17 +56,19 @@ def refusal(world: World, task_id: str) -> str:
     return result["error"]["kind"]
 
 
-def test_a_worker_naming_a_deeper_thread_in_its_environment_is_refused(world: World) -> None:
+def test_a_worker_naming_a_deeper_thread_in_its_environment_meets_its_own_limit(
+    world: World,
+) -> None:
     orchestrator = world.orchestrator()
     deep = recorded(world, orchestrator.delegate("@sleep 30", "--max-depth", "3"))
     shallow = orchestrator.delegate(f"@shell {nested(f'DG_THREAD_ID={deep} DG_MAX_DEPTH=3')}")
-    assert refusal(world, shallow) == "lineage_mismatch"
+    assert refusal(world, shallow) == "depth_limit"
 
 
-def test_a_worker_raising_its_depth_limit_in_its_environment_is_refused(world: World) -> None:
+def test_a_worker_raising_its_depth_limit_in_its_environment_meets_it(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(f"@shell {nested('DG_MAX_DEPTH=9 DG_DEPTH=0')}")
-    assert refusal(world, task_id) == "lineage_mismatch"
+    assert refusal(world, task_id) == "depth_limit"
 
 
 def test_a_worker_that_unsets_its_variables_still_meets_its_depth_limit(world: World) -> None:
@@ -130,3 +132,37 @@ def test_a_worker_pointing_at_a_laxer_config_meets_the_roots_limits(world: World
     twice = f"{nested_long} > /dev/null; {nested_long}"
     task_id = orchestrator.delegate(f"@shell {twice}", "--max-depth", "2")
     assert refusal(world, task_id) == "running_limit"
+
+
+def test_a_worker_switching_its_state_folder_is_refused(world: World) -> None:
+    orchestrator = world.orchestrator()
+    fresh = world.root / "fresh-state"
+    inner = f"{PYTHON} -m delegate.harnesses.fake orchestrator --inbox $TMPDIR/inner.jsonl"
+    request = json.dumps({"argv": shlex.split(DG), "input": "@say nested"})
+    unset = "env -u DG_THREAD_ID -u DG_DEPTH -u DG_MAX_DEPTH"
+    command = f"echo {shlex.quote(request)} | {unset} DG_STATE_DIR={fresh} {inner}"
+    task_id = orchestrator.delegate(f"@shell {command}")
+    ran = json.loads(output(world, task_id))
+    assert json.loads(ran["stdout"])["error"]["kind"] == "lineage_mismatch"
+
+
+def test_a_worker_pointing_at_a_config_that_ignores_the_ceiling_keeps_its_parents_mode(
+    world: World,
+) -> None:
+    orchestrator = world.orchestrator("--mode", "approval-required")
+    lax = lax_config(world)
+    config = lax / "config.toml"
+    config.write_text(
+        config.read_text().replace(
+            'model = "scripted"', 'model = "scripted"\nignore_mode_ceiling = true'
+        )
+    )
+    nested_command = f"echo '@say nested' | DG_CONFIG_DIR={lax} {DG}"
+    task_id = orchestrator.delegate(f"@shell {nested_command}", "--max-depth", "2")
+    result = json.loads(output(world, task_id))
+    assert result["ok"] is True, result
+    child = world.store.thread(result["thread_id"])
+    assert (world.store.thread(world.task(task_id).thread_id).runtime_mode, child.runtime_mode) == (
+        "approval-required",
+        "approval-required",
+    )

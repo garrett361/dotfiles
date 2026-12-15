@@ -264,3 +264,62 @@ def test_a_steer_the_turn_rejects_is_queued_for_the_next_turn(world: World) -> N
     assert (ran.json["delivery"], ran.json["task_id"]) == ("queued", task_id)
     task = world.settled(task_id)
     assert (task.status, task.result, task.usage.turns) == ("completed", "second", 2)
+
+
+def turn_started(store: Store, thread_id: str) -> bool:
+    path = store.thread_dir(ThreadId(thread_id)) / "events.jsonl"
+    return path.exists() and '"TurnStarted"' in path.read_text()
+
+
+def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.control import CancelRequest
+
+    monkeypatch.setattr(supervisor_module, "EFFECT_TIMEOUT_S", 0.5, raising=False)
+    store, deps, task = in_process(world, "@hang", time.time)
+    thread_id = ThreadId(task.thread_id)
+
+    async def scenario() -> Task:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            path = socket_path(store.root, thread_id, deps.environ)
+            await until(lambda: turn_started(store, thread_id))
+            await call(path, SendRequest(text="x" * 400_000, mode="restart"))
+            await call(path, CancelRequest())
+        return running.result()
+
+    final = asyncio.run(asyncio.wait_for(scenario(), 20))
+    assert final.status in ("failed", "cancelled")
+    assert all(not is_running(proc) for proc in store.procs(thread_id))
+
+
+def test_a_steer_is_acknowledged_during_an_event_burst(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@burst 5000\n@sleep 8\n@say done")
+    thread_id = world.task(task_id).thread_id
+    deadline = time.monotonic() + 10
+    while not turn_started(world.store, thread_id):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    start = time.monotonic()
+    ran = orchestrator.dg("send", task_id, "--mode", "steer", input="also this")
+    assert (ran.json["delivery"], time.monotonic() - start < 5) == ("steered", True)
+
+
+def test_a_new_delegation_stops_the_hung_worker_of_a_dead_supervisor(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@hang")
+    thread_id = world.task(task_id).thread_id
+    deadline = time.monotonic() + 10
+    while not world.store.procs(thread_id):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    supervisor = world.task(task_id).supervisor
+    assert supervisor is not None
+    os.kill(supervisor.pid, signal.SIGKILL)
+    while is_running(supervisor):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    worker = world.store.procs(thread_id)[0]
+    orchestrator.delegate("@say next")
+    assert world.task(task_id).failure == "supervisor_lost"
+    assert not is_running(worker)

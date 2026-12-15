@@ -1,1 +1,1 @@
-dg answer answers a question; it cannot approve a permission request. Only the user decides one, from their own terminal.
+Only the user decides a permission request, from their own terminal; dg answer and commands run by an agent cannot approve one. Ask the user.

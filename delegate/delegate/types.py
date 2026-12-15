@@ -50,7 +50,6 @@ ErrorKind = Literal[
     "supervisor_lost",
     "config_invalid",
     "unknown_task",
-    "user_only",
     "input_required",
     "bad_arguments",
     "running_limit",
@@ -83,7 +82,6 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "supervisor_lost": frozenset({"task_id", "host"}),
     "config_invalid": frozenset({"path", "problem"}),
     "unknown_task": frozenset({"task_id"}),
-    "user_only": frozenset({"task_id", "request_id"}),
     "input_required": frozenset({"command"}),
     "bad_arguments": frozenset({"command", "detail"}),
     "running_limit": frozenset({"running", "limit"}),
@@ -117,6 +115,7 @@ class ProcRef:
     start_key: str
     host: str
     started: float = field(compare=False)
+    pgid: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

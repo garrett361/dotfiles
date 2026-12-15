@@ -133,7 +133,7 @@ def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
     refused = orchestrator.dg("answer", task_id, "--request", "r2", input="yes")
     assert refused.json["error"]["kind"] == "cannot_approve"
     from_agent = orchestrator.dg("approve", task_id)
-    assert from_agent.json["error"]["kind"] == "user_only"
+    assert from_agent.json["error"]["kind"] == "cannot_approve"
     code, output = in_terminal(world, ["approve", task_id, "--json"])
     assert code == 0, output
     assert world.settled(task_id).result == "verdict=allow_once"

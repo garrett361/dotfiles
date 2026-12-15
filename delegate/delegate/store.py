@@ -90,6 +90,7 @@ def proc_ref(pid: int | None = None) -> ProcRef:
         start_key=start_key(process.pid),
         host=hostname(),
         started=process.create_time(),
+        pgid=os.getpgid(process.pid),
     )
 
 

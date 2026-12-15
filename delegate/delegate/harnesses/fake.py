@@ -231,6 +231,8 @@ def append(path: Path, line: str) -> None:
 
 
 class FakeOrchestrator(OrchestratorRole):
+    session_env = SESSION_ENV
+
     @override
     def capabilities(self, version: str) -> OrchestratorCapabilities:
         return OrchestratorCapabilities(
@@ -243,10 +245,6 @@ class FakeOrchestrator(OrchestratorRole):
     @override
     def is_me(self, proc: ProcInfo) -> bool:
         return MODULE in proc.argv and ORCHESTRATOR in proc.argv
-
-    @override
-    def session_id(self, environ: Mapping[str, str]) -> str | None:
-        return environ.get(SESSION_ENV)
 
     @override
     def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:

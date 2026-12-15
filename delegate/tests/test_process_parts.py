@@ -144,3 +144,37 @@ def test_an_owner_exit_is_seen_at_once_without_polling() -> None:
     finally:
         child.wait()
     assert waited < 5
+
+
+LEADER = (
+    "import subprocess, sys\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+    " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+    "print(child.pid, flush=True)\n"
+    "sys.stdin.read()\n"
+)
+
+
+def test_stop_ends_the_survivors_of_a_group_whose_leader_died() -> None:
+    import psutil
+
+    from delegate.procs import stop
+
+    leader = subprocess.Popen(
+        [sys.executable, "-c", LEADER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    assert leader.stdout is not None and leader.stdin is not None
+    child = psutil.Process(int(leader.stdout.readline()))
+    recorded = proc_ref(leader.pid)
+    leader.stdin.close()
+    leader.wait()
+    try:
+        assert stop([recorded], grace_s=0.05) == []
+        assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+    finally:
+        if child.is_running():
+            child.kill()
