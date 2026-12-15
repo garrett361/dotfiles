@@ -1,6 +1,7 @@
 """The Agent Client Protocol worker client shared by agy and prime-agent."""
 
 import asyncio
+import concurrent.futures
 import contextlib
 import itertools
 import json
@@ -9,12 +10,12 @@ import re
 import subprocess
 import time
 from abc import abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal
+from typing import IO, TYPE_CHECKING, Any, Literal, TypeVar
 
 from typing_extensions import override
 
@@ -33,6 +34,7 @@ from delegate.types import (
     Approval,
     Billing,
     Decision,
+    Effort,
     Event,
     HarnessError,
     HarnessFailed,
@@ -54,10 +56,17 @@ if TYPE_CHECKING:
 Json = dict[str, Any]
 Disposition = Literal["allow", "ask", "deny"]
 Outcome = Literal["completed", "failed", "interrupted"]
+T = TypeVar("T")
 
 PROTOCOL_VERSION = 1
 CLIENT_INFO = {"name": "dg", "version": "1"}
 RECORD_ENV = "DG_RECORD_DIR"
+STATE_ENV = "DG_STATE_DIR"
+EFFORT_CACHE_FILE = "efforts.json"
+EFFORT_IDS = ("thought_level", "reasoningEffort", "reasoning_effort")
+EFFORT_CATEGORIES = ("thought_level",)
+MODEL_OPTION = "model"
+PROBE_TIMEOUT_S = 15.0
 START_TIMEOUT_S = 50.0
 SETTLE_TIMEOUT_S = 5.0
 COMMAND_TIMEOUT_S = 8.0
@@ -122,6 +131,54 @@ def as_list(value: object) -> list[Any]:
 
 def text_of(value: object) -> str:
     return value if isinstance(value, str) else ""
+
+
+def option_choices(option: Json) -> list[Json]:
+    """Flatten flat and grouped ACP select options (T3 AntigravityProvider.ts:145)."""
+    found: list[Json] = []
+    for entry in map(as_dict, as_list(option.get("options"))):
+        nested = as_list(entry.get("options"))
+        if nested:
+            found.extend(map(as_dict, nested))
+        elif "value" in entry:
+            found.append(entry)
+    return found
+
+
+def effort_option(options: Sequence[Json]) -> Json | None:
+    """The advertised effort config option (T3 acpRegistry.ts:288-306)."""
+    for option in options:
+        if option.get("category") in EFFORT_CATEGORIES or option.get("id") in EFFORT_IDS:
+            return option
+    return None
+
+
+def option_values(option: Json) -> tuple[Effort, ...]:
+    found: list[Effort] = []
+    for choice in option_choices(option):
+        value = choice.get("value")
+        if isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool)):
+            found.append(value)
+    return tuple(found)
+
+
+async def set_effort(session: "AcpSession", options: Sequence[Json]) -> None:
+    """Apply the target's effort through the session's advertised effort config option."""
+    wanted = session.spec.target.effort
+    if wanted is None:
+        return
+    option = effort_option(options)
+    if option is None:
+        raise HarnessError("protocol", str(wanted))
+    current = option.get("currentValue")
+    if type(current) is type(wanted) and current == wanted:
+        return
+    params = {
+        "sessionId": session.native_id,
+        "configId": text_of(option.get("id")),
+        "value": wanted,
+    }
+    await session.request("session/set_config_option", params)
 
 
 def bounded(text: str, limit: int = SUMMARY_CHARS) -> str:
@@ -857,3 +914,152 @@ def installed_version(binary: str) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return found.stdout.strip()
+
+
+def run_probe(coro: Coroutine[Any, Any, T]) -> T:
+    """Run an async probe even when called from an active event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+async def probe_acp(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    cwd: Path,
+    auth_method: str | None = None,
+    all_models: bool = False,
+    model_select: Callable[[Json], str | None] | None = None,
+) -> dict[str, tuple[Effort, ...]] | None:
+    """Start one short ACP session to read advertised effort configOptions per model."""
+    from acp.connection import Connection
+    from acp.exceptions import RequestError
+
+    try:
+        process = await spawn(argv, env=env, cwd=cwd)
+    except OSError:
+        return None
+    conn: Connection | None = None
+    try:
+        assert process.stdin is not None and process.stdout is not None
+
+        async def ignore(method: str, params: object, is_notification: bool) -> object:
+            return None
+
+        conn = Connection(ignore, process.stdin, process.stdout)
+        init_params = {
+            "protocolVersion": PROTOCOL_VERSION,
+            "clientCapabilities": {},
+            "clientInfo": CLIENT_INFO,
+        }
+        info = as_dict(
+            await asyncio.wait_for(conn.send_request("initialize", init_params), PROBE_TIMEOUT_S)
+        )
+        methods = [as_dict(m).get("id") for m in as_list(info.get("authMethods"))]
+        if auth_method is not None and auth_method in methods:
+            auth_params = {"methodId": auth_method}
+            await asyncio.wait_for(conn.send_request("authenticate", auth_params), PROBE_TIMEOUT_S)
+        new_params = {"cwd": str(cwd), "mcpServers": []}
+        started = as_dict(
+            await asyncio.wait_for(conn.send_request("session/new", new_params), PROBE_TIMEOUT_S)
+        )
+        session_id = text_of(started.get("sessionId"))
+        options = [as_dict(o) for o in as_list(started.get("configOptions"))]
+        model_opt = next((o for o in options if o.get("id") == MODEL_OPTION), None)
+        if all_models and model_opt is not None and session_id:
+            found: dict[str, tuple[Effort, ...]] = {}
+            current = text_of(model_opt.get("currentValue"))
+            for choice in option_choices(model_opt):
+                model = text_of(choice.get("value"))
+                if not model:
+                    continue
+                if model == current:
+                    model_opts = options
+                else:
+                    params = {"sessionId": session_id, "configId": MODEL_OPTION, "value": model}
+                    reply = as_dict(
+                        await asyncio.wait_for(
+                            conn.send_request("session/set_config_option", params), PROBE_TIMEOUT_S
+                        )
+                    )
+                    model_opts = [
+                        as_dict(o) for o in as_list(reply.get("configOptions"))
+                    ] or options
+                    current = model
+                opt = effort_option(model_opts)
+                found[model] = option_values(opt) if opt is not None else ()
+            return found
+        if model_select is not None and model_opt is not None and session_id:
+            chosen = model_select(model_opt)
+            if chosen is None:
+                return None
+            if chosen != model_opt.get("currentValue"):
+                params = {"sessionId": session_id, "configId": MODEL_OPTION, "value": chosen}
+                reply = as_dict(
+                    await asyncio.wait_for(
+                        conn.send_request("session/set_config_option", params), PROBE_TIMEOUT_S
+                    )
+                )
+                options = [as_dict(o) for o in as_list(reply.get("configOptions"))] or options
+        opt = effort_option(options)
+        return {"": option_values(opt) if opt is not None else ()}
+    except (OSError, TimeoutError, ConnectionError, RequestError, ValueError):
+        return None
+    finally:
+        if conn is not None:
+            with contextlib.suppress(OSError, ConnectionError):
+                await conn.close()
+        await end(process)
+
+
+def cache_path(harness: str) -> Path | None:
+    root = os.environ.get(STATE_ENV)
+    if not root:
+        return None
+    return Path(root).expanduser() / harness / EFFORT_CACHE_FILE
+
+
+def read_effort_cache(harness: str, version: str) -> dict[str, tuple[Effort, ...]]:
+    path = cache_path(harness)
+    if path is None or not version:
+        return {}
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict) or raw.get("version") != version:
+        return {}
+    entries = raw.get("entries")
+    if not isinstance(entries, dict):
+        return {}
+    loaded: dict[str, tuple[Effort, ...]] = {}
+    for key, values in entries.items():
+        if isinstance(key, str) and isinstance(values, list):
+            items = tuple(
+                v
+                for v in values
+                if isinstance(v, str) or (isinstance(v, int) and not isinstance(v, bool))
+            )
+            loaded[key] = items
+    return loaded
+
+
+def write_effort_cache(
+    harness: str, version: str, entries: Mapping[str, tuple[Effort, ...]]
+) -> None:
+    path = cache_path(harness)
+    if path is None or not version:
+        return
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        payload = {"version": version, "entries": {k: list(v) for k, v in entries.items()}}
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload))
+        tmp.chmod(0o600)
+        os.replace(tmp, path)
+    except OSError:
+        return

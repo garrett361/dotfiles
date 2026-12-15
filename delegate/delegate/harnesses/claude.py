@@ -12,10 +12,23 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, M
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal, Protocol, TypeVar, assert_never, cast
+from typing import (
+    IO,
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    Protocol,
+    TypeVar,
+    assert_never,
+    cast,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 from typing_extensions import override
 
+from delegate.config import Target
 from delegate.harnesses.base import (
     Harness,
     ModelInfo,
@@ -38,6 +51,7 @@ from delegate.types import (
     Approval,
     Billing,
     Decision,
+    Effort,
     Event,
     FailureKind,
     HarnessError,
@@ -1075,10 +1089,30 @@ def command(spec: SessionSpec, native_id: NativeSessionId) -> list[str]:
     mode = permission_mode(spec)
     session = f"--resume={spec.resume}" if spec.resume else f"--session-id={native_id}"
     argv = [BINARY, "--output-format", PROTOCOL, "--verbose", f"--model={spec.target.model}"]
+    if spec.target.effort is not None:
+        argv += [f"--effort={spec.target.effort}"]
     argv += ["--permission-prompt-tool=stdio", f"--permission-mode={mode}", session]
     argv += [f"--setting-sources={SETTING_SOURCES}"]
     argv += ["--allow-dangerously-skip-permissions"] if mode == BYPASS else []
     return [*argv, "--input-format", PROTOCOL]
+
+
+@cache
+def sdk_efforts() -> tuple[Effort, ...]:
+    """Effort values declared on ClaudeAgentOptions.effort (T3 ClaudeAdapterV2.ts:1403-1553)."""
+    try:
+        import claude_agent_sdk as sdk
+
+        hint = get_type_hints(sdk.ClaudeAgentOptions).get("effort")
+    except (ImportError, AttributeError, NameError, TypeError):
+        return ()
+    found: list[Effort] = []
+    for part in get_args(hint) or (hint,):
+        if get_origin(part) is Literal:
+            for item in get_args(part):
+                if isinstance(item, str) or (isinstance(item, int) and not isinstance(item, bool)):
+                    found.append(item)
+    return tuple(found)
 
 
 def route_env(spec: SessionSpec) -> SessionSpec:
@@ -1100,7 +1134,11 @@ async def open_session(spec: SessionSpec, wire: WireFactory) -> AsyncGenerator[S
         try:
             import claude_agent_sdk as sdk
 
-            options = sdk.ClaudeAgentOptions(can_use_tool=session.can_use_tool)
+            effort = None if spec.target.effort is None else str(spec.target.effort)
+            options = sdk.ClaudeAgentOptions(
+                can_use_tool=session.can_use_tool,
+                effort=cast("Any", effort),
+            )
             client = sdk.ClaudeSDKClient(options, transport=cast("Transport", split))
             session.client = client
             await client.connect()
@@ -1141,6 +1179,10 @@ class ClaudeWorker(WorkerRole):
     @override
     def list_models(self, route: RouteEnv) -> list[ModelInfo]:
         return []
+
+    @override
+    def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+        return sdk_efforts() or None
 
     @override
     def visible_skills(self) -> frozenset[str]:

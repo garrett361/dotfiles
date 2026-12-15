@@ -236,6 +236,36 @@ def test_tool_calls_and_results_pair_up_across_the_translation() -> None:
     assert final["candidates"][0]["finishReason"] == "STOP"
 
 
+def test_translator_forwards_thinking_level_and_zero_budget_as_reasoning_effort() -> None:
+    high = openai_request(
+        "upstream-x",
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}},
+        },
+        stream=False,
+    )
+    assert high["reasoning_effort"] == "xhigh"
+    off = openai_request(
+        "upstream-x",
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}},
+        },
+        stream=False,
+    )
+    assert off["reasoning_effort"] == "none"
+    dynamic = openai_request(
+        "upstream-x",
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": -1}},
+        },
+        stream=False,
+    )
+    assert "reasoning_effort" not in dynamic
+
+
 def test_route_health_can_run_inside_an_event_loop() -> None:
     from delegate.delegate import route_up
     from delegate.routes.native import NativeRoute

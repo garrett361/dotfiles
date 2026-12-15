@@ -9,7 +9,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
+from delegate.types import FORBID, ConfigIssueKind, Effort, RuntimeMode
 
 if TYPE_CHECKING:
     from pydantic import SecretStr, TypeAdapter
@@ -52,6 +52,7 @@ class Target:
     route: str = NATIVE_ROUTE
     model: str
     options: Mapping[str, str] = field(default_factory=dict)
+    effort: Effort | None = None
     mode: RuntimeMode | None = None
     mode_limit: RuntimeMode = "full-access"
     note: str = ""
@@ -306,6 +307,22 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
                 name: {**table, "name": name} if isinstance(table, dict) else table
                 for name, table in tables.items()
             }
+    targets = shaped.get("targets")
+    if isinstance(targets, dict):
+        for name, table in targets.items():
+            if not isinstance(table, dict) or "effort" not in table:
+                continue
+            effort = table["effort"]
+            if isinstance(effort, bool) or (isinstance(effort, str) and not effort.strip()):
+                issues.append(
+                    ConfigIssue(
+                        kind="invalid_value",
+                        where=f"targets.{name}.effort",
+                        detail="invalid effort",
+                    )
+                )
+        if any(issue.refuses for issue in issues):
+            return None
     if isinstance(shaped.get("prompts_dir"), str):
         shaped["prompts_dir"] = str(Path(shaped["prompts_dir"]).expanduser())
     try:

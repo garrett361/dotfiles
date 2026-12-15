@@ -26,6 +26,7 @@ from delegate.delegate import (
     orchestrator_caps,
     send,
     status,
+    target_efforts,
     teardown,
     title_of,
 )
@@ -36,6 +37,7 @@ from delegate.prompts.keys import PromptKey, Tool
 from delegate.prompts.render import render_issue, render_tool, render_tool_error
 from delegate.types import (
     Approval,
+    Effort,
     InteractionMode,
     Question,
     Refusal,
@@ -122,6 +124,8 @@ class TargetResult(TypedDict):
     route: str
     mode: RuntimeMode | None
     modeLimit: RuntimeMode
+    effort: Effort | None
+    acceptedEfforts: tuple[Effort, ...] | None
     note: str
 
 
@@ -240,12 +244,15 @@ class Tools:
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
         runtimeMode: RuntimeMode | Literal["inherit"] | None = None,
         interactionMode: InteractionMode | Literal["inherit"] | None = None,
+        effort: Effort | None = None,
         cwd: str | None = None,
         maxDepth: Annotated[int, Field(ge=1)] | None = None,
         skills: tuple[str, ...] = (),
         outputSchema: Mapping[str, object] | None = None,
         clientRequestId: ClientRequestId | None = None,
     ) -> TaskResult:
+        if isinstance(effort, bool) or (isinstance(effort, str) and not effort.strip()):
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "effort"}))
         owner = self.caller(ctx)
         request = DelegateRequest(
             brief=task,
@@ -257,6 +264,7 @@ class Tools:
             role=role,
             mode=None if runtimeMode is None or runtimeMode == INHERIT else runtimeMode,
             interaction_mode=None if interactionMode in (None, INHERIT) else interactionMode,
+            effort=effort,
             max_depth=maxDepth,
             skills=skills,
             output_schema=self.checked_schema(outputSchema),
@@ -347,21 +355,27 @@ class Tools:
             push=caps is not None and caps.can_receive_push,
         )
         issues = config_issues(config, services.harnesses)
-        targets = tuple(
-            TargetResult(
-                name=target.name,
-                harness=target.harness,
-                model=target.model,
-                route=target.route,
-                mode=target.mode,
-                modeLimit=target.mode_limit,
-                note=target.note,
+        targets = []
+        for target in available_targets(config, services.harnesses):
+            accepted = await asyncio.to_thread(
+                target_efforts, target, services.harnesses, services.routes
             )
-            for target in available_targets(config, services.harnesses)
-        )
+            targets.append(
+                TargetResult(
+                    name=target.name,
+                    harness=target.harness,
+                    model=target.model,
+                    route=target.route,
+                    mode=target.mode,
+                    modeLimit=target.mode_limit,
+                    effort=target.effort,
+                    acceptedEfforts=accepted,
+                    note=target.note,
+                )
+            )
         return CapabilitiesResult(
             orchestrator=orchestrator,
-            targets=targets,
+            targets=tuple(targets),
             harnesses=tuple(sorted(services.harnesses)),
             unavailable=tuple(
                 render_issue(issue, audience_harness=self.audience, prompts_dir=self.prompts_dir)

@@ -1,7 +1,7 @@
 Start one worker with only the brief, read from stdin or --brief-file. No parent history. Keep the task id for dg status, dg wait and dg cancel. No secrets in the brief.
 TARGET is a name from dg capabilities; or give --harness H --model M, picking the model id with dg models --search.
 --title names the task; --role sets the worker's role (default general); --cwd is its working folder (default here).
---mode narrows the runtime mode; --plan runs it in plan mode; --max-depth lets it delegate further, only when the user asked.
+--mode narrows the runtime mode; --plan runs it in plan mode; --effort VALUE overrides the target's reasoning effort; --max-depth lets it delegate further, only when the user asked.
 --skill NAME has it use a skill (repeatable); --output-schema FILE makes it end with JSON matching that JSON Schema.
 --request-id ID makes a re-run return the same task instead of starting another.
 --wait blocks until it settles or asks, and prints the result; --timeout S bounds that wait.

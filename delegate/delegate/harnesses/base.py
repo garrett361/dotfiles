@@ -16,6 +16,7 @@ from delegate.config import Target
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
 from delegate.types import (
+    Effort,
     Event,
     InteractionMode,
     NativeSessionId,
@@ -61,6 +62,7 @@ class ModelInfo:
     id: str
     endpoint: str | None = None
     price: Price | None = None
+    efforts: tuple[Effort, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -116,6 +118,10 @@ class WorkerRole(ABC):
 
     @abstractmethod
     def visible_skills(self) -> frozenset[str]: ...
+
+    def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+        """Accepted effort values for target on route, or None when not advertised."""
+        return None
 
 
 class OrchestratorRole(ABC):

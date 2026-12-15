@@ -98,6 +98,8 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
         headers={"X-Example-Team": "team-7"},
         prices="upstream",
     )
+    assert config.targets["astra"].effort == "high"
+    assert config.targets["astra"].options == {}
     assert config.targets["fast"].mode == "full-access"
     assert config.harnesses["agy"].route == "example"
     assert config.limits == Limits()

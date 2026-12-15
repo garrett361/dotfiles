@@ -24,7 +24,7 @@ note = "careful implementation, long refactors"
 [targets.astra]
 harness = "codex"
 model = "gpt-6.3-astra"
-options = { effort = "high" }
+effort = "high"
 note = "reviews, second opinions"
 
 [targets.neon]

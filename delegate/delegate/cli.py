@@ -108,6 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
     delegate.add_argument("--mode", choices=RUNTIME_MODES)
     delegate.add_argument("--plan", action="store_true")
+    delegate.add_argument("--effort")
     delegate.add_argument("--max-depth", type=int)
     delegate.add_argument("--harness")
     delegate.add_argument("--model")
@@ -387,9 +388,39 @@ def tasks_outcome(
     return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out))
 
 
+def parse_effort(raw: str | None) -> str | int | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        raise BadArguments("--effort")
+    if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+        return int(text)
+    return text
+
+
+def format_target_line(target: Mapping[str, object]) -> str:
+    parts = [str(target["name"]), str(target["harness"]), str(target["model"])]
+    if target["effort"] is not None:
+        parts.append(f"effort={target['effort']}")
+    accepted = target["accepted_efforts"]
+    if isinstance(accepted, list) and accepted:
+        parts.append(f"efforts={','.join(str(v) for v in accepted)}")
+    note = str(target["note"])
+    if note:
+        parts.append(note)
+    return "  " + "  ".join(parts)
+
+
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate import registry
     from delegate.config import config_dir
-    from delegate.delegate import available_targets, config_issues, orchestrator_caps
+    from delegate.delegate import (
+        available_targets,
+        config_issues,
+        orchestrator_caps,
+        target_efforts,
+    )
     from delegate.prompts.render import render_issue
 
     owner = agent_owner(ctx)
@@ -415,18 +446,23 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
         for issue in issues
     }
-    targets = [
-        {
-            "name": target.name,
-            "harness": target.harness,
-            "model": target.model,
-            "route": target.route,
-            "mode": target.mode,
-            "mode_limit": target.mode_limit,
-            "note": target.note,
-        }
-        for target in available_targets(ctx.config, ctx.harnesses)
-    ]
+    route_map = registry.routes(ctx.config, ctx.environ)
+    targets = []
+    for target in available_targets(ctx.config, ctx.harnesses):
+        accepted = target_efforts(target, ctx.harnesses, route_map)
+        targets.append(
+            {
+                "name": target.name,
+                "harness": target.harness,
+                "model": target.model,
+                "route": target.route,
+                "mode": target.mode,
+                "mode_limit": target.mode_limit,
+                "effort": target.effort,
+                "accepted_efforts": None if accepted is None else list(accepted),
+                "note": target.note,
+            }
+        )
     after = say(ctx, PromptKey.NEXT_DELEGATE)
     envelope = {
         "ok": True,
@@ -447,7 +483,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")
     lines.append("targets:")
-    lines += [f"  {t['name']}  {t['harness']}  {t['model']}  {t['note']}" for t in targets]
+    lines += [format_target_line(t) for t in targets]
     lines += [f"unavailable: {message}" for message in unavailable.values()]
     lines.append(f"next: {after}")
     return Outcome(envelope=envelope, text="\n".join(lines))
@@ -456,6 +492,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def models(args: argparse.Namespace, ctx: Context) -> Outcome:
     from delegate.config import NATIVE_ROUTE, Target
     from delegate.registry import routes
+    from delegate.routes.base import RouteDown, RouteEnv
 
     found = []
     route_map = routes(ctx.config, ctx.environ)
@@ -468,16 +505,36 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome:
             continue
         model_id = defaults.model if defaults and defaults.model else ""
         probe = Target(name=name, harness=name, model=model_id)
-        for model in harness.worker.list_models(route.env(probe)):
+        try:
+            route_env = route.env(probe)
+        except RouteDown:
+            route_env = RouteEnv()
+        for model in harness.worker.list_models(route_env):
             if args.search and args.search.lower() not in model.id.lower():
                 continue
             price = None
             if model.price is not None:
                 price = {"input": model.price.input, "output": model.price.output}
             found.append(
-                {"harness": name, "id": model.id, "endpoint": model.endpoint, "price": price}
+                {
+                    "harness": name,
+                    "id": model.id,
+                    "endpoint": model.endpoint,
+                    "price": price,
+                    "efforts": list(model.efforts),
+                }
             )
-    rows = [f"{m['harness']}\t{m['id']}\t{m['endpoint'] or ''}" for m in found]
+    rows = [
+        "\t".join(
+            [
+                str(m["harness"]),
+                str(m["id"]),
+                str(m["endpoint"] or ""),
+                ",".join(str(v) for v in m["efforts"]) if isinstance(m["efforts"], list) else "",
+            ]
+        ).rstrip("\t")
+        for m in found
+    ]
     return Outcome(envelope={"ok": True, "models": found}, text="\n".join(rows))
 
 
@@ -523,6 +580,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         role=args.role,
         mode=args.mode,
         interaction_mode="plan" if args.plan else None,
+        effort=parse_effort(args.effort),
         max_depth=args.max_depth,
         skills=tuple(args.skill),
         output_schema=schema,

@@ -6,6 +6,7 @@ from typing import Literal, NewType, get_args
 
 RuntimeMode = Literal["approval-required", "auto-accept-edits", "auto", "full-access"]
 InteractionMode = Literal["default", "plan"]
+Effort = str | int
 RUNTIME_MODES: tuple[RuntimeMode, ...] = get_args(RuntimeMode)
 FORBID = {"extra": "forbid"}
 
@@ -39,6 +40,7 @@ ErrorKind = Literal[
     "budget_unpriced",
     "mode_refused",
     "mode_unsupported",
+    "effort_unsupported",
     "no_running_turn",
     "send_blocked",
     "cannot_approve",
@@ -73,6 +75,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "budget_unpriced": frozenset({"model", "limit"}),
     "mode_refused": frozenset({"axis", "mode", "limit"}),
     "mode_unsupported": frozenset({"mode", "supported"}),
+    "effort_unsupported": frozenset({"effort", "target", "accepted"}),
     "no_running_turn": frozenset({"task_id"}),
     "send_blocked": frozenset({"thread_id", "task_id", "request_id"}),
     "cannot_approve": frozenset({"task_id", "request_id"}),

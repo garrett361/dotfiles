@@ -3,11 +3,14 @@
 import json
 import os
 import re
+import shutil
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from typing_extensions import override
 
+from delegate.config import Target
 from delegate.harnesses.acp import (
     AcpSession,
     AcpWorker,
@@ -18,11 +21,17 @@ from delegate.harnesses.acp import (
     as_list,
     installed_version,
     option_value,
+    probe_acp,
+    read_effort_cache,
     run_command,
+    run_probe,
+    set_effort,
     text_of,
+    write_effort_cache,
 )
 from delegate.harnesses.base import (
     Harness,
+    ModelInfo,
     OrchestratorCapabilities,
     OrchestratorRole,
     ProcInfo,
@@ -35,6 +44,7 @@ from delegate.routes.base import RouteEnv
 from delegate.types import (
     RUNTIME_MODES,
     Billing,
+    Effort,
     HarnessError,
     HarnessFailed,
     InteractionMode,
@@ -48,6 +58,8 @@ META_CONVERSATION = "antigravity.google/conversation_id"
 LANGUAGE_SERVER_ENV = "ANTIGRAVITY_LS_ADDRESS"
 BASE_URL_ENV = "GOOGLE_GEMINI_BASE_URL"
 KEY_ENV = "GEMINI_API_KEY"
+PROBE_KEY = "probe"
+PROBE_URL = "http://127.0.0.1:1"
 STATE_ENV = "DG_STATE_DIR"
 DEFAULT_STATE = Path("~/.local/state/delegate")
 DATA_OPTION = "gemini_dir"
@@ -114,6 +126,45 @@ class AgyWorker(AcpWorker):
 
     def __init__(self, binary: str = BINARY) -> None:
         super().__init__(binary)
+        self._probed: dict[str, tuple[Effort, ...]] | None = None
+
+    def catalog(self) -> dict[str, tuple[Effort, ...]]:
+        """Per-model accepted thought_level values, probed offline via ACP and cached."""
+        if self._probed is not None:
+            return self._probed
+        version = installed_version(self.binary) if self.binary == BINARY else ""
+        cached = read_effort_cache(NAME, version) if version else {}
+        if cached:
+            self._probed = cached
+            return cached
+        folder = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgagy-"))
+        try:
+            ensure_key_settings(folder)
+            env = {
+                **{k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ},
+                KEY_ENV: PROBE_KEY,
+                BASE_URL_ENV: PROBE_URL,
+            }
+            argv = [self.binary, "acp", "--gemini-dir", str(folder)]
+            found = run_probe(
+                probe_acp(argv, env=env, cwd=folder, auth_method=API_KEY_AUTH, all_models=True)
+            )
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        if not found:
+            return {}
+        self._probed = found
+        if version:
+            write_effort_cache(NAME, version, found)
+        return found
+
+    @override
+    def list_models(self, route: RouteEnv) -> list[ModelInfo]:
+        return [ModelInfo(id=model, efforts=efforts) for model, efforts in self.catalog().items()]
+
+    @override
+    def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+        return self.catalog().get(target.model)
 
     @override
     def argv(self, spec: SessionSpec) -> list[str]:
@@ -183,20 +234,21 @@ class AgyWorker(AcpWorker):
         if wanted != modes.get("currentModeId"):
             params = {"sessionId": session.native_id, "modeId": wanted}
             await session.request("session/set_mode", params)
-        await self.select_model(session)
+        options = await self.select_model(session)
+        await set_effort(session, options)
 
-    async def select_model(self, session: AcpSession) -> None:
+    async def select_model(self, session: AcpSession) -> list[Json]:
         model = session.spec.target.model
         options = [as_dict(o) for o in as_list(session.started.get("configOptions"))]
         option = next((o for o in options if o.get("id") == MODEL_CONFIG), {})
         values = [text_of(as_dict(c).get("value")) for c in as_list(option.get("options"))]
         if model == option.get("currentValue"):
-            return
+            return options
         if model in values:
             params = {"sessionId": session.native_id, "configId": MODEL_CONFIG, "value": model}
-            await session.request("session/set_config_option", params)
-        else:
-            raise HarnessError("protocol", model)
+            reply = await session.request("session/set_config_option", params)
+            return [as_dict(o) for o in as_list(as_dict(reply).get("configOptions"))] or options
+        raise HarnessError("protocol", model)
 
     @override
     def steering(self, session: AcpSession) -> Steering | None:
