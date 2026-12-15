@@ -286,8 +286,10 @@ def agent_owner(ctx: Context) -> Owner | None:
     return None if isinstance(found, Refusal) else found
 
 
-def error_outcome(refusal: Refusal, prompts_dir: Path | None, next_command: str | None) -> Outcome:
-    text = render_error(refusal, audience_harness=None, prompts_dir=prompts_dir)
+def error_outcome(
+    refusal: Refusal, prompts_dir: Path | None, next_command: str | None, *, wake: bool = False
+) -> Outcome:
+    text = render_error(refusal, audience_harness=None, prompts_dir=prompts_dir, wake=wake)
     after = text.next if next_command is None else next_command
     error = {"kind": refusal.kind, "message": text.message, "next": after}
     line = render(PromptKey.ERROR, audience_harness=None, prompts_dir=prompts_dir, **error)
@@ -1575,5 +1577,6 @@ def main(argv: list[str] | None = None) -> int:
         refusal = Refusal(kind="internal", fields={"error": type(error).__name__})
         return emit(error_outcome(refusal, None, None), as_json)
     if isinstance(result, Refusal):
-        return emit(error_outcome(result, ctx.config.prompts_dir, None), as_json)
+        wake = result.kind == "running_limit" and wakes(ctx, agent_owner(ctx))
+        return emit(error_outcome(result, ctx.config.prompts_dir, None, wake=wake), as_json)
     return emit(result, as_json)

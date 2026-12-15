@@ -98,12 +98,19 @@ def render(
 
 
 def render_error(
-    refusal: Refusal, *, audience_harness: str | None, prompts_dir: Path | None
+    refusal: Refusal,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+    wake: bool = False,
 ) -> ErrorText:
-    """A refusal's message and its next command."""
+    """A refusal's message and its next step; wake is whether completion wakes the caller."""
     message, next_command = (
         fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
-        for name in (error_template(refusal.kind), next_template(refusal.kind))
+        for name in (
+            error_template(refusal.kind),
+            next_template(refusal.kind, wake=wake and refusal.kind == "running_limit"),
+        )
     )
     return ErrorText(message=message, next=next_command)
 
@@ -136,7 +143,11 @@ def render_tool(tool: Tool, *, audience_harness: str | None, prompts_dir: Path |
 
 
 def render_tool_error(
-    refusal: Refusal, *, audience_harness: str | None, prompts_dir: Path | None
+    refusal: Refusal,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+    wake: bool = False,
 ) -> str:
     """A refusal as an MCP tool's error, worded for tools where the command wording differs."""
     kind = refusal.kind
@@ -145,7 +156,9 @@ def render_tool_error(
     fields = {
         "kind": kind,
         "message": message,
-        "next": "wait"
+        "next": "end your turn; completion wakes this session"
+        if kind == "running_limit" and wake
+        else "wait"
         if kind == "running_limit"
         else "delegate_task"
         if kind in ("thread_ended", "unresumable")

@@ -582,16 +582,22 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         spent = sum((task.usage for task in mine), UsageTotals())
         refusal = over_budget(spent, limits.max_cost_usd)
         if len(running) >= limits.max_running:
-            limit = str(limits.max_running)
-            refusal = Refusal(
-                kind="running_limit",
-                fields={"running": str(len(running)), "requested": "1", "limit": limit},
-            )
+            refusal = running_refusal(len(running), 1, limits.max_running)
         if refusal is not None:
             discard(store, thread_id, task_id)
             return refusal
         task = create_prepared(req, checked, owner, services, thread_id, task_id)
     return await launch(task, services)
+
+
+def running_refusal(running: int, requested: int, limit: int) -> Refusal:
+    fields = {
+        "running": str(running),
+        "requested": str(requested),
+        "limit": str(limit),
+        "free": str(max(limit - running, 0)),
+    }
+    return Refusal(kind="running_limit", fields=fields)
 
 
 def mapped_model(target: Target, config: Config | None) -> str:
@@ -672,14 +678,7 @@ async def delegate_many(
         limits = prepared[0].limits
         refusal = over_budget(spent, limits.max_cost_usd)
         if running + len(requests) > limits.max_running:
-            return Refusal(
-                kind="running_limit",
-                fields={
-                    "running": str(running),
-                    "requested": str(len(requests)),
-                    "limit": str(limits.max_running),
-                },
-            )
+            return running_refusal(running, len(requests), limits.max_running)
         if refusal is not None:
             return refusal
         tasks = tuple(
@@ -930,14 +929,7 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
                 )
             running = sum(task.status not in TERMINAL for task in tree(store, root))
             if running >= inherited.max_running:
-                return Refusal(
-                    kind="running_limit",
-                    fields={
-                        "running": str(running),
-                        "requested": "1",
-                        "limit": str(inherited.max_running),
-                    },
-                )
+                return running_refusal(running, 1, inherited.max_running)
             ceiling = runtime_ceiling(
                 parent.runtime_mode if parent is not None else None,
                 default=inherited.default_runtime_mode,

@@ -220,8 +220,13 @@ class Tools:
         self.prompts_dir = services.config.prompts_dir
 
     def refused(self, refusal: Refusal) -> ToolError:
+        harness = self.services.harnesses.get(self.owner.harness or "")
+        caps = None if harness is None else harness.orchestrator.capabilities(harness.version())
         text = render_tool_error(
-            refusal, audience_harness=self.audience, prompts_dir=self.prompts_dir
+            refusal,
+            audience_harness=self.audience,
+            prompts_dir=self.prompts_dir,
+            wake=caps is not None and caps.can_receive_push,
         )
         return ToolError(text)
 

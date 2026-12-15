@@ -12,7 +12,21 @@ def test_running_limit_names_all_counts_and_waits(world: World) -> None:
     assert result.json["error"]["kind"] == "running_limit"
     message = result.json["error"]["message"]
     assert "8 running" in message and "1 requested" in message and "max_running (8)" in message
-    assert result.json["error"]["next"].strip() == "dg wait"
+    assert "--after" in message and "0 free" in message
+    assert result.json["error"]["next"].startswith("Completion wakes this session")
+    assert "dg wait" not in result.json["error"]["next"]
+
+
+def test_running_limit_for_an_orchestrator_that_pulls_points_to_wait() -> None:
+    from delegate.prompts.render import render_error
+    from delegate.types import Refusal
+
+    fields = {"running": "5", "requested": "3", "limit": "6", "free": "1"}
+    text = render_error(
+        Refusal(kind="running_limit", fields=fields), audience_harness=None, prompts_dir=None
+    )
+    assert text.next.strip() == "dg wait"
+    assert "1 free" in text.message
 
 
 def test_capabilities_exposes_running_limit(world: World) -> None:
@@ -186,11 +200,24 @@ def test_mcp_running_limit_points_to_wait() -> None:
     from delegate.types import Refusal
 
     text = render_tool_error(
-        Refusal(kind="running_limit", fields={"running": "4", "requested": "3", "limit": "6"}),
+        Refusal(
+            kind="running_limit",
+            fields={"running": "4", "requested": "3", "limit": "6", "free": "2"},
+        ),
         audience_harness=None,
         prompts_dir=None,
     )
     assert text.endswith("next: wait")
+    woken = render_tool_error(
+        Refusal(
+            kind="running_limit",
+            fields={"running": "4", "requested": "3", "limit": "6", "free": "2"},
+        ),
+        audience_harness=None,
+        prompts_dir=None,
+        wake=True,
+    )
+    assert "end your turn" in woken and "next: wait" not in woken
 
 
 def test_multi_delegation_reports_depth_and_advice(world: World) -> None:
@@ -230,3 +257,16 @@ def test_reducer_can_finish_after_input_garbage_collection(world: World) -> None
     shutil.rmtree(store.task_dir(member.id))
     store.save(replace(reducer, status="completed", result="reduced"))
     assert store.task(reducer.id).result == "reduced"
+
+
+def test_a_reducer_waiting_on_inputs_takes_a_running_slot(world: World) -> None:
+    owner = world.orchestrator()
+    first = owner.delegate("@gate")
+    reducer = owner.dg("delegate", "fake", "--after", first, input="@say reduced")
+    assert reducer.code == 0, reducer
+    assert world.task(reducer.json["task_id"]).status == "starting"
+    for _ in range(6):
+        owner.delegate("@gate")
+    refused = owner.dg("delegate", "fake", input="@say unused")
+    assert refused.json["error"]["kind"] == "running_limit"
+    assert "8 running" in refused.json["error"]["message"]

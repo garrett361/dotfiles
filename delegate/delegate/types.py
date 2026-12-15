@@ -102,7 +102,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "unknown_task": frozenset({"task_id"}),
     "input_required": frozenset({"command"}),
     "bad_arguments": frozenset({"detail"}),
-    "running_limit": frozenset({"running", "requested", "limit"}),
+    "running_limit": frozenset({"running", "requested", "limit", "free"}),
     "remote_host": frozenset({"task_id", "host"}),
     "internal": frozenset({"error"}),
     "lineage_mismatch": frozenset({"thread_id"}),

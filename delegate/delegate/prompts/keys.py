@@ -166,8 +166,8 @@ def error_template(kind: ErrorKind) -> str:
     return f"errors/{kind}"
 
 
-def next_template(kind: ErrorKind) -> str:
-    return f"errors/{kind}.next"
+def next_template(kind: ErrorKind, *, wake: bool = False) -> str:
+    return f"errors/{kind}.wake.next" if wake else f"errors/{kind}.next"
 
 
 def issue_template(kind: ConfigIssueKind) -> str:
@@ -192,6 +192,7 @@ def template_fields() -> dict[str, frozenset[str]]:
     for kind, fields in ERROR_FIELDS.items():
         found[error_template(kind)] = fields
         found[next_template(kind)] = fields
+    found[next_template("running_limit", wake=True)] = ERROR_FIELDS["running_limit"]
     found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
     found |= {help_template(command): frozenset() for command in COMMANDS}
     found |= {tool_template(tool): frozenset() for tool in TOOLS}
