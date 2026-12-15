@@ -962,7 +962,9 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     deleted = (
         clear_scratch(ctx.store)
         if args.scratch
-        else collect(ctx.store, duration_s(args.older_than or "14d"))
+        else collect(
+            ctx.store, duration_s(args.older_than if args.older_than is not None else "14d")
+        )
     )
     return Outcome(envelope={"ok": True, "deleted": deleted}, text="\n".join(deleted))
 

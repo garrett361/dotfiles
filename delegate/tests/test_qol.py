@@ -353,3 +353,9 @@ def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
     assert not path.exists()
     assert world.store.group(group_owner, "mixed").members == (active,)
     assert world.task(active).status == "running"
+
+
+def test_gc_refuses_an_explicitly_empty_age(world: World) -> None:
+    result = world.orchestrator().dg("gc", "--older-than", "")
+    assert result.code != 0
+    assert result.json["error"]["kind"] == "bad_arguments"
