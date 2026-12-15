@@ -245,3 +245,5 @@ default_tools_approval_mode = "approve"
 Upstream service-error banners fail the task with a retry hint instead of consuming output-schema correction attempts.
 
 Background continuations preserve the preceding report alongside their final response, so an acknowledgement cannot hide completed work. See `dg status --help` for inspecting results and messages.
+
+Reducer status identifies pending input tasks while waiting. See `dg status --help` and `dg ls --help`.

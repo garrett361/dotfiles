@@ -123,6 +123,10 @@ def test_reducer_waits_for_settled_inputs_and_writes_manifest(world: World) -> N
     reducer = started.json["task_id"]
     assert world.task(reducer).status == "starting"
     assert not world.store.procs(world.task(reducer).thread_id)
+    row = next(row for row in owner.dg("ls").json["tasks"] if row["task_id"] == reducer)
+    assert row["waiting_inputs"] == [first, second]
+    shown = owner.dg("status", reducer, json_output=False).stdout
+    assert f"waiting for inputs: {first}, {second}" in shown
     follow = owner.dg("send", reducer, input="@say followup")
     assert follow.code == 0, follow
     assert world.task(reducer).status == "starting"

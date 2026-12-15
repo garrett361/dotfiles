@@ -843,6 +843,21 @@ def request_json(request: Question | Approval) -> dict[str, object]:
     return {"kind": type(request).__name__.lower(), **asdict(request)}
 
 
+def waiting_inputs(ctx: Context, task: Task) -> tuple[TaskId, ...]:
+    from delegate.model import TERMINAL
+
+    return tuple(
+        task_id
+        for task_id in task.after
+        if task.status == "starting" and ctx.store.task(task_id).status not in TERMINAL
+    )
+
+
+def task_status(ctx: Context, task: Task) -> str:
+    inputs = waiting_inputs(ctx, task)
+    return say(ctx, PromptKey.WAITING_INPUTS, tasks=", ".join(inputs)) if inputs else task.status
+
+
 def silence(ctx: Context, task: Task) -> str:
     if task.status != "running" or task.stall_at is None or task.last_event_at is None:
         return ""
@@ -864,7 +879,9 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
     text = explained(ctx, owner, [task]) if task.status not in UNSETTLED else ""
-    head = f"{task.id} {task.status} {usage_field(ctx, task.usage)} {silence(ctx, task)}".rstrip()
+    head = (
+        f"{task.id} {task_status(ctx, task)} {usage_field(ctx, task.usage)} {silence(ctx, task)}"
+    ).rstrip()
     after = follow(ctx, owner, [task])
     envelope = {
         "ok": True,
@@ -872,6 +889,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "target": thread.target.name,
         "pinned_mode": thread.target.mode,
         "pending": [request_json(request) for request in task.pending],
+        "waiting_inputs": list(waiting_inputs(ctx, task)),
         "rejected": ctx.store.rejected(task.id),
         "next": after,
     }
@@ -1091,6 +1109,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "interaction_mode": thread.interaction_mode,
             "pinned_mode": thread.target.mode,
             "status": task.status,
+            "waiting_inputs": list(waiting_inputs(ctx, task)),
             "silent": silence(ctx, task),
             "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
             "age_s": round(now - task.created),
@@ -1119,7 +1138,8 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 else (task.result or "").split("\n", 1)[0]
             )
             lines.append(
-                f"{task.id} {task.status} {age((task.finished_at or now) - task.created)} "
+                f"{task.id} {task_status(ctx, task)} "
+                f"{age((task.finished_at or now) - task.created)} "
                 f"{usage_field(ctx, task.usage)} {silence(ctx, task)} {labels[task.id]} {result}"
             )
         total, _ = usage(ctx.store, owner, members, config=ctx.config)
@@ -1138,7 +1158,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "  " * (thread.depth - 1) + task.id,
             task.title,
             thread.target.name,
-            " ".join(part for part in (task.status, silence(ctx, task)) if part),
+            " ".join(part for part in (task_status(ctx, task), silence(ctx, task)) if part),
             age(now - task.created),
             usage_field(ctx, task.usage),
             labels[task.id],
