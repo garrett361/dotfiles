@@ -268,10 +268,13 @@ def test_a_steer_the_turn_rejects_is_queued_for_the_next_turn(world: World) -> N
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
     ran = orchestrator.dg("send", task_id, "--mode", "steer", input="@say second")
-    assert (ran.json["delivery"], ran.json["task_id"]) == ("queued", task_id)
+    assert ran.json["delivery"] == "queued"
+    assert ran.json["task_id"] != task_id
     world.gate(task_id)
     task = world.settled(task_id)
-    assert (task.status, task.result, task.usage.turns) == ("completed", "second", 2)
+    assert (task.status, task.result, task.usage.turns) == ("completed", "first", 1)
+    second = world.settled(ran.json["task_id"])
+    assert (second.status, second.result, second.usage.turns) == ("completed", "second", 1)
 
 
 def turn_started(store: Store, thread_id: str) -> bool:

@@ -92,3 +92,16 @@ def test_close_ends_running_and_settled_threads(world: World) -> None:
         assert world.all_gone(timeout_s=3)
         sent = orchestrator.dg("send", task_id, input="again")
         assert sent.json["error"]["kind"] == "thread_ended", sent
+
+
+def test_queued_sends_keep_separate_results(world: World) -> None:
+    orchestrator = world.orchestrator()
+    first = orchestrator.delegate("@gate\n@say first")
+    world.started(first)
+    queued = orchestrator.dg("send", first, "--mode", "queue", input="@say second")
+    second = queued.json["task_id"]
+    assert second != first
+    assert world.task(second).status == "starting"
+    world.gate(first)
+    assert world.settled(first).result == "first"
+    assert world.settled(second).result == "second"
