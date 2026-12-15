@@ -262,9 +262,9 @@ def resolve_modes(
         default=limits.default_runtime_mode,
         max_mode=limits.max_mode,
         mode_limit=target.mode_limit,
-        ignore_ceiling=target.ignore_mode_ceiling,
+        pinned=target.mode,
     )
-    runtime = resolve_runtime_mode(ceiling, req.mode, caps.modes)
+    runtime = resolve_runtime_mode(ceiling, req.mode or target.mode, caps.modes)
     if isinstance(runtime, Refusal):
         return runtime
     if caps.modes and runtime not in caps.modes:

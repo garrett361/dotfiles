@@ -73,6 +73,9 @@ def test_capabilities_names_the_parent_as_orchestrator_with_the_meta_session(wor
     assert plain["orchestrator"]["session"] not in (None, SESSION)
     assert refined["orchestrator"]["session"] == SESSION
     assert [target["name"] for target in plain["targets"]] == ["fake", "rigid"]
+    assert all(
+        "mode" in target and "ignoreModeCeiling" not in target for target in plain["targets"]
+    )
 
 
 def pushed(world: World, text: str) -> list[dict]:

@@ -147,16 +147,14 @@ def test_a_worker_switching_its_state_folder_is_refused(world: World) -> None:
     assert json.loads(ran["stdout"])["error"]["kind"] == "lineage_mismatch"
 
 
-def test_a_worker_pointing_at_a_config_that_ignores_the_ceiling_keeps_its_parents_mode(
+def test_a_worker_pointing_at_a_config_that_pins_mode_keeps_its_parents_mode(
     world: World,
 ) -> None:
     orchestrator = world.orchestrator("--mode", "approval-required")
     lax = lax_config(world)
     config = lax / "config.toml"
     config.write_text(
-        config.read_text().replace(
-            'model = "scripted"', 'model = "scripted"\nignore_mode_ceiling = true'
-        )
+        config.read_text().replace('model = "scripted"', 'model = "scripted"\nmode = "full-access"')
     )
     nested_command = f"echo '@say nested' | DG_CONFIG_DIR={lax} {DG}"
     task_id = orchestrator.delegate(f"@shell {nested_command}", "--max-depth", "2")

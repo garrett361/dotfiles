@@ -421,8 +421,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "harness": target.harness,
             "model": target.model,
             "route": target.route,
+            "mode": target.mode,
             "mode_limit": target.mode_limit,
-            "ignore_mode_ceiling": target.ignore_mode_ceiling,
             "note": target.note,
         }
         for target in available_targets(ctx.config, ctx.harnesses)
@@ -570,7 +570,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "ok": True,
         "task": task_json(task),
         "target": thread.target.name,
-        "mode_ceiling_ignored": thread.target.ignore_mode_ceiling,
+        "pinned_mode": thread.target.mode,
         "pending": [request_json(request) for request in task.pending],
         "rejected": ctx.store.rejected(task.id),
         "next": after,
@@ -679,7 +679,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome:
             "model": thread.target.model,
             "runtime_mode": thread.runtime_mode,
             "interaction_mode": thread.interaction_mode,
-            "mode_ceiling_ignored": thread.target.ignore_mode_ceiling,
+            "pinned_mode": thread.target.mode,
             "status": task.status,
             "age_s": round(now - task.created),
             "usage": asdict(task.usage),

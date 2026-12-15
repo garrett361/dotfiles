@@ -120,8 +120,8 @@ class TargetResult(TypedDict):
     harness: str
     model: str
     route: str
+    mode: RuntimeMode | None
     modeLimit: RuntimeMode
-    ignoreModeCeiling: bool
     note: str
 
 
@@ -353,8 +353,8 @@ class Tools:
                 harness=target.harness,
                 model=target.model,
                 route=target.route,
+                mode=target.mode,
                 modeLimit=target.mode_limit,
-                ignoreModeCeiling=target.ignore_mode_ceiling,
                 note=target.note,
             )
             for target in available_targets(config, services.harnesses)

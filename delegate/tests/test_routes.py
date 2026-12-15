@@ -71,7 +71,7 @@ def full_access_only() -> WorkerCapabilities:
     )
 
 
-def test_a_full_access_only_worker_needs_ignore_mode_ceiling() -> None:
+def test_a_full_access_only_worker_needs_a_pinned_mode() -> None:
     request = DelegateRequest(brief="b", title="t", cwd=Path())
     target = Target(name="pa", harness="pa", model="m")
     caps = full_access_only()
@@ -79,8 +79,8 @@ def test_a_full_access_only_worker_needs_ignore_mode_ceiling() -> None:
     assert refused == Refusal(
         kind="mode_unsupported", fields={"mode": "approval-required", "supported": "full-access"}
     )
-    exempt = replace(target, ignore_mode_ceiling=True)
-    assert resolve_modes(request, exempt, ("auto", "default"), Limits(), caps) == (
+    pinned = replace(target, mode="full-access")
+    assert resolve_modes(request, pinned, ("auto", "default"), Limits(), caps) == (
         "full-access",
         "default",
     )

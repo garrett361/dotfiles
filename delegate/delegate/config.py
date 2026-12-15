@@ -52,8 +52,8 @@ class Target:
     route: str = NATIVE_ROUTE
     model: str
     options: Mapping[str, str] = field(default_factory=dict)
+    mode: RuntimeMode | None = None
     mode_limit: RuntimeMode = "full-access"
-    ignore_mode_ceiling: bool = False
     note: str = ""
 
 

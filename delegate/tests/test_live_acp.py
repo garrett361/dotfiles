@@ -66,7 +66,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
         config.read_text() + "[targets.glm]\n"
         'harness = "prime-agent"\n'
         f'model = "${MODEL}"\n'
-        "ignore_mode_ceiling = true\n"
+        'mode = "full-access"\n'
         f'options = {{ provider = "${PROVIDER}", key_env = "${KEY_ENV}"{team}, '
         f'daemon_socket = "{daemon_socket}", session_dir = "{tmp_path / "pa-sessions"}" }}\n'
     )
