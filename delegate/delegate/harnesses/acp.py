@@ -321,6 +321,24 @@ def usage_tokens(report: Json, key: str) -> int:
 
 
 BACKGROUND_QUIET_S = 3.0
+PROGRESS_KINDS = frozenset(
+    {
+        "agent_message",
+        "agent_message_chunk",
+        "agent_thought",
+        "agent_thought_chunk",
+        "tool_call",
+        "tool_call_update",
+        "tool_call_content_chunk",
+        "terminal_output_chunk",
+        "terminal_update",
+        "plan",
+        "plan_update",
+        "plan_removed",
+        "compaction_update",
+        "compaction_summary_chunk",
+    }
+)
 
 
 class Turn:
@@ -344,6 +362,7 @@ class Turn:
         self.background_pending = False
         self.continuation_started = False
         self.finalize_generation = 0
+        self.hold_bounded = False
 
 
 class Recorder:
@@ -513,27 +532,12 @@ class AcpSession(Session):
             self.turn.continuation_started = False
         if self.worker.heartbeat(update):
             return
-        if self.turn is not None:
+        if self.turn is not None and (kind in PROGRESS_KINDS or kind == "usage_update"):
             self.turn.finalize_generation += 1
         background_work = self.worker.background_work(update)
         if self.turn is not None and background_work is not None:
             self.turn.background_pending = background_work
-        if self.turn is not None and kind in (
-            "agent_message",
-            "agent_message_chunk",
-            "agent_thought",
-            "agent_thought_chunk",
-            "tool_call",
-            "tool_call_update",
-            "tool_call_content_chunk",
-            "terminal_output_chunk",
-            "terminal_update",
-            "plan",
-            "plan_update",
-            "plan_removed",
-            "compaction_update",
-            "compaction_summary_chunk",
-        ):
+        if self.turn is not None and kind in PROGRESS_KINDS:
             self.turn.activity_at = time.monotonic()
             if kind in ("tool_call", "tool_call_update"):
                 tool_id = text_of(update.get("toolCallId"))
@@ -556,8 +560,7 @@ class AcpSession(Session):
                 usage = self.usage(turn, live=True)
                 if usage is not None:
                     self.emit(UsageUpdated(turn_id=turn.id, usage=usage))
-                if turn.continuation_started or self.worker.tools_outlive_prompt:
-                    self.defer_finish(turn)
+                self.defer_finish(turn)
             return
         turn = self.turn
         if turn is None:
@@ -732,8 +735,39 @@ class AcpSession(Session):
                     turn.background_pending = True
                 if turn.background_pending and self.outcome(turn) == "completed":
                     self.flush(turn)
+                    self.hold(turn)
                 else:
                     self.finish(turn)
+
+    def hold(self, turn: Turn) -> None:
+        limit_s = self.worker.hold_limit_s
+        if limit_s is not None and not turn.hold_bounded:
+            turn.hold_bounded = True
+            self.group.create_task(self.expire_hold(turn, limit_s))
+
+    async def expire_hold(self, turn: Turn, limit_s: float) -> None:
+        """End a turn held for its commands once the session stays silent, as T3 bounds it."""
+        quiet_since = time.monotonic()
+        while not turn.done.is_set():
+            quiet_since = max(quiet_since, turn.activity_at)
+            delay = max(0.001, quiet_since + limit_s - time.monotonic())
+            try:
+                await asyncio.wait_for(turn.done.wait(), delay)
+            except TimeoutError:
+                if self.turn is not turn:
+                    return
+                if self.pending or turn.open or turn.tools:
+                    quiet_since = time.monotonic()
+                elif time.monotonic() - quiet_since >= limit_s:
+                    turn.background_pending = False
+                    self.finish(turn)
+
+    def join(self, turn: Turn, text: str) -> bool:
+        """Carry a held turn on with a new prompt once its own prompt settled, as T3 steers."""
+        if turn.open or not turn.background_pending or turn.interrupted or self.pending:
+            return False
+        self.send_prompt(turn, text)
+        return True
 
     def defer_finish(self, turn: Turn) -> None:
         if turn.open == 0 and turn.background_pending and not turn.tools:
@@ -863,7 +897,7 @@ class PromptSteering(Steering):
     async def steer(self, text: str) -> None:
         session = self.session
         turn = session.turn
-        if turn is None or turn.interrupted or turn.open == 0 or session.pending:
+        if turn is None or turn.interrupted or session.pending:
             raise HarnessError("steer_rejected")
         session.send_prompt(turn, text)
 
@@ -883,6 +917,8 @@ class MethodSteering(Steering):
         session = self.session
         if session.turn is None or session.turn.interrupted:
             raise HarnessError("steer_rejected")
+        if session.join(session.turn, text):
+            return
         params = {"sessionId": session.native_id, "prompt": [{"type": "text", "text": text}]}
         try:
             result = await session.request(self.method, params)
@@ -901,6 +937,7 @@ class AcpWorker(WorkerRole):
 
     harness: str
     inactivity_timeout_s: float | None = None
+    hold_limit_s: float | None = None
     final_usage_covers_turn: bool = False
     tools_outlive_prompt: bool = False
     failed_stops: frozenset[str] = frozenset({"refusal"})

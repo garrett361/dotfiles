@@ -215,3 +215,133 @@ def test_recorded_report_survives_background_acknowledgement(tmp_path: Path) -> 
         assert messages[0] not in state.task.result
 
     asyncio.run(run())
+
+
+async def held_session(
+    tmp_path: Path, group: asyncio.TaskGroup
+) -> tuple[acp.AcpSession, acp.Turn, list[dict]]:
+    """A recorded prime-agent prompt that settled with its command still running."""
+    session = session_for(tmp_path)
+    session.group = group
+    session.worker = PrimeAgentWorker()
+    turn = acp.Turn("t", None)
+    turn.open = 1
+    session.turn = turn
+    frames = recording("background")
+    settled = next(i for i, frame in enumerate(frames) if frame.get("result", {}).get("stopReason"))
+    for frame in frames[:settled]:
+        if frame.get("method") == "session/update":
+            session.update(frame["params"]["update"])
+    session.conn = SimpleNamespace(send_request=AsyncMock(return_value=frames[settled]["result"]))
+    await session.run_prompt(turn, "run")
+    assert not turn.done.is_set()
+    continuation = [
+        frame["params"]["update"]
+        for frame in frames[settled + 1 :]
+        if frame.get("method") == "session/update"
+    ]
+    return session, turn, continuation
+
+
+def drained(session: acp.AcpSession) -> list:
+    events = []
+    while not session.queue.empty():
+        events.append(session.queue.get_nowait())
+    return events
+
+
+def test_a_continuation_seen_only_as_its_usage_settles_the_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            session, turn, continuation = await held_session(tmp_path, group)
+            closing = [u for u in continuation if u.get("sessionUpdate") == "usage_update"][-1]
+            session.update(closing)
+            try:
+                await asyncio.wait_for(turn.done.wait(), 1)
+            except TimeoutError:
+                turn.done.set()
+                pytest.fail("the continuation's closing usage left the turn held")
+            ended = [event for event in drained(session) if isinstance(event, TurnEnded)]
+            assert [event.outcome for event in ended] == ["completed"]
+
+    monkeypatch.setattr(acp, "BACKGROUND_QUIET_S", 0.01)
+    asyncio.run(run())
+
+
+def test_idle_session_info_does_not_cancel_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.types import Message
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            session, turn, continuation = await held_session(tmp_path, group)
+            for update in continuation:
+                session.update(update)
+            for update in [frame["params"]["update"] for frame in recording("idle-info")]:
+                session.update(update)
+            try:
+                await asyncio.wait_for(turn.done.wait(), 1)
+            except TimeoutError:
+                turn.done.set()
+                pytest.fail("an idle session_info_update cancelled the quiet settlement")
+            events = drained(session)
+            answers = [event.text for event in events if isinstance(event, Message)]
+            assert "RESULT42" in answers[-1]
+            assert sum(isinstance(event, TurnEnded) for event in events) == 1
+
+    monkeypatch.setattr(acp, "BACKGROUND_QUIET_S", 0.05)
+    asyncio.run(run())
+
+
+def test_a_silent_hold_ends_after_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.types import Message
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            session, turn, _ = await held_session(tmp_path, group)
+            try:
+                await asyncio.wait_for(turn.done.wait(), 1)
+            except TimeoutError:
+                turn.done.set()
+                pytest.fail("a hold with no continuation never ended")
+            events = drained(session)
+            assert [event.text for event in events if isinstance(event, Message)] == ["STARTED"]
+            ended = [event for event in events if isinstance(event, TurnEnded)]
+            assert [event.outcome for event in ended] == ["completed"]
+
+    monkeypatch.setattr(PrimeAgentWorker, "hold_limit_s", 0.05, raising=False)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", [True, False])
+def test_a_steer_on_a_held_turn_reaches_the_worker_as_a_prompt(
+    tmp_path: Path, method: bool
+) -> None:
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            session, turn, _ = await held_session(tmp_path, group)
+            sent: list[tuple[str, dict]] = []
+            reply = {"stopReason": "end_turn"}
+
+            async def send_request(name: str, params: dict) -> dict:
+                sent.append((name, params))
+                return reply if name == "session/prompt" else {}
+
+            session.conn = SimpleNamespace(send_request=send_request)
+            steering = (
+                acp.MethodSteering(session, "_session/steering", "injected")
+                if method
+                else acp.PromptSteering(session)
+            )
+            await steering.steer("next")
+            await asyncio.sleep(0)
+            assert [name for name, _ in sent] == ["session/prompt"]
+            assert sent[0][1]["prompt"] == [{"type": "text", "text": "next"}]
+            turn.done.set()
+
+    asyncio.run(run())

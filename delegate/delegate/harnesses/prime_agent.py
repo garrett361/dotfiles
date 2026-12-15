@@ -104,6 +104,7 @@ class PrimeAgentWorker(AcpWorker):
     option_names = frozenset({SOCKET_OPTION, SESSION_DIR_OPTION, PROVIDER_OPTION})
 
     harness = NAME
+    hold_limit_s = 30 * 60.0
 
     def __init__(self, binary: str = BINARY) -> None:
         super().__init__(binary)
