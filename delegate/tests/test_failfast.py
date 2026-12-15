@@ -572,3 +572,25 @@ def test_invalid_target_configuration_is_read_only(world: World, change: str) ->
     assert ("model" if change == "model" else "unknown") in result.json["error"]["message"]
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Validate configured prompt templates before command side effects"
+)
+@pytest.mark.parametrize("command", ["delegate", "config"])
+@pytest.mark.parametrize("content", [b"{missing}", b"\xff", b"{"])
+def test_invalid_prompt_configuration_is_read_only(
+    world: World, command: str, content: bytes
+) -> None:
+    folder = world.root / "prompts"
+    (folder / "base").mkdir(parents=True)
+    (folder / "base" / "sent_by.md").write_bytes(content)
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(f'prompts_dir = "{folder}"\n' + config.read_text())
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg(command, "fake" if command == "delegate" else "check", input="unused")
+    assert result.code == 5, result
+    assert result.json["error"]["kind"] == "config_invalid"
+    assert snapshot(world) == before
+    parses(result.json["error"]["next"])
