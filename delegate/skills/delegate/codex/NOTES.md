@@ -1,0 +1,1 @@
+Codex can finish a turn while a terminal remains running. Terminal completion emits a tool event but does not start another assistant turn. A worker must wait for a command if its final answer needs the command's output.
