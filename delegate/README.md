@@ -2,7 +2,7 @@
 
 Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Steer running workers, answer their questions, receive results pushed back into your conversation, and tear everything down when the orchestrator exits.
 
-`dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history, so you can combine model families and harnesses in parallel without leaving your own terminal agent. It re-implements T3 Code's (`pingdotgg/t3code`) delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review with a reducer:
+`dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history, so you can combine model families and harnesses in parallel without leaving your own terminal agent. It re-implements [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review with a reducer:
 
 ```
 orchestrator (codex)

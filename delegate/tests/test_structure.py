@@ -81,10 +81,13 @@ HARNESS_NAME = re.compile(
 WORD = re.compile(r"[A-Za-z][a-z]*[,.;:!?]?")
 PROSE_MIN_WORDS = 3
 
+PUBLIC_UPSTREAM_URLS = ("https://github.com/pingdotgg/t3code",)
+
 GENERIC: dict[str, re.Pattern[str]] = {
     "URL to a non-example host": re.compile(
-        r"(?i)\b[a-z][a-z0-9+.-]*://(?!(localhost|127\.0\.0\.1|([\w-]+\.)*example\.com"
-        r"|pypi\.org|files\.pythonhosted\.org)(?![\w.-]))"
+        r"\b[a-z][a-z0-9+.-]*://(?!(localhost|127\.0\.0\.1|([\w-]+\.)*example\.com"
+        r"|pypi\.org|files\.pythonhosted\.org)(?![\w.-]))",
+        re.IGNORECASE,
     ),
     "internal model id": re.compile(r"\binternal/[A-Za-z0-9]"),
     "credential-looking value": re.compile(
@@ -533,7 +536,16 @@ def leaks(
 
 
 def generic_patterns() -> dict[str, re.Pattern[str]]:
-    return {**GENERIC, "home path": re.compile(re.escape(str(Path.home())))}
+    upstreams = "|".join(re.escape(url) for url in PUBLIC_UPSTREAM_URLS)
+    url_pattern = GENERIC["URL to a non-example host"]
+    return {
+        **GENERIC,
+        "URL to a non-example host": re.compile(
+            rf"(?!(?:{upstreams})(?=$|[\s<>()\[\]`\"']))" + url_pattern.pattern,
+            url_pattern.flags,
+        ),
+        "home path": re.compile(re.escape(str(Path.home()))),
+    }
 
 
 def load_patterns(path: Path) -> dict[str, re.Pattern[str]]:
@@ -951,3 +963,21 @@ def test_git_tracked_cache_files_are_still_scanned(tmp_path: Path) -> None:
     assert leaks(tmp_path, {"private": re.compile("archive-canary")}) == [
         ".venv/tracked.txt:1: private"
     ]
+
+
+def test_generic_url_allowlist_is_exact_and_preserves_other_scans(tmp_path: Path) -> None:
+    upstream = "https://github.com/pingdotgg/t3code"
+    root = write_tree(tmp_path, {"README.md": f"[T3 Code]({upstream})\n"})
+    assert leaks(root, generic_patterns()) == []
+    assert leaks(root, {"private": re.compile("pingdotgg")}) == ["README.md:1: private"]
+    for url in (
+        upstream + "/private",
+        upstream + "?token=value",
+        upstream + ".evil",
+        "https://github.com/other/repo",
+        upstream.replace("github.com", "github.com.evil"),
+    ):
+        (root / "README.md").write_text(f"[link]({url})\n")
+        assert leaks(root, generic_patterns()) == ["README.md:1: URL to a non-example host"]
+    (root / "README.md").write_text(f"{upstream} https://private.invalid\n")
+    assert leaks(root, generic_patterns()) == ["README.md:1: URL to a non-example host"]
