@@ -541,6 +541,8 @@ class AcpSession(Session):
                     self.turn.tools.discard(tool_id)
                 elif tool_id:
                     self.turn.tools.add(tool_id)
+                if self.worker.tools_outlive_prompt:
+                    self.defer_finish(self.turn)
         if kind == "usage_update":
             cost = as_dict(update.get("cost"))
             if cost.get("currency") == "USD" and isinstance(cost.get("amount"), int | float):
@@ -554,8 +556,8 @@ class AcpSession(Session):
                 usage = self.usage(turn, live=True)
                 if usage is not None:
                     self.emit(UsageUpdated(turn_id=turn.id, usage=usage))
-                if turn.open == 0 and turn.continuation_started and not turn.tools:
-                    self.group.create_task(self.finish_when_quiet(turn, turn.finalize_generation))
+                if turn.continuation_started or self.worker.tools_outlive_prompt:
+                    self.defer_finish(turn)
             return
         turn = self.turn
         if turn is None:
@@ -685,7 +687,8 @@ class AcpSession(Session):
             try:
                 await asyncio.wait_for(turn.done.wait(), delay)
             except TimeoutError:
-                if self.pending or turn.tools:
+                held = turn.open == 0 and turn.background_pending
+                if self.pending or (turn.tools and not held):
                     turn.activity_at = time.monotonic()
                 elif time.monotonic() - turn.activity_at >= limit_s:
                     turn.failure = HarnessFailed(kind="protocol")
@@ -731,6 +734,10 @@ class AcpSession(Session):
                     self.flush(turn)
                 else:
                     self.finish(turn)
+
+    def defer_finish(self, turn: Turn) -> None:
+        if turn.open == 0 and turn.background_pending and not turn.tools:
+            self.group.create_task(self.finish_when_quiet(turn, turn.finalize_generation))
 
     async def finish_when_quiet(self, turn: Turn, generation: int) -> None:
         try:

@@ -95,7 +95,10 @@ def test_held_turn_retains_recorded_continuation_usage(
     tmp_path: Path, covering_report: bool
 ) -> None:
     async def run() -> None:
+        group = asyncio.TaskGroup()
+        await group.__aenter__()
         session = session_for(tmp_path)
+        session.group = group
         turn = acp.Turn("t", None)
         turn.open = 1
         session.turn = turn
@@ -127,10 +130,53 @@ def test_held_turn_retains_recorded_continuation_usage(
             session.conn = SimpleNamespace(send_request=AsyncMock(return_value=final))
             await session.run_prompt(turn, "continuation")
         session.finish(turn)
+        await group.__aexit__(None, None, None)
         events = []
         while not session.queue.empty():
             events.append(session.queue.get_nowait())
         ended = next(event for event in events if isinstance(event, TurnEnded))
         assert ended.usage is not None and ended.usage.output_tokens == expected
 
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("completes", [True, False])
+def test_agy_held_tool_has_a_bounded_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, completes: bool
+) -> None:
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            session = session_for(tmp_path)
+            session.group = group
+            turn = acp.Turn("t", None)
+            session.turn = turn
+            turn.background_pending = True
+            updates = [
+                frame["params"]["update"]
+                for frame in recording("background", "agy")
+                if frame.get("method") == "session/update"
+            ]
+            tool = next(update for update in updates if update.get("sessionUpdate") == "tool_call")
+            session.update(tool)
+            if completes:
+                done = next(
+                    update
+                    for update in updates
+                    if update.get("toolCallId") == tool["toolCallId"]
+                    and update.get("status") == "completed"
+                )
+                session.update(done)
+            group.create_task(session.watch_activity(turn, 0.05))
+            try:
+                await asyncio.wait_for(turn.done.wait(), 0.15)
+            except TimeoutError:
+                turn.done.set()
+                pytest.fail("held tool did not reach its inactivity deadline")
+            events = []
+            while not session.queue.empty():
+                events.append(session.queue.get_nowait())
+            ended = next(event for event in events if isinstance(event, TurnEnded))
+            assert ended.outcome == ("completed" if completes else "failed")
+
+    monkeypatch.setattr(acp, "BACKGROUND_QUIET_S", 0.005)
     asyncio.run(run())
