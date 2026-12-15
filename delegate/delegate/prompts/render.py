@@ -200,10 +200,12 @@ def render_results(
     prompts_dir: Path | None,
     now: float | None = None,
     refer: bool = True,
+    fields: Sequence[str] | None = None,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
 
     With refer False the pointer is a plain header, for a reader that is dg status itself.
+    With fields, every result is a pointer followed by those fields of its structured result.
     """
     now = time.time() if now is None else now
     remaining = budget_bytes
@@ -239,7 +241,7 @@ def render_results(
             if task.earlier_report
             else []
         )
-        if task.result is not None:
+        if task.result is not None and fields is None:
             whole = fill(
                 PromptKey.RESULT,
                 {**label, "result": task.result},
@@ -257,7 +259,8 @@ def render_results(
             audience_harness=audience_harness,
             prompts_dir=prompts_dir,
         )
-        parts.append("\n".join([pointer, *notice]))
+        selected = [fields_text(selected_fields(task, fields))] if fields is not None else []
+        parts.append("\n".join([pointer, *selected, *notice]))
     return SEPARATOR.join(parts)
 
 
@@ -294,6 +297,7 @@ def render_delivery(
     audience_harness: str | None,
     prompts_dir: Path | None,
     refer: bool = True,
+    fields: Sequence[str] | None = None,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
     stalls = [
@@ -318,6 +322,7 @@ def render_delivery(
                 audience_harness=audience_harness,
                 prompts_dir=prompts_dir,
                 refer=refer,
+                fields=fields,
             )
         ]
         if finished
@@ -334,6 +339,17 @@ def render_delivery(
 def bounded_field(value: object, limit: int = 400) -> object:
     text = json.dumps(value, ensure_ascii=False)
     return value if len(text) <= limit else text[:limit] + " [truncated]"
+
+
+def selected_fields(task: Task, keys: Sequence[str]) -> dict[str, object]:
+    """The named top-level fields of the task's structured result, long values truncated."""
+    return {key: bounded_field((task.result_json or {}).get(key)) for key in keys}
+
+
+def fields_text(selected: Mapping[str, object]) -> str:
+    return " ".join(
+        f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in selected.items()
+    )
 
 
 def cost_text(value: float, unpriced: bool, digits: int = 4) -> str:

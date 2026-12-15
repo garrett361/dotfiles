@@ -152,6 +152,9 @@ EOF
 
 # Inspect selected schema fields; long values are marked [truncated].
 dg ls --group pr-review --fields verdict,risk_count
+
+# Or wake on the next result, reading only those fields; dg status ID prints it whole.
+dg wait --group pr-review --fields verdict,risk_count
 ```
 
 Search for an ad-hoc model outside your configured targets and isolate a worker in a separate git worktree:

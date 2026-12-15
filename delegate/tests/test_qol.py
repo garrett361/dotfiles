@@ -392,3 +392,26 @@ def test_gc_refuses_an_explicitly_empty_age(world: World) -> None:
     result = world.orchestrator().dg("gc", "--older-than", "")
     assert result.code != 0
     assert result.json["error"]["kind"] == "bad_arguments"
+
+
+@pytest.mark.slow
+def test_wait_fields_prints_the_selected_fields_instead_of_the_result(world: World) -> None:
+    owner = world.orchestrator()
+    schema = world.root / "schema.json"
+    schema.write_text('{"type":"object"}')
+    brief = '@json {"score": 7, "report": "LONG_REPORT_TEXT"}'
+    texts, jsons = (
+        owner.dg(
+            "delegate", "fake", "--title", "t", "--output-schema", str(schema), input=brief
+        ).json["task_id"]
+        for _ in range(2)
+    )
+    waited = owner.dg("wait", texts, "--fields", "score,missing", json_output=False)
+    assert waited.code == 0, waited
+    assert "score=7 missing=null" in waited.stdout
+    assert f"dg status {texts}" in waited.stdout
+    assert "LONG_REPORT_TEXT" not in waited.stdout
+    enveloped = owner.dg("wait", jsons, "--fields", "score")
+    assert enveloped.json["tasks"][0]["fields"] == {"score": 7}
+    assert "LONG_REPORT_TEXT" not in enveloped.stdout
+    assert "LONG_REPORT_TEXT" in owner.dg("status", texts, json_output=False).stdout

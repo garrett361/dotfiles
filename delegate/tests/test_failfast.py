@@ -94,6 +94,7 @@ CLI_GREEN = [
     ),
     *((command, "--group", "missing") for command in ("wait", "cancel", "close", "ls", "usage")),
     ("ls", "--fields", "score"),
+    ("wait", "ffff", "--fields", "score,"),
     ("gc", "--older-than", ""),
     ("gc", "--older-than", "-1d"),
     ("gc", "--older-than", "nan"),

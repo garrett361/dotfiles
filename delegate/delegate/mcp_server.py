@@ -50,6 +50,7 @@ from delegate.prompts.render import (
     render_issue,
     render_tool,
     render_tool_error,
+    selected_fields,
 )
 from delegate.routes.base import RouteDown, RouteEnv
 from delegate.state_version import UnsupportedVersion
@@ -431,7 +432,10 @@ class Tools:
         taskIds: tuple[str, ...] = (),
         any: bool | None = None,
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
+        fields: tuple[Text, ...] | None = None,
     ) -> WaitResult:
+        if fields is not None and not all(fields):
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
         owner = self.caller(ctx)
         waited = self.ok(
             await wait_tasks(
@@ -443,7 +447,14 @@ class Tools:
             )
         )
         tasks = tuple(
-            self.task_result(owner, delivered(task), timed_out=False) for task in waited.tasks
+            self.task_result(
+                owner,
+                replace(delivered(task), result=None, result_json=selected_fields(task, fields))
+                if fields is not None and task.status in TERMINAL
+                else delivered(task),
+                timed_out=False,
+            )
+            for task in waited.tasks
         )
         unsettled = [task.id for task in waited.tasks if task.status in UNSETTLED]
         return WaitResult(

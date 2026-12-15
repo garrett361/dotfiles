@@ -335,3 +335,23 @@ def test_task_status_returns_the_earlier_report_notice_as_data(world: World) -> 
     plain, flagged = asyncio.run(scenario())
     assert plain["notice"] is None
     assert "may be there" in flagged["notice"] and "-3:" in flagged["notice"]
+
+
+@pytest.mark.slow
+def test_wait_with_fields_returns_only_the_selected_output(world: World) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            started = await call(
+                client,
+                "delegate_task",
+                task='@json {"score": 7, "report": "LONG_REPORT_TEXT"}',
+                target="fake",
+                title="t",
+                outputSchema={"type": "object"},
+            )
+            return await call(client, "wait", taskIds=[started["taskId"]], fields=["score"])
+
+    read = asyncio.run(scenario())
+    [task] = read["tasks"]
+    assert (task["status"], task["output"], task["summary"]) == ("completed", {"score": 7}, None)
+    assert "LONG_REPORT_TEXT" not in json.dumps(read)

@@ -182,6 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
     waiting.add_argument("--all", action="store_true")
     wait.add_argument("--timeout", type=float)
     wait.add_argument("--group")
+    wait.add_argument("--fields")
     send = add("send")
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path, action="append")
@@ -456,7 +457,12 @@ def bucket_json(bucket: Bucket) -> dict[str, object]:
 
 
 def explained(
-    ctx: Context, owner: Owner | None, tasks: Sequence[Task], *, refer: bool = True
+    ctx: Context,
+    owner: Owner | None,
+    tasks: Sequence[Task],
+    *,
+    refer: bool = True,
+    fields: Sequence[str] | None = None,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
     from delegate.delegate import delivered
@@ -474,6 +480,7 @@ def explained(
             audience_harness=owner.harness if owner else None,
             prompts_dir=ctx.config.prompts_dir,
             refer=refer,
+            fields=fields,
         )
     ]
     for task in ready:
@@ -492,15 +499,29 @@ def explained(
 
 
 def tasks_outcome(
-    ctx: Context, owner: Owner | None, tasks: Sequence[Task], timed_out: bool
+    ctx: Context,
+    owner: Owner | None,
+    tasks: Sequence[Task],
+    timed_out: bool,
+    fields: Sequence[str] | None = None,
 ) -> Outcome:
     from delegate.delegate import delivered
+    from delegate.model import TERMINAL
+    from delegate.prompts.render import selected_fields
 
-    text = explained(ctx, owner, tasks)
+    text = explained(ctx, owner, tasks, fields=fields)
     after = follow(ctx, owner, tasks)
     records = [
         {**task_json(delivered(task)), "rejected": ctx.store.rejected(task.id)} for task in tasks
     ]
+    if fields is not None:
+        records = [
+            {key: value for key, value in record.items() if key not in ("result", "result_json")}
+            | {"fields": selected_fields(task, fields)}
+            if task.status in TERMINAL
+            else record
+            for record, task in zip(records, tasks, strict=True)
+        ]
     envelope = {"ok": True, "tasks": records, "text": text, "timed_out": timed_out, "next": after}
     lines = "\n\n".join(part for part in (text, after and f"next: {after}") if part)
     return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out))
@@ -961,6 +982,9 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     from delegate.delegate import outstanding, wait
     from delegate.store import owner_key
 
+    keys = None if args.fields is None else args.fields.split(",")
+    if keys is not None and not all(keys):
+        raise BadArguments(args.fields)
     owner = agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
@@ -981,7 +1005,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     )
     if isinstance(result, Refusal):
         return result
-    return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out)
+    return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out, keys)
 
 
 def reply_outcome(
@@ -1082,7 +1106,7 @@ def request_text(request: Question | Approval) -> str:
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import activity, listed, usage
     from delegate.model import TERMINAL
-    from delegate.prompts.render import bounded_field
+    from delegate.prompts.render import fields_text, selected_fields
     from delegate.store import hostname, owner_key, provably_dead
 
     if args.fields is not None and (
@@ -1167,17 +1191,10 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         folder = str(ctx.store.group_folder(owner, args.group))
         lines = [folder]
         for row, (task, _thread) in zip(rows, entries, strict=True):
-            selected = {key: bounded_field((task.result_json or {}).get(key)) for key in keys}
+            selected = selected_fields(task, keys)
             row["fields"] = selected
             row["result"] = None if keys else (task.result or "").split("\n", 1)[0]
-            result = (
-                " ".join(
-                    f"{key}={json.dumps(value, ensure_ascii=False)}"
-                    for key, value in selected.items()
-                )
-                if keys
-                else (task.result or "").split("\n", 1)[0]
-            )
+            result = fields_text(selected) if keys else (task.result or "").split("\n", 1)[0]
             lines.append(
                 f"{task.id} {task_status(ctx, task)} "
                 f"{age((task.finished_at or now) - task.created)} "
