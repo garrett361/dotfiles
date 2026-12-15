@@ -1,6 +1,7 @@
 """render(): the only path from typed values to text a model reads."""
 
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -158,11 +159,14 @@ def render_results(
     budget_bytes: int,
     audience_harness: str | None,
     prompts_dir: Path | None,
+    now: float | None = None,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer."""
+    now = time.time() if now is None else now
     remaining = budget_bytes
     parts = []
     for task in tasks:
+        finished = task.finished_at if task.finished_at is not None else now
         label = {
             "task_id": task.id,
             "title": task.title,
@@ -170,7 +174,7 @@ def render_results(
             "status": task.status,
             "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
             "cost_usd": f"{task.usage.cost_usd:.4f}",
-            "wall_s": f"{max(0, (task.finished_at or task.created) - task.created):.1f}",
+            "wall_s": f"{max(0, finished - task.created):.1f}",
         }
         if task.result is not None:
             whole = fill(

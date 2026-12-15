@@ -185,7 +185,7 @@ def finished(task_id: str, result: str | None) -> Task:
     task = new_task(
         task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
     )
-    return replace(task, status="completed", result=result)
+    return replace(task, status="completed", result=result, finished_at=task.created)
 
 
 def whole(task_id: str, result: str) -> str:
@@ -233,3 +233,14 @@ def test_results_are_whole_until_the_shared_budget_runs_out(
     ]
     text = render_results(tasks, budget_bytes=budget, audience_harness=None, prompts_dir=None)
     assert text == "\n\n".join(expected)
+
+
+def test_result_wall_uses_now_for_a_lost_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    monkeypatch.setattr(time, "time", lambda: 61.0)
+    task = replace(
+        finished("a41c", None), status="failed", failure="supervisor_lost", finished_at=None
+    )
+    text = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    assert "wall=60.0s" in text
