@@ -12,19 +12,25 @@ from delegate.cli import build_parser
 def snapshot(world: World) -> tuple:
     roots = (Path(world.env["DG_STATE_DIR"]), world.runtime, world.root / "sessions")
     files = tuple(
-        (str(path), path.read_bytes() if path.is_file() else None)
-        for root in roots
-        for path in sorted(root.rglob("*"))
-        if not path.is_socket() and not path.is_symlink()
-    )
-    processes = tuple(
-        sorted(
-            (proc.pid, proc.create_time())
-            for owner in world.orchestrators
-            for proc in owner.proc.children(recursive=True)
-            if proc.status() != psutil.STATUS_ZOMBIE
+        (
+            str(path),
+            path.lstat().st_mode,
+            path.readlink() if path.is_symlink() else path.read_bytes() if path.is_file() else None,
         )
+        for root in roots
+        for path in ([root, *sorted(root.rglob("*"))] if root.exists() else [])
     )
+    processes = set()
+    for proc in psutil.process_iter(["pid", "create_time", "cmdline"]):
+        try:
+            if (
+                any(arg.startswith("delegate") for arg in proc.info["cmdline"] or ())
+                and proc.environ().get("DG_STATE_DIR") == world.env["DG_STATE_DIR"]
+                and proc.status() != psutil.STATUS_ZOMBIE
+            ):
+                processes.add((proc.pid, proc.create_time()))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
     return files, processes
 
 
@@ -382,5 +388,138 @@ def test_mcp_rejects_ignored_arguments(world: World, tool: str, args: dict) -> N
             result = await client.call_tool(tool, args)
             assert result.is_error, text(result)
             assert snapshot(world) == before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.xfail(strict=True, reason="Validate fields before listing can mark tasks lost")
+def test_invalid_fields_do_not_change_task(world: World) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    store, _, task = in_process(world, "unused", lambda: 1.0)
+    store.save(replace(task, supervisor=replace(task.supervisor, pid=99999999)))
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("ls", "--all", "--fields", "score")
+    assert result.code == 2
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Refuse malformed config encoding rather than reporting an internal error"
+)
+def test_invalid_config_encoding_is_refused(world: World) -> None:
+    path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    path.write_bytes(b"\xff")
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("config", "check")
+    assert result.json["error"]["kind"] == "config_invalid"
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Refuse a missing configured credential before allocating a task"
+)
+def test_missing_route_credential_is_refused(world: World) -> None:
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(
+        config.read_text().replace('model = "scripted"', 'model = "scripted"\nroute = "keyed"')
+        + '\n[routes.keyed]\nkind = "direct"\nupstream = "https://example.com"\n'
+        'key_env = "EXAMPLE_ABSENT_CREDENTIAL"\n'
+    )
+    world.env.pop("EXAMPLE_ABSENT_CREDENTIAL", None)
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("delegate", "fake", input="unused")
+    assert result.code in (2, 5), result
+    assert "EXAMPLE_ABSENT_CREDENTIAL" in result.json["error"]["message"]
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Refuse mismatched request and reply types before contacting supervisors"
+)
+@pytest.mark.parametrize("command", ["answer", "approve", "deny"])
+def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.types import Approval, Question, RequestId
+
+    store, _, task = in_process(world, "unused", lambda: 1.0)
+    request = (
+        Approval(request_id=RequestId("q"), turn_id="turn", action="write", detail="file")
+        if command == "answer"
+        else Question(
+            request_id=RequestId("q"), turn_id="turn", text="Pick", choices=("red", "blue")
+        )
+    )
+    store.save(
+        replace(
+            task,
+            status="waiting",
+            supervisor=replace(task.supervisor, pid=99999999),
+            pending=(request,),
+        )
+    )
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg(command, task.id, "--request", "q", input="red")
+    assert result.json["error"]["kind"] == (
+        "cannot_approve" if command == "answer" else "request_unknown"
+    )
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="List accepted target and route names in invalid-choice refusals"
+)
+@pytest.mark.parametrize(
+    "args,accepted",
+    [
+        (("delegate", "missing"), ("fake", "rigid")),
+        (("delegate", "--harness", "missing", "--model", "scripted"), ("fake",)),
+        (("route", "start", "missing"), ("native",)),
+    ],
+)
+def test_unknown_names_list_choices(
+    world: World, args: tuple[str, ...], accepted: tuple[str, ...]
+) -> None:
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg(*args, input="unused")
+    assert result.code in (2, 5)
+    assert "missing" in result.json["error"]["message"]
+    assert all(value in result.json["error"]["message"] for value in accepted)
+    assert snapshot(world) == before
+    parses(result.json["error"]["next"])
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("delegate_task", {"task": "unused", "target": "fake", "harness": "missing"}),
+        ("delegate_task", {"task": "unused", "target": "fake", "model": "missing"}),
+        ("delegate_task", {"task": "unused", "target": "fake", "skills": [1]}),
+        ("wait", {"any": "bad"}),
+        ("wait", {"taskIds": [1]}),
+        ("answer", {"taskId": "ffff", "option": 1}),
+        ("answer", {"taskId": "ffff", "text": "unused", "requestId": 1}),
+    ],
+)
+def test_mcp_remaining_invalid_arguments_are_read_only(world: World, tool: str, args: dict) -> None:
+    from test_mcp import connected, text
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            before = snapshot(world)
+            result = await client.call_tool(tool, args)
+            assert result.is_error, text(result)
+            assert snapshot(world) == before
+            parses(text(result).rsplit("next: ", 1)[1].strip())
 
     asyncio.run(scenario())
