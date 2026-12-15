@@ -81,7 +81,7 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             prices = upstream_prices(json.load(response))
     except (OSError, ValueError, TypeError, urllib.error.URLError):
-        return {}
+        prices = {}
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=folder)
     try:

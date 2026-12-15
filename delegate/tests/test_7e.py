@@ -109,7 +109,9 @@ def test_upstream_prices_are_cached_and_used_for_mapped_models(
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
             first = Shell(thread, deps, group, io.StringIO())
+            await first.pricing
             second = Shell(thread, deps, group, io.StringIO())
+            await second.pricing
             assert first.prices["upstream-model"] == Price(input=2, output=6, cache_read=1)
             assert second.prices == first.prices
 

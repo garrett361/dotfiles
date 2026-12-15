@@ -201,7 +201,8 @@ class Shell:
             elif event["type"] == "TurnEnded":
                 self.turn_tasks.pop(event["turn_id"], None)
         self.can_push = self.owner_can_push()
-        self.prices = self.model_prices()
+        self.prices: dict[str, Price] = {}
+        self.pricing = group.create_task(self.load_prices())
 
     def harness_version(self) -> str:
         return self.deps.harnesses[self.thread.target.harness].version()
@@ -212,6 +213,9 @@ class Shell:
         if harness is None or owner.parent_thread is not None:
             return False
         return harness.orchestrator.capabilities(harness.version()).can_receive_push
+
+    async def load_prices(self) -> None:
+        self.prices = await asyncio.to_thread(self.model_prices)
 
     def model_prices(self) -> dict[str, Price]:
         route = self.deps.routes.get(self.thread.target.route)

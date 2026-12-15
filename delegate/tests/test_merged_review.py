@@ -139,3 +139,60 @@ def test_mcp_refuses_newer_state(world: "World", tool: str) -> None:
     finally:
         record["schema_version"] = 1
         path.write_text(json.dumps(record))
+
+
+def test_upstream_failures_are_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def fetch(*args: object, **kwargs: object) -> io.BytesIO:
+        calls.append(1)
+        raise OSError("offline")
+
+    monkeypatch.setattr("urllib.request.urlopen", fetch)
+    config = RouteConfig(
+        name="priced", kind="direct", upstream="https://example.com", prices="upstream"
+    )
+    assert route_prices(config, {}, tmp_path) == {}
+    assert route_prices(config, {}, tmp_path) == {}
+    assert len(calls) == 1
+
+
+def test_price_fetch_does_not_block_shell_input(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import threading
+    import time
+
+    from test_failure_paths import in_process
+
+    from delegate.machine import CancelCmd, initial_state
+    from delegate.supervisor import Shell
+    from delegate.types import CallId
+
+    store, deps, task = in_process(world, "@say done", lambda: 1)
+    started = threading.Event()
+    release = threading.Event()
+
+    def prices(self: Shell) -> dict:
+        started.set()
+        release.wait(0.5)
+        return {}
+
+    monkeypatch.setattr(Shell, "model_prices", prices)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            before = time.monotonic()
+            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell.inputs.put_nowait(CancelCmd(call=CallId("ready")))
+            shell.calls[CallId("ready")] = asyncio.get_running_loop().create_future()
+            group.create_task(shell.run(initial_state(task)))
+            try:
+                await asyncio.wait_for(shell.calls[CallId("ready")], 0.2)
+                assert time.monotonic() - before < 0.3
+                assert started.is_set()
+            finally:
+                release.set()
+
+    asyncio.run(scenario())
