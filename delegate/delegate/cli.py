@@ -1131,17 +1131,36 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
 
 
 def supervise(argv: list[str]) -> int:
+    import fcntl
+
     from delegate import registry
-    from delegate.config import load_config
+    from delegate.store import ID, NotFound
     from delegate.supervisor import run
 
     parser = Parser(prog=SUPERVISE)
     parser.add_argument("thread_id")
     parser.add_argument("--ready-fd", type=int)
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if not ID.fullmatch(args.thread_id):
+        raise BadArguments(args.thread_id)
+    if args.ready_fd is not None:
+        try:
+            access = fcntl.fcntl(args.ready_fd, fcntl.F_GETFL) & os.O_ACCMODE
+        except (OSError, ValueError) as error:
+            raise BadArguments(str(args.ready_fd)) from error
+        if access == os.O_RDONLY:
+            raise BadArguments(str(args.ready_fd))
     environ = dict(os.environ)
-    deps = registry.deps(environ, load_config(environ=environ))
-    return run(ThreadId(args.thread_id), deps, args.ready_fd)
+    ctx = context(environ)
+    if isinstance(ctx, Refusal):
+        return emit(error_outcome(ctx, None, None), args.json)
+    thread_id = ThreadId(args.thread_id)
+    try:
+        ctx.store.thread(thread_id)
+    except NotFound as error:
+        raise BadArguments(args.thread_id) from error
+    return run(thread_id, registry.deps(environ, ctx.config), args.ready_fd)
 
 
 def emit(outcome: Outcome, as_json: bool) -> int:
@@ -1155,10 +1174,10 @@ def emit(outcome: Outcome, as_json: bool) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args_list = sys.argv[1:] if argv is None else argv
-    if args_list[:1] == [SUPERVISE]:
-        return supervise(args_list[1:])
     as_json = "--json" in args_list
     try:
+        if args_list[:1] == [SUPERVISE]:
+            return supervise(args_list[1:])
         args = build_parser().parse_args(args_list)
         if args.command == "config":
             return emit(config_command(args, environment(args.config_dir)), as_json)

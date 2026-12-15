@@ -595,10 +595,6 @@ def test_invalid_prompt_configuration_is_read_only(
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Refuse invalid internal supervisor arguments before loading or mutating state",
-)
 @pytest.mark.parametrize(
     "args", [("../bad",), ("ffff",), ("ffff", "--ready-fd", "bad"), ("ffff", "--ready-fd", "-1")]
 )
