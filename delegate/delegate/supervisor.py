@@ -53,6 +53,7 @@ from delegate.machine import (
     OwnerGone,
     Prompt,
     Push,
+    Queued,
     Record,
     Reown,
     ReownCmd,
@@ -604,8 +605,24 @@ async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -
     store = deps.store
     thread = store.thread(thread_id)
     with store.lock(thread.owner):
-        state = initial_state(store.latest(thread_id))
-        state = replace(state, task=replace(state.task, supervisor=proc_ref()))
+        tasks = sorted(
+            (task for task in store.tasks().tasks if task.thread_id == thread_id),
+            key=lambda task: task.created,
+        )
+        pending = [task for task in tasks if task.status == "starting"]
+        supervisor = proc_ref()
+        for task in tasks:
+            if task.status in ("running", "waiting"):
+                store.save(lost(task))
+        recovered = tuple(replace(task, supervisor=supervisor) for task in pending)
+        state = initial_state(recovered[0] if recovered else tasks[-1])
+        state = replace(
+            state,
+            task=replace(state.task, supervisor=supervisor),
+            queue=tuple(Queued(task=task, text=store.prompt(task.id)) for task in recovered[1:]),
+        )
+        for task in recovered:
+            store.save(task)
         store.save(state.task)
     log_path = store.thread_dir(thread_id) / LOG_FILE
     log_path.touch(mode=0o600)

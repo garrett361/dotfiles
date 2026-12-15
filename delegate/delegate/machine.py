@@ -678,7 +678,7 @@ def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
         state,
         phase="opening",
         task=task,
-        queue=(Queued(task=None, text=send.text),),
+        queue=(Queued(task=None, text=send.text), *state.queue),
         idle_since=None,
         last_message=None,
         corrections=0,

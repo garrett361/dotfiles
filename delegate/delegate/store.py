@@ -333,7 +333,7 @@ class Store:
         return Listing(tasks=tuple(found), unreadable=tuple(unreadable))
 
     def latest(self, thread_id: ThreadId) -> Task:
-        """The thread's newest task, including a queued follow-up."""
+        """The most recently created task, which need not be the thread's active task."""
         tasks = [task for task in self.tasks().tasks if task.thread_id == thread_id]
         if not tasks:
             raise NotFound(thread_id)

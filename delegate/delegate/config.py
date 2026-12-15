@@ -7,8 +7,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
+from delegate.route_kinds import ROUTE_KINDS
 from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ class RouteConfig:
     __pydantic_config__ = FORBID
 
     name: str
-    kind: Literal["direct", "gemini-translator"]
+    kind: str
     upstream: str | None = None
     key_env: str | None = None
     headers: Mapping[str, str] = field(default_factory=dict)
@@ -178,6 +179,11 @@ def check_config(
     if config is not None:
         config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
+        issues += [
+            ConfigIssue(kind="invalid_value", where=f"routes.{name}.kind", detail=route.kind)
+            for name, route in config.routes.items()
+            if route.kind not in ROUTE_KINDS
+        ]
     refused = any(issue.refuses for issue in issues)
     return (None if refused else config), tuple(issues)
 

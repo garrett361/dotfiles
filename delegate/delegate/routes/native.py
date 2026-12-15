@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 from typing_extensions import override
 
@@ -29,7 +30,13 @@ class DirectRoute(Route):
 
     kind = DIRECT_KIND
 
-    def __init__(self, config: RouteConfig, environ: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        config: RouteConfig,
+        environ: Mapping[str, str] | None = None,
+        *,
+        state: Path | None = None,
+    ) -> None:
         self.config = config
         self.name = config.name
         self.environ = os.environ if environ is None else environ
