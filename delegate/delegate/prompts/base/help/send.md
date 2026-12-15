@@ -1,4 +1,4 @@
-Message a task's thread, reading the text from stdin. --mode auto starts an idle thread, steers a running turn, or queues. queue: new turn. steer: read between tool calls. restart: interrupt, restart. A send to a finished thread starts a new task and prints its id.
+Message a task's thread, reading the text from stdin. --mode auto starts an idle thread, steers a running turn, or queues. queue: new turn. steer: read between tool calls. restart: interrupt, restart. A send to a finished thread starts a new task and prints its id; when that task needs a new session and the worker's harness cannot resume one, dg refuses it before starting anything.
 
 Use --brief-file FILE to read the message from a file.
 

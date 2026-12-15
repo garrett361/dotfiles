@@ -148,7 +148,7 @@ def render_tool_error(
         "next": "wait"
         if kind == "running_limit"
         else "delegate_task"
-        if kind == "thread_ended"
+        if kind in ("thread_ended", "unresumable")
         else "capabilities",
     }
     return fill(

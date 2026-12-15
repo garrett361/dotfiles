@@ -76,6 +76,8 @@ class Caps:
     stall_s: float = 600
     batch_push: bool = False
     completion_ready: bool = True
+    resumable: bool = True
+    reopens_per_task: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -260,12 +262,14 @@ Effect = (
 class EffectFailed:
     effect: Effect
     kind: Failure
+    detail: str = ""
 
     @classmethod
     def from_error(cls, effect: Effect, error: Exception) -> "EffectFailed":
         """The failure of one effect, as an input; any error but a HarnessError is a crash."""
-        kind: Failure = error.kind if isinstance(error, HarnessError) else "crashed"
-        return cls(effect=effect, kind=kind)
+        if isinstance(error, HarnessError):
+            return cls(effect=effect, kind=error.kind, detail=error.detail)
+        return cls(effect=effect, kind="crashed")
 
 
 Input = (
@@ -854,6 +858,7 @@ def fail(
     caps: Caps,
     *,
     call: CallId | None = None,
+    detail: str = "",
 ) -> Step:
     """Settle the task as failed and end the thread; queued sends are dropped and counted."""
     task = replace(
@@ -862,8 +867,17 @@ def fail(
         failure=kind,
         reset_at=reset_at if kind == "usage_limit" else None,
         pending=(),
+        result=state.task.result if state.task.result is not None else detail or None,
     )
     return end(state, task, caps, push=True, call=call)
+
+
+def unresumable(state: ThreadState, send: SendCmd, caps: Caps) -> Step | None:
+    """Refuse a follow-up that needs a new session the worker cannot resume, before it starts."""
+    if caps.resumable or (state.phase != "closed" and not caps.reopens_per_task):
+        return None
+    fields = {"thread_id": state.task.thread_id, "task_id": state.task.id}
+    return state, answer(send.call, Refusal(kind="unresumable", fields=fields))
 
 
 def stop(
@@ -891,6 +905,9 @@ def start(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
     task = follow_up(state.task, send)
     if task is None:
         return missing_task_id(state, send, caps)
+    refused = unresumable(state, send, caps) if task.id != state.task.id else None
+    if refused is not None:
+        return refused
     task = replace(task, status="running")
     after = replace(
         state,
@@ -913,6 +930,9 @@ def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
     task = follow_up(state.task, send)
     if task is None:
         return missing_task_id(state, send, caps)
+    refused = unresumable(state, send, caps)
+    if refused is not None:
+        return refused
     after = replace(
         state,
         phase="opening",
@@ -933,6 +953,9 @@ def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
 def enqueue(state: ThreadState, send: SendCmd, caps: Caps, *, first: bool = False) -> Step:
     if send.new_task_id is None:
         return missing_task_id(state, send, caps)
+    refused = unresumable(state, send, caps)
+    if refused is not None:
+        return refused
     if len(state.queue) >= QUEUE_CAP:
         return state, answer(
             send.call,
@@ -1108,6 +1131,6 @@ def effect_failed(state: ThreadState, failed: EffectFailed, caps: Caps) -> Step:
         case Interrupt() | AnswerCaller() | Close():
             return state, ()
         case Open() | Prompt() | Respond() | Check() | Record() | Reown():
-            return fail(state, failed.kind, None, caps)
+            return fail(state, failed.kind, None, caps, detail=failed.detail)
         case _:
             assert_never(failed.effect)

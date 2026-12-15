@@ -1348,3 +1348,28 @@ def test_a_message_before_the_last_tool_call_stays_out_of_the_result() -> None:
         ended("t"),
     )
     assert state.task.result == "report\n\ndone"
+
+
+@pytest.mark.parametrize(
+    ("state", "mode", "reopens"),
+    [
+        (ThreadState(phase="closed", task=settled("completed")), "auto", False),
+        (ThreadState(phase="idle", task=settled("completed")), "auto", True),
+        (TURN, "queue", True),
+    ],
+)
+def test_a_follow_up_that_needs_an_unresumable_session_is_refused(
+    state: ThreadState, mode: SendMode, reopens: bool
+) -> None:
+    caps = replace(CAPS, resumable=False, reopens_per_task=reopens)
+    refusal = refused("unresumable", thread_id=THREAD_ID, task_id=TASK_ID)
+    assert step(state, send(mode), caps) == (state, (refusal,))
+    assert step(state, send(mode), replace(caps, resumable=True))[1] != (refusal,)
+
+
+def test_an_idle_thread_whose_session_stays_open_takes_a_follow_up_without_resume() -> None:
+    state = ThreadState(phase="idle", task=settled("completed"))
+    caps = replace(CAPS, resumable=False)
+    after, effects = step(state, send("auto"), caps)
+    assert after.task.id == NEXT_ID
+    assert effects[-1] == Prompt(text="more")

@@ -506,3 +506,81 @@ def test_owner_exit_stops_detached_descendants(world: World, orphan: bool) -> No
     finally:
         if is_running(child):
             os.kill(child.pid, signal.SIGKILL)
+
+
+def unresumable(monkeypatch: pytest.MonkeyPatch, deps: Deps) -> None:
+    """The fake worker as prime-agent is in a group: each follow-up reopens, and resume fails."""
+    worker = deps.harnesses[FakeHarness.name].worker
+    capabilities = worker.capabilities
+    monkeypatch.setattr(
+        worker, "capabilities", lambda version: replace(capabilities(version), can_resume=False)
+    )
+    monkeypatch.setattr(worker, "scratch_roots_at_open", True)
+
+
+@pytest.mark.parametrize("mode", ["auto", "queue"])
+def test_a_follow_up_its_session_cannot_take_is_refused_before_it_starts(
+    world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    world.configure("idle_close_s = 60")
+    now = [1000.0]
+    store, deps, first = in_process(world, "@say one", lambda: now[0])
+    unresumable(monkeypatch, deps)
+    thread_id = ThreadId(first.thread_id)
+
+    async def scenario() -> object:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(first.id).status == "completed")
+            path = socket_path(store.root, thread_id, deps.environ)
+            reply = await call(path, SendRequest(text="@say two", mode=mode))
+            await idle_out(running, now)
+        return reply
+
+    reply = asyncio.run(scenario())
+    assert reply.sent is None, reply
+    assert reply.refusal is not None and reply.refusal.kind == "unresumable"
+    assert reply.refusal.fields == {"thread_id": thread_id, "task_id": first.id}
+    assert [task.id for task in store.tasks().tasks if task.thread_id == thread_id] == [first.id]
+    assert (store.task(first.id).status, store.task(first.id).result) == ("completed", "one")
+
+
+def test_a_session_that_fails_to_reopen_reports_the_harness_error(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    from collections.abc import AsyncIterator
+
+    from delegate.harnesses.base import Session, SessionSpec
+    from delegate.types import HarnessError
+
+    world.configure("idle_close_s = 60")
+    now = [1000.0]
+    store, deps, first = in_process(world, "@say one", lambda: now[0])
+    worker = deps.harnesses[FakeHarness.name].worker
+    monkeypatch.setattr(worker, "scratch_roots_at_open", True)
+    original = worker.open
+
+    @contextlib.asynccontextmanager
+    async def opened(spec: SessionSpec) -> AsyncIterator[Session]:
+        if spec.resume is not None:
+            raise HarnessError("protocol", "session not found: it was stopped")
+        async with original(spec) as session:
+            yield session
+
+    monkeypatch.setattr(worker, "open", opened)
+    thread_id = ThreadId(first.thread_id)
+
+    async def scenario() -> Task:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(first.id).status == "completed")
+            path = socket_path(store.root, thread_id, deps.environ)
+            reply = await call(path, SendRequest(text="@say two", mode="auto"))
+            assert reply.sent is not None, reply
+            await until(lambda: store.task(reply.sent.task_id).status == "failed")
+            await idle_out(running, now)
+        return store.task(reply.sent.task_id)
+
+    failed = asyncio.run(scenario())
+    assert (failed.failure, failed.result) == ("protocol", "session not found: it was stopped")

@@ -204,6 +204,8 @@ class Shell:
         self.task_id: TaskId = TaskId("")
         self.scratch_task_id: TaskId | None = None
         self.group_scratch = False
+        self.grouped = False
+        self.resumable = True
         self.has_schema = False
         self.turn_tasks: dict[str, TaskId] = {}
         for event in self.store.thread_events(thread.id):
@@ -214,6 +216,7 @@ class Shell:
         self.can_push = self.owner_can_push()
         self.prices: dict[str, Price] = {}
         self.pricing = group.create_task(self.load_prices())
+        self.resuming = group.create_task(self.load_resumable())
         self.metrics = Recorder(
             metrics_dir(deps.config, self.store.root, deps.environ),
             self.store,
@@ -234,6 +237,15 @@ class Shell:
 
     async def load_prices(self) -> None:
         self.prices = await asyncio.to_thread(self.model_prices)
+
+    async def load_resumable(self) -> None:
+        try:
+            self.resumable = await asyncio.to_thread(self.worker_resumes)
+        except Exception as error:
+            self.failure(error)
+
+    def worker_resumes(self) -> bool:
+        return self.worker.capabilities(self.harness_version()).can_resume
 
     def model_prices(self) -> dict[str, Price]:
         route = self.deps.routes.get(self.thread.target.route)
@@ -264,6 +276,8 @@ class Shell:
             else self.thread.limits.stall_s,
             prices=self.prices,
             now=self.deps.clock(),
+            resumable=self.resumable,
+            reopens_per_task=self.grouped or self.worker.scratch_roots_at_open,
         )
 
     def note(self, event: str, **fields: object) -> None:
@@ -376,6 +390,7 @@ class Shell:
         if task_id != self.task_id:
             self.task_id = task_id
             self.has_schema = self.store.schema(task_id) is not None
+            self.grouped = self.group_folder(task_id) is not None
             alias = self.store.thread_dir(self.thread.id) / "scratch"
             pending = alias.with_suffix(".next")
             pending.unlink(missing_ok=True)
@@ -452,12 +467,7 @@ class Shell:
         await route.health()
         route_env = route.env(thread.target)
         task_scratch = self.store.scratch(task_id)
-        scratch_group = (
-            task_scratch.parent
-            if task_scratch.is_relative_to((self.store.root / "groups").resolve())
-            and task_scratch.name == task_id
-            else None
-        )
+        scratch_group = self.group_folder(task_id)
         spec = SessionSpec(
             target=thread.target,
             cwd=thread.cwd,
@@ -517,6 +527,15 @@ class Shell:
             self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
         self.note("opened", pids=",".join(str(pid) for pid in session.pids))
         self.backlog.append(SessionOpened())
+
+    def group_folder(self, task_id: TaskId) -> Path | None:
+        task_scratch = self.store.scratch(task_id)
+        if (
+            task_scratch.is_relative_to((self.store.root / "groups").resolve())
+            and task_scratch.name == task_id
+        ):
+            return task_scratch.parent
+        return None
 
     async def pump(self, session: Session) -> None:
         """Copy the session's events into the inputs; its end is one HarnessFailed."""

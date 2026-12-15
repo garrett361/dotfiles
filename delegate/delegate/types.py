@@ -66,6 +66,7 @@ ErrorKind = Literal[
     "lineage_mismatch",
     "no_request",
     "invalid_choice",
+    "unresumable",
 ]
 
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
@@ -107,6 +108,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "lineage_mismatch": frozenset({"thread_id"}),
     "no_request": frozenset({"task_id"}),
     "invalid_choice": frozenset({"task_id", "request_id", "choice", "choices"}),
+    "unresumable": frozenset({"thread_id", "task_id"}),
 }
 
 ConfigIssueKind = Literal[
