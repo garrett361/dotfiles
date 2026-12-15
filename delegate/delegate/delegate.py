@@ -1286,6 +1286,21 @@ async def wait(
                 for finished in settled
             )
             if any_ or needs_input:
+                ready = {
+                    waiter
+                    for task_id, waiter in zip(ids, waits, strict=True)
+                    if waiter in pending
+                    and (
+                        waiter.done()
+                        or (task := store.task(task_id)).status == "waiting"
+                        or task.stall_at is not None
+                        or (task.status in TERMINAL and task.delivery == "pending")
+                    )
+                }
+                if ready:
+                    drained, _ = await asyncio.wait(ready, timeout=remaining)
+                    done.update(drained)
+                    pending.difference_update(drained)
                 break
         for unfinished in pending:
             unfinished.cancel()
