@@ -78,3 +78,33 @@ def test_close_cleans_terminals_before_ending_process(
 
     asyncio.run(check())
     assert cleaned == ["clean", "end"]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "object", "properties": {"x": {"type": "string"}}},
+        {"type": "object", "properties": {"x": {"type": "string"}}, "additionalProperties": False},
+        {
+            "type": "object",
+            "properties": {"x": {"type": "object", "properties": {}}},
+            "required": ["x"],
+            "additionalProperties": False,
+        },
+    ],
+)
+def test_non_strict_schema_uses_prompt_validation(tmp_path: Path, schema: dict) -> None:
+    from delegate.harnesses import codex_protocol as wire
+
+    async def check() -> None:
+        session = CodexSession(Mock(), session_spec(RouteEnv(), tmp_path))
+        session.native_id = NativeSessionId("thread")
+        session.must = AsyncMock(
+            return_value=wire.TurnResult(turn=wire.Turn(id="turn", status="inProgress"))
+        )
+        await session.prompt("answer", schema)
+        assert session.must.call_args.args[1].outputSchema is None
+        await session.prompt("next", None)
+        assert session.must.call_args.args[1].outputSchema is None
+
+    asyncio.run(check())

@@ -270,6 +270,22 @@ def reset_time(limits: wire.RateLimits | None) -> float | None:
     return float(max(known)) if known else None
 
 
+def strict_schema(value: object) -> bool:
+    if isinstance(value, Mapping):
+        if value.get("type") == "object" or "properties" in value:
+            properties = value.get("properties", {})
+            if not isinstance(properties, Mapping):
+                return False
+            if value.get("additionalProperties") is not False:
+                return False
+            if set(value.get("required", ())) != set(properties):
+                return False
+        return all(strict_schema(child) for child in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(strict_schema(child) for child in value)
+    return True
+
+
 def outcome(status: wire.TurnStatus) -> Literal["completed", "failed", "interrupted"]:
     match status:
         case "completed" | "failed" | "interrupted":
@@ -431,7 +447,7 @@ class CodexSession(Session):
         self.native_id = NativeSessionId(thread.thread.id)
 
     @override
-    async def prompt(self, text: str, output_schema: Mapping[str, object] | None = None) -> None:
+    async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
         spec = self.spec
         if self.native_id is None:
             raise HarnessError("protocol")
@@ -446,7 +462,7 @@ class CodexSession(Session):
             sandboxPolicy=wire.SandboxPolicy(type=permissions.sandbox),
             collaborationMode=wire.CollaborationMode(mode=spec.interaction_mode, settings=settings),
             effort=effort,
-            outputSchema=output_schema,
+            outputSchema=output_schema if strict_schema(output_schema) else None,
         )
         started = await self.must("turn/start", params, wire.TurnResult)
         if started.turn.id != self.ended:
