@@ -47,6 +47,7 @@ from delegate.types import (
     RuntimeMode,
     SendDelivery,
     SendMode,
+    TaskId,
 )
 
 NAME = "dg"
@@ -253,11 +254,13 @@ class Tools:
         outputSchema: Mapping[str, object] | None = None,
         clientRequestId: ClientRequestId | None = None,
         group: str | None = None,
+        after: tuple[str, ...] = (),
     ) -> TaskResult:
         owner = self.caller(ctx)
         request = DelegateRequest(
             brief=task,
             group=group,
+            after=tuple(TaskId(task_id) for task_id in after),
             title=title or title_of(task),
             cwd=working_dir(cwd),
             target=target,

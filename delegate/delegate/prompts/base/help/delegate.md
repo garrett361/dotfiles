@@ -11,3 +11,5 @@ Use --group NAME to join an owner-scoped group.
 Name several targets to validate them all before starting a task per target. They join --group NAME, or a group named after --title.
 
 Repeat --brief-file to join files in argument order, separated by a blank line.
+
+Use after (CLI: --after ID,ID) to start only when every input settles, including failures and cancellations. Input results and manifest.json are written under the task scratch inputs folder.

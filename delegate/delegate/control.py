@@ -70,6 +70,14 @@ class WaitRequest:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class WatchRequest:
+    __pydantic_config__ = FORBID
+
+    op: Literal["watch"] = "watch"
+    task_id: TaskId
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class CloseRequest:
     __pydantic_config__ = FORBID
 
@@ -84,7 +92,15 @@ class ReownRequest:
     thread: Thread
 
 
-Request = SendRequest | ReplyRequest | CancelRequest | WaitRequest | CloseRequest | ReownRequest
+Request = (
+    SendRequest
+    | ReplyRequest
+    | CancelRequest
+    | WaitRequest
+    | CloseRequest
+    | ReownRequest
+    | WatchRequest
+)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

@@ -98,3 +98,37 @@ def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     )
     assert bad.code != 0
     assert len(world.store.tasks().tasks) == 2
+
+
+def test_reducer_waits_for_settled_inputs_and_writes_manifest(world: World) -> None:
+    import json
+
+    owner = world.orchestrator()
+    first = owner.delegate("@gate\n@say first")
+    second = owner.delegate("@gate")
+    started = owner.dg("delegate", "fake", "--after", f"{first},{second}", input="@say reduced")
+    assert started.code == 0, started
+    reducer = started.json["task_id"]
+    assert world.task(reducer).status == "starting"
+    assert not world.store.procs(world.task(reducer).thread_id)
+    pending = owner.background("wait", reducer, "--timeout", "5")
+    world.gate(first)
+    owner.dg("cancel", second)
+    world.until(lambda: any(row.get("background") == pending for row in owner.inbox()))
+    assert world.task(reducer).result == "reduced"
+    folder = world.store.scratch(reducer) / "inputs"
+    assert (folder / f"{first}.md").read_text() == "first"
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert {row["task"]: row["status"] for row in manifest} == {
+        first: "completed",
+        second: "cancelled",
+    }
+    assert all({"task", "target", "title", "status", "failure"} <= row.keys() for row in manifest)
+
+
+def test_unknown_reducer_input_creates_nothing(world: World) -> None:
+    owner = world.orchestrator()
+    result = owner.dg("delegate", "fake", "--after", "abcd", input="@say no")
+    assert result.code != 0
+    assert world.store.tasks().tasks == ()
+    assert list(world.store.tasks_dir.iterdir()) == []

@@ -52,6 +52,7 @@ class ThreadState:
     turn_id: str | None = None
     queue: Queue = ()
     waiters: tuple[tuple[TaskId, CallId, str | None], ...] = ()
+    observers: tuple[tuple[TaskId, CallId], ...] = ()
     idle_since: float | None = None
     last_message: str | None = None
     corrections: int = 0
@@ -97,6 +98,13 @@ class WaitCmd:
     task_id: TaskId
     known: Task | None = None
     caller: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WatchCmd:
+    call: CallId
+    task_id: TaskId
+    known: Task | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -246,6 +254,7 @@ Input = (
     | CloseCmd
     | ReownCmd
     | WaitCmd
+    | WatchCmd
     | WaitGone
     | OwnerGone
     | IdleTick
@@ -285,13 +294,37 @@ Step = tuple[ThreadState, tuple[Effect, ...]]
 
 
 def step(state: ThreadState, item: Input, caps: Caps) -> Step:
+    after, effects = transition(state, item, caps)
+    notices: list[Effect] = []
+    for effect in effects:
+        if isinstance(effect, Record) and effect.task.status in TERMINAL:
+            notices.extend(
+                AnswerCaller(call=call, answer=effect.task)
+                for task_id, call in after.observers
+                if task_id == effect.task.id
+            )
+            after = replace(
+                after,
+                observers=tuple(entry for entry in after.observers if entry[0] != effect.task.id),
+            )
+    return after, (*effects, *notices)
+
+
+def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
     """One input in, the next state and its effects, which the shell runs in order; a failed
     effect stops the batch unless it is in BEST_EFFORT, and the shell steps an EffectFailed for
     each failed effect, in order, before any other input and before it honors ended."""
     match state.phase, item:
+        case _, WatchCmd(task_id=task_id, call=call, known=known):
+            task = state.task if state.task.id == task_id else known
+            if task is not None and task.status in TERMINAL:
+                return state, answer(call, task)
+            return replace(state, observers=(*state.observers, (task_id, call))), ()
         case _, WaitGone(call=call):
             return replace(
-                state, waiters=tuple(entry for entry in state.waiters if entry[1] != call)
+                state,
+                waiters=tuple(entry for entry in state.waiters if entry[1] != call),
+                observers=tuple(entry for entry in state.observers if entry[1] != call),
             ), ()
         case _, EffectFailed() as failed:
             return effect_failed(state, failed, caps)

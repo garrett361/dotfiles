@@ -25,7 +25,10 @@ from delegate.control import (
     Request,
     Response,
     SendRequest,
+    Unreachable,
     WaitRequest,
+    WatchRequest,
+    call,
     serve,
     socket_path,
 )
@@ -62,6 +65,7 @@ from delegate.machine import (
     ThreadState,
     WaitCmd,
     WaitGone,
+    WatchCmd,
     initial_state,
     lost,
     step,
@@ -72,7 +76,7 @@ from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
-from delegate.store import Store, is_running, proc_ref
+from delegate.store import Store, is_running, proc_ref, provably_dead, write_atomic
 from delegate.types import (
     Answer,
     CallId,
@@ -238,7 +242,7 @@ class Shell:
             item = self.backlog.popleft() if self.backlog else await self.inputs.get()
             if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
                 continue
-            if isinstance(item, WaitCmd) and item.task_id != state.task.id:
+            if isinstance(item, (WaitCmd, WatchCmd)) and item.task_id != state.task.id:
                 item = replace(item, known=self.store.task(item.task_id))
             if isinstance(item, EVENT_TYPES):
                 turn_id = getattr(item, "turn_id", None)
@@ -457,6 +461,8 @@ class Shell:
                 item = ReownCmd(call=call, thread=thread)
             case CancelRequest():
                 item = CancelCmd(call=call, task_id=request.task_id)
+            case WatchRequest(task_id=task_id):
+                item = WatchCmd(call=call, task_id=task_id)
             case WaitRequest(task_id=task_id):
                 item = WaitCmd(call=call, task_id=task_id, caller=request.caller)
             case _:
@@ -468,7 +474,7 @@ class Shell:
             return await future
         finally:
             self.calls.pop(call, None)
-            if isinstance(request, WaitRequest):
+            if isinstance(request, (WaitRequest, WatchRequest)):
                 self.inputs.put_nowait(WaitGone(call=call))
 
     async def drain(self, state: ThreadState) -> ThreadState:
@@ -486,6 +492,44 @@ class Shell:
         """Close every caller still waiting, so none waits on a supervisor that is gone."""
         for future in self.calls.values():
             future.cancel()
+
+    async def dependency(self, task_id: TaskId) -> Task:
+        while True:
+            task = self.store.task(task_id)
+            if task.status in TERMINAL:
+                return task
+            try:
+                reply = await call(
+                    socket_path(self.store.root, task.thread_id, self.deps.environ),
+                    WatchRequest(task_id=task_id),
+                )
+                if reply.task is not None and reply.task.status in TERMINAL:
+                    return reply.task
+            except Unreachable:
+                if provably_dead(task.supervisor):
+                    return self.store.mark_lost(task.id, lost)
+                await asyncio.sleep(0.05)
+
+    async def begin(self, task: Task) -> None:
+        inputs = await asyncio.gather(*(self.dependency(task_id) for task_id in task.after))
+        if inputs:
+            folder = self.store.scratch(task.id) / "inputs"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            manifest = []
+            for source in inputs:
+                write_atomic(folder / f"{source.id}.md", source.result or "")
+                manifest.append(
+                    {
+                        "task": source.id,
+                        "target": self.store.thread(source.thread_id).target.name,
+                        "title": source.title,
+                        "status": source.status,
+                        "failure": source.failure,
+                    }
+                )
+            write_atomic(folder / "manifest.json", json.dumps(manifest))
+        text = self.store.prompt(task.id)
+        await self.inputs.put(SendCmd(call=None, text=text, mode="queue", now=self.deps.clock()))
 
     async def tick(self) -> None:
         limits = self.thread.limits
@@ -560,9 +604,7 @@ async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -
                     shell.note("ready", pid=os.getpid(), task=state.task.id)
                     ready()
                     if state.task.status == "starting":
-                        text = store.prompt(state.task.id)
-                        first = SendCmd(call=None, text=text, mode="queue", now=deps.clock())
-                        shell.backlog.append(first)
+                        background = (*background, group.create_task(shell.begin(state.task)))
                     state = await shell.run(state)
                     await shell.close()
                     for task in background:

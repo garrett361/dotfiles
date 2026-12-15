@@ -88,6 +88,7 @@ class Task:
     usage: UsageTotals = field(default_factory=UsageTotals)
     failure: Failure | None = None
     reset_at: float | None = None
+    after: tuple[TaskId, ...] = ()
     seen_requests: tuple[tuple[str, str], ...] = ()
     dropped_sends: int = 0
     thread_phase: Literal["closed", "ended"] = "closed"

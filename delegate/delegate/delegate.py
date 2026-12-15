@@ -93,6 +93,7 @@ class DelegateRequest:
     output_schema: Mapping[str, object] | None = None
     request_id: RequestId | None = None
     group: str | None = None
+    after: tuple[TaskId, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -375,6 +376,10 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     routes, environ = services.routes, services.environ
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):
         return Refusal(kind="bad_arguments", fields={"detail": req.group})
+    for task_id in req.after:
+        found = find_task(store, task_id)
+        if isinstance(found, Refusal):
+            return found
     target = resolve_target(req, config, harnesses, routes, environ)
     if isinstance(target, Refusal):
         return target
@@ -450,7 +455,7 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         created = new_task(
             task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
         )
-        task = replace(created, supervisor=proc_ref())
+        task = replace(created, supervisor=proc_ref(), after=req.after)
         prompt = first_prompt(req, owner, target, config)
         store.create(thread, task, req.brief, prompt, req.output_schema)
         if req.group is not None:

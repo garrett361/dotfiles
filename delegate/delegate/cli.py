@@ -105,6 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("target", nargs="*")
     delegate.add_argument("--title")
     delegate.add_argument("--group")
+    delegate.add_argument("--after")
     delegate.add_argument("--role", choices=ROLES, default="general")
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
     delegate.add_argument("--mode", choices=RUNTIME_MODES)
@@ -529,7 +530,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import DelegateRequest, advice, delegate, delegate_many, title_of, wait
-    from delegate.types import RequestId
+    from delegate.types import RequestId, TaskId
 
     owner = find_owner(ctx)
     if isinstance(owner, Refusal):
@@ -549,6 +550,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         brief=brief,
         title=title,
         group=args.group,
+        after=tuple(TaskId(value) for value in args.after.split(",")) if args.after else (),
         cwd=args.cwd.resolve(),
         target=args.target[0] if args.target else None,
         harness=args.harness,
