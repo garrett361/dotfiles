@@ -146,3 +146,18 @@ def parse_prices(table: Mapping[str, Mapping[str, float]]) -> dict[str, Price]:
 def load_prices(path: Path) -> dict[str, Price]:
     """A local price file: one TOML table per model id with input, output and cache rates."""
     return parse_prices(tomllib.loads(path.read_text()))
+
+
+def replace_snapshot(
+    total: UsageTotals, previous: UsageTotals, current: UsageTotals
+) -> UsageTotals:
+    values = {}
+    for field in fields(total):
+        value = getattr(total, field.name)
+        values[field.name] = (
+            (getattr(current, field.name) or value)
+            if isinstance(value, str)
+            else value - getattr(previous, field.name) + getattr(current, field.name)
+        )
+    combined = UsageTotals(**values)
+    return replace(combined, unpriced_model="") if not combined.unpriced_turns else combined

@@ -53,6 +53,7 @@ from delegate.types import (
     TurnEnded,
     TurnStarted,
     Usage,
+    UsageUpdated,
 )
 from delegate.usage import delta
 
@@ -651,6 +652,9 @@ class CodexSession(Session):
         state = self.turn_state(update.turnId)
         first = state.counts or (before(counts.total, counts.last), counts.total)
         self.turns[update.turnId] = replace(state, counts=(first[0], counts.total))
+        usage = self.usage(update.turnId)
+        if usage is not None and self.turn == update.turnId:
+            self.put(UsageUpdated(turn_id=update.turnId, usage=usage))
 
     def usage(self, turn_id: str) -> Usage | None:
         """The turn's usage: the thread's totals at its last update less those before it began."""

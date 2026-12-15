@@ -93,6 +93,7 @@ from delegate.types import (
     ThreadId,
     TurnEnded,
     TurnStarted,
+    UsageUpdated,
 )
 from delegate.usage import Price
 
@@ -415,7 +416,7 @@ class Shell:
         ended = HarnessFailed(kind="crashed")
         try:
             async for event in session.events():
-                if isinstance(event, TurnEnded) and event.usage is not None:
+                if isinstance(event, (TurnEnded, UsageUpdated)) and event.usage is not None:
                     usage = event.usage
                     route = self.deps.config.routes.get(self.thread.target.route)
                     if route is not None:

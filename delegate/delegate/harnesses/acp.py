@@ -46,6 +46,7 @@ from delegate.types import (
     TurnEnded,
     TurnStarted,
     Usage,
+    UsageUpdated,
 )
 
 if TYPE_CHECKING:
@@ -272,6 +273,7 @@ class Turn:
         self.failure: HarnessFailed | None = None
         self.errored = False
         self.cost_start = cost
+        self.live_report: Json | None = None
         self.done = asyncio.Event()
         self.chunks: list[str] = []
         self.message_id: object = None
@@ -443,6 +445,15 @@ class AcpSession(Session):
             cost = as_dict(update.get("cost"))
             if cost.get("currency") == "USD" and isinstance(cost.get("amount"), int | float):
                 self.cost = float(cost["amount"])
+            turn = self.turn
+            if turn is not None:
+                for metadata in as_dict(update.get("_meta")).values():
+                    report = as_dict(as_dict(metadata).get("turnUsage"))
+                    if report:
+                        turn.live_report = report
+                usage = self.usage(turn, live=True)
+                if usage is not None:
+                    self.emit(UsageUpdated(turn_id=turn.id, usage=usage))
             return
         turn = self.turn
         if turn is None:
@@ -608,15 +619,17 @@ class AcpSession(Session):
             return "failed"
         return "completed"
 
-    def usage(self, turn: Turn) -> Usage | None:
+    def usage(self, turn: Turn, *, live: bool = False) -> Usage | None:
         """The turn's usage in dg's convention: input counts cache reads and writes."""
         reports = [as_dict(report.get("usage")) for report in turn.reports]
         reports = [report for report in reports if report]
-        if not reports:
+        if live:
+            reports = [turn.live_report] if turn.live_report is not None else reports
+        if not reports and (not live or self.cost is None):
             return None
         cost = None
-        if turn.cost_start is not None and self.cost is not None:
-            cost = max(self.cost - turn.cost_start, 0.0)
+        if self.cost is not None and (turn.cost_start is not None or self.spec.resume is None):
+            cost = max(self.cost - (turn.cost_start or 0.0), 0.0)
         thoughts = [usage_tokens(report, "thoughtTokens") for report in reports]
         reads = sum(usage_tokens(report, "cachedReadTokens") for report in reports)
         writes = sum(usage_tokens(report, "cachedWriteTokens") for report in reports)
@@ -625,7 +638,7 @@ class AcpSession(Session):
             harness=self.worker.harness,
             model=self.spec.target.model,
             billing=self.worker.billing(self.spec.route),
-            status="complete" if len(reports) == len(turn.reports) else "partial",
+            status="complete" if not live and len(reports) == len(turn.reports) else "partial",
             input_tokens=uncached + reads + writes,
             cache_read_tokens=reads,
             cache_write_tokens=writes,

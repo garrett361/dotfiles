@@ -198,7 +198,22 @@ class HarnessFailed:
     reset_at: float | None = None
 
 
-Event = TurnStarted | Message | ToolCall | Question | Approval | TurnEnded | HarnessFailed
+@dataclass(frozen=True, kw_only=True, slots=True)
+class UsageUpdated:
+    turn_id: str
+    usage: Usage
+
+
+Event = (
+    TurnStarted
+    | Message
+    | ToolCall
+    | Question
+    | Approval
+    | TurnEnded
+    | HarnessFailed
+    | UsageUpdated
+)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

@@ -25,8 +25,9 @@ from delegate.types import (
     TurnEnded,
     TurnStarted,
     Usage,
+    UsageUpdated,
 )
-from delegate.usage import PriceTable, turn_totals
+from delegate.usage import PriceTable, UsageTotals, replace_snapshot, turn_totals
 
 Phase = Literal["dependencies", "opening", "running", "checking", "idle", "closed", "ended"]
 QUEUE_CAP = 8
@@ -56,6 +57,7 @@ class ThreadState:
     idle_since: float | None = None
     last_message: str | None = None
     corrections: int = 0
+    live_usage: tuple[tuple[str, UsageTotals], ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -325,6 +327,8 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
         )
     ):
         state = replace(state, task=replace(state.task, last_event_at=caps.now, stall_at=None))
+    if isinstance(item, (UsageUpdated, TurnEnded)):
+        state, item = usage_event(state, item, caps)
     after, effects = transition(state, item, caps)
     if caps.now is not None:
         resumes = state.task.status == "waiting" and after.task.status == "running"
@@ -351,6 +355,10 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
             )
         ):
             effects = (Record(task=after.task), *effects)
+    if after.task.usage != original.usage and not any(
+        isinstance(effect, Record) and effect.task.id == after.task.id for effect in effects
+    ):
+        effects = (Record(task=after.task), *effects)
     if caps.now is not None:
         after = replace(after, task=finished_time(after.task, caps.now))
         effects = tuple(timed_effect(effect, caps.now) for effect in effects)
@@ -367,6 +375,32 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
                 observers=tuple(entry for entry in after.observers if entry[0] != effect.task.id),
             )
     return after, (*effects, *notices)
+
+
+def usage_event(
+    state: ThreadState, item: UsageUpdated | TurnEnded, caps: Caps
+) -> tuple[ThreadState, UsageUpdated | TurnEnded]:
+    if state.phase == "ended" or (
+        isinstance(item, UsageUpdated)
+        and (state.phase != "running" or item.turn_id != state.turn_id)
+    ):
+        return state, item
+    previous = dict(state.live_usage).get(item.turn_id, UsageTotals())
+    if item.usage is not None or previous != UsageTotals():
+        totals = (
+            turn_totals(item.usage, caps.prices)
+            if item.usage is not None
+            else replace(previous, turns=1)
+        )
+        entries = tuple(entry for entry in state.live_usage if entry[0] != item.turn_id)
+        if isinstance(item, UsageUpdated):
+            totals = replace(totals, turns=0)
+            entries = (*entries, (item.turn_id, totals))
+        task = replace(state.task, usage=replace_snapshot(state.task.usage, previous, totals))
+        state = replace(state, task=task, live_usage=entries)
+    if isinstance(item, TurnEnded):
+        item = replace(item, usage=None)
+    return state, item
 
 
 def finished_time(task: Task, now: float) -> Task:
@@ -432,7 +466,7 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return replace(state, last_message=message.text), ()
         case "running", Question() | Approval() as request if request.turn_id == state.turn_id:
             return ask(state, request, caps)
-        case _, TurnStarted() | Message() | ToolCall() | Question() | Approval():
+        case _, TurnStarted() | Message() | ToolCall() | Question() | Approval() | UsageUpdated():
             return state, ()
         case _, HarnessFailed() as failed:
             return fail(state, failed.kind, failed.reset_at, caps)

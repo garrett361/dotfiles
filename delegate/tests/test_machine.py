@@ -64,6 +64,7 @@ from delegate.types import (
     TurnEnded,
     TurnStarted,
     Usage,
+    UsageUpdated,
 )
 from delegate.usage import Price
 
@@ -1053,6 +1054,22 @@ def fuzz_input(rng: random.Random, state: ThreadState, serial: int, clock: float
     request_id = RequestId(f"r{rng.randint(0, 3)}")
     turn = state.turn_id or f"u{serial}"
     choice = rng.choices(range(16), weights=[6, 3, 3, 1, 2, 2, 2, 1, 2, 0.3, 2, 2, 0.4, 2, 2, 1])[0]
+    if rng.random() < 0.1:
+        return UsageUpdated(
+            turn_id=turn,
+            usage=Usage(
+                harness="fake",
+                model="fake",
+                billing="metered",
+                status="partial",
+                input_tokens=serial,
+                cache_read_tokens=0,
+                cache_write_tokens=0,
+                output_tokens=serial,
+                reasoning_tokens=None,
+                reported_cost_usd=0.01 * serial,
+            ),
+        )
     match choice:
         case 0:
             mode = rng.choice(get_args(SendMode))

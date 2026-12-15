@@ -3,7 +3,7 @@
 import asyncio
 import signal
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -90,6 +90,8 @@ class TaskResult(TypedDict):
     messages: tuple[str, ...]
     output: Mapping[str, object] | None
     failure: Failure | None
+    usage: Mapping[str, int | float | str]
+    silentSince: float | None
     hasPendingQuestion: bool
     questions: tuple[QuestionResult, ...]
     pendingApproval: ApprovalResult | None
@@ -216,6 +218,10 @@ class Tools:
             messages=(),
             output=task.result_json,
             failure=task.failure,
+            usage=asdict(task.usage),
+            silentSince=task.last_event_at
+            if task.stall_at is not None and task.status == "running"
+            else None,
             hasPendingQuestion=bool(questions),
             questions=questions,
             pendingApproval=next(approvals, None),
