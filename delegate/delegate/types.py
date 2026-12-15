@@ -1,1 +1,153 @@
 """Shared vocabulary: modes, ids, events, replies, ProcRef and HarnessError."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal, NewType, get_args
+
+RuntimeMode = Literal["approval-required", "auto-accept-edits", "auto", "full-access"]
+InteractionMode = Literal["default", "plan"]
+RUNTIME_MODES: tuple[RuntimeMode, ...] = get_args(RuntimeMode)
+INTERACTION_MODES: tuple[InteractionMode, ...] = get_args(InteractionMode)
+
+TaskId = NewType("TaskId", str)
+ThreadId = NewType("ThreadId", str)
+NativeSessionId = NewType("NativeSessionId", str)
+RequestId = NewType("RequestId", str)
+
+FailureKind = Literal[
+    "not_installed", "auth", "protocol", "protocol_drift", "crashed", "usage_limit"
+]
+
+ErrorKind = Literal[
+    "unknown_target",
+    "model_unknown",
+    "model_ambiguous",
+    "skill_unavailable",
+    "owner_not_found",
+    "depth_limit",
+    "budget_exceeded",
+    "mode_refused",
+    "mode_unsupported",
+    "no_running_turn",
+    "send_blocked",
+    "cannot_approve",
+    "request_required",
+    "thread_ended",
+    "route_down",
+    "supervisor_lost",
+    "config_invalid",
+]
+ERROR_KINDS: tuple[ErrorKind, ...] = get_args(ErrorKind)
+
+ConfigIssueKind = Literal[
+    "unreadable", "invalid_value", "missing_variable", "literal_key", "unknown_route", "credential"
+]
+CONFIG_ISSUE_KINDS: tuple[ConfigIssueKind, ...] = get_args(ConfigIssueKind)
+
+Billing = Literal["api", "subscription", "metered", "unknown"]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProcRef:
+    """A process, safe against pid reuse."""
+
+    pid: int
+    started: float
+    host: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Usage:
+    """One turn's usage: input includes cache reads and writes, output includes reasoning."""
+
+    harness: str
+    model: str
+    billing: Billing
+    status: Literal["complete", "partial", "unavailable"]
+    input_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    output_tokens: int
+    reasoning_tokens: int | None
+    reported_cost_usd: float | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TurnStarted:
+    turn_id: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Message:
+    turn_id: str
+    text: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ToolCall:
+    turn_id: str
+    name: str
+    summary: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Question:
+    request_id: RequestId
+    text: str
+    choices: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Approval:
+    request_id: RequestId
+    action: str
+    detail: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TurnEnded:
+    turn_id: str
+    outcome: Literal["completed", "failed", "interrupted"]
+    usage: Usage | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class HarnessFailed:
+    kind: FailureKind
+    reset_at: float | None = None
+
+
+Event = TurnStarted | Message | ToolCall | Question | Approval | TurnEnded | HarnessFailed
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Answer:
+    request_id: RequestId
+    text: str | None = None
+    choice: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Decision:
+    request_id: RequestId
+    verdict: Literal["allow_once", "allow_session", "deny"]
+
+
+Reply = Answer | Decision
+
+
+class HarnessError(Exception):
+    """The only error type crossing a harness's edge."""
+
+    def __init__(self, kind: FailureKind, detail: str = "") -> None:
+        super().__init__(kind, detail)
+        self.kind: FailureKind = kind
+        self.detail = detail
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Refusal:
+    """What a command returns instead of acting; prompts/ renders it into a message and next."""
+
+    kind: ErrorKind
+    fields: Mapping[str, str]
