@@ -1,0 +1,1 @@
+Nothing was sent: thread {thread_id} is waiting on a question, and a message cannot reach it. Read the question with `task_status`, taskId {task_id}. Answer it with `answer`, taskId {task_id} and requestId {request_id}, only when the answer follows from the user's instructions; otherwise ask the user. Never guess an answer.

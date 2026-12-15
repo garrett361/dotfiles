@@ -31,6 +31,8 @@ class PromptKey(StrEnum):
     USAGE_FLAGS = "usage_flags"
     TASK_USAGE = "task_usage"
     PLAN_CAPTURED = "plan_captured"
+    TOOL_ERROR = "tool_error"
+    TOOL_WAIT_ADVICE = "tool_wait_advice"
 
 
 Command = Literal[
@@ -54,6 +56,19 @@ Command = Literal[
     "hook",
 ]
 COMMANDS: tuple[Command, ...] = get_args(Command)
+
+Tool = Literal[
+    "delegate_task", "task_status", "task_cancel", "thread_send", "wait", "answer", "capabilities"
+]
+TOOLS: tuple[Tool, ...] = get_args(Tool)
+TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
+    "send_blocked",
+    "request_required",
+    "no_running_turn",
+    "depth_limit",
+    "input_required",
+    "cannot_approve",
+)
 
 RESULT_FIELDS = frozenset({"task_id", "title", "thread_id", "status"})
 USAGE_FIELDS = frozenset(
@@ -96,6 +111,8 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
     PromptKey.PLAN_CAPTURED: frozenset(),
+    PromptKey.TOOL_ERROR: frozenset({"kind", "message"}),
+    PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})
@@ -117,6 +134,14 @@ def help_template(command: Command) -> str:
     return f"help/{command}"
 
 
+def tool_template(tool: Tool) -> str:
+    return f"tools/{tool}"
+
+
+def tool_error_template(kind: ErrorKind) -> str:
+    return f"tools/errors/{kind}"
+
+
 def template_fields() -> dict[str, frozenset[str]]:
     """Every template's name, the path under a prompts folder without .md, and its fields."""
     found = {key.value: fields for key, fields in FIELDS.items()}
@@ -125,4 +150,6 @@ def template_fields() -> dict[str, frozenset[str]]:
         found[next_template(kind)] = fields
     found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
     found |= {help_template(command): frozenset() for command in COMMANDS}
+    found |= {tool_template(tool): frozenset() for tool in TOOLS}
+    found |= {tool_error_template(kind): ERROR_FIELDS[kind] for kind in TOOL_ERROR_KINDS}
     return found

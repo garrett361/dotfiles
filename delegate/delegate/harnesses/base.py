@@ -138,6 +138,10 @@ class OrchestratorRole(ABC):
     def on_hook(self, event: str, payload: Mapping[str, object]) -> None:
         return None
 
+    def meta_session(self, meta: Mapping[str, object]) -> str | None:
+        """The session an MCP call's _meta names, where this harness sends one."""
+        return None
+
 
 class Harness(ABC):
     name: str
