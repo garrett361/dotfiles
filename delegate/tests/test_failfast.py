@@ -21,15 +21,15 @@ def snapshot(world: World) -> tuple:
         for path in ([root, *sorted(root.rglob("*"))] if root.exists() else [])
     )
     processes = set()
-    for proc in psutil.process_iter(["pid", "create_time", "cmdline"]):
+    for proc in psutil.process_iter():
         try:
             if (
-                any(arg.startswith("delegate") for arg in proc.info["cmdline"] or ())
+                any(arg.startswith("delegate") for arg in proc.cmdline())
                 and proc.environ().get("DG_STATE_DIR") == world.env["DG_STATE_DIR"]
                 and proc.status() != psutil.STATUS_ZOMBIE
             ):
                 processes.add((proc.pid, proc.create_time()))
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except (psutil.NoSuchProcess, psutil.AccessDenied, PermissionError, SystemError):
             continue
     return files, processes
 
@@ -392,7 +392,6 @@ def test_mcp_rejects_ignored_arguments(world: World, tool: str, args: dict) -> N
     asyncio.run(scenario())
 
 
-@pytest.mark.xfail(strict=True, reason="Validate fields before listing can mark tasks lost")
 def test_invalid_fields_do_not_change_task(world: World) -> None:
     from dataclasses import replace
 
@@ -407,9 +406,6 @@ def test_invalid_fields_do_not_change_task(world: World) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Refuse malformed config encoding rather than reporting an internal error"
-)
 def test_invalid_config_encoding_is_refused(world: World) -> None:
     path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     path.write_bytes(b"\xff")
@@ -420,9 +416,6 @@ def test_invalid_config_encoding_is_refused(world: World) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Refuse a missing configured credential before allocating a task"
-)
 def test_missing_route_credential_is_refused(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
@@ -439,9 +432,6 @@ def test_missing_route_credential_is_refused(world: World) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Refuse mismatched request and reply types before contacting supervisors"
-)
 @pytest.mark.parametrize("command", ["answer", "approve", "deny"])
 def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     from dataclasses import replace
@@ -475,9 +465,6 @@ def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="List accepted target and route names in invalid-choice refusals"
-)
 @pytest.mark.parametrize(
     "args,accepted",
     [
@@ -523,3 +510,72 @@ def test_mcp_remaining_invalid_arguments_are_read_only(world: World, tool: str, 
             parses(text(result).rsplit("next: ", 1)[1].strip())
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("capabilities", "--json=bad"),
+        ("delegate", "fake", "--plan=bad"),
+        ("delegate", "fake", "--wait=bad"),
+        ("wait", "--any=bad"),
+        ("wait", "--all=bad"),
+        ("ls", "--all=bad"),
+        ("ls", "--pending=bad"),
+        ("usage", "--session=bad"),
+        ("usage", "--all=bad"),
+        ("gc", "--scratch=bad"),
+        ("delegate", "--help=bad"),
+        ("models", "--search"),
+    ],
+)
+def test_boolean_flags_and_missing_values_are_read_only(
+    world: World, args: tuple[str, ...]
+) -> None:
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg(*args, input="unused")
+    assert result.code == 2, result
+    assert snapshot(world) == before
+    parses(result.json["error"]["next"])
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Validate route-start credentials before writing route files or spawning a translator",
+)
+def test_route_start_missing_credential_is_read_only(world: World) -> None:
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(
+        config.read_text() + '\n[routes.keyed]\nkind = "gemini-translator"\n'
+        'upstream = "https://example.com"\nkey_env = "EXAMPLE_ABSENT_CREDENTIAL"\n'
+    )
+    world.env.pop("EXAMPLE_ABSENT_CREDENTIAL", None)
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("route", "start", "keyed")
+    assert result.code in (2, 5)
+    assert "EXAMPLE_ABSENT_CREDENTIAL" in result.json["error"]["message"]
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Validate configured models and option names before creating tasks"
+)
+@pytest.mark.parametrize("change", ["model", "option"])
+def test_invalid_target_configuration_is_read_only(world: World, change: str) -> None:
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    contents = config.read_text()
+    contents = (
+        contents.replace('model = "scripted"', 'model = "missing"')
+        if change == "model"
+        else contents.replace("options = {", 'options = { unknown = "value",')
+    )
+    config.write_text(contents)
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("delegate", "fake", input="unused")
+    assert result.code in (2, 5), result
+    assert ("missing" if change == "model" else "unknown") in result.json["error"]["message"]
+    assert snapshot(world) == before
+    parses(result.json["error"]["next"])

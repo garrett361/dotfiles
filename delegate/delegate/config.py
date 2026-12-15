@@ -167,7 +167,7 @@ def check_config(
         return Config(), ()
     try:
         raw = tomllib.loads(resolved.read_text())
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
     issues: list[ConfigIssue] = []
     shaped, unavailable = expand_config(raw, env, issues)

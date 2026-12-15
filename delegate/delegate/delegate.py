@@ -211,7 +211,10 @@ def resolve_target(
     if req.target is not None:
         target = config.targets.get(req.target)
         if target is None:
-            return Refusal(kind="unknown_target", fields={"target": req.target})
+            return Refusal(
+                kind="unknown_target",
+                fields={"target": req.target, "targets": ", ".join(config.targets)},
+            )
         if target.harness not in harnesses:
             issue = ConfigIssue(kind="unknown_harness", where=entry, detail=target.harness)
             problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
@@ -222,7 +225,9 @@ def resolve_target(
     defaults = config.harnesses.get(name)
     model = req.model or (defaults.model if defaults else None)
     if name not in harnesses or model is None:
-        return Refusal(kind="unknown_target", fields={"target": name})
+        return Refusal(
+            kind="unknown_target", fields={"target": name, "targets": ", ".join(harnesses)}
+        )
     route_name = defaults.route if defaults else NATIVE_ROUTE
     options = defaults.options if defaults else {}
     target = Target(name=name, harness=name, route=route_name, model=model, options=options)
@@ -404,6 +409,12 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     if not await route_up(routes.get(target.route)):
         return Refusal(kind="route_down", fields={"route": target.route})
     route_config = config.routes.get(target.route)
+    if (
+        route_config is not None
+        and route_config.key_env is not None
+        and not environ.get(route_config.key_env)
+    ):
+        return Refusal(kind="bad_arguments", fields={"detail": route_config.key_env})
     if route_config is not None and route_config.prices not in (None, "upstream"):
         price_path = Path(route_config.prices)
         try:
@@ -919,6 +930,10 @@ async def answer(
     request = pick_request(task, request_id)
     if isinstance(request, Refusal):
         return request
+    if isinstance(request, Approval):
+        return Refusal(
+            kind="cannot_approve", fields={"task_id": task.id, "request_id": request.request_id}
+        )
     if isinstance(request, Question) and choice is not None:
         choice = next(
             (option for option in request.choices if option.casefold() == choice.casefold()), choice
@@ -945,6 +960,10 @@ async def decide(
     request = pick_request(task, request_id)
     if isinstance(request, Refusal):
         return request
+    if isinstance(request, Question):
+        return Refusal(
+            kind="request_unknown", fields={"task_id": task.id, "request_id": request.request_id}
+        )
     message = ReplyRequest(request_id=request.request_id, verdict=verdict)
     return outcome(store, task, await ask(store, task, message))
 

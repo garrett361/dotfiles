@@ -1,1 +1,1 @@
-No target named {target}.
+No target named {target}. Use one of: {targets}.

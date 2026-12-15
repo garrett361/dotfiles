@@ -804,6 +804,11 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import listed, usage
     from delegate.store import owner_key, provably_dead
 
+    if args.fields is not None and (
+        args.group is None or any(not key for key in args.fields.split(","))
+    ):
+        raise BadArguments(args.fields)
+
     owner = None if args.all else agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
@@ -819,10 +824,6 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             if owner_key(thread.owner) == owner_key(caller)
             and (task.status in (*UNSETTLED, "waiting") or task.delivery == "pending")
         ]
-    if args.fields is not None and (
-        args.group is None or any(not key for key in args.fields.split(","))
-    ):
-        raise BadArguments(args.fields)
     now = time.time()
     rows = [
         {
@@ -1018,7 +1019,12 @@ def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
     route = registry.routes(ctx.config, ctx.environ).get(args.name)
     if route is None:
-        return Refusal(kind="bad_arguments", fields={"detail": args.name})
+        return Refusal(
+            kind="bad_arguments",
+            fields={
+                "detail": f"{args.name}: {', '.join(registry.routes(ctx.config, ctx.environ))}"
+            },
+        )
     if args.action == "stop":
         stopped = route.stop()
         return Outcome(envelope={"ok": True, "route": args.name, "stopped": stopped}, text="")
@@ -1027,7 +1033,12 @@ def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     except RouteDown:
         return Refusal(kind="route_down", fields={"route": args.name})
     if started is None:
-        return Refusal(kind="bad_arguments", fields={"detail": args.name})
+        return Refusal(
+            kind="bad_arguments",
+            fields={
+                "detail": f"{args.name}: {', '.join(registry.routes(ctx.config, ctx.environ))}"
+            },
+        )
     pid, port = started.pid, started.port
     envelope = {"ok": True, "route": args.name, "pid": pid, "port": port}
     return Outcome(envelope=envelope, text=f"{args.name}\t{pid or ''}\t{port or ''}")
@@ -1036,7 +1047,10 @@ def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     harness = ctx.harnesses.get(args.harness)
     if harness is None:
-        return Refusal(kind="unknown_target", fields={"target": args.harness})
+        return Refusal(
+            kind="unknown_target",
+            fields={"target": args.harness, "targets": ", ".join(ctx.harnesses)},
+        )
     raw = "" if sys.stdin.isatty() else sys.stdin.read()
     try:
         payload = json.loads(raw) if raw.strip() else {}

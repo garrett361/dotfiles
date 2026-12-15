@@ -111,9 +111,9 @@ def test_a_refusal_accepts_exactly_its_kinds_fields(kind: ErrorKind) -> None:
 
 
 def test_a_refusal_renders_into_a_message_and_a_next_command() -> None:
-    refusal = Refusal(kind="unknown_target", fields={"target": "astra2"})
+    refusal = Refusal(kind="unknown_target", fields={"target": "astra2", "targets": "astra"})
     assert render_error(refusal, audience_harness=None, prompts_dir=None) == ErrorText(
-        message="No target named astra2.", next="dg capabilities --json"
+        message="No target named astra2. Use one of: astra.", next="dg capabilities --json"
     )
 
 
