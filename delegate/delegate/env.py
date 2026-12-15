@@ -9,7 +9,16 @@ from delegate.routes.base import RouteEnv
 from delegate.types import TaskId
 
 BASE = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR")
-OWN_PREFIX = "DG_"
+OWN = (
+    "DG_CONFIG_DIR",
+    "DG_FAKE",
+    "DG_STATE_DIR",
+    "DG_RUNTIME_DIR",
+    "DG_THREAD_ID",
+    "DG_TASK_ID",
+    "DG_DEPTH",
+    "DG_MAX_DEPTH",
+)
 
 
 def worker_env(
@@ -23,7 +32,7 @@ def worker_env(
     env = os.environ if environ is None else environ
     kept = (*BASE, *role.credential_env)
     clean = {name: env[name] for name in kept if name in env}
-    clean |= {name: value for name, value in env.items() if name.startswith(OWN_PREFIX)}
+    clean |= {name: env[name] for name in OWN if name in env}
     clean |= route.env
     clean |= {
         "DG_THREAD_ID": thread.id,

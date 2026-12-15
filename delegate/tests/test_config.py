@@ -133,7 +133,7 @@ def test_every_string_value_may_reference_an_environment_variable(
 
 SHARED = """
 [routes.r]
-kind = "k"
+kind = "direct"
 headers = { "X-Team" = "$EXAMPLE_TEAM_ID" }
 
 [harnesses.on-route]
@@ -188,7 +188,7 @@ def test_an_unset_variable_outside_an_entry_names_the_variable(tmp_path: Path) -
 
 def test_keys_and_key_env_values_may_be_references(tmp_path: Path) -> None:
     text = (
-        '[routes."$EXAMPLE_ROUTE"]\nkind = "k"\nkey_env = "$EXAMPLE_KEY_NAME"\n'
+        '[routes."$EXAMPLE_ROUTE"]\nkind = "direct"\nkey_env = "$EXAMPLE_KEY_NAME"\n'
         'headers = { "$EXAMPLE_HEADER" = "$EXAMPLE_TEAM_ID" }\n'
     )
     environ = {
@@ -198,13 +198,15 @@ def test_keys_and_key_env_values_may_be_references(tmp_path: Path) -> None:
         "EXAMPLE_TEAM_ID": "7",
     }
     assert load_config(write(tmp_path, text), environ=environ).routes == {
-        "r": RouteConfig(name="r", kind="k", key_env="EXAMPLE_API_KEY", headers={"X-Team": "7"})
+        "r": RouteConfig(
+            name="r", kind="direct", key_env="EXAMPLE_API_KEY", headers={"X-Team": "7"}
+        )
     }
 
 
 REFUSALS = {
     "a key value in key_env": (
-        '[routes.r]\nkind = "k"\nkey_env = "q8Zr2-L.mP"\n',
+        '[routes.r]\nkind = "direct"\nkey_env = "q8Zr2-L.mP"\n',
         ConfigIssue(kind="literal_key", where="routes.r.key_env"),
     ),
     "a key in target options": (
@@ -216,11 +218,11 @@ REFUSALS = {
         ConfigIssue(kind="literal_key", where="harnesses.h.options.token"),
     ),
     "an auth header": (
-        '[routes.r]\nkind = "k"\nheaders = { Authorization = "Bearer $T" }\n',
+        '[routes.r]\nkind = "direct"\nheaders = { Authorization = "Bearer $T" }\n',
         ConfigIssue(kind="literal_key", where="routes.r.headers.Authorization"),
     ),
     "an auth header named by a reference": (
-        '[routes.r]\nkind = "k"\nheaders = { "$H" = "x" }\n',
+        '[routes.r]\nkind = "direct"\nheaders = { "$H" = "x" }\n',
         ConfigIssue(kind="literal_key", where="routes.r.headers.$H"),
     ),
     "an auth option": (
@@ -228,11 +230,11 @@ REFUSALS = {
         ConfigIssue(kind="literal_key", where="harnesses.h.options.auth"),
     ),
     "a cookie header": (
-        '[routes.r]\nkind = "k"\nheaders = { Cookie = "x" }\n',
+        '[routes.r]\nkind = "direct"\nheaders = { Cookie = "x" }\n',
         ConfigIssue(kind="literal_key", where="routes.r.headers.Cookie"),
     ),
     "a key_env reference that expands to a value": (
-        '[routes.r]\nkind = "k"\nkey_env = "$T"\n',
+        '[routes.r]\nkind = "direct"\nkey_env = "$T"\n',
         ConfigIssue(kind="literal_key", where="routes.r.key_env"),
     ),
     "the reserved unavailable table": (
@@ -304,7 +306,7 @@ SECRET_PLACES = {
         ConfigIssue(kind="secret_reference", where="targets.t.options.$SNEAKY", detail="SNEAKY"),
     ),
     "a header key with a value that would not validate": (
-        '[routes.r]\nkind = "k"\nheaders = { "$SNEAKY" = 5 }\n',
+        '[routes.r]\nkind = "direct"\nheaders = { "$SNEAKY" = 5 }\n',
         ConfigIssue(kind="secret_reference", where="routes.r.headers.$SNEAKY", detail="SNEAKY"),
     ),
     "a target name": (
@@ -312,11 +314,11 @@ SECRET_PLACES = {
         ConfigIssue(kind="secret_reference", where="targets.$SNEAKY", detail="SNEAKY"),
     ),
     "a route name": (
-        '[routes."${SNEAKY}"]\nkind = "k"\n',
+        '[routes."${SNEAKY}"]\nkind = "direct"\n',
         ConfigIssue(kind="secret_reference", where="routes.${SNEAKY}", detail="SNEAKY"),
     ),
     "a key_env reference": (
-        '[routes.r]\nkind = "k"\nkey_env = "$SNEAKY"\n',
+        '[routes.r]\nkind = "direct"\nkey_env = "$SNEAKY"\n',
         ConfigIssue(kind="secret_reference", where="routes.r.key_env", detail="SNEAKY"),
     ),
 }
@@ -337,7 +339,7 @@ def test_a_secret_given_through_a_reference_is_refused_without_its_value(
 def test_a_credential_written_into_key_env_is_a_literal_key(tmp_path: Path) -> None:
     token = "hf" + "_" + "a1B2" * 9
     config, issues = check_config(
-        write(tmp_path, f'[routes.r]\nkind = "k"\nkey_env = "{token}"\n'), environ={}
+        write(tmp_path, f'[routes.r]\nkind = "direct"\nkey_env = "{token}"\n'), environ={}
     )
     assert config is None
     assert issues == (ConfigIssue(kind="literal_key", where="routes.r.key_env"),)
@@ -347,7 +349,8 @@ def test_an_unavailable_route_named_by_a_reference_takes_its_targets_with_it(
     tmp_path: Path,
 ) -> None:
     text = (
-        '[routes."$EXAMPLE_ROUTE"]\nkind = "k"\nheaders = { "X-Team" = "$EXAMPLE_TEAM_ID" }\n\n'
+        '[routes."$EXAMPLE_ROUTE"]\nkind = "direct"\n'
+        'headers = { "X-Team" = "$EXAMPLE_TEAM_ID" }\n\n'
         '[targets.on-route]\nharness = "h"\nmodel = "m"\nroute = "$EXAMPLE_ROUTE"\n\n'
         '[targets.plain]\nharness = "h"\nmodel = "m"\n'
     )

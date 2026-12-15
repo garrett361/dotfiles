@@ -46,6 +46,7 @@ from delegate.store import (
     owner_key,
     proc_ref,
     provably_dead,
+    task_adapter,
 )
 from delegate.types import (
     Approval,
@@ -683,6 +684,26 @@ def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal
     return found
 
 
+def answered(reply: Sent | Task, after: str) -> tuple[dict[str, object], str]:
+    envelope: dict[str, object]
+    if isinstance(reply, Sent):
+        envelope = {"ok": True, "delivery": reply.delivery, "task_id": reply.task_id, "next": after}
+        text = f"{reply.delivery} {reply.task_id}"
+    else:
+        envelope = {
+            "ok": True,
+            "task": task_adapter().dump_python(reply, mode="json"),
+            "next": after,
+        }
+        text = f"{reply.id} {reply.status}"
+    return envelope, text + (f"\nnext: {after}" if after else "")
+
+
+def may_request_approval(target: Target, harnesses: Harnesses) -> bool:
+    harness = harnesses[target.harness]
+    return harness.worker.capabilities(harness.version()).can_request_approval
+
+
 async def answer(
     store: Store, task_id: str, request_id: str | None, text: str | None, choice: str | None
 ) -> Sent | Task | Refusal:
@@ -693,6 +714,10 @@ async def answer(
     request = pick_request(task, request_id)
     if isinstance(request, Refusal):
         return request
+    if isinstance(request, Question) and choice is not None:
+        choice = next(
+            (option for option in request.choices if option.casefold() == choice.casefold()), choice
+        )
     if isinstance(request, Question) and choice is not None and choice not in request.choices:
         fields = {
             "task_id": task.id,

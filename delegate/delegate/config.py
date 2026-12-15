@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
 
@@ -88,7 +88,7 @@ class RouteConfig:
     __pydantic_config__ = FORBID
 
     name: str
-    kind: str
+    kind: Literal["direct", "gemini-translator"]
     upstream: str | None = None
     key_env: str | None = None
     headers: Mapping[str, str] = field(default_factory=dict)

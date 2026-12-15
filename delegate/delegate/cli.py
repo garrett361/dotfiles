@@ -130,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("--timeout", type=float)
     send = add("send")
     send.add_argument("task_id")
+    send.add_argument("--brief-file", type=Path)
     send.add_argument("--mode", choices=get_args(SendMode), default="auto")
     answer = add("answer")
     answer.add_argument("task_id")
@@ -396,7 +397,12 @@ def tasks_outcome(
 
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.config import config_dir
-    from delegate.delegate import available_targets, config_issues, orchestrator_caps
+    from delegate.delegate import (
+        available_targets,
+        config_issues,
+        may_request_approval,
+        orchestrator_caps,
+    )
     from delegate.prompts.render import render_issue
 
     owner = agent_owner(ctx)
@@ -429,6 +435,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "model": target.model,
             "route": target.route,
             "mode_limit": target.mode_limit,
+            "may_request_approval": may_request_approval(target, ctx.harnesses),
             "ignore_mode_ceiling": target.ignore_mode_ceiling,
             "note": target.note,
         }
@@ -454,7 +461,11 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")
     lines.append("targets:")
-    lines += [f"  {t['name']}  {t['harness']}  {t['model']}  {t['note']}" for t in targets]
+    lines += [
+        f"  {t['name']}  {t['harness']}  {t['model']}  "
+        f"approvals={t['may_request_approval']}  {t['note']}"
+        for t in targets
+    ]
     lines += [f"unavailable: {message}" for message in unavailable.values()]
     lines.append(f"next: {after}")
     return Outcome(envelope=envelope, text="\n".join(lines))
@@ -622,34 +633,33 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out)
 
 
-def answered(ctx: Context, owner: Owner | None, reply: Sent | Task | Refusal) -> Outcome | Refusal:
-    """A supervisor's answer to send, answer, approve, deny or cancel, as an outcome."""
+def reply_outcome(
+    ctx: Context, owner: Owner | None, reply: Sent | Task | Refusal
+) -> Outcome | Refusal:
+    from delegate.delegate import answered
     from delegate.machine import Sent
 
     if isinstance(reply, Refusal):
         return reply
     if isinstance(reply, Sent):
         after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [reply.task_id])
-        envelope = {"ok": True, "delivery": reply.delivery, "task_id": reply.task_id, "next": after}
-        text = f"{reply.delivery} {reply.task_id}" + (f"\nnext: {after}" if after else "")
-        return Outcome(envelope=envelope, text=text)
-    after = follow(ctx, owner, [reply])
-    if reply.status in UNSETTLED and wakes(ctx, owner):
-        after = ""
-    envelope = {"ok": True, "task": task_json(reply), "next": after}
-    text = f"{reply.id} {reply.status}" + (f"\nnext: {after}" if after else "")
+    else:
+        after = follow(ctx, owner, [reply])
+        if reply.status in UNSETTLED and wakes(ctx, owner):
+            after = ""
+    envelope, text = answered(reply, after)
     return Outcome(envelope=envelope, text=text)
 
 
 def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import send
 
-    text = read_text("send", None)
+    text = read_text("send", args.brief_file)
     if isinstance(text, Refusal):
         return text
     owner = agent_owner(ctx)
     reply = run(send(args.task_id, text, args.mode, owner=owner, services=services_for(ctx)))
-    return answered(ctx, owner, reply)
+    return reply_outcome(ctx, owner, reply)
 
 
 def answer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -661,26 +671,26 @@ def answer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         if isinstance(text, Refusal):
             return text
     reply = run(answer(ctx.store, args.task_id, args.request, text, args.option))
-    return answered(ctx, agent_owner(ctx), reply)
+    return reply_outcome(ctx, agent_owner(ctx), reply)
 
 
 def decide_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import decide
 
     reply = run(decide(ctx.store, args.task_id, args.request, VERDICTS[args.command]))
-    return answered(ctx, agent_owner(ctx), reply)
+    return reply_outcome(ctx, agent_owner(ctx), reply)
 
 
 def cancel_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import cancel
 
-    return answered(ctx, agent_owner(ctx), run(cancel(ctx.store, args.task_id)))
+    return reply_outcome(ctx, agent_owner(ctx), run(cancel(ctx.store, args.task_id)))
 
 
 def close_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import close_thread
 
-    return answered(ctx, agent_owner(ctx), run(close_thread(ctx.store, args.task_id)))
+    return reply_outcome(ctx, agent_owner(ctx), run(close_thread(ctx.store, args.task_id)))
 
 
 def age(seconds: float) -> str:

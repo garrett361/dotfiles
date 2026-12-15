@@ -18,11 +18,13 @@ from delegate.delegate import (
     DelegateRequest,
     Services,
     advice,
+    answered,
     available_targets,
     cancel,
     config_issues,
     delegate,
     delivered,
+    may_request_approval,
     orchestrator_caps,
     outstanding,
     send,
@@ -123,6 +125,7 @@ class TargetResult(TypedDict):
     harness: str
     model: str
     route: str
+    mayRequestApproval: bool
     modeLimit: RuntimeMode
     ignoreModeCeiling: bool
     note: str
@@ -296,19 +299,25 @@ class Tools:
         owner = self.caller(ctx)
         services = self.services
         reply = self.ok(await send(taskId, message, mode, owner=owner, services=services))
+        task_ids = (
+            ([reply.id] if reply.status in UNSETTLED else [])
+            if isinstance(reply, Task)
+            else [reply.task_id]
+        )
+        rendered, _ = answered(reply, self.advice(owner, task_ids) or "")
+        after = str(rendered["next"]) or None
         if isinstance(reply, Task):
-            unsettled = [reply.id] if reply.status in UNSETTLED else []
             return SendResult(
                 taskId=reply.id,
                 delivery=None,
                 status=reply.status,
-                next=self.advice(owner, unsettled),
+                next=after,
             )
         return SendResult(
             taskId=reply.task_id,
             delivery=reply.delivery,
             status=None,
-            next=self.advice(owner, [reply.task_id]),
+            next=after,
         )
 
     async def wait(
@@ -368,6 +377,7 @@ class Tools:
                 model=target.model,
                 route=target.route,
                 modeLimit=target.mode_limit,
+                mayRequestApproval=may_request_approval(target, services.harnesses),
                 ignoreModeCeiling=target.ignore_mode_ceiling,
                 note=target.note,
             )

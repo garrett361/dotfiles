@@ -247,3 +247,30 @@ def test_negative_timeout_is_rejected(world: World) -> None:
             )
 
     assert asyncio.run(scenario()).is_error
+
+
+def test_status_slices_and_wait_without_ids(world: World) -> None:
+    async def scenario() -> None:
+        async with connected(world) as client:
+            started = await call(
+                client,
+                "delegate_task",
+                target="fake",
+                task="@say first\n@say second\n@gate",
+                title="slices",
+            )
+            task_id = started["taskId"]
+            await asyncio.to_thread(
+                world.until,
+                lambda: '"text": "second"' in world.thread_file(task_id, "events.jsonl"),
+            )
+            result = await call(client, "task_status", taskId=task_id, messages="0")
+            assert result["messages"] == ["first"]
+            waiting = asyncio.create_task(call(client, "wait", timeoutMs=3000))
+            await asyncio.to_thread(world.until, lambda: world.logged(task_id, "input=WaitCmd"))
+            world.gate(task_id)
+            result = await waiting
+            assert result["tasks"][0]["taskId"] == task_id
+            assert result["tasks"][0]["status"] == "completed"
+
+    asyncio.run(scenario())

@@ -95,3 +95,82 @@ def test_send_adopts_only_after_owner_exits(world: World) -> None:
     assert not next(
         task for task in second.dg("ls", "--all").json["tasks"] if task["task_id"] == task_id
     )["owner_gone"]
+
+
+def test_send_reads_a_brief_file(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@say first")
+    world.settled(task_id)
+    brief = world.root / "follow.md"
+    brief.write_text("@say from file")
+    sent = orchestrator.dg("send", task_id, "--brief-file", str(brief))
+    assert sent.code == 0, sent
+    assert world.settled(sent.json["task_id"]).result == "from file"
+
+
+def test_answer_option_is_case_insensitive(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@ask choose|Yes|No")
+    world.until(lambda: world.task(task_id).status == "waiting")
+    answer = orchestrator.dg("answer", task_id, "--option", "yEs")
+    assert answer.code == 0, answer
+    assert world.settled(task_id).result == "answer=Yes"
+
+
+def test_capabilities_flags_approval_capable_workers(world: World) -> None:
+    targets = world.orchestrator().dg("capabilities").json["targets"]
+    assert all(target["may_request_approval"] for target in targets)
+
+
+def test_unknown_route_kind_is_a_config_issue(world: World) -> None:
+    from pathlib import Path
+
+    path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    with path.open("a") as config:
+        config.write('\n[routes.invalid]\nkind = "unknown"\n')
+    result = world.orchestrator().dg("config", "check")
+    assert result.code != 0, result
+    assert "invalid_value" in result.stdout
+
+
+def test_reply_rendering_is_shared() -> None:
+    from delegate.delegate import answered
+    from delegate.machine import Sent
+    from delegate.types import TaskId
+
+    envelope, text = answered(Sent(delivery="queued", task_id=TaskId("abcd")), "dg wait abcd")
+    assert envelope["task_id"] == "abcd"
+    assert text == "queued abcd\nnext: dg wait abcd"
+
+
+def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@say done")
+    world.settled(task_id)
+    assert orchestrator.dg("gc", "--older-than", "0s").code == 0
+    assert world.store.exists(task_id)
+    assert orchestrator.dg("close", task_id).code == 0
+    running = orchestrator.delegate("@gate")
+    assert orchestrator.dg("gc", "--older-than", "14d").code == 0
+    assert world.store.exists(task_id)
+    assert orchestrator.dg("gc", "--older-than", "0s").code == 0
+    assert not world.store.exists(task_id)
+    assert world.store.exists(running)
+
+
+def test_schema_correction_succeeds_end_to_end(world: World) -> None:
+    from pathlib import Path
+
+    prompts = world.root / "prompts"
+    (prompts / "base").mkdir(parents=True)
+    (prompts / "base" / "output_rejected.md").write_text('{detail}\n@json {{"x": 3}}\n')
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(f'prompts_dir = "{prompts}"\n' + config.read_text())
+    schema = world.root / "schema.json"
+    schema.write_text('{"type":"object","properties":{"x":{"type":"integer"}},"required":["x"]}')
+    task_id = world.orchestrator().delegate('@json {"x": "bad"}', "--output-schema", str(schema))
+    task = world.settled(task_id)
+    assert task.status == "completed"
+    assert task.result_json == {"x": 3}
+    assert task.usage.turns == 2
+    assert world.store.rejected(task.id)["output"] == '{"x": "bad"}'
