@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import World
 
 from delegate.config import RouteConfig
 from delegate.routes.pricing import route_prices
@@ -110,3 +111,31 @@ def test_unfinished_usage_is_incomplete_until_final(ending: str) -> None:
     assert state.task.usage.incomplete_turns == 0
     assert state.task.usage.input_tokens == 100
     assert state.task.usage.cost_usd == 1
+
+
+@pytest.mark.parametrize("tool", ["task_status", "wait"])
+def test_mcp_refuses_newer_state(world: "World", tool: str) -> None:
+    import asyncio
+
+    from test_failure_paths import in_process
+    from test_mcp import connected, text
+
+    store, _, task = in_process(world, "@say done", lambda: 1)
+    path = store.task_dir(task.id) / "task.json"
+    record = json.loads(path.read_text())
+    record["schema_version"] = 999
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            path.write_text(json.dumps(record))
+            arguments = {"taskId": task.id} if tool == "task_status" else {"taskIds": [task.id]}
+            response = await client.call_tool(tool, arguments)
+            assert response.is_error
+            assert "Upgrade dg to read it; keep the existing state folder." in text(response)
+            assert "Traceback" not in text(response)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        record["schema_version"] = 1
+        path.write_text(json.dumps(record))
