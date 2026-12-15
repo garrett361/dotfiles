@@ -1,0 +1,1 @@
+Message the thread of a delegated task by `taskId`. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished thread starts a new task; returns its `taskId`.

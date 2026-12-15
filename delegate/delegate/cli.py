@@ -141,6 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     hook = add("hook")
     hook.add_argument("harness")
     hook.add_argument("event")
+    add("mcp")
     return parser
 
 
@@ -823,6 +824,30 @@ def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return Outcome(envelope={"ok": True}, text="")
 
 
+def mcp_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate import registry
+    from delegate.config import config_dir
+    from delegate.delegate import Services
+    from delegate.mcp_server import serve
+    from delegate.owner import server_owner
+
+    owner = server_owner(ctx.harnesses, ctx.store, ctx.environ)
+    found = rooted(ctx, None if isinstance(owner, Refusal) else owner)
+    if isinstance(found, Refusal):
+        return found
+    services = Services(
+        config=found.config,
+        store=found.store,
+        harnesses=found.harnesses,
+        routes=registry.routes(found.config),
+        spawn=registry.spawner(found.environ),
+        environ=found.environ,
+        config_dir=config_dir(found.environ),
+    )
+    run(serve(services, owner))
+    return Outcome(envelope={"ok": True}, text="")
+
+
 COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal]] = {
     "capabilities": capabilities,
     "models": models,
@@ -838,6 +863,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "usage": usage_command,
     "gc": gc_command,
     "hook": hook_command,
+    "mcp": mcp_command,
 }
 
 

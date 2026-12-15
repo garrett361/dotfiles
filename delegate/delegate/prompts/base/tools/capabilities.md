@@ -1,0 +1,1 @@
+List targets (harness, model, mode limit, note) and harnesses for `delegate_task`, and the detected orchestrator: your harness, your session, and whether completions wake you. Unavailable entries say what is missing.

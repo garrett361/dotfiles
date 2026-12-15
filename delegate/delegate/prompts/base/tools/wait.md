@@ -1,0 +1,1 @@
+Wait until the tasks settle or one asks something; `any` returns when the first is ready. `timeoutMs`: default 30000, at most 45000. On timeout the tasks keep running: with `next`, end your turn; without, call again. A result already delivered to you comes back without its `summary`; read it with `task_status`.

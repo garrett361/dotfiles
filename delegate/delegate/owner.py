@@ -107,6 +107,26 @@ def find_owner(
     return NOT_FOUND
 
 
+def server_owner(
+    harnesses: Harnesses, store: Store, environ: Mapping[str, str] | None = None
+) -> Owner | Refusal:
+    """An MCP server's owner: the worker thread it runs under, else the parent that started it."""
+    import psutil
+
+    found = find_owner(harnesses, store, environ)
+    if isinstance(found, Owner) and found.parent_thread is not None:
+        return found
+    if isinstance(found, Refusal) and found.kind != NOT_FOUND.kind:
+        return found
+    env = os.environ if environ is None else environ
+    parent = os.getppid()
+    proc = info(psutil.Process(parent))
+    name = None if proc is None else orchestrator_of(proc, harnesses)
+    variable = harnesses[name].orchestrator.session_env if name is not None else None
+    session = env.get(variable) if variable else None
+    return Owner(proc=proc_ref(parent), harness=name, parent_thread=None, session=session)
+
+
 def is_agent(proc: ProcInfo, harnesses: Harnesses) -> bool:
     return supervised_thread(proc.argv) is not None or orchestrator_of(proc, harnesses) is not None
 

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -65,6 +65,7 @@ RESUMES = 3
 SHELL_MARGIN_S = 10
 CANDIDATES = 5
 SEPARATOR = "\n\n"
+TEARDOWN_TIMEOUT_S = 1.0
 
 Spawner = Callable[[ThreadId], bool]
 Verdict = Literal["allow_once", "deny"]
@@ -91,6 +92,19 @@ class DelegateRequest:
 class WaitResult:
     tasks: tuple[Task, ...]
     timed_out: bool
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Services:
+    """What the operations reach besides their arguments, built by the composition root."""
+
+    config: Config
+    store: Store
+    harnesses: Harnesses
+    routes: Mapping[str, Route]
+    spawn: Spawner
+    environ: Mapping[str, str] = field(repr=False)
+    config_dir: Path | None = None
 
 
 def start_supervisor(
@@ -610,6 +624,29 @@ async def cancel(store: Store, task_id: str) -> Sent | Task | Refusal:
         if isinstance(current, Refusal) or current.status in TERMINAL:
             return current
     return outcome(store, task, reply)
+
+
+async def end_thread(store: Store, thread_id: ThreadId) -> None:
+    """Cancel the thread, running or idle; stop its processes if its supervisor does not answer."""
+    supervisor = store.latest(thread_id).supervisor
+    if supervisor is not None and is_running(supervisor):
+        path = socket_path(store.root, thread_id)
+        with contextlib.suppress(Unreachable, TimeoutError):
+            await call(path, CancelRequest(), TEARDOWN_TIMEOUT_S)
+            return
+    procs = [*store.procs(thread_id), *([supervisor] if supervisor is not None else [])]
+    await asyncio.to_thread(stop, procs)
+
+
+async def teardown(store: Store, owner: Owner) -> list[ThreadId]:
+    """Cancel every thread owner started, running or idle; nested threads follow their owners."""
+    key = owner_key(owner)
+    threads = sorted({task.thread_id for task in store.tasks().tasks})
+    mine = [thread_id for thread_id in threads if owner_key(store.thread(thread_id).owner) == key]
+    async with asyncio.TaskGroup() as group:
+        for thread_id in mine:
+            group.create_task(end_thread(store, thread_id))
+    return mine
 
 
 def ready(task: Task) -> bool:
