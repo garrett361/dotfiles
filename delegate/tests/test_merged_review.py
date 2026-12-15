@@ -337,3 +337,25 @@ def test_batch_limits_are_evaluated_once(
         assert isinstance(result, Refusal) and result.kind == "running_limit"
     else:
         assert isinstance(result, tuple) and len(result) == 3
+
+
+def test_route_model_mapping_preserves_frozen_usage(world: World) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.delegate import mapped_model, usage
+
+    store, deps, task = in_process(world, "@say done", lambda: 1)
+    thread = store.thread(task.thread_id)
+    route = RouteConfig(
+        name=thread.target.route, kind="direct", models={thread.target.model: "new"}
+    )
+    config = replace(deps.config, routes={route.name: route})
+    assert mapped_model(thread.target, config) == "new"
+    assert mapped_model(thread.target, None) == thread.target.model
+    _, buckets = usage(store, None, config=config)
+    assert buckets[0].model == thread.usage_model
+    store.save(replace(thread, usage_model=None))
+    _, buckets = usage(store, None, config=config)
+    assert buckets[0].model == "new"

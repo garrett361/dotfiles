@@ -593,6 +593,11 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
     return await launch(task, services)
 
 
+def mapped_model(target: Target, config: Config | None) -> str:
+    route = config.routes.get(target.route) if config is not None else None
+    return route.models.get(target.model, target.model) if route is not None else target.model
+
+
 def create_prepared(
     req: DelegateRequest,
     checked: Prepared,
@@ -615,9 +620,7 @@ def create_prepared(
         depth=depth,
         max_depth=max_depth,
         created=now,
-        usage_model=config.routes[target.route].models.get(target.model, target.model)
-        if target.route in config.routes
-        else target.model,
+        usage_model=mapped_model(target, config),
         limits=limits,
         config_dir=config_dir if parent is None else parent.config_dir,
     )
@@ -1393,12 +1396,7 @@ def usage(
     entries, _ = listed(store, owner, members)
     groups: dict[tuple[str, str], list[Task]] = {}
     for task, thread in entries:
-        route = config.routes.get(thread.target.route) if config is not None else None
-        model = thread.usage_model or (
-            route.models.get(thread.target.model, thread.target.model)
-            if route is not None
-            else thread.target.model
-        )
+        model = thread.usage_model or mapped_model(thread.target, config)
         groups.setdefault((thread.target.harness, model), []).append(task)
     buckets = tuple(
         Bucket(
