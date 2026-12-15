@@ -1,6 +1,5 @@
 """prime-agent: its command, capabilities and orchestrator role."""
 
-import asyncio
 import contextlib
 import json
 import subprocess
@@ -17,6 +16,7 @@ from delegate.harnesses.acp import (
     MethodSteering,
     as_dict,
     as_list,
+    run_command,
     text_of,
 )
 from delegate.harnesses.base import (
@@ -45,7 +45,7 @@ INJECTED = "injected"
 STEERING_META = "steering"
 DAEMON_MODE = "daemon"
 ACTIVE_STATES = frozenset({"active", "hidden"})
-COMMAND_TIMEOUT_S = 30.0
+QUERY_TIMEOUT_S = 30.0
 
 
 def option_env(options: Mapping[str, str]) -> dict[str, str]:
@@ -55,23 +55,6 @@ def option_env(options: Mapping[str, str]) -> dict[str, str]:
         SESSION_DIR_ENV: options.get(SESSION_DIR_OPTION),
     }
     return {name: value for name, value in found.items() if value}
-
-
-async def run(argv: list[str], env: Mapping[str, str] | None = None) -> tuple[int, str]:
-    process = await asyncio.create_subprocess_exec(
-        *argv,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=None if env is None else dict(env),
-    )
-    try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), COMMAND_TIMEOUT_S)
-    except TimeoutError:
-        process.kill()
-        await process.wait()
-        return -1, ""
-    return process.returncode or 0, stdout.decode(errors="replace")
 
 
 def model_pair(value: str) -> tuple[str, str] | None:
@@ -132,7 +115,7 @@ class PrimeAgentWorker(AcpWorker):
                 [self.binary, "skills", "--json"],
                 capture_output=True,
                 text=True,
-                timeout=COMMAND_TIMEOUT_S,
+                timeout=QUERY_TIMEOUT_S,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -168,7 +151,7 @@ class PrimeAgentWorker(AcpWorker):
 
     async def listed(self, spec: SessionSpec, native_id: str) -> Json | None:
         """This session's entry in prime-agent list --json, matched by its long session id."""
-        code, stdout = await run([self.binary, "list", "--json"], self.env(spec))
+        code, stdout = await run_command([self.binary, "list", "--json"], self.env(spec))
         if code != 0:
             return None
         with contextlib.suppress(json.JSONDecodeError):
@@ -188,7 +171,7 @@ class PrimeAgentWorker(AcpWorker):
     async def release(self, session: AcpSession) -> None:
         """Stop the daemon session dg created: sessions outlive their client until stopped."""
         if session.agent_id:
-            await run([self.binary, "stop", session.agent_id], self.env(session.spec))
+            await run_command([self.binary, "stop", session.agent_id], self.env(session.spec))
 
 
 def flag(argv: tuple[str, ...], name: str) -> str | None:
@@ -198,6 +181,8 @@ def flag(argv: tuple[str, ...], name: str) -> str | None:
 
 
 class PrimeAgentOrchestrator(OrchestratorRole):
+    session_env = SESSION_ENV
+
     @override
     def capabilities(self, version: str) -> OrchestratorCapabilities:
         return OrchestratorCapabilities(
@@ -215,10 +200,6 @@ class PrimeAgentOrchestrator(OrchestratorRole):
         return flag(proc.argv, "--mode") != DAEMON_MODE
 
     @override
-    def session_id(self, environ: Mapping[str, str]) -> str | None:
-        return environ.get(SESSION_ENV)
-
-    @override
     def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
         return "full-access", None
 
@@ -226,7 +207,7 @@ class PrimeAgentOrchestrator(OrchestratorRole):
     async def push(self, owner: Owner, text: str) -> None:
         if not owner.session:
             raise HarnessError("protocol")
-        code, _ = await run([BINARY, "send", owner.session, text])
+        code, _ = await run_command([BINARY, "send", owner.session, text])
         if code != 0:
             raise HarnessError("protocol")
 
@@ -238,7 +219,7 @@ def installed_version(binary: str) -> str:
             [binary, "--version"],
             capture_output=True,
             text=True,
-            timeout=COMMAND_TIMEOUT_S,
+            timeout=QUERY_TIMEOUT_S,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):

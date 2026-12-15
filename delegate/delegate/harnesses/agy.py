@@ -1,6 +1,5 @@
 """Antigravity's agy: its command, capabilities and orchestrator role."""
 
-import asyncio
 import json
 import os
 import re
@@ -18,6 +17,7 @@ from delegate.harnesses.acp import (
     PromptSteering,
     as_dict,
     as_list,
+    run_command,
     text_of,
 )
 from delegate.harnesses.base import (
@@ -68,7 +68,7 @@ STARTUP_MODES: Mapping[str, RuntimeMode] = {
     "plan": "approval-required",
 }
 WORKER_MODES: tuple[RuntimeMode, ...] = ("approval-required", "auto-accept-edits", "full-access")
-COMMAND_TIMEOUT_S = 30.0
+QUERY_TIMEOUT_S = 30.0
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -222,6 +222,8 @@ def flag(argv: tuple[str, ...], name: str) -> str | None:
 
 
 class AgyOrchestrator(OrchestratorRole):
+    session_env = CONVERSATION_ENV
+
     @override
     def capabilities(self, version: str) -> OrchestratorCapabilities:
         return OrchestratorCapabilities(
@@ -237,10 +239,6 @@ class AgyOrchestrator(OrchestratorRole):
         return bool(proc.argv) and Path(proc.argv[0]).name == BINARY
 
     @override
-    def session_id(self, environ: Mapping[str, str]) -> str | None:
-        return environ.get(CONVERSATION_ENV)
-
-    @override
     def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
         """Only startup flags show agy's mode; default mode asks before acting, as T3 maps it."""
         if SKIP_PERMISSIONS in proc.argv:
@@ -254,22 +252,7 @@ class AgyOrchestrator(OrchestratorRole):
         """agentapi send-message, which needs the agy shell's server address and token."""
         if not owner.session or not os.environ.get(LANGUAGE_SERVER_ENV):
             raise HarnessError("protocol")
-        process = await asyncio.create_subprocess_exec(
-            BINARY,
-            "agentapi",
-            "send-message",
-            owner.session,
-            text,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
-            code = await asyncio.wait_for(process.wait(), COMMAND_TIMEOUT_S)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            raise HarnessError("protocol") from None
+        code, _ = await run_command([BINARY, "agentapi", "send-message", owner.session, text])
         if code != 0:
             raise HarnessError("protocol")
 
@@ -281,7 +264,7 @@ def installed_version(binary: str) -> str:
             [binary, "--version"],
             capture_output=True,
             text=True,
-            timeout=COMMAND_TIMEOUT_S,
+            timeout=QUERY_TIMEOUT_S,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):

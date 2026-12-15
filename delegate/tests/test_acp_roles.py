@@ -90,9 +90,9 @@ def test_orchestrators_know_their_own_processes() -> None:
     assert PRIME_AGENT.orchestrator.is_me(proc("/opt/releases/0.10.8/prime-agent", "worker"))
     daemon = proc("/opt/prime-agent", "--mode", "daemon", "--daemon-socket", "/tmp/d.sock")
     assert not PRIME_AGENT.orchestrator.is_me(daemon)
-    assert AGY.orchestrator.session_id({"ANTIGRAVITY_CONVERSATION_ID": "c1"}) == "c1"
-    session = {"PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID": "a1"}
-    assert PRIME_AGENT.orchestrator.session_id(session) == "a1"
+    assert AGY.orchestrator.session_env == "ANTIGRAVITY_CONVERSATION_ID"
+    session = "PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID"
+    assert PRIME_AGENT.orchestrator.session_env == session
 
 
 def test_agy_orchestrator_mode_comes_from_its_startup_flags() -> None:

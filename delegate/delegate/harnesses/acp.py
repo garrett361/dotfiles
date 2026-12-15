@@ -57,7 +57,8 @@ PROTOCOL_VERSION = 1
 CLIENT_INFO = {"name": "dg", "version": "1"}
 RECORD_ENV = "DG_RECORD_DIR"
 START_TIMEOUT_S = 120.0
-SETTLE_TIMEOUT_S = 15.0
+SETTLE_TIMEOUT_S = 5.0
+COMMAND_TIMEOUT_S = 8.0
 AUTH_REQUIRED = -32000
 CANCELLED: Json = {"outcome": {"outcome": "cancelled"}}
 READ_KINDS = frozenset({"read", "search", "think"})
@@ -295,6 +296,26 @@ def passed_env(options: Mapping[str, str]) -> dict[str, str]:
     """The variables a target's *_env options name, copied from dg's own environment."""
     names = [name for key, name in options.items() if key.endswith(PASS_SUFFIX)]
     return {name: os.environ[name] for name in names if name in os.environ}
+
+
+async def run_command(argv: Sequence[str], env: Mapping[str, str] | None = None) -> tuple[int, str]:
+    """Run a harness's own command line within an effect's time, killing it if it overstays."""
+    process = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=None if env is None else dict(env),
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), COMMAND_TIMEOUT_S)
+    except TimeoutError:
+        return -1, ""
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    return process.returncode or 0, stdout.decode(errors="replace")
 
 
 def recorder(spec: SessionSpec, harness: str) -> Recorder | None:
