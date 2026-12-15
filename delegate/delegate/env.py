@@ -36,6 +36,9 @@ def worker_env(
     clean |= {name: env[name] for name in OWN if name in env}
     clean |= route.env
     clean |= {
+        "DG_TARGET": thread.target.name or "",
+        "DG_HARNESS": thread.target.harness,
+        "DG_MODEL": thread.target.model,
         "DG_THREAD_ID": thread.id,
         "DG_TASK_ID": task_id,
         "DG_DEPTH": str(thread.depth),
