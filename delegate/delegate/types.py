@@ -16,7 +16,6 @@ RequestId = NewType("RequestId", str)
 CallId = NewType("CallId", str)
 
 SendMode = Literal["auto", "queue", "steer", "restart"]
-SEND_MODES: tuple[SendMode, ...] = get_args(SendMode)
 SendDelivery = Literal["started", "queued", "steered", "restarted"]
 
 FailureKind = Literal[
