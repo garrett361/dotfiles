@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 import sys
 import time
@@ -166,3 +167,10 @@ def test_a_worker_pointing_at_a_config_that_ignores_the_ceiling_keeps_its_parent
         "approval-required",
         "approval-required",
     )
+
+
+def test_a_test_orchestrator_runs_outside_the_test_process_tree(world: World) -> None:
+    ancestry = "import psutil; print(' '.join(str(p.pid) for p in psutil.Process().parents()))"
+    ran = world.orchestrator().request({"argv": [sys.executable, "-c", ancestry]})
+    assert ran["code"] == 0, ran
+    assert str(os.getpid()) not in ran["stdout"].split()

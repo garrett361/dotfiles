@@ -4,7 +4,7 @@ import json
 import sys
 from collections.abc import AsyncIterator
 
-from conftest import World, exited
+from conftest import World, detached, exited
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.types import CallToolResult, TextContent
@@ -22,12 +22,9 @@ INBOX = "mcp-inbox.jsonl"
 async def connected(world: World) -> AsyncIterator[Client]:
     """dg mcp as the fake orchestrator's child, its stdio wired to this client."""
     server = [sys.executable, "-m", "delegate", "mcp"]
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", FAKE, "orchestrator", "--inbox", str(world.root / INBOX), "--mcp", *server],
-        env=world.env,
-        cwd=world.root,
-    )
+    orchestrator = [sys.executable, "-m", FAKE, "orchestrator", "--inbox", str(world.root / INBOX)]
+    command, *args = detached([*orchestrator, "--mcp", *server], world.root / "mcp.pid")
+    params = StdioServerParameters(command=command, args=args, env=world.env, cwd=world.root)
     async with Client(params, read_timeout_seconds=60) as client:
         yield client
 

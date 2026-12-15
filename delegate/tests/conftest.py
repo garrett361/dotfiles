@@ -1,5 +1,6 @@
 """A temporary dg world and a fake orchestrator that runs dg commands as its children."""
 
+import contextlib
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +22,21 @@ from delegate.store import Store, is_running
 from delegate.types import ProcRef, TaskId
 
 FAKE = "delegate.harnesses.fake"
+SHELL = Path(__file__).with_name("shell.py")
 SETTLE_S = 15.0
+DETACH = (
+    "import os, sys\n"
+    "pid = os.fork()\n"
+    "if pid == 0:\n"
+    "    os.setsid()\n"
+    "    os.execv(sys.argv[2], sys.argv[2:])\n"
+    "open(sys.argv[1], 'w').write(str(pid))\n"
+)
+
+
+def detached(argv: list[str], pid_file: Path) -> list[str]:
+    """argv as an orphan in its own session, so no process above this one is in its lineage."""
+    return [sys.executable, "-c", DETACH, str(pid_file), *argv]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -42,6 +58,7 @@ class World:
     runtime: Path
     env: dict[str, str]
     orchestrators: list["Orchestrator"] = field(default_factory=list)
+    shells: list["Shell"] = field(default_factory=list)
 
     @property
     def store(self) -> Store:
@@ -69,6 +86,12 @@ class World:
     def orchestrator(self, *flags: str, env: dict[str, str] | None = None) -> "Orchestrator":
         found = Orchestrator(self, flags, env or {})
         self.orchestrators.append(found)
+        return found
+
+    def shell(self) -> "Shell":
+        """The user's own shell: no agent among its parents."""
+        found = Shell(self, [sys.executable, str(SHELL)], {})
+        self.shells.append(found)
         return found
 
     def task(self, task_id: str) -> Task:
@@ -123,20 +146,23 @@ class World:
         return True
 
 
-class Orchestrator:
-    """A fake orchestrator process; dg runs as its child, as from an agent's shell tool."""
+class Shell:
+    """A process outside this test's process tree that runs each command it is sent as its child."""
 
-    def __init__(self, world: World, flags: tuple[str, ...], env: dict[str, str]) -> None:
+    def __init__(self, world: World, argv: list[str], env: dict[str, str]) -> None:
+        import psutil
+
         self.world = world
-        self.inbox_path = world.root / f"inbox-{len(world.orchestrators)}.jsonl"
-        argv = [sys.executable, "-m", FAKE, "orchestrator", "--inbox", str(self.inbox_path)]
+        pid_file = world.root / f"{uuid.uuid4().hex}.pid"
         self.process = subprocess.Popen(
-            [*argv, *flags],
+            detached(argv, pid_file),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
             env={**world.env, **env},
         )
+        self.process.wait()
+        self.proc = psutil.Process(int(pid_file.read_text()))
 
     def request(self, payload: dict) -> dict:
         assert self.process.stdin is not None and self.process.stdout is not None
@@ -148,6 +174,34 @@ class Orchestrator:
         argv = [sys.executable, "-m", "delegate", *args, *(["--json"] if json_output else [])]
         answer = self.request({"argv": argv, "input": input})
         return Ran(code=answer["code"], stdout=answer["stdout"], stderr=answer["stderr"])
+
+    def kill(self) -> None:
+        import psutil
+
+        with contextlib.suppress(psutil.NoSuchProcess):
+            self.proc.kill()
+        self.world.until(self.gone)
+        for stream in (self.process.stdin, self.process.stdout):
+            if stream is not None:
+                stream.close()
+
+    def gone(self) -> bool:
+        """Exited, or a zombie its adoptive parent has not reaped yet."""
+        import psutil
+
+        try:
+            return not self.proc.is_running() or self.proc.status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return True
+
+
+class Orchestrator(Shell):
+    """A fake orchestrator process; dg runs as its child, as from an agent's shell tool."""
+
+    def __init__(self, world: World, flags: tuple[str, ...], env: dict[str, str]) -> None:
+        self.inbox_path = world.root / f"inbox-{len(world.orchestrators)}.jsonl"
+        argv = [sys.executable, "-m", FAKE, "orchestrator", "--inbox", str(self.inbox_path)]
+        super().__init__(world, [*argv, *flags], env)
 
     def background(self, *args: str, input: str | None = None) -> int:
         argv = [sys.executable, "-m", "delegate", *args, "--json"]
@@ -169,14 +223,6 @@ class Orchestrator:
         ran = self.dg("delegate", target, "--title", "t", *flags, input=brief)
         assert ran.code == 0, ran
         return ran.json["task_id"]
-
-    def kill(self) -> None:
-        if self.process.poll() is None:
-            self.process.kill()
-        self.process.wait()
-        for stream in (self.process.stdin, self.process.stdout):
-            if stream is not None:
-                stream.close()
 
 
 def exited(proc: ProcRef) -> bool:
@@ -207,8 +253,8 @@ def world(tmp_path: Path) -> Iterator[World]:
     try:
         yield found
     finally:
-        for orchestrator in found.orchestrators:
-            orchestrator.kill()
+        for shell in [*found.orchestrators, *found.shells]:
+            shell.kill()
         if Path(env["DG_STATE_DIR"]).exists() and not found.all_gone():
             stop(found.running())
         shutil.rmtree(runtime, ignore_errors=True)

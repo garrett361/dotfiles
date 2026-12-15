@@ -1,7 +1,5 @@
 import io
 import json
-import os
-import pty
 import sys
 from pathlib import Path
 
@@ -29,11 +27,9 @@ def plain_shell(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
     return world
 
 
-def test_delegate_without_an_agent_owner_is_refused(
-    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sys, "stdin", io.StringIO("@say hi"))
-    code, envelope = run_main(["delegate", "fake"], capsys, monkeypatch)
+def test_delegate_without_an_agent_owner_is_refused(world: World) -> None:
+    ran = world.shell().dg("delegate", "fake", input="@say hi")
+    code, envelope = ran.code, ran.json
     assert code == 5
     assert envelope["ok"] is False
     assert envelope["error"]["kind"] == "owner_not_found"
@@ -137,21 +133,9 @@ def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
 
 def in_terminal(world: World, argv: list[str]) -> tuple[int, str]:
     """Run dg with a controlling terminal, as the user would from their own shell."""
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.execve(sys.executable, [sys.executable, "-m", "delegate", *argv], world.env)
-    chunks = []
-    while True:
-        try:
-            chunk = os.read(fd, 4096)
-        except OSError:
-            break
-        if not chunk:
-            break
-        chunks.append(chunk)
-    _, status = os.waitpid(pid, 0)
-    os.close(fd)
-    return os.waitstatus_to_exitcode(status), b"".join(chunks).decode()
+    request = {"argv": [sys.executable, "-m", "delegate", *argv], "terminal": True}
+    ran = world.shell().request(request)
+    return ran["code"], ran["stdout"]
 
 
 def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
