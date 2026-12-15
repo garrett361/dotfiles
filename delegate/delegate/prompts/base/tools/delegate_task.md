@@ -3,3 +3,5 @@ Start one worker with only `task`. No parent history. `target`: a name from `cap
 Set group to collect related tasks under an owner-scoped name.
 
 Use after (CLI: --after ID,ID) to start only when every input settles, including failures and cancellations. Input results and manifest.json are written under the task scratch inputs folder.
+
+Set a task deadline with --timeout DURATION (seconds, or s/m/h/d suffix), or taskTimeoutMs in MCP. It cancels the task when its lifetime reaches the limit, including time waiting for inputs.

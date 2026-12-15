@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import difflib
 import json
+import math
 import os
 import select
 import shutil
@@ -93,6 +94,7 @@ class DelegateRequest:
     output_schema: Mapping[str, object] | None = None
     request_id: RequestId | None = None
     group: str | None = None
+    timeout_s: float | None = None
     after: tuple[TaskId, ...] = ()
 
 
@@ -374,6 +376,8 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     """Validate every option before allocating task or thread records."""
     config, store, harnesses = services.config, services.store, services.harnesses
     routes, environ = services.routes, services.environ
+    if req.timeout_s is not None and (not math.isfinite(req.timeout_s) or req.timeout_s <= 0):
+        return Refusal(kind="bad_arguments", fields={"detail": str(req.timeout_s)})
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):
         return Refusal(kind="bad_arguments", fields={"detail": req.group})
     for task_id in req.after:
@@ -455,7 +459,7 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         created = new_task(
             task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
         )
-        task = replace(created, supervisor=proc_ref(), after=req.after)
+        task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.timeout_s)
         prompt = first_prompt(req, owner, target, config)
         store.create(thread, task, req.brief, prompt, req.output_schema)
         if req.group is not None:

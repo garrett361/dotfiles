@@ -255,11 +255,13 @@ class Tools:
         clientRequestId: ClientRequestId | None = None,
         group: str | None = None,
         after: tuple[str, ...] = (),
+        taskTimeoutMs: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None,
     ) -> TaskResult:
         owner = self.caller(ctx)
         request = DelegateRequest(
             brief=task,
             group=group,
+            timeout_s=taskTimeoutMs / MS_PER_S if taskTimeoutMs is not None else None,
             after=tuple(TaskId(task_id) for task_id in after),
             title=title or title_of(task),
             cwd=working_dir(cwd),

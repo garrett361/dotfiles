@@ -178,3 +178,27 @@ def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
     rows = owner.dg("ls", "--pending").json["tasks"]
     assert {row["task_id"] for row in rows} == {done, active, question}
     assert other not in {row["task_id"] for row in rows}
+
+
+def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
+    owner = world.orchestrator()
+    started = owner.dg("delegate", "fake", "--timeout", "1s", input="@gate")
+    assert started.code == 0, started
+    task_id = started.json["task_id"]
+    assert world.settled(task_id).status == "cancelled"
+    dependency = owner.delegate("@gate")
+    reducer = owner.dg(
+        "delegate", "fake", "--after", dependency, "--timeout", "1s", input="@say late"
+    )
+    assert reducer.code == 0, reducer
+    assert world.settled(reducer.json["task_id"]).status == "cancelled"
+    assert world.task(dependency).status == "running"
+
+
+def test_invalid_deadline_is_refused_before_creation(world: World) -> None:
+    owner = world.orchestrator()
+    for duration in ("-1", "0", "nan", "inf", "bad"):
+        result = owner.dg("delegate", "fake", "--timeout", duration, input="@say no")
+        assert result.code != 0, result
+    assert world.store.tasks().tasks == ()
+    assert list(world.store.tasks_dir.iterdir()) == []

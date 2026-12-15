@@ -118,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("--request-id")
     delegate.add_argument("--brief-file", type=Path, action="append")
     delegate.add_argument("--wait", action="store_true")
-    delegate.add_argument("--timeout", type=float)
+    delegate.add_argument("--timeout")
     status = add("status")
     status.add_argument("task_id")
     status.add_argument("--messages")
@@ -553,6 +553,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         brief=brief,
         title=title,
         group=args.group,
+        timeout_s=task_duration(args.timeout) if args.timeout is not None else None,
         after=tuple(TaskId(value) for value in args.after.split(",")) if args.after else (),
         cwd=args.cwd.resolve(),
         target=args.target[0] if args.target else None,
@@ -576,7 +577,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             return tasks
         ids = [task.id for task in tasks]
         if args.wait:
-            result = run(wait(ctx.store, ids, any_=False, timeout_s=args.timeout))
+            result = run(wait(ctx.store, ids, any_=False, timeout_s=None))
             if isinstance(result, Refusal):
                 return result
             return tasks_outcome(ctx, owner, result.tasks, result.timed_out)
@@ -585,7 +586,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(task, Refusal):
         return task
     if args.wait:
-        result = run(wait(ctx.store, [task.id], any_=False, timeout_s=args.timeout))
+        result = run(wait(ctx.store, [task.id], any_=False, timeout_s=None))
         if isinstance(result, Refusal):
             return result
         return tasks_outcome(ctx, owner, result.tasks, result.timed_out)
@@ -901,6 +902,19 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "buckets": [bucket_json(bucket) for bucket in buckets],
     }
     return Outcome(envelope=envelope, text="\n".join(lines))
+
+
+def task_duration(text: str) -> float:
+    import math
+
+    try:
+        scale = DURATION_UNITS.get(text[-1:], 1)
+        value = float(text[:-1] if text[-1:] in DURATION_UNITS else text) * scale
+    except ValueError as error:
+        raise BadArguments(text) from error
+    if not math.isfinite(value) or value <= 0:
+        raise BadArguments(text)
+    return value
 
 
 def duration_s(text: str) -> float:

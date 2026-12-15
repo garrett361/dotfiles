@@ -239,7 +239,18 @@ class Shell:
     async def run(self, state: ThreadState) -> ThreadState:
         """Feed inputs to step() until the thread ends and its failures are stepped."""
         while state.phase != "ended" or self.backlog:
-            item = self.backlog.popleft() if self.backlog else await self.inputs.get()
+            remaining = None
+            if state.task.status not in TERMINAL and state.task.timeout_s is not None:
+                remaining = max(0, state.task.created + state.task.timeout_s - self.deps.clock())
+            if remaining == 0:
+                item = CancelCmd(call=CallId("timeout"), task_id=state.task.id)
+            elif self.backlog:
+                item = self.backlog.popleft()
+            else:
+                try:
+                    item = await asyncio.wait_for(self.inputs.get(), remaining)
+                except TimeoutError:
+                    item = CancelCmd(call=CallId("timeout"), task_id=state.task.id)
             if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
                 continue
             if isinstance(item, (WaitCmd, WatchCmd)) and item.task_id != state.task.id:
