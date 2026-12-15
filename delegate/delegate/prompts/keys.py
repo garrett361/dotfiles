@@ -105,6 +105,8 @@ USAGE_FIELDS = frozenset(
         "cache_write_tokens",
         "output_tokens",
         "reasoning_tokens",
+        "reasoning_cost_usd",
+        "reasoning_output_share",
         "cost_usd",
         "notional_usd",
         "flags",

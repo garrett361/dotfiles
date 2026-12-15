@@ -109,6 +109,12 @@ TOTALS = {
 def test_turn_totals_keep_subscription_usage_out_of_real_dollars(
     turn: Usage, expected: UsageTotals
 ) -> None:
+    expected = replace(
+        expected,
+        unknown_reasoning_turns=int(turn.reasoning_tokens is None),
+        unpriced_reasoning_turns=int(turn.reasoning_tokens is None or turn.model not in PRICES),
+        reasoning_cost_usd=0.00003 if turn.reasoning_tokens == 3 else 0.0,
+    )
     assert turn_totals(turn, PRICES) == expected
 
 
@@ -122,6 +128,9 @@ def test_totals_sum_across_tasks_threads_and_trees() -> None:
         input_tokens=5_000_000,
         output_tokens=1_000_000,
         reasoning_tokens=7,
+        unknown_reasoning_turns=4,
+        unpriced_reasoning_turns=4,
+        reasoning_cost_usd=0.00007,
         cost_usd=14.0,
         notional_usd=2.0,
         unpriced_turns=2,

@@ -366,8 +366,10 @@ def usage_field(ctx: Context, usage: UsageTotals) -> str:
 
 def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
     from delegate.prompts.render import cost_text
+    from delegate.usage import reasoning_details
 
     usage = bucket.usage
+    reasoning = reasoning_details(usage)
     flags = ""
     if usage.unpriced_turns or usage.incomplete_turns:
         flags = say(
@@ -386,7 +388,17 @@ def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
         cache_read_tokens=usage.cache_read_tokens,
         cache_write_tokens=usage.cache_write_tokens,
         output_tokens=usage.output_tokens,
-        reasoning_tokens=usage.reasoning_tokens,
+        reasoning_tokens=reasoning["reasoning_tokens"]
+        if reasoning["reasoning_tokens"] is not None
+        else "unknown",
+        reasoning_cost_usd=cost_text(
+            usage.reasoning_cost_usd, bool(usage.unpriced_reasoning_turns)
+        ),
+        reasoning_output_share=(
+            f"{reasoning['reasoning_output_share']:.1%}"
+            if reasoning["reasoning_output_share"] is not None
+            else "unknown"
+        ),
         cost_usd=cost_text(usage.cost_usd, usage.unpriced_turns > 0),
         notional_usd=cost_text(usage.notional_usd, usage.unpriced_turns > 0),
         flags=flags,
@@ -394,11 +406,14 @@ def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
 
 
 def bucket_json(bucket: Bucket) -> dict[str, object]:
+    from delegate.usage import reasoning_details
+
     return {
         "harness": bucket.harness,
         "model": bucket.model,
         "tasks": bucket.tasks,
         **asdict(bucket.usage),
+        **reasoning_details(bucket.usage),
     }
 
 
