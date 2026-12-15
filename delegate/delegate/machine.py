@@ -130,6 +130,11 @@ class Reown:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class Deadline:
+    pass
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class OwnerGone:
     pass
 
@@ -258,6 +263,7 @@ Input = (
     | WatchCmd
     | WaitGone
     | OwnerGone
+    | Deadline
     | IdleTick
     | SessionOpened
     | OutputChecked
@@ -410,6 +416,13 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return cancel_queued(state, command)
         case _, CancelCmd() as command:
             return stop(state, "cancelled", command.call, caps)
+        case _, Deadline():
+            task = replace(
+                state.task, status="cancelled", failure="deadline", pending=(), delivery="pending"
+            )
+            after, effects = end(state, task, caps, push=True)
+            interrupt = (Interrupt(),) if state.phase == "running" else ()
+            return after, (*interrupt, *effects)
         case _, OwnerGone():
             return stop(state, "interrupted", None, caps)
         case "idle" | "closed", IdleTick() as tick if state.idle_since is None:
@@ -503,7 +516,7 @@ def announce(state: ThreadState, caps: Caps, *, push: bool) -> Step:
     if notices:
         return after, (Record(task=task), *notices)
     if push and caps.can_push:
-        task = replace(task, delivery="pushed") if settled else task
+        task = replace(task, delivery="pushed") if settled and task.failure != "deadline" else task
         return replace(after, task=task), (Record(task=task), Push(task=task))
     return after, (Record(task=task),)
 

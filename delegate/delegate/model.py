@@ -26,7 +26,7 @@ Status = Literal[
 TERMINAL: frozenset[Status] = frozenset({"completed", "failed", "cancelled", "interrupted"})
 Delivery = Literal["pending", "pushed", "read"]
 Role = Literal["implementation", "research", "review", "design", "test", "general"]
-Failure = FailureKind | Literal["supervisor_lost", "output_invalid"]
+Failure = FailureKind | Literal["supervisor_lost", "output_invalid", "deadline"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -97,7 +97,11 @@ class Task:
     thread_phase: Literal["closed", "ended"] = "closed"
 
     def __post_init__(self) -> None:
-        if self.failure is not None and self.status != "failed":
+        if (
+            self.failure is not None
+            and self.status != "failed"
+            and (self.status, self.failure) != ("cancelled", "deadline")
+        ):
             raise ValueError("failure", self.status)
         if self.reset_at is not None and self.failure != "usage_limit":
             raise ValueError("reset_at", self.failure)

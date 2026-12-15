@@ -187,6 +187,9 @@ def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
     assert started.code == 0, started
     task_id = started.json["task_id"]
     assert world.settled(task_id).status == "cancelled"
+    world.until(lambda: any(task_id in row.get("text", "") for row in owner.inbox()))
+    assert len([row for row in owner.inbox() if task_id in row.get("text", "")]) == 1
+    assert task_id in {row["task_id"] for row in owner.dg("ls", "--pending").json["tasks"]}
     dependency = owner.delegate("@gate")
     reducer = owner.dg(
         "delegate", "fake", "--after", dependency, "--timeout", "1s", input="@say late"

@@ -1205,3 +1205,17 @@ def test_a_failed_delivery_after_starting_the_next_task_stays_recoverable() -> N
     recovered, effects = step(after, EffectFailed(effect=pushed, kind="crashed"), CAPS)
     assert recovered.task.id == NEXT_ID
     assert effects == (Record(task=replace(pushed.task, delivery="pending")),)
+
+
+def test_deadline_is_unread_and_distinct_from_manual_cancel() -> None:
+    from delegate.machine import Deadline
+
+    after, effects = step(TURN, Deadline(), CAPS)
+    assert after.task.status == "cancelled"
+    assert after.task.delivery == "pending"
+    assert after.task.failure == "deadline"
+    assert len([effect for effect in effects if isinstance(effect, Push)]) == 1
+    manual, effects = step(TURN, CancelCmd(call=CALL), CAPS)
+    assert manual.task.delivery == "read"
+    assert manual.task.failure is None
+    assert not any(isinstance(effect, Push) for effect in effects)

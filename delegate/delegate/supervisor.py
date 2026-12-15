@@ -42,6 +42,7 @@ from delegate.machine import (
     Check,
     Close,
     CloseCmd,
+    Deadline,
     Effect,
     EffectFailed,
     IdleTick,
@@ -248,14 +249,14 @@ class Shell:
             if state.task.status not in TERMINAL and state.task.timeout_s is not None:
                 remaining = max(0, state.task.created + state.task.timeout_s - self.deps.clock())
             if remaining == 0:
-                item = CancelCmd(call=CallId("timeout"), task_id=state.task.id)
+                item = Deadline()
             elif self.backlog:
                 item = self.backlog.popleft()
             else:
                 try:
                     item = await asyncio.wait_for(self.inputs.get(), remaining)
                 except TimeoutError:
-                    item = CancelCmd(call=CallId("timeout"), task_id=state.task.id)
+                    item = Deadline()
             if isinstance(item, IdleTick) and state.task.status == "starting" and state.task.after:
                 continue
             if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
