@@ -281,7 +281,7 @@ class Shell:
             case Open():
                 await self.open(state.task.id)
             case Prompt(text=text):
-                await self.session().prompt(text)
+                await self.session().prompt(text, self.deps.store.schema(state.task.id))
             case Steer(send=send):
                 steering = self.session().steering
                 if steering is None:

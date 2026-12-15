@@ -322,7 +322,7 @@ async def delegate(
     )
     if isinstance(target, Refusal):
         return target
-    if not route_up(routes.get(target.route)):
+    if not await route_up(routes.get(target.route)):
         return Refusal(kind="route_down", fields={"route": target.route})
     harness = harnesses[target.harness]
     caps = harness.worker.capabilities(harness.version())
@@ -392,12 +392,12 @@ async def delegate(
     return store.task(task.id)
 
 
-def route_up(route: Route | None) -> bool:
+async def route_up(route: Route | None) -> bool:
     """Whether the target's route can serve a worker now: its translator, if any, answers."""
     if route is None:
         return False
     try:
-        asyncio.run(route.health())
+        await route.health()
     except RouteDown:
         return False
     return True

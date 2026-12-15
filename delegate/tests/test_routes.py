@@ -162,7 +162,10 @@ def dg(env: dict[str, str], *args: str) -> dict:
     return json.loads(ran.stdout)
 
 
-def test_dg_route_starts_one_translator_that_maps_names_and_stops_it(world: World) -> None:
+@pytest.mark.parametrize("explicit_config", [False, True])
+def test_dg_route_starts_one_translator_that_maps_names_and_stops_it(
+    world: World, explicit_config: bool
+) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -177,10 +180,15 @@ def test_dg_route_starts_one_translator_that_maps_names_and_stops_it(world: Worl
         'models = { "gemini-x" = "upstream-x" }\n',
     )
     env = {**world.env, "EXAMPLE_API_KEY": CANARY, "EXAMPLE_TEAM": "t7"}
+    config_args = ("--config-dir", env.pop("DG_CONFIG_DIR")) if explicit_config else ()
+
+    def command(*args: str) -> dict:
+        return dg(env, *config_args, *args)
+
     try:
-        started = dg(env, "route", "start", "gt")
+        started = command("route", "start", "gt")
         assert started["ok"] and started["pid"] and started["port"]
-        assert dg(env, "route", "start", "gt")["pid"] == started["pid"]
+        assert command("route", "start", "gt")["pid"] == started["pid"]
         state = Path(world.env["DG_STATE_DIR"]) / "routes"
         key = (state / "gt.key").read_text().strip()
         assert (state / "gt.key").stat().st_mode & 0o077 == 0
@@ -193,10 +201,10 @@ def test_dg_route_starts_one_translator_that_maps_names_and_stops_it(world: Worl
         assert gemini_call(started["port"], "gemini-x", "wrong")[0] == 401
         assert CANARY not in (state / "gt.log").read_text()
     finally:
-        stopped = dg(env, "route", "stop", "gt")
+        stopped = command("route", "stop", "gt")
         server.shutdown()
     assert stopped == {"ok": True, "route": "gt", "stopped": True}
-    assert dg(env, "route", "stop", "gt")["stopped"] is False
+    assert command("route", "stop", "gt")["stopped"] is False
 
 
 def test_tool_calls_and_results_pair_up_across_the_translation() -> None:
@@ -226,3 +234,138 @@ def test_tool_calls_and_results_pair_up_across_the_translation() -> None:
     part = final["candidates"][0]["content"]["parts"][0]
     assert part["functionCall"] == {"id": "c1", "name": "ls", "args": {"d": "."}}
     assert final["candidates"][0]["finishReason"] == "STOP"
+
+
+def test_route_health_can_run_inside_an_event_loop() -> None:
+    from delegate.delegate import route_up
+    from delegate.routes.native import NativeRoute
+
+    async def run() -> None:
+        assert await route_up(NativeRoute())
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["native", "direct", "failed"])
+def test_route_start_refuses_when_nothing_starts(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from delegate import registry
+    from delegate.cli import route_command
+    from delegate.routes.native import DirectRoute, NativeRoute
+
+    def fail() -> None:
+        raise RouteDown("r")
+
+    route = (
+        NativeRoute() if kind == "native" else DirectRoute(RouteConfig(name="r", kind="direct"), {})
+    )
+    if kind == "failed":
+        monkeypatch.setattr(route, "start", fail)
+    monkeypatch.setattr(registry, "routes", lambda *_: {"r": route})
+    outcome = route_command(
+        SimpleNamespace(name="r", action="start"), SimpleNamespace(config=None, environ={})
+    )
+    assert isinstance(outcome, Refusal)
+    assert outcome.kind == ("route_down" if kind == "failed" else "bad_arguments")
+
+
+def test_header_value_changes_invalidate_the_route_fingerprint() -> None:
+    from delegate.routes.gemini_translator import fingerprint
+
+    config = RouteConfig(name="r", kind=KIND, headers={"X-Team": "one"})
+    assert fingerprint(config) != fingerprint(replace(config, headers={"X-Team": "two"}))
+
+
+def test_stop_escalates_and_keeps_the_record_when_the_process_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+
+    from delegate.routes import gemini_translator as gt
+
+    route = GeminiTranslatorRoute(RouteConfig(name="r", kind=KIND), tmp_path)
+    route.folder.mkdir()
+    record = gt.Record(pid=123, port=1234, fingerprint="f")
+    route.record_path.write_text(json.dumps({"pid": 123, "port": 1234, "fingerprint": "f"}))
+    monkeypatch.setattr(route, "running", lambda: record)
+    monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 123, "route": "r"})
+    monkeypatch.setattr(gt, "STOP_TIMEOUT_S", 0.001)
+    sent = []
+    monkeypatch.setattr(gt.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    assert route.stop() is False
+    assert (123, signal.SIGTERM) in sent and (123, signal.SIGKILL) in sent
+    assert route.record_path.exists()
+
+
+@pytest.mark.parametrize("body", [b"{", b"[]", b'{"contents": null}'])
+def test_translator_returns_gemini_errors_for_malformed_input(world: World, body: bytes) -> None:
+    add_config(world, TRANSLATED)
+    env = {**world.env, "EXAMPLE_API_KEY": CANARY}
+    started = dg(env, "route", "start", "gt")
+    assert started["ok"]
+    try:
+        key = (Path(env["DG_STATE_DIR"]) / "routes/gt.key").read_text().strip()
+        url = f"{ORIGIN}:{started['port']}/v1beta/models/gemini-x:generateContent"
+        request = urllib.request.Request(url, data=body, headers={"x-goog-api-key": key})
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=5)
+        assert error.value.code == 400
+        assert json.load(error.value)["error"]["status"] == "INVALID_ARGUMENT"
+    finally:
+        dg(env, "route", "stop", "gt")
+
+
+def test_concurrent_starts_return_one_translator(world: World) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    add_config(world, TRANSLATED)
+    env = {**world.env, "EXAMPLE_API_KEY": CANARY}
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            started = list(pool.map(lambda _: dg(env, "route", "start", "gt"), range(4)))
+        assert all(result["ok"] for result in started)
+        assert len({result["pid"] for result in started}) == 1
+    finally:
+        dg(env, "route", "stop", "gt")
+
+
+@pytest.mark.parametrize(
+    "stream, reply", [(False, b"{"), (False, b'{"choices": []}'), (True, b"data: {\n\n")]
+)
+def test_malformed_upstream_is_a_gemini_502(world: World, stream: bool, reply: bytes) -> None:
+    class BrokenUpstream(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), BrokenUpstream) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        add_config(
+            world, TRANSLATED.replace("http://127.0.0.1:9", f"{ORIGIN}:{server.server_port}")
+        )
+        env = {**world.env, "EXAMPLE_API_KEY": CANARY}
+        started = dg(env, "route", "start", "gt")
+        assert started["ok"]
+        try:
+            key = (Path(env["DG_STATE_DIR"]) / "routes/gt.key").read_text().strip()
+            method = "streamGenerateContent" if stream else "generateContent"
+            request = urllib.request.Request(
+                f"{ORIGIN}:{started['port']}/v1beta/models/gemini-x:{method}",
+                data=b"{}",
+                headers={"x-goog-api-key": key},
+            )
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=5)
+            assert error.value.code == 502
+            assert json.load(error.value)["error"]["status"] == "UNAVAILABLE"
+        finally:
+            dg(env, "route", "stop", "gt")
+            server.shutdown()

@@ -37,7 +37,7 @@ def routes(config: Config, environ: Mapping[str, str]) -> dict[str, Route]:
     found: dict[str, Route] = {NATIVE_ROUTE: NativeRoute()}
     for name, entry in config.routes.items():
         if entry.kind == GeminiTranslatorRoute.kind:
-            found[name] = GeminiTranslatorRoute(entry, state_dir(environ))
+            found[name] = GeminiTranslatorRoute(entry, state_dir(environ), environ=environ)
         elif entry.kind == DirectRoute.kind:
             found[name] = DirectRoute(entry, environ)
     return found

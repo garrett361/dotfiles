@@ -5,6 +5,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import fcntl
 import hashlib
 import hmac
 import itertools
@@ -15,14 +16,15 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from typing_extensions import override
 
@@ -116,12 +118,12 @@ def any_free_port() -> int:
 
 
 def fingerprint(config: RouteConfig) -> str:
-    """What the running translator serves, from names only: a config change restarts it."""
+    """A digest of the configuration served by the translator."""
     shape = {
         "source": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "upstream": config.upstream,
         "key_env": config.key_env,
-        "headers": sorted(config.headers),
+        "headers": dict(sorted(config.headers.items())),
         "models": dict(sorted(config.models.items())),
     }
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
@@ -522,15 +524,26 @@ class Upstream:
         return response
 
 
+class TranslatorServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(
+        self, address: tuple[str, int], config: RouteConfig, upstream: Upstream, local_key: str
+    ) -> None:
+        self.config = config
+        self.upstream = upstream
+        self.local_key = local_key
+        super().__init__(address, Handler)
+
+
 class Handler(BaseHTTPRequestHandler):
     """Gemini's generateContent and streamGenerateContent, answered through the upstream."""
 
     server_version = USER_AGENT
-    route = ""
-    upstream: Upstream
-    local_key = ""
-    models: Mapping[str, str] = {}
-    print_fingerprint = ""
+
+    @property
+    def translator(self) -> TranslatorServer:
+        return cast("TranslatorServer", self.server)
 
     @override
     def log_message(self, format: str, *args: Any) -> None:
@@ -538,8 +551,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/health":
-            health = {"status": "ok", "route": self.route, "pid": os.getpid()}
-            self.send_json(200, {**health, "fingerprint": self.print_fingerprint})
+            health = {"status": "ok", "route": self.translator.config.name, "pid": os.getpid()}
+            self.send_json(200, health)
         else:
             log("unhandled", method="GET", path=self.path)
             self.send_json(404, gemini_error(404, f"unhandled path {self.path}"))
@@ -554,20 +567,24 @@ class Handler(BaseHTTPRequestHandler):
             log("unhandled", method="POST", path=path)
             self.send_json(404, gemini_error(404, f"unhandled path {path}"))
             return
-        target = self.models.get(model)
+        target = self.translator.config.models.get(model)
         if target is None:
             log("unmapped", model=model)
             self.send_json(404, gemini_error(404, f"unmapped model {model}"))
             return
-        body = json.loads(self.read_body())
         stream = method == "streamGenerateContent"
-        thinking = body.get("generationConfig", {}).get("thinkingConfig", {})
-        include_thoughts = bool(thinking.get("includeThoughts"))
-        payload = openai_request(target, body, stream)
+        try:
+            body = json.loads(self.read_body())
+            thinking = body.get("generationConfig", {}).get("thinkingConfig", {})
+            include_thoughts = bool(thinking.get("includeThoughts"))
+            payload = openai_request(target, body, stream)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            self.send_json(400, gemini_error(400, "invalid_request"))
+            return
         started = time.monotonic()
         status = 200
         try:
-            with self.upstream.post(payload) as response:
+            with self.translator.upstream.post(payload) as response:
                 if stream:
                     self.stream_back(gemini_stream(response, include_thoughts))
                 else:
@@ -576,6 +593,9 @@ class Handler(BaseHTTPRequestHandler):
             status = error.status
             log("upstream_error", status=error.status)
             self.send_error_after_headers(error.status, error.message)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            status = 502
+            self.send_error_after_headers(502, "invalid_response")
         except (BrokenPipeError, ConnectionResetError):
             status = 499
         seconds = f"{time.monotonic() - started:.1f}"
@@ -584,8 +604,8 @@ class Handler(BaseHTTPRequestHandler):
     def authorized(self, query: str) -> bool:
         params = dict(item.partition("=")[::2] for item in query.split("&") if item)
         supplied = self.headers.get("x-goog-api-key") or params.get("key", "")
-        return bool(self.local_key) and hmac.compare_digest(
-            supplied.encode(), self.local_key.encode()
+        return bool(self.translator.local_key) and hmac.compare_digest(
+            supplied.encode(), self.translator.local_key.encode()
         )
 
     def read_body(self) -> bytes:
@@ -640,8 +660,15 @@ def read_health(port: int) -> Json | None:
     return found if isinstance(found, dict) else None
 
 
-def owner_only(path: Path) -> IO[str]:
-    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w")
+def write_atomic(path: Path, text: str) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w") as file:
+            file.write(text)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class GeminiTranslatorRoute(Route):
@@ -650,7 +677,14 @@ class GeminiTranslatorRoute(Route):
     kind = KIND
     serves = SERVES
 
-    def __init__(self, config: RouteConfig, state: Path, uid: int | None = None) -> None:
+    def __init__(
+        self,
+        config: RouteConfig,
+        state: Path,
+        uid: int | None = None,
+        environ: Mapping[str, str] | None = None,
+    ) -> None:
+        self.environ = dict(os.environ if environ is None else environ)
         self.config = config
         self.name = config.name
         self.folder = state / RECORDS
@@ -704,18 +738,31 @@ class GeminiTranslatorRoute(Route):
         if await asyncio.to_thread(self.running) is None:
             raise RouteDown(self.name)
 
+    @contextlib.contextmanager
+    def locked(self) -> Generator[None]:
+        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (self.folder / f"{self.name}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
     @override
     def start(self) -> RouteProcess:
+        with self.locked():
+            return self.start_locked()
+
+    def start_locked(self, retries: int = 3) -> RouteProcess:
         """Start the translator unless one serving this config already runs; record it."""
         current = self.running()
         if current is not None and current.fingerprint == fingerprint(self.config):
             return RouteProcess(pid=current.pid, port=current.port)
-        if current is not None:
-            self.stop()
+        if current is not None and not self.stop_locked():
+            raise RouteDown(self.name)
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.local_key() is None:
-            with owner_only(self.key_path) as key_file:
-                key_file.write(secrets.token_hex(32))
+            write_atomic(self.key_path, secrets.token_hex(32))
         preferred = default_port(self.uid, self.name)
         port = preferred if free(preferred) else any_free_port()
         argv = [sys.executable, "-m", MODULE, "serve", self.name, "--port", str(port)]
@@ -727,53 +774,68 @@ class GeminiTranslatorRoute(Route):
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
+                env=self.environ,
             )
         deadline = time.monotonic() + START_TIMEOUT_S
         while time.monotonic() < deadline and process.poll() is None:
             health = read_health(port)
-            if health is not None and health.get("pid") == process.pid:
+            if (
+                health is not None
+                and health.get("pid") == process.pid
+                and health.get("route") == self.name
+            ):
                 record = Record(pid=process.pid, port=port, fingerprint=fingerprint(self.config))
-                with owner_only(self.record_path) as record_file:
-                    record_file.write(json.dumps(asdict(record)))
+                write_atomic(self.record_path, json.dumps(asdict(record)))
                 return RouteProcess(pid=process.pid, port=port)
             time.sleep(POLL_S)
         if process.poll() is None:
             process.kill()
         process.wait()
+        if retries and not free(port):
+            return self.start_locked(retries - 1)
         raise RouteDown(self.name)
 
     @override
     def stop(self) -> bool:
-        """Stop the recorded translator if it is still the one answering; forget the record."""
+        with self.locked():
+            return self.stop_locked()
+
+    def stop_locked(self) -> bool:
         current = self.running()
-        self.record_path.unlink(missing_ok=True)
         if current is None:
+            self.record_path.unlink(missing_ok=True)
             return False
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(current.pid, signal.SIGTERM)
-        deadline = time.monotonic() + STOP_TIMEOUT_S
-        while time.monotonic() < deadline and read_health(current.port) is not None:
-            time.sleep(POLL_S)
-        return True
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(current.pid, sig)
+            except ProcessLookupError:
+                self.record_path.unlink(missing_ok=True)
+                return True
+            except PermissionError:
+                return False
+            deadline = time.monotonic() + STOP_TIMEOUT_S
+            while time.monotonic() < deadline:
+                health = read_health(current.port)
+                if health is None or health.get("pid") != current.pid:
+                    self.record_path.unlink(missing_ok=True)
+                    return True
+                time.sleep(POLL_S)
+        return False
 
 
 def serve(name: str, port: int, state: Path) -> int:
     """Serve one configured route until killed; the config and key come from the environment."""
-    config = load_config().routes[name]
-    if config.upstream is None or config.key_env is None:
+    config = load_config().routes.get(name)
+    if config is None or config.upstream is None or config.key_env is None:
         log("unconfigured", route=name)
         return 2
     route = GeminiTranslatorRoute(config, state)
     api_key = resolve_secret(config.key_env).get_secret_value()
-    Handler.route = name
-    Handler.upstream = Upstream(config.upstream, api_key, config.headers)
-    Handler.local_key = route.local_key() or ""
-    Handler.models = dict(config.models)
-    Handler.print_fingerprint = fingerprint(config)
-    server = ThreadingHTTPServer((HOST, port), Handler)
-    log("listening", route=name, port=port)
-    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
-    server.serve_forever()
+    upstream = Upstream(config.upstream, api_key, config.headers)
+    with TranslatorServer((HOST, port), config, upstream, route.local_key() or "") as server:
+        log("listening", route=name, port=port)
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
+        server.serve_forever()
     return 0
 
 

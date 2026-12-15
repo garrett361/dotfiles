@@ -819,15 +819,21 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
 def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     """Start or stop a configured route's translator, which records its pid and port."""
     from delegate import registry
+    from delegate.routes.base import RouteDown
 
     route = registry.routes(ctx.config, ctx.environ).get(args.name)
     if route is None:
-        return Refusal(kind="bad_arguments", fields={"command": "route", "detail": args.name})
+        return Refusal(kind="bad_arguments", fields={"detail": args.name})
     if args.action == "stop":
         stopped = route.stop()
         return Outcome(envelope={"ok": True, "route": args.name, "stopped": stopped}, text="")
-    started = route.start()
-    pid, port = (started.pid, started.port) if started else (None, None)
+    try:
+        started = route.start()
+    except RouteDown:
+        return Refusal(kind="route_down", fields={"route": args.name})
+    if started is None:
+        return Refusal(kind="bad_arguments", fields={"detail": args.name})
+    pid, port = started.pid, started.port
     envelope = {"ok": True, "route": args.name, "pid": pid, "port": port}
     return Outcome(envelope=envelope, text=f"{args.name}\t{pid or ''}\t{port or ''}")
 

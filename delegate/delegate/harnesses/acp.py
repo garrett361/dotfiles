@@ -264,13 +264,14 @@ class Turn:
         self.id = turn_id
         self.open = 0
         self.interrupted = False
-        self.lost = False
         self.reports: list[Json] = []
         self.stops: list[str] = []
         self.failure: HarnessFailed | None = None
         self.errored = False
         self.cost_start = cost
         self.done = asyncio.Event()
+        self.chunks: list[str] = []
+        self.message_id: object = None
 
 
 class Recorder:
@@ -352,8 +353,6 @@ class AcpSession(Session):
         self.turn_numbers = itertools.count(1)
         self.request_numbers = itertools.count(1)
         self.pending: dict[RequestId, asyncio.Future[Reply | None]] = {}
-        self.chunks: list[str] = []
-        self.message_id: object = None
         self.cost: float | None = None
         self.fresh = False
         self.closing = False
@@ -371,7 +370,9 @@ class AcpSession(Session):
             result = await self.connection().send_request(method, params)
         except ConnectionError as error:
             raise HarnessError("crashed") from error
-        return as_dict(result)
+        if not isinstance(result, dict):
+            raise HarnessError("protocol_drift")
+        return result
 
     async def notify(self, method: str, params: Json) -> None:
         try:
@@ -445,10 +446,10 @@ class AcpSession(Session):
             if content.get("type") != "text":
                 return
             message_id = update.get("messageId")
-            if message_id != self.message_id:
+            if message_id != turn.message_id:
                 self.flush(turn)
-                self.message_id = message_id
-            self.chunks.append(text_of(content.get("text")))
+                turn.message_id = message_id
+            turn.chunks.append(text_of(content.get("text")))
         elif kind == "tool_call":
             self.flush(turn)
             name = text_of(update.get("kind")) or "other"
@@ -456,9 +457,9 @@ class AcpSession(Session):
             self.emit(ToolCall(turn_id=turn.id, name=name, summary=bounded(summary)))
 
     def flush(self, turn: Turn) -> None:
-        text = "".join(self.chunks)
-        self.chunks = []
-        self.message_id = None
+        text = "".join(turn.chunks)
+        turn.chunks = []
+        turn.message_id = None
         if text.strip():
             self.emit(Message(turn_id=turn.id, text=text))
 
@@ -534,11 +535,13 @@ class AcpSession(Session):
         return {"action": "accept", "content": content}
 
     @override
-    async def prompt(self, text: str) -> None:
+    async def prompt(self, text: str, output_schema: Mapping[str, object] | None = None) -> None:
         previous = self.turn
         if previous is not None and previous.interrupted:
-            with contextlib.suppress(TimeoutError):
+            try:
                 await asyncio.wait_for(previous.done.wait(), SETTLE_TIMEOUT_S)
+            except TimeoutError as error:
+                raise HarnessError("protocol") from error
         elif previous is not None:
             raise HarnessError("protocol")
         if self.native_id is None or self.process.returncode is not None:
@@ -546,8 +549,6 @@ class AcpSession(Session):
         start = 0.0 if self.cost is None and self.fresh else self.cost
         turn = Turn(f"{self.native_id}:{next(self.turn_numbers)}", start)
         self.turn = turn
-        self.chunks = []
-        self.message_id = None
         self.emit(TurnStarted(turn_id=turn.id))
         self.send_prompt(turn, text)
 
@@ -561,12 +562,21 @@ class AcpSession(Session):
         params = {"sessionId": self.native_id, "prompt": [{"type": "text", "text": text}]}
         try:
             result = await self.request("session/prompt", params)
+            if result.get("stopReason") not in (
+                "end_turn",
+                "max_tokens",
+                "max_turn_requests",
+                "refusal",
+                "cancelled",
+            ):
+                raise HarnessError("protocol_drift")
         except RequestError as error:
             detail = f"{error} {json.dumps(error.data)}"
             turn.failure = self.worker.failure(error.code, detail, time.time())
             turn.errored = True
-        except HarnessError:
-            turn.lost = True
+        except HarnessError as error:
+            turn.failure = HarnessFailed(kind=error.kind)
+            turn.errored = True
         else:
             turn.reports.append(result)
             turn.stops.append(text_of(result.get("stopReason")))
@@ -580,8 +590,6 @@ class AcpSession(Session):
             self.flush(turn)
             self.turn = None
         turn.done.set()
-        if turn.lost:
-            return
         failure = turn.failure or self.worker.stop_failure(turn.stops)
         if failure is not None:
             self.emit(failure)
@@ -688,7 +696,7 @@ class MethodSteering(Steering):
         params = {"sessionId": session.native_id, "prompt": [{"type": "text", "text": text}]}
         try:
             result = await session.request(self.method, params)
-        except (RequestError, HarnessError) as error:
+        except RequestError as error:
             raise HarnessError("steer_rejected") from error
         if result.get("outcome") != self.accepted:
             raise HarnessError("steer_rejected")
@@ -782,11 +790,15 @@ async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[S
     """Start the agent in its own process group and hold one ACP session until the block ends."""
     from acp.connection import Connection
 
+    record = recorder(spec, worker.harness)
     try:
         process = await spawn(worker.argv(spec), env=worker.env(spec), cwd=spec.cwd)
-    except FileNotFoundError as error:
-        raise HarnessError("not_installed") from error
-    record = recorder(spec, worker.harness)
+    except BaseException as error:
+        if record is not None:
+            record.close(None)
+        if isinstance(error, FileNotFoundError):
+            raise HarnessError("not_installed") from error
+        raise
     try:
         async with grouped() as group:
             session = AcpSession(worker, spec, process, group)
@@ -806,11 +818,18 @@ async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[S
                 yield session
             finally:
                 session.closing = True
-                with contextlib.suppress(HarnessError, OSError):
+                try:
                     await worker.release(session)
-                await session.connection().close()
-                await end(process)
-                await watcher
+                finally:
+                    for future in session.pending.values():
+                        if not future.done():
+                            future.set_result(None)
+                    try:
+                        await session.connection().close()
+                    finally:
+                        await end(process)
+                        await watcher
+
     finally:
         if process.returncode is None:
             await end(process)

@@ -341,3 +341,42 @@ def test_prime_agent_stops_its_session_when_the_model_is_not_offered(tmp_path: P
         asyncio.run(run())
     assert error.value.kind == "protocol"
     assert "stop agent-1" in (tmp_path / "replay.log").read_text().splitlines()
+
+
+def test_acp_accepts_the_per_turn_output_schema(tmp_path: Path) -> None:
+    spec = spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED)
+
+    async def run() -> None:
+        async with agy(tmp_path, "start").open(spec) as session:
+            await session.prompt(prompt_texts("agy", "start")[0], {"type": "object"})
+            async for event in session.events():
+                if isinstance(event, TurnEnded):
+                    assert event.outcome == "completed"
+                    break
+
+    asyncio.run(run())
+
+
+def test_teardown_settles_pending_replies_before_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from acp.connection import Connection
+
+    pending = None
+    original = Connection.close
+
+    async def close(connection: Connection) -> None:
+        assert pending is not None and pending.done()
+        assert pending.result() is None
+        await original(connection)
+
+    monkeypatch.setattr(Connection, "close", close)
+
+    async def run() -> None:
+        nonlocal pending
+        spec = spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED)
+        async with agy(tmp_path, "start").open(spec) as session:
+            pending = asyncio.get_running_loop().create_future()
+            session.pending["r"] = pending
+
+    asyncio.run(run())

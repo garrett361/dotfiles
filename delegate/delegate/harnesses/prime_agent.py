@@ -4,7 +4,10 @@ import contextlib
 import json
 import re
 import subprocess
+import tempfile
 from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
@@ -25,6 +28,7 @@ from delegate.harnesses.base import (
     OrchestratorCapabilities,
     OrchestratorRole,
     ProcInfo,
+    Session,
     SessionSpec,
     Steering,
     WorkerCapabilities,
@@ -85,6 +89,18 @@ class PrimeAgentWorker(AcpWorker):
 
     def __init__(self, binary: str = BINARY) -> None:
         super().__init__(binary)
+
+    @override
+    def open(self, spec: SessionSpec) -> AbstractAsyncContextManager[Session]:
+        root = spec.target.options.get(SESSION_DIR_OPTION)
+        if root is None:
+            state = Path(spec.env.get("DG_STATE_DIR", str(spec.cwd)))
+            root = str(state / NAME / "sessions")
+        folder = Path(root).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        owned = tempfile.mkdtemp(prefix="dg-", dir=folder)
+        target = replace(spec.target, options={**spec.target.options, SESSION_DIR_OPTION: owned})
+        return super().open(replace(spec, target=target))
 
     @override
     def argv(self, spec: SessionSpec) -> list[str]:
@@ -179,8 +195,31 @@ class PrimeAgentWorker(AcpWorker):
     @override
     async def release(self, session: AcpSession) -> None:
         """Stop the daemon session dg created: sessions outlive their client until stopped."""
-        if session.agent_id:
-            await run_command([self.binary, "stop", session.agent_id], self.env(session.spec))
+        spec = session.spec
+        code, stdout = await run_command([self.binary, "list", "--json"], self.env(spec))
+        if code != 0:
+            raise HarnessError("protocol")
+        try:
+            entries = as_list(as_dict(json.loads(stdout)).get("sessions"))
+        except json.JSONDecodeError as error:
+            raise HarnessError("protocol") from error
+        folder = spec.target.options.get(SESSION_DIR_OPTION)
+        failed = False
+        for entry in map(as_dict, entries):
+            path = text_of(entry.get("sessionFile"))
+            owned = bool(folder and path and Path(path).parent == Path(folder))
+            if not owned and not (
+                session.native_id and entry.get("sessionId") == session.native_id
+            ):
+                continue
+            agent_id = text_of(entry.get("id"))
+            if not agent_id:
+                failed = True
+                continue
+            stopped, _ = await run_command([self.binary, "stop", agent_id], self.env(spec))
+            failed |= stopped != 0
+        if failed:
+            raise HarnessError("protocol")
 
 
 def flag(argv: tuple[str, ...], name: str) -> str | None:
