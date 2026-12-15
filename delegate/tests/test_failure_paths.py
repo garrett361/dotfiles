@@ -459,3 +459,50 @@ def test_owner_exit_notification_waits_for_process_death(
 
     prepared = in_process(world, "@say done", lambda: 1.0)
     asyncio.run(scenario())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "orphan",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper adoption"),
+        ),
+    ],
+)
+def test_owner_exit_stops_detached_descendants(world: World, orphan: bool) -> None:
+    import shlex
+
+    import psutil
+
+    script = world.root / "detached_child.py"
+    pid_file = world.root / "detached.pid"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+        "stderr=subprocess.DEVNULL)\n"
+        "Path(sys.argv[1]).write_text(str(child.pid))\n"
+        "if sys.argv[2] == 'stay': time.sleep(60)\n"
+    )
+    owner = world.orchestrator()
+    command = shlex.join([sys.executable, str(script), str(pid_file), "exit" if orphan else "stay"])
+    task_id = owner.delegate(f"@shell {command}\n@gate")
+    world.until(lambda: pid_file.exists() and pid_file.read_text())
+    child = proc_ref(int(pid_file.read_text()))
+    try:
+        if orphan:
+            supervisor = world.task(task_id).supervisor
+            assert supervisor is not None
+            world.until(lambda: psutil.Process(child.pid).ppid() == supervisor.pid, timeout_s=5)
+        owner.kill()
+        world.until(lambda: not is_running(child), timeout_s=5)
+        ended_cleanly(world, task_id, "interrupted")
+        if orphan:
+            world.until(lambda: not psutil.pid_exists(child.pid), timeout_s=5)
+    finally:
+        if is_running(child):
+            os.kill(child.pid, signal.SIGKILL)

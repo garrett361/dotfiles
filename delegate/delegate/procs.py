@@ -1,17 +1,54 @@
 """Teardown of recorded process groups, by pid, start key and group, never by name."""
 
 import contextlib
+import ctypes
 import os
 import signal
+import sys
 import time
 from collections.abc import Iterable
 
-from delegate.store import hostname, start_key
+from delegate.store import hostname, proc_ref, start_key
 from delegate.types import ProcRef
 
 GRACE_S = 2.0
 REAP_S = 2.0
 POLL_S = 0.02
+
+
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def enable_subreaper() -> None:
+    if sys.platform == "linux":
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), 0, 0, 0) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+
+
+def descendants(roots: Iterable[int]) -> list[ProcRef]:
+    import psutil
+
+    found: dict[int, ProcRef] = {}
+    for root in roots:
+        try:
+            children = psutil.Process(root).children(recursive=True)
+        except psutil.Error:
+            continue
+        for child in children:
+            try:
+                found[child.pid] = proc_ref(child.pid)
+            except (psutil.Error, ProcessLookupError, FileNotFoundError):
+                continue
+    return list(found.values())
+
+
+def reap(procs: Iterable[ProcRef]) -> None:
+    for proc in procs:
+        if proc.host == hostname() and not reused(proc):
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(proc.pid, os.WNOHANG)
 
 
 def reused(proc: ProcRef) -> bool:

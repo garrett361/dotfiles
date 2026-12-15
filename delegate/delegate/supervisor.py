@@ -79,7 +79,7 @@ from delegate.machine import (
 from delegate.metrics import Recorder, metrics_dir
 from delegate.model import TERMINAL, Task, Thread
 from delegate.owner import gone, may_decide
-from delegate.procs import stop
+from delegate.procs import descendants, enable_subreaper, reap, stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
@@ -184,8 +184,11 @@ class Shell:
         deps: Deps,
         group: asyncio.TaskGroup,
         log: IO[str],
+        *,
+        own_process: bool = False,
     ) -> None:
         self.thread = thread
+        self.own_process = own_process
         self.deps = deps
         self.store = deps.store
         self.group = group
@@ -541,8 +544,17 @@ class Shell:
         live, self.live = self.live, None
         if live is None:
             return
+        roots = (os.getpid(),) if self.own_process else live.session.pids
+        children = descendants(roots)
+        self.store.record_procs(self.thread.id, children)
         live.pump.cancel()
-        await live.stack.aclose()
+        try:
+            await live.stack.aclose()
+        finally:
+            adopted = descendants((os.getpid(),)) if self.own_process else []
+            self.store.record_procs(self.thread.id, adopted)
+            await asyncio.to_thread(stop, [*children, *adopted])
+            reap([*children, *adopted])
 
     def record(self, task: Task, item: Input) -> None:
         """Save the task; a follow-up's folder is created exclusively, never over another task."""
@@ -822,17 +834,29 @@ def exclusive(path: Path) -> Generator[bool, None, None]:
 
 
 async def supervise(
-    thread_id: ThreadId, deps: Deps, ready: Callable[[], None] = lambda: None
+    thread_id: ThreadId,
+    deps: Deps,
+    ready: Callable[[], None] = lambda: None,
+    *,
+    own_process: bool = False,
 ) -> Task:
     """Run one thread until it ends, then fail what is unfinished and stop its processes."""
     store = deps.store
+    if own_process:
+        enable_subreaper()
     try:
-        return await shell_up(thread_id, deps, ready)
+        return await shell_up(thread_id, deps, ready, own_process=own_process)
     finally:
-        stop(store.procs(thread_id))
+        if own_process:
+            store.record_procs(thread_id, descendants((os.getpid(),)))
+        recorded = store.procs(thread_id)
+        stop(recorded)
+        reap(recorded)
 
 
-async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -> Task:
+async def shell_up(
+    thread_id: ThreadId, deps: Deps, ready: Callable[[], None], *, own_process: bool = False
+) -> Task:
     store = deps.store
     thread = store.thread(thread_id)
     with store.lock(thread.owner):
@@ -861,7 +885,7 @@ async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -
         shell: Shell | None = None
         try:
             async with asyncio.TaskGroup() as group:
-                shell = Shell(thread, deps, group, log)
+                shell = Shell(thread, deps, group, log, own_process=own_process)
                 shell.follow(state.task.id)
                 path = socket_path(store.root, thread_id, deps.environ)
                 async with serve(path, shell.handle):
@@ -929,7 +953,7 @@ def run(thread_id: ThreadId, deps: Deps, ready_fd: int | None) -> int:
 
         for signum in SIGNALS:
             loop.add_signal_handler(signum, cancel_once)
-        await supervise(thread_id, deps, ready)
+        await supervise(thread_id, deps, ready, own_process=True)
 
     with exclusive(deps.store.thread_dir(thread_id) / LOCK_FILE) as held:
         if not held:
