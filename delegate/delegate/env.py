@@ -14,10 +14,7 @@ OWN = (
     "DG_FAKE",
     "DG_STATE_DIR",
     "DG_RUNTIME_DIR",
-    "DG_THREAD_ID",
-    "DG_TASK_ID",
-    "DG_DEPTH",
-    "DG_MAX_DEPTH",
+    "DG_RECORD_DIR",
 )
 
 

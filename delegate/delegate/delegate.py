@@ -534,18 +534,22 @@ class Activity:
     age_s: float
 
 
-def activity(store: Store, task: Task) -> Activity | None:
+def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
     if task.status in TERMINAL:
         return None
-    for event in reversed(store.task_events(task)):
+    for event in reversed(events):
         if event["type"] in ("Message", "ToolCall"):
-            text = event.get("text") or f"{event.get('name', '')}: {event.get('summary', '')}"
+            text = (
+                f"{event['name']}: {event['summary']}"
+                if event["type"] == "ToolCall"
+                else event["text"]
+            )
             return Activity(text=text[:240], age_s=max(0, time.time() - event["at"]))
     return None
 
 
-def messages(store: Store, task: Task, selection: str) -> tuple[str, ...] | Refusal:
-    texts = tuple(event["text"] for event in store.task_events(task) if event["type"] == "Message")
+def messages(events: Sequence[Mapping], selection: str) -> tuple[str, ...] | Refusal:
+    texts = tuple(event["text"] for event in events if event["type"] == "Message")
     try:
         if ":" not in selection:
             index = int(selection)
@@ -616,15 +620,30 @@ def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent 
     return reply.refusal or reply.sent or reply.task or task
 
 
-async def adopt(store: Store, thread: Thread, owner: Owner | None) -> Thread | Refusal:
+async def adopt(
+    store: Store, thread: Thread, owner: Owner | None, limits: Limits | None = None
+) -> Thread | Refusal:
     if owner is None or owner_key(owner) == owner_key(thread.owner):
         return thread
-    return await asyncio.to_thread(adopt_locked, store, thread, owner)
+    return await asyncio.to_thread(adopt_locked, store, thread, owner, limits or thread.limits)
 
 
-def adopt_locked(store: Store, thread: Thread, owner: Owner) -> Thread | Refusal:
+def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> Thread | Refusal:
+    ancestor = owner
+    seen: set[ThreadId] = {thread.id}
+    while ancestor.parent_thread is not None:
+        if ancestor.parent_thread in seen:
+            return Refusal(kind="lineage_mismatch", fields={"thread_id": thread.id})
+        seen.add(ancestor.parent_thread)
+        ancestor = store.thread(ancestor.parent_thread).owner
+    root = ancestor
     while True:
-        with store.lock(thread.owner):
+        old_lock = (
+            contextlib.nullcontext()
+            if owner_key(thread.owner) in (owner_key(root), owner_key(owner))
+            else store.lock(thread.owner)
+        )
+        with tree_locks(store, root, owner), old_lock:
             current = store.thread(thread.id)
             if owner_key(current.owner) != owner_key(thread.owner):
                 thread = current
@@ -633,7 +652,36 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner) -> Thread | Refusal
                 return current
             if not provably_dead(current.owner.proc):
                 return Refusal(kind="owner_alive", fields={"thread_id": thread.id})
-            adopted = replace(current, owner=owner)
+            parent = store.thread(owner.parent_thread) if owner.parent_thread else None
+            inherited = parent.limits if parent is not None else limits
+            depth = parent.depth + 1 if parent is not None else 1
+            max_depth = parent.max_depth if parent is not None else inherited.max_depth
+            if depth > max_depth:
+                return Refusal(
+                    kind="depth_limit", fields={"depth": str(depth), "max_depth": str(max_depth)}
+                )
+            running = sum(task.status not in TERMINAL for task in tree(store, root))
+            if running >= inherited.max_running:
+                return Refusal(
+                    kind="running_limit",
+                    fields={"running": str(running), "limit": str(inherited.max_running)},
+                )
+            ceiling = runtime_ceiling(
+                parent.runtime_mode if parent is not None else None,
+                default=inherited.default_runtime_mode,
+                max_mode=inherited.max_mode,
+                mode_limit=current.runtime_mode,
+                ignore_ceiling=False,
+            )
+            adopted = replace(
+                current,
+                owner=owner,
+                depth=depth,
+                max_depth=max_depth,
+                limits=inherited,
+                runtime_mode=ceiling,
+                config_dir=parent.config_dir if parent is not None else current.config_dir,
+            )
             if supervisor_alive(store, thread.id):
                 result = asyncio.run(
                     ask(store, store.latest(thread.id), ReownRequest(thread=adopted))
@@ -651,13 +699,22 @@ async def send(
     """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
     store, config = services.store, services.config
     harnesses, spawn = services.harnesses, services.spawn
-    task = status(store, task_id)
+    task = find_task(store, task_id)
     if isinstance(task, Refusal):
         return task
     thread = store.thread(task.thread_id)
     if store.latest(thread.id).thread_phase == "ended":
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
-    adopted = await adopt(store, thread, owner)
+    harness = harnesses.get(thread.target.harness)
+    resumable = (
+        harness is not None
+        and thread.native_id is not None
+        and harness.worker.capabilities(harness.version()).can_resume
+    )
+    if owner is not None and owner_key(owner) != owner_key(thread.owner) and not resumable:
+        return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
+    task = settle_lost(store, task)
+    adopted = await adopt(store, thread, owner, config.limits)
     if isinstance(adopted, Refusal):
         return adopted
     thread = adopted
@@ -670,12 +727,6 @@ async def send(
             audience_harness=thread.target.harness,
             prompts_dir=config.prompts_dir,
         )
-    harness = harnesses.get(thread.target.harness)
-    resumable = (
-        harness is not None
-        and thread.native_id is not None
-        and harness.worker.capabilities(harness.version()).can_resume
-    )
     reply = await ask(
         store, task, SendRequest(text=text, mode=mode), resume=spawn if resumable else None
     )
@@ -711,9 +762,28 @@ def answered(reply: Sent | Task, after: str) -> tuple[dict[str, object], str]:
     return envelope, text + (f"\nnext: {after}" if after else "")
 
 
-def may_request_approval(target: Target, harnesses: Harnesses) -> bool:
+def may_request_approval(
+    target: Target,
+    harnesses: Harnesses,
+    *,
+    limits: Limits | None = None,
+    owner: Owner | None = None,
+    parent: Thread | None = None,
+) -> bool:
     harness = harnesses[target.harness]
-    return harness.worker.capabilities(harness.version()).can_request_approval
+    caps = harness.worker.capabilities(harness.version())
+    modes = resolve_modes(
+        DelegateRequest(brief="", title="", cwd=Path(".")),
+        target,
+        parent_modes(owner, parent, harnesses) if owner else (None, "default"),
+        parent.limits if parent else limits or Limits(),
+        caps,
+    )
+    return (
+        not isinstance(modes, Refusal)
+        and caps.can_request_approval
+        and modes[0] in caps.approval_modes
+    )
 
 
 async def answer(

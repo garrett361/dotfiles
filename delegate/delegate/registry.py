@@ -43,11 +43,14 @@ def routes(config: Config, environ: Mapping[str, str]) -> dict[str, Route]:
     from delegate.routes.native import DirectRoute, NativeRoute
 
     found: dict[str, Route] = {NATIVE_ROUTE: NativeRoute()}
+    factories = {
+        GeminiTranslatorRoute.kind: lambda entry: GeminiTranslatorRoute(
+            entry, state_dir(environ), environ=environ
+        ),
+        DirectRoute.kind: lambda entry: DirectRoute(entry, environ),
+    }
     for name, entry in config.routes.items():
-        if entry.kind == GeminiTranslatorRoute.kind:
-            found[name] = GeminiTranslatorRoute(entry, state_dir(environ), environ=environ)
-        elif entry.kind == DirectRoute.kind:
-            found[name] = DirectRoute(entry, environ)
+        found[name] = factories[entry.kind](entry)
     return found
 
 

@@ -16,7 +16,7 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first\n@say second\n@say third")
     world.settled(task_id)
-    result = orchestrator.dg("status", task_id, "--messages", selection)
+    result = orchestrator.dg("status", task_id, f"--messages={selection}")
     assert result.code == 0, result
     assert result.json["messages"] == expected
     assert result.json["task"]["result"] == "third"
@@ -127,7 +127,7 @@ def test_answer_option_is_case_insensitive(world: World) -> None:
 
 def test_capabilities_flags_approval_capable_workers(world: World) -> None:
     targets = world.orchestrator().dg("capabilities").json["targets"]
-    assert all(target["may_request_approval"] for target in targets)
+    assert not any(target["may_request_approval"] for target in targets)
 
 
 def test_unknown_route_kind_is_a_config_issue(world: World) -> None:

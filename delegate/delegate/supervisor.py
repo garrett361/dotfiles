@@ -84,6 +84,7 @@ from delegate.types import (
     Reply,
     TaskId,
     ThreadId,
+    TurnStarted,
 )
 from delegate.usage import Price
 
@@ -182,7 +183,11 @@ class Shell:
         self.live: Live | None = None
         self.task_id: TaskId = TaskId("")
         self.has_schema = False
-        self.can_resume = self.worker.capabilities(self.harness_version()).can_resume
+        self.turn_tasks = {
+            event["turn_id"]: TaskId(event["task_id"])
+            for event in self.store.thread_events(thread.id)
+            if event["type"] == "TurnStarted" and event.get("task_id") is not None
+        }
         self.can_push = self.owner_can_push()
         self.prices = self.model_prices()
 
@@ -207,7 +212,6 @@ class Shell:
         live = self.live
         return Caps(
             can_steer=live is not None and live.session.steering is not None,
-            can_resume=self.can_resume,
             can_push=self.can_push,
             has_schema=self.has_schema,
             idle_close_s=self.thread.limits.idle_close_s,
@@ -237,7 +241,12 @@ class Shell:
             if isinstance(item, WaitCmd) and item.task_id != state.task.id:
                 item = replace(item, known=self.store.task(item.task_id))
             if isinstance(item, EVENT_TYPES):
-                self.store.append_event(self.thread.id, item, state.task.id)
+                turn_id = getattr(item, "turn_id", None)
+                if isinstance(item, TurnStarted):
+                    self.turn_tasks.setdefault(item.turn_id, state.task.id)
+                self.store.append_event(
+                    self.thread.id, item, self.turn_tasks.get(turn_id, state.task.id)
+                )
             state, effects = step(state, item, self.caps())
             self.follow(state.task.id)
             self.note(
@@ -381,7 +390,12 @@ class Shell:
     def record(self, task: Task, item: Input) -> None:
         """Save the task; a follow-up's folder is created exclusively, never over another task."""
         if not self.store.exists(task.id):
-            self.store.follow_up(task, item.text if isinstance(item, SendCmd) else "")
+            source = (
+                item.effect.send
+                if isinstance(item, EffectFailed) and isinstance(item.effect, Steer)
+                else item
+            )
+            self.store.follow_up(task, source.text if isinstance(source, SendCmd) else "")
         elif self.store.task(task.id).thread_id == task.thread_id:
             self.store.save(task)
         else:
@@ -472,7 +486,14 @@ class Shell:
         interval = self.deps.tick_s or min(max(limits.idle_close_s / TICKS_PER_CLOSE, low), high)
         while True:
             await asyncio.sleep(interval)
-            await self.inputs.put(IdleTick(now=self.deps.clock()))
+            children = (
+                task
+                for task in self.store.tasks().tasks
+                if task.status not in TERMINAL
+                and self.store.thread(task.thread_id).owner.parent_thread == self.thread.id
+            )
+            if not any(children):
+                await self.inputs.put(IdleTick(now=self.deps.clock()))
 
     async def watch_owner(self) -> None:
         while True:

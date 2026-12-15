@@ -315,7 +315,12 @@ class Store:
             file.write(json.dumps(record) + "\n")
 
     def task_events(self, task: Task) -> list[dict]:
-        path = self.thread_dir(task.thread_id) / "events.jsonl"
+        return [
+            event for event in self.thread_events(task.thread_id) if event.get("task_id") == task.id
+        ]
+
+    def thread_events(self, thread_id: ThreadId) -> list[dict]:
+        path = self.thread_dir(thread_id) / "events.jsonl"
         if not path.exists():
             return []
         events = []
@@ -324,8 +329,7 @@ class Store:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get("task_id") == task.id:
-                events.append(event)
+            events.append(event)
         return events
 
     def record_procs(self, thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:

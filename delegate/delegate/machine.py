@@ -62,7 +62,6 @@ class Caps:
     """What step() needs to know about the worker harness, the orchestrator, the task and limits."""
 
     can_steer: bool
-    can_resume: bool
     can_push: bool
     has_schema: bool
     idle_close_s: int

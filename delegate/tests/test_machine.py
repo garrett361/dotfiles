@@ -75,9 +75,7 @@ OTHER_CALL = CallId("c2")
 Q1 = Question(request_id=RequestId("q1"), turn_id="t1", text="which branch?", choices=())
 Q2 = Question(request_id=RequestId("q2"), turn_id="t1", text="which file?", choices=())
 A1 = Approval(request_id=RequestId("p1"), turn_id="t1", action="shell", detail="make clean")
-CAPS = Caps(
-    can_steer=True, can_resume=True, can_push=True, has_schema=False, idle_close_s=100, prices={}
-)
+CAPS = Caps(can_steer=True, can_push=True, has_schema=False, idle_close_s=100, prices={})
 NO_STEER = replace(CAPS, can_steer=False)
 SCHEMA = replace(CAPS, has_schema=True)
 
@@ -660,10 +658,10 @@ CLOSED_SINCE = replace(CLOSED_SETTLED, idle_since=5.0)
         pytest.param(
             IDLE_SINCE,
             500.0,
-            replace(CAPS, can_resume=False),
+            CAPS,
             replace(IDLE_SINCE, phase="ended"),
             (Close(),),
-            id="no_resume",
+            id="past_timeout",
         ),
         pytest.param(
             CLOSED_SINCE, 105.0, CAPS, replace(CLOSED_SINCE, phase="ended"), (), id="closed_timeout"
@@ -911,7 +909,7 @@ def consistent(state: ThreadState) -> bool:
 @pytest.mark.parametrize("item", SAMPLE_INPUTS, ids=lambda item: type(item).__name__)
 @pytest.mark.parametrize("name", list(STATES))
 def test_every_phase_and_input_keeps_phase_and_status_consistent(name: str, item: Input) -> None:
-    for caps in (CAPS, NO_STEER, SCHEMA, replace(CAPS, can_resume=False, can_push=False)):
+    for caps in (CAPS, NO_STEER, SCHEMA, replace(CAPS, can_push=False)):
         state, _ = step(STATES[name], item, caps)
         assert consistent(state), (name, item, state)
 
@@ -1041,13 +1039,12 @@ def test_dropped_sends_counts_sends_not_queue_entries() -> None:
 FUZZ_CAPS = [
     Caps(
         can_steer=steer,
-        can_resume=resume,
         can_push=push,
         has_schema=schema,
         idle_close_s=10,
         prices={},
     )
-    for steer, resume, push, schema in product((True, False), repeat=4)
+    for steer, push, schema in product((True, False), repeat=3)
 ]
 
 

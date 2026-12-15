@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 import traceback
@@ -95,7 +94,6 @@ def build_parser() -> argparse.ArgumentParser:
             description=help_text(command),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
-        sub._negative_number_matcher = re.compile(r"^-\d+(?::.*)?$")
         sub.add_argument("--json", action="store_true")
         return sub
 
@@ -435,7 +433,15 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "model": target.model,
             "route": target.route,
             "mode_limit": target.mode_limit,
-            "may_request_approval": may_request_approval(target, ctx.harnesses),
+            "may_request_approval": may_request_approval(
+                target,
+                ctx.harnesses,
+                limits=ctx.config.limits,
+                owner=owner,
+                parent=ctx.store.thread(owner.parent_thread)
+                if owner and owner.parent_thread
+                else None,
+            ),
             "ignore_mode_ceiling": target.ignore_mode_ceiling,
             "note": target.note,
         }
@@ -594,13 +600,14 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "next": after,
     }
     result = task.result if task.result and task.delivery == "pushed" else ""
+    events = ctx.store.task_events(task)
     if args.messages is not None:
-        selected = messages(ctx.store, task, args.messages)
+        selected = messages(events, args.messages)
         if isinstance(selected, Refusal):
             return selected
         envelope["messages"] = list(selected)
         text, result = "\n\n".join(selected), ""
-    latest = activity(ctx.store, task)
+    latest = activity(events, task)
     envelope["activity"] = asdict(latest) if latest is not None else None
     peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
     lines = [head, peek, text, result, after and f"next: {after}"]

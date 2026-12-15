@@ -18,7 +18,6 @@ from delegate.delegate import (
     DelegateRequest,
     Services,
     advice,
-    answered,
     available_targets,
     caller_key,
     cancel,
@@ -285,7 +284,9 @@ class Tools:
         task = self.ok(status(self.services.store, taskId))
         result = self.task_result(self.caller(ctx), task, timed_out=False)
         if messages is not None:
-            result["messages"] = self.ok(task_messages(self.services.store, task, messages))
+            result["messages"] = self.ok(
+                task_messages(self.services.store.task_events(task), messages)
+            )
         return result
 
     async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
@@ -305,8 +306,7 @@ class Tools:
             if isinstance(reply, Task)
             else [reply.task_id]
         )
-        rendered, _ = answered(reply, self.advice(owner, task_ids) or "")
-        after = str(rendered["next"]) or None
+        after = self.advice(owner, task_ids)
         if isinstance(reply, Task):
             return SendResult(
                 taskId=reply.id,
@@ -379,7 +379,15 @@ class Tools:
                 model=target.model,
                 route=target.route,
                 modeLimit=target.mode_limit,
-                mayRequestApproval=may_request_approval(target, services.harnesses),
+                mayRequestApproval=may_request_approval(
+                    target,
+                    services.harnesses,
+                    limits=config.limits,
+                    owner=owner,
+                    parent=services.store.thread(owner.parent_thread)
+                    if owner.parent_thread
+                    else None,
+                ),
                 ignoreModeCeiling=target.ignore_mode_ceiling,
                 note=target.note,
             )
