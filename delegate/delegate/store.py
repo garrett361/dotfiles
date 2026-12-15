@@ -101,11 +101,14 @@ def proc_ref(pid: int | None = None) -> ProcRef:
 
 
 def is_running(proc: ProcRef) -> bool:
-    """False only when the process is provably gone: no such pid, or a pid reused since."""
+    """False only when the process is provably gone: no such pid, a pid reused since, or a
+    zombie, which a long-lived parent such as dg mcp holds until it reaps it."""
     import psutil
 
     try:
-        return start_key(proc.pid) == proc.start_key
+        if start_key(proc.pid) != proc.start_key:
+            return False
+        return psutil.Process(proc.pid).status() != psutil.STATUS_ZOMBIE
     except (FileNotFoundError, ProcessLookupError, psutil.NoSuchProcess):
         return False
     except psutil.AccessDenied:

@@ -4,7 +4,7 @@ import json
 import sys
 from collections.abc import AsyncIterator
 
-from conftest import World
+from conftest import World, exited
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.types import CallToolResult, TextContent
@@ -172,3 +172,21 @@ def test_closing_the_pipe_tears_down_every_thread_the_owner_started(world: World
     assert world.all_gone()
     assert world.task(running).status == "cancelled"
     assert world.task(idle).status == "completed"
+
+
+def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
+    world: World,
+) -> None:
+    world.configure("idle_close_s = 1")
+
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            supervisor = world.task(first["taskId"]).supervisor
+            assert supervisor is not None
+            world.until(lambda: exited(supervisor))
+            sent = await call(client, "thread_send", taskId=first["taskId"], message="@say two")
+            return await call(client, "wait", taskIds=[sent["taskId"]])
+
+    read = asyncio.run(scenario())
+    assert [(task["status"], task["summary"]) for task in read["tasks"]] == [("completed", "two")]
