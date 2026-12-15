@@ -359,3 +359,33 @@ def test_route_model_mapping_preserves_frozen_usage(world: World) -> None:
     store.save(replace(thread, usage_model=None))
     _, buckets = usage(store, None, config=config)
     assert buckets[0].model == "new"
+
+
+def test_drain_persists_final_usage(world: World) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+    from test_live_usage import report
+    from test_machine import CAPS
+
+    from delegate.machine import Deadline, ThreadState, step
+    from delegate.supervisor import Shell
+    from delegate.types import TurnEnded, UsageUpdated
+
+    store, deps, task = in_process(world, "@say done", lambda: 1)
+    state = ThreadState(phase="running", task=replace(task, status="running"), turn_id="t1")
+    usage = replace(report(100), status="complete")
+    state, _ = step(state, UsageUpdated(turn_id="t1", usage=usage), CAPS)
+    state, _ = step(state, Deadline(), CAPS)
+    store.save(state.task)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell.inputs.put_nowait(TurnEnded(turn_id="t1", outcome="completed", usage=usage))
+            await shell.drain(state)
+        assert store.task(task.id).usage.turns == 1
+        assert store.task(task.id).usage.incomplete_turns == 0
+
+    asyncio.run(scenario())

@@ -595,7 +595,7 @@ class Shell:
                     continue
             state, effects = step(state, item, self.caps())
             for effect in effects:
-                if isinstance(effect, AnswerCaller | Notify):
+                if isinstance(effect, AnswerCaller | Notify | Record):
                     with contextlib.suppress(Undelivered):
                         await self.carry_out(effect, state, item)
         return state
