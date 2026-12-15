@@ -52,7 +52,7 @@ def routes(config: Config, environ: Mapping[str, str]) -> dict[str, Route]:
 
 
 def store(environ: Mapping[str, str]) -> Store:
-    return Store(state_dir(environ))
+    return Store(state_dir(environ), initialize=False)
 
 
 def spawner(environ: Mapping[str, str]) -> Spawner:

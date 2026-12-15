@@ -75,57 +75,7 @@ CLI_GREEN = [
 ]
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        pytest.param(
-            args,
-            marks=pytest.mark.xfail(
-                strict=True, reason="Do not initialize state for refused commands"
-            ),
-        )
-        if index
-        in (
-            0,
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            9,
-            11,
-            12,
-            13,
-            14,
-            15,
-            16,
-            17,
-            19,
-            20,
-            21,
-            22,
-            23,
-            24,
-            25,
-            26,
-            27,
-            28,
-            29,
-            30,
-            31,
-            32,
-            33,
-            34,
-            36,
-            37,
-            38,
-            41,
-        )
-        else args
-        for index, args in enumerate(CLI_GREEN)
-    ],
-)
+@pytest.mark.parametrize("args", CLI_GREEN)
 def test_cli_invalid_input_is_read_only(world: World, args: tuple[str, ...]) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
@@ -148,9 +98,6 @@ CLI_BUGS = [
 ]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Reject invalid arguments instead of ignoring or executing them"
-)
 @pytest.mark.parametrize("args", CLI_BUGS)
 def test_cli_rejects_ignored_inputs(world: World, args: tuple[str, ...]) -> None:
     owner = world.orchestrator()
@@ -162,7 +109,6 @@ def test_cli_rejects_ignored_inputs(world: World, args: tuple[str, ...]) -> None
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.xfail(strict=True, reason="Do not initialize state for refused commands")
 def test_refusal_does_not_initialize_state(world: World) -> None:
     world.env["DG_STATE_DIR"] = str(world.root / "absent-state")
     owner = world.orchestrator()
@@ -172,7 +118,6 @@ def test_refusal_does_not_initialize_state(world: World) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(strict=True, reason="Refuse invalid UTF-8 input files at the command boundary")
 @pytest.mark.parametrize("flag", ["--brief-file", "--output-schema"])
 def test_invalid_file_encoding_is_refused(world: World, flag: str) -> None:
     path = world.root / "invalid-input"
@@ -185,7 +130,6 @@ def test_invalid_file_encoding_is_refused(world: World, flag: str) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(strict=True, reason="Validate message slices before status can mark a task lost")
 def test_invalid_messages_do_not_change_task(world: World) -> None:
     from dataclasses import replace
 
@@ -241,7 +185,6 @@ def test_mcp_invalid_input_is_read_only(world: World, tool: str, args: dict) -> 
     asyncio.run(scenario())
 
 
-@pytest.mark.xfail(strict=True, reason="Validate numeric limits before accepting configuration")
 @pytest.mark.parametrize(
     "setting",
     [

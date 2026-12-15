@@ -70,7 +70,7 @@ def lineage(store: Store) -> dict[int, list[tuple[ThreadId, ProcRef]]]:
     for task in store.tasks().tasks:
         if task.supervisor is not None:
             found.setdefault(task.supervisor.pid, []).append((task.thread_id, task.supervisor))
-    for folder in store.threads_dir.iterdir():
+    for folder in store.threads_dir.glob("*"):
         with contextlib.suppress(NotFound):
             for proc in store.procs(ThreadId(folder.name)):
                 found.setdefault(proc.pid, []).append((ThreadId(folder.name), proc))

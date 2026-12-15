@@ -1,5 +1,6 @@
 """Target, Limits and load_config()."""
 
+import math
 import os
 import re
 import tomllib
@@ -180,6 +181,22 @@ def check_config(
     if config is not None:
         config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
+        for name, minimum in (
+            ("max_depth", 1),
+            ("max_running", 1),
+            ("idle_close_s", 0),
+            ("result_budget_bytes", 1),
+            ("max_cost_usd", 0),
+        ):
+            value = getattr(config.limits, name)
+            if value is not None and (not math.isfinite(value) or value < minimum):
+                issues.append(
+                    ConfigIssue(
+                        kind="invalid_value",
+                        where=f"limits.{name}",
+                        detail=f"{value}; >= {minimum}",
+                    )
+                )
         issues += [
             ConfigIssue(kind="invalid_value", where=f"routes.{name}.prices", detail="upstream")
             for name, route in config.routes.items()

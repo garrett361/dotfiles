@@ -376,6 +376,11 @@ class Prepared:
 async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> Prepared | Refusal:
     """Validate every option before allocating task or thread records."""
     config, store, harnesses = services.config, services.store, services.harnesses
+    if req.target is not None and (req.harness is not None or req.model is not None):
+        return Refusal(
+            kind="bad_arguments",
+            fields={"detail": f"{req.target}: --harness={req.harness}, --model={req.model}"},
+        )
     routes, environ = services.routes, services.environ
     if not req.cwd.is_dir():
         return Refusal(kind="bad_arguments", fields={"detail": str(req.cwd)})
@@ -1081,6 +1086,8 @@ async def wait(
     caller: str | None = None,
 ) -> WaitResult | Refusal:
     """Until the tasks settle or ask something, or until timeout_s passes."""
+    if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s < 0):
+        return Refusal(kind="bad_arguments", fields={"detail": str(timeout_s)})
     for task_id in task_ids:
         found = find_task(store, task_id)
         if isinstance(found, Refusal):

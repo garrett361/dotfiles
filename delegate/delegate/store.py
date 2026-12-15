@@ -175,14 +175,24 @@ def event_adapter() -> "TypeAdapter[Event]":
 class Store:
     """One owner-only folder per thread and per task; the supervisor writes after creation."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, initialize: bool = True) -> None:
         self.root = root
         self.threads_dir = root / "threads"
         self.tasks_dir = root / "tasks"
         self.locks_dir = root / "locks"
         self.requests_dir = root / "requests"
         self.held: dict[str, int] = {}
-        for folder in (root, self.threads_dir, self.tasks_dir, self.locks_dir, self.requests_dir):
+        if initialize:
+            self.initialize()
+
+    def initialize(self) -> None:
+        for folder in (
+            self.root,
+            self.threads_dir,
+            self.tasks_dir,
+            self.locks_dir,
+            self.requests_dir,
+        ):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder.chmod(0o700)
 
@@ -237,6 +247,7 @@ class Store:
         return parent / record_id
 
     def reserve(self, parent: Path) -> str:
+        self.initialize()
         for attempt in range(ID_ATTEMPTS):
             record_id = secrets.token_hex(2 + attempt // 8)
             try:
@@ -401,6 +412,7 @@ class Store:
     @contextlib.contextmanager
     def lock(self, owner: Owner, *, admission: bool = False) -> Generator[None, None, None]:
         """Hold the owner's file lock; lose_if_dead and claim_request require it, not reentrant."""
+        self.initialize()
         key = owner_key(owner) + ("-admission" if admission else "")
         if self.held.get(key) == threading.get_ident():
             raise LockHeld(key)

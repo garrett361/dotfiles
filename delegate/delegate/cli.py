@@ -265,8 +265,8 @@ def read_text(command: str, path: list[Path] | None) -> str | Refusal:
     if path is not None:
         try:
             text = "\n\n".join(file.read_text() for file in path)
-        except OSError as error:
-            raise BadArguments(f"{path}: {error.strerror}") from error
+        except (OSError, UnicodeError) as error:
+            raise BadArguments(f"{path}: {type(error).__name__}") from error
     elif sys.stdin.isatty():
         text = ""
     else:
@@ -497,10 +497,14 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
-def models(args: argparse.Namespace, ctx: Context) -> Outcome:
+def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.config import NATIVE_ROUTE, Target
     from delegate.registry import routes
 
+    if args.harness is not None and args.harness not in ctx.harnesses:
+        return Refusal(
+            kind="bad_arguments", fields={"detail": f"{args.harness}: {', '.join(ctx.harnesses)}"}
+        )
     found = []
     route_map = routes(ctx.config, ctx.environ)
     for name, harness in sorted(ctx.harnesses.items()):
@@ -532,7 +536,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
     try:
         schema = json.loads(path.read_text())
         Draft202012Validator.check_schema(schema)
-    except (OSError, json.JSONDecodeError, SchemaError) as error:
+    except (OSError, UnicodeError, json.JSONDecodeError, SchemaError) as error:
         raise BadArguments(f"{path}: {str(error).splitlines()[0]}") from error
     if not isinstance(schema, dict):
         raise BadArguments(str(path))
@@ -575,7 +579,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         max_depth=args.max_depth,
         skills=tuple(args.skill),
         output_schema=schema,
-        request_id=RequestId(args.request_id) if args.request_id else None,
+        request_id=RequestId(args.request_id) if args.request_id is not None else None,
     )
     if len(args.target) > 1:
         if args.request_id:
@@ -622,6 +626,10 @@ def request_json(request: Question | Approval) -> dict[str, object]:
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import activity, messages, status
 
+    if args.messages is not None:
+        checked = messages((), args.messages)
+        if isinstance(checked, Refusal):
+            return checked
     task = status(ctx.store, args.task_id)
     if isinstance(task, Refusal):
         return task
@@ -1030,8 +1038,13 @@ def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if harness is None:
         return Refusal(kind="unknown_target", fields={"target": args.harness})
     raw = "" if sys.stdin.isatty() else sys.stdin.read()
-    payload = json.loads(raw) if raw.strip() else {}
-    harness.orchestrator.on_hook(args.event, payload if isinstance(payload, dict) else {})
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError as error:
+        raise BadArguments(error.msg) from error
+    if not isinstance(payload, dict):
+        raise BadArguments(type(payload).__name__)
+    harness.orchestrator.on_hook(args.event, payload)
     return Outcome(envelope={"ok": True}, text="")
 
 
