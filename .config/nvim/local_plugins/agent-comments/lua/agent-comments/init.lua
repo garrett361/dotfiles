@@ -10,6 +10,7 @@ M.config = {
 	agents = {
 		{ kind = "claude", title = "^✳", command = "^%d+%.%d+%.%d+$" },
 		{ kind = "codex", command = "^codex$" },
+		{ kind = "agy", command = "^agy$" },
 		{ kind = "prime-agent", command = "^prime%-agent$" },
 	},
 }
