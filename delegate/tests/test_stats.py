@@ -135,3 +135,15 @@ def test_malformed_metrics_are_refused(tmp_path: Path, change: dict) -> None:
     append(tmp_path, "tasks", record(1) | change)
     with pytest.raises((ValueError, RuntimeError)):
         list(read(tmp_path))
+
+
+def test_duplicate_task_metrics_keep_first_complete_row(tmp_path: Path) -> None:
+    first = {**record(2), "task_id": "task"}
+    retry = {**record(3, reasoning=None), "task_id": "task", "turns": 0, "input_tokens": None}
+    append(tmp_path, "tasks", first)
+    append(tmp_path, "tasks", retry)
+    rows = list(read(tmp_path))
+    assert rows == [first]
+    (summary,) = aggregate(rows, ())
+    assert summary["count"] == 1
+    assert summary["input_tokens"] == 10

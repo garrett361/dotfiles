@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -45,7 +45,12 @@ def append(root: Path, kind: Literal["tasks", "turns"], record: Mapping[str, obj
 
 class Recorder:
     def __init__(
-        self, root: Path, store: Store, thread: Thread, version: str, parent: str | None
+        self,
+        root: Path,
+        store: Store,
+        thread: Thread,
+        version: str | Callable[[], str],
+        parent: str | None,
     ) -> None:
         self.root = root
         self.store = store
@@ -57,6 +62,8 @@ class Recorder:
         self.written: set[TaskId] = set()
 
     def common(self, task: Task, started: float, ended: float) -> dict[str, Any]:
+        if callable(self.version):
+            self.version = self.version()
         thread = self.thread
         scratch = self.store.scratch(task.id)
         group = (

@@ -215,7 +215,7 @@ class Shell:
             metrics_dir(deps.config, self.store.root, deps.environ),
             self.store,
             thread,
-            self.harness_version(),
+            self.harness_version,
             deps.environ.get("DG_TASK_ID"),
         )
 

@@ -412,6 +412,7 @@ class CodexSession(Session):
         self.turns: dict[str, CodexTurn] = {}
         self.commands: dict[tuple[str, str], wire.CommandItem] = {}
         self.held: wire.Turn | None = None
+        self.model_reported: str | None = None
         self.background_results: list[wire.CommandItem] = []
         self.background_ready = asyncio.Event()
         self.output_schema: Mapping[str, object] | None = None
@@ -791,7 +792,7 @@ class CodexSession(Session):
                 usage_of(counts[1], model, billed, partial=partial),
                 usage_of(counts[0], model, billed),
             ),
-            model_reported=getattr(self, "model_reported", None),
+            model_reported=self.model_reported,
         )
 
     def error(self, params: object) -> None:

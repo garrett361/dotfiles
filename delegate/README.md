@@ -78,7 +78,7 @@ Install the skill and orchestrator hooks once:
 dg skills --install
 ```
 
-The installer links into `~/.claude/skills` for Claude Code and `~/.agents/skills` for Codex, agy and prime-agent. It merges Claude's mode-tracking hook into settings without disturbing unrelated hooks, repairs links it owns, and refuses foreign destinations or invalid settings JSON. Repeating installation does not duplicate hooks. MCP entries and other setup, including the Codex exec-policy rule, are printed for you to apply separately.
+The installer links into `~/.claude/skills` for Claude Code and `~/.agents/skills` for Codex, agy and prime-agent. It merges Claude's mode-tracking hook into settings without disturbing unrelated hooks, repairs links it owns, and refuses foreign destinations or invalid settings JSON. Repeating installation repairs interrupted installs without duplicating hooks. MCP entries and other setup, including the Codex exec-policy rule, are printed for you to apply separately.
 
 `dg skills` previews the bundle, destinations and setup without writing anything. See `dg skills --help` for custom destinations and settings files. `dg capabilities` reports the orchestrator's harness notes, and workers can use skills visible to their own harness.
 
@@ -114,6 +114,8 @@ dg mcp                           # serve MCP tools over stdio
 ```
 
 `dg --help` and `dg <command> --help` are the single source of truth for all flags, defaults, and error recovery hints. Every refusal names a concrete `next` command to run.
+
+Background continuations preserve the preceding report alongside their final response. Message inspection accepts negative slices for recent messages; see `dg status --help`. Reducer status identifies pending input tasks and records unsuccessful inputs supplied when execution began; see `dg ls --help`.
 
 ## Examples
 
@@ -176,9 +178,9 @@ dg usage
 
 `dg` records task and turn measurements as per-host JSONL files under the state folder's `metrics/tasks/` and `metrics/turns/` directories. They survive task cleanup and contain identifiers, timings, outcomes, counts and usage, without prompts, results or tool arguments. Keep the metrics directory private because identifiers and model names can reveal configuration. Set `metrics_dir` in configuration or `DG_METRICS_DIR` in the environment to store it elsewhere.
 
-`dg stats` summarizes settled tasks on this machine, including success rate, wall time, tokens and cost, without starting workers or contacting providers. It supports grouping and date filtering; see `dg stats --help` for options, file schemas and aggregation rules. Missing measurements remain unknown. Abrupt shutdown can leave missing records, and a crash between writing a task record and its receipt can produce duplicates.
+`dg stats` summarizes settled tasks on this machine, including success rate, wall time, tokens and cost, without starting workers or contacting providers. It supports grouping and date filtering; see `dg stats --help` for options, file schemas and aggregation rules. Missing measurements remain unknown. Abrupt shutdown can leave missing records, and a crash between writing a task record and its receipt can produce duplicates; statistics count the first record for each task once.
 
-Usage totals also show reasoning cost when token counts and pricing are available. Reasoning tokens are included in output tokens, and reasoning cost is already included in the corresponding real or notional total; do not add it again.
+Usage totals also show reasoning cost when token counts and pricing are available. Unknown reasoning counts make reasoning cost unknown in both text and JSON. Reasoning tokens are included in output tokens, and reasoning cost is already included in the corresponding real or notional total; do not add it again.
 
 ## How it works
 
@@ -195,6 +197,8 @@ Usage totals also show reasoning cost when token counts and pricing are availabl
 **Clean worker environments.** Each worker receives its own target, harness and selected model as environment variables for attribution; see the workflow guide in `dg --help`. Workers receive an allowlisted environment (`PATH`, `HOME`, locale, `DG_*` settings, their own harness credential variables, and their route's environment), rather than inheriting the orchestrator shell wholesale. Credential values are passed through the environment, not command-line arguments.
 
 For layer boundaries, invariants, and how to add a harness, see [AGENTS.md](AGENTS.md).
+
+Upstream service-error banners fail the task with a retry hint instead of consuming output-schema correction attempts.
 
 ## Harness support
 
@@ -241,11 +245,3 @@ default_tools_approval_mode = "approve"
 ```
 
 `approve` preapproves this server's tools by default, avoiding an approval review for each dg tool call. Per-tool overrides and managed policy can still apply. Codex 0.154.0 accepts this setting in its MCP server config: `codex-rs/config/src/mcp_types_tests.rs`, `deserialize_server_config_with_default_tool_approval_mode`, in tag `rust-v0.154.0`.
-
-Upstream service-error banners fail the task with a retry hint instead of consuming output-schema correction attempts.
-
-Background continuations preserve the preceding report alongside their final response, so an acknowledgement cannot hide completed work. See `dg status --help` for inspecting results and messages.
-
-Reducer status identifies pending input tasks while waiting and records unsuccessful inputs supplied when execution began. See `dg status --help` and `dg ls --help`.
-
-Message inspection accepts negative slices for reading recent messages; see `dg status --help`.

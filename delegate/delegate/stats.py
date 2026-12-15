@@ -63,6 +63,7 @@ def validate(row: object) -> dict[str, Any]:
 
 
 def read(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
+    seen: set[str] = set()
     for path in sorted((root / "tasks").glob("*.jsonl")):
         with path.open() as file:
             for number, line in enumerate(file, 1):
@@ -70,6 +71,11 @@ def read(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
                     row = validate(json.loads(line))
                 except (ValueError, TypeError, OverflowError) as error:
                     raise InvalidMetrics(f"{path}:{number}; invalid_record") from error
+                task_id = row.get("task_id")
+                if isinstance(task_id, str):
+                    if task_id in seen:
+                        continue
+                    seen.add(task_id)
                 ended = datetime.fromisoformat(row["ended_at"])
                 if since is None or ended.astimezone(UTC) >= since:
                     yield row

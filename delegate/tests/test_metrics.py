@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from conftest import World
 
 from delegate.config import Config, load_config
 from delegate.metrics import Recorder, append, metrics_dir
@@ -134,3 +135,33 @@ def test_failed_task_append_keeps_measurements_for_retry(
     recorder.settled(task, 7)
     row = json.loads(next((tmp_path / "metrics" / "tasks").glob("*.jsonl")).read_text())
     assert row["output_tokens"] == 2
+
+
+def test_metrics_version_probe_is_deferred_until_row_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import io
+
+    from delegate.supervisor import Shell
+    from tests.test_failure_paths import in_process
+
+    store, deps, task = in_process(world, "@say done", lambda: 1.0)
+    writing = False
+
+    def version(self: Shell) -> str:
+        assert writing, "version probe blocked readiness"
+        return "recorded-version"
+
+    monkeypatch.setattr(Shell, "harness_version", version)
+
+    async def scenario() -> None:
+        nonlocal writing
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            writing = True
+            shell.metrics.settled(replace(task, status="completed"), 2)
+            row = json.loads(next((shell.metrics.root / "tasks").glob("*.jsonl")).read_text())
+            assert row["harness_version"] == "recorded-version"
+
+    asyncio.run(scenario())

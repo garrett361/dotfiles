@@ -93,11 +93,11 @@ def install(
         for folder in folders:
             folder.mkdir(parents=True, exist_ok=True)
             link = folder / source.name
-            if not link.is_symlink() or link.readlink() != source:
-                if link.is_symlink():
-                    link.unlink()
-                link.symlink_to(source, target_is_directory=True)
+            if link.is_symlink() and link.readlink() != source:
+                link.unlink()
             write_atomic(folder / RECEIPT, json.dumps({"schema_version": 1, "target": str(source)}))
+            if not link.is_symlink():
+                link.symlink_to(source, target_is_directory=True)
         for path, data in updates.items():
             if path.exists() and path.read_text() == data:
                 continue

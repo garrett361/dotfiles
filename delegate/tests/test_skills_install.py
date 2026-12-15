@@ -99,3 +99,18 @@ def test_foreign_receipt_is_preserved(home: Path) -> None:
     assert main(["skills", "--install", "--dir", str(folder)]) != 0
     assert receipt.read_text() == "null"
     assert not (folder / "delegate").exists()
+
+
+def test_receipt_write_failure_is_repairable(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate import skills
+
+    original = skills.write_atomic
+
+    def fail(path: Path, text: str) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr(skills, "write_atomic", fail)
+    assert main(["skills", "--install"]) != 0
+    monkeypatch.setattr(skills, "write_atomic", original)
+    assert main(["skills", "--install"]) == 0
+    assert (home / ".agents/skills/delegate/SKILL.md").is_file()

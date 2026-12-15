@@ -415,8 +415,10 @@ def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
         reasoning_tokens=reasoning["reasoning_tokens"]
         if reasoning["reasoning_tokens"] is not None
         else "unknown",
-        reasoning_cost_usd=cost_text(
-            usage.reasoning_cost_usd, bool(usage.unpriced_reasoning_turns)
+        reasoning_cost_usd=(
+            "unknown"
+            if reasoning["reasoning_tokens"] is None
+            else cost_text(usage.reasoning_cost_usd, bool(usage.unpriced_reasoning_turns))
         ),
         reasoning_output_share=(
             f"{reasoning['reasoning_output_share']:.1%}"
