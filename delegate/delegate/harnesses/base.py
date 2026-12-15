@@ -76,7 +76,8 @@ class SessionSpec:
 
 class Steering(ABC):
     @abstractmethod
-    async def steer(self, text: str) -> None: ...
+    async def steer(self, text: str) -> None:
+        """Join the running turn, raising HarnessError(steer_rejected) if it no longer takes one."""
 
 
 class Session(ABC):

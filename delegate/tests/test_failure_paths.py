@@ -250,3 +250,17 @@ def test_a_workers_own_children_stop_with_its_session(world: World) -> None:
     finally:
         if child.is_running():
             child.kill()
+
+
+def test_a_steer_the_turn_rejects_is_queued_for_the_next_turn(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@nosteer\n@sleep 1\n@say first")
+    deadline = time.monotonic() + 10
+    while world.task(task_id).status != "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    time.sleep(0.2)
+    ran = orchestrator.dg("send", task_id, "--mode", "steer", input="@say second")
+    assert (ran.json["delivery"], ran.json["task_id"]) == ("queued", task_id)
+    task = world.settled(task_id)
+    assert (task.status, task.result, task.usage.turns) == ("completed", "second", 2)

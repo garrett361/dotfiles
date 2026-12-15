@@ -75,6 +75,8 @@ PRICE = Price(input=1.0, output=1.0)
 SKILLS = frozenset({"review"})
 DIRECTIVE = "@"
 SEPARATOR = "|"
+STEERED = "steered"
+STEER_TIMEOUT_S = 10.0
 SLEEPER = (sys.executable, "-c", "import time; time.sleep(600)")
 OPEN_TIMEOUT_S = 10.0
 STREAM_LIMIT = 16 * 1024 * 1024
@@ -111,7 +113,15 @@ class FakeSteering(Steering):
 
     @override
     async def steer(self, text: str) -> None:
+        taken = asyncio.get_running_loop().create_future()
+        self.session.steers.append(taken)
         await self.session.send({"op": "steer", "text": text})
+        try:
+            accepted = await asyncio.wait_for(taken, STEER_TIMEOUT_S)
+        except TimeoutError as error:
+            raise HarnessError("steer_rejected") from error
+        if not accepted:
+            raise HarnessError("steer_rejected")
 
 
 class FakeSession(Session):
@@ -122,6 +132,7 @@ class FakeSession(Session):
         self.native_id = NativeSessionId(native_id)
         self.pids = (process.pid,)
         self.steering = FakeSteering(self) if steerable else None
+        self.steers: list[asyncio.Future[bool]] = []
 
     async def send(self, op: Mapping[str, object]) -> None:
         stdin = self.process.stdin
@@ -150,6 +161,12 @@ class FakeSession(Session):
         stdout = self.process.stdout
         assert stdout is not None
         while line := await stdout.readline():
+            record = json.loads(line)
+            if STEERED in record:
+                if self.steers and not self.steers[0].done():
+                    self.steers[0].set_result(record[STEERED])
+                self.steers = self.steers[1:]
+                continue
             yield decode_event(line)
         if await self.process.wait() != 0:
             yield HarnessFailed(kind="crashed")
@@ -309,6 +326,7 @@ class FakeWorkerProcess:
         self.replies: dict[str, asyncio.Future[Reply]] = {}
         self.requests = 0
         self.current: asyncio.Task[None] | None = None
+        self.rejecting = False
         self.children: list[int] = []
 
     def save(self) -> None:
@@ -377,6 +395,8 @@ class FakeWorkerProcess:
             )
             output, _ = await process.communicate()
             return output.decode().strip()
+        elif verb == "nosteer":
+            self.rejecting = True
         elif verb == "env":
             return f"{arg}={'set' if os.environ.get(arg) else 'unset'}"
         return final
@@ -385,6 +405,7 @@ class FakeWorkerProcess:
         turn_id = f"{self.native}-{self.turns}"
         self.turns += 1
         self.steers = []
+        self.rejecting = False
         self.save()
         emit(TurnStarted(turn_id=turn_id))
         steps = script(text)
@@ -459,7 +480,10 @@ async def serve_worker(worker: FakeWorkerProcess) -> int:
             if op["op"] == "prompt":
                 prompts.put_nowait(op["text"])
             elif op["op"] == "steer":
-                worker.steers.append(op["text"])
+                taken = worker.current is not None and not worker.rejecting
+                if taken:
+                    worker.steers.append(op["text"])
+                emit({STEERED: taken})
             elif op["op"] == "interrupt":
                 worker.interrupt()
             elif op["op"] == "respond":

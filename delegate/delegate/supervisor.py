@@ -30,6 +30,7 @@ from delegate.control import (
 from delegate.env import worker_env
 from delegate.harnesses.base import Harnesses, Session, SessionSpec
 from delegate.machine import (
+    BEST_EFFORT,
     AnswerCaller,
     CancelCmd,
     Caps,
@@ -226,11 +227,7 @@ class Shell:
         self.note("error", type=type(error).__name__, at=where)
 
     async def run(self, state: ThreadState) -> ThreadState:
-        """Feed inputs to step() until the thread ends; effects never wait for a turn.
-
-        Each batch of effects runs in order up to the first that fails; that failure, and
-        anything it yields, is stepped before the end is honored.
-        """
+        """Feed inputs to step() until the thread ends and its failures are stepped."""
         while state.phase != "ended" or self.backlog:
             item = self.backlog.popleft() if self.backlog else await self.inputs.get()
             if isinstance(item, EVENT_TYPES):
@@ -244,13 +241,16 @@ class Shell:
                 status=state.task.status,
                 effects=",".join(type(effect).__name__ for effect in effects) or "-",
             )
+            failures: list[EffectFailed] = []
             for effect in effects:
                 try:
                     await self.carry_out(effect, state)
                 except Exception as error:
                     self.failure(error)
-                    self.backlog.appendleft(EffectFailed.from_error(effect, error))
-                    break
+                    failures.append(EffectFailed.from_error(effect, error))
+                    if not isinstance(effect, BEST_EFFORT):
+                        break
+            self.backlog.extendleft(reversed(failures))
         return state
 
     def follow(self, task_id: TaskId) -> None:
