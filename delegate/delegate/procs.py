@@ -7,6 +7,7 @@ import signal
 import sys
 import time
 from collections.abc import Iterable
+from pathlib import Path
 
 from delegate.store import hostname, proc_ref, start_key
 from delegate.types import ProcRef
@@ -49,6 +50,34 @@ def reap(procs: Iterable[ProcRef]) -> None:
         if proc.host == hostname() and not reused(proc):
             with contextlib.suppress(ChildProcessError):
                 os.waitpid(proc.pid, os.WNOHANG)
+
+
+def reap_adopted(workers: Iterable[int]) -> None:
+    """Reap zombie children a Linux subreaper adopted, leaving workers and its own group alone."""
+    import psutil
+
+    if sys.platform != "linux":
+        return
+    skipped = set(workers)
+    own_group = os.getpgrp()
+    for child in psutil.Process().children():
+        try:
+            if (
+                child.pid in skipped
+                or child.status() != psutil.STATUS_ZOMBIE
+                or zombie_group(child.pid) == own_group
+            ):
+                continue
+        except (psutil.Error, OSError, ValueError, IndexError):
+            continue
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+
+
+def zombie_group(pid: int) -> int:
+    """A Linux process's group from /proc, which still answers for a zombie."""
+    text = Path(f"/proc/{pid}/stat").read_text()
+    return int(text[text.rindex(")") + 2 :].split()[2])
 
 
 def reused(proc: ProcRef) -> bool:

@@ -79,7 +79,7 @@ from delegate.machine import (
 from delegate.metrics import Recorder, metrics_dir
 from delegate.model import TERMINAL, Task, Thread
 from delegate.owner import gone, may_decide
-from delegate.procs import descendants, enable_subreaper, reap, stop
+from delegate.procs import descendants, enable_subreaper, reap, reap_adopted, stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
@@ -312,6 +312,8 @@ class Shell:
             if self.live is not None and self.live.session.plan_state != self.plan_state:
                 self.plan_state = self.live.session.plan_state
                 self.store.save_plan(self.thread.target.harness, self.plan_state, self.deps.clock())
+            if isinstance(item, IdleTick) and self.own_process:
+                self.reap_orphans()
             if isinstance(item, IdleTick) and state.task.status == "starting" and state.task.after:
                 continue
             if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
@@ -368,6 +370,13 @@ class Shell:
             self.backlog.extendleft(reversed(failures))
             self.measure_settled(state.task)
         return state
+
+    def reap_orphans(self) -> None:
+        live = self.live.session.pids if self.live is not None else ()
+        try:
+            reap_adopted([*live, *(proc.pid for proc in self.store.procs(self.thread.id))])
+        except Exception as error:
+            self.failure(error)
 
     def measure(self, item: Input, task_id: TaskId) -> None:
         try:

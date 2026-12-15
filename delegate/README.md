@@ -200,7 +200,7 @@ For layer boundaries, invariants, and how to add a harness, see [AGENTS.md](AGEN
 
 Upstream service-error banners fail the task with a retry hint instead of consuming output-schema correction attempts.
 
-Linux supervisors adopt orphaned descendants for teardown, and shutdown captures live descendants on both platforms. A supervisor killed outright cannot clean up: a later dg command stops its recorded groups, but unrecorded detached processes may survive.
+Linux supervisors adopt orphaned descendants for teardown only: they reap the adopted ones that exit, and a process a supervisor merely adopted is not counted as its worker when it calls `dg`. Shutdown captures live descendants on both platforms. A supervisor killed outright cannot clean up: a later dg command stops its recorded groups, but unrecorded detached processes may survive.
 
 ## Harness support
 

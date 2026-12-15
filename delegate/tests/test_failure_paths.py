@@ -584,3 +584,53 @@ def test_a_session_that_fails_to_reopen_reports_the_harness_error(
 
     failed = asyncio.run(scenario())
     assert (failed.failure, failed.result) == ("protocol", "session not found: it was stopped")
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper adoption")
+def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
+    import psutil
+
+    world.configure("idle_close_s = 30")
+    owner = world.orchestrator()
+    task_id = owner.delegate("@shell for i in $(seq 20); do setsid sleep 0.2 & done")
+    world.settled(task_id)
+    supervisor = world.task(task_id).supervisor
+    assert supervisor is not None
+    process = psutil.Process(supervisor.pid)
+
+    def zombies() -> int:
+        return sum(child.status() == psutil.STATUS_ZOMBIE for child in process.children())
+
+    world.until(lambda: zombies() == 0, timeout_s=10)
+    assert process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper adoption")
+def test_adopted_zombies_are_reaped_and_workers_and_helpers_left() -> None:
+    import subprocess
+
+    import psutil
+
+    from delegate import procs
+
+    adopted, worker = (subprocess.Popen(["true"], start_new_session=True) for _ in range(2))
+    helper = subprocess.Popen(["true"])
+    spawned = (adopted, worker, helper)
+    try:
+        deadline = time.monotonic() + 5
+        while any(psutil.Process(p.pid).status() != psutil.STATUS_ZOMBIE for p in spawned):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        others = [child.pid for child in psutil.Process().children()]
+        procs.reap_adopted([pid for pid in others if pid not in (adopted.pid, helper.pid)])
+        assert (
+            not psutil.pid_exists(adopted.pid) or psutil.Process(adopted.pid).ppid() != os.getpid()
+        )
+        assert [psutil.Process(p.pid).status() for p in (worker, helper)] == [
+            psutil.STATUS_ZOMBIE,
+            psutil.STATUS_ZOMBIE,
+        ]
+    finally:
+        for process in spawned:
+            process.wait()

@@ -183,3 +183,39 @@ def test_a_test_orchestrator_runs_outside_the_test_process_tree(world: World) ->
     ran = world.orchestrator().request({"argv": [sys.executable, "-c", ancestry]})
     assert ran["code"] == 0, ran
     assert str(os.getpid()) not in ran["stdout"].split()
+
+
+def test_a_supervisor_that_only_adopted_the_caller_does_not_own_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from test_store import created
+
+    from delegate import owner as owner_module
+    from delegate.harnesses.base import ProcInfo
+    from delegate.model import Owner
+    from delegate.store import Store, proc_ref
+    from delegate.types import Refusal
+
+    store = Store(tmp_path / "state")
+    supervisor, worker, stranger = (subprocess.Popen(["sleep", "30"]) for _ in range(3))
+    try:
+        task = created(store, supervisor=proc_ref(supervisor.pid))
+        store.record_procs(task.thread_id, [proc_ref(worker.pid)])
+        argv = (sys.executable, "-m", "delegate", "supervise", task.thread_id)
+        adoptive = ProcInfo(pid=supervisor.pid, started=0.0, argv=argv, exe="")
+        spawned = ProcInfo(pid=worker.pid, started=0.0, argv=("sleep", "30"), exe="")
+        monkeypatch.setattr(owner_module, "ancestors", lambda pid=None: [adoptive])
+        assert owner_module.find_owner({}, store, {}) == owner_module.NOT_FOUND
+        monkeypatch.setattr(owner_module, "ancestors", lambda pid=None: [spawned, adoptive])
+        found = owner_module.find_owner({}, store, {})
+        assert isinstance(found, Owner) and found.parent_thread == task.thread_id
+        unknown = ProcInfo(pid=stranger.pid, started=0.0, argv=(*argv[:-1], "ffff"), exe="")
+        monkeypatch.setattr(owner_module, "ancestors", lambda pid=None: [unknown])
+        mismatch = owner_module.find_owner({}, store, {})
+        assert isinstance(mismatch, Refusal) and mismatch.kind == "lineage_mismatch"
+    finally:
+        for process in (supervisor, worker, stranger):
+            process.kill()
+            process.wait()

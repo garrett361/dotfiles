@@ -77,12 +77,33 @@ def lineage(store: Store) -> dict[int, list[tuple[ThreadId, ProcRef]]]:
     return found
 
 
+def adopted_by(store: Store, thread_id: ThreadId, pid: int) -> bool:
+    """Whether a recorded thread's supervisor holds pid as an orphan it adopted, not a worker."""
+    try:
+        store.thread(thread_id)
+        workers = store.procs(thread_id)
+    except NotFound:
+        return False
+    return not any(proc.pid == pid and is_running(proc) for proc in workers)
+
+
+def genuine(chain: Sequence[ProcInfo], store: Store) -> list[ProcInfo]:
+    """The ancestry below any supervisor that only adopted the process under it for teardown."""
+    below = os.getpid()
+    for index, proc in enumerate(chain):
+        thread_id = supervised_thread(proc.argv)
+        if thread_id is not None and adopted_by(store, thread_id, below):
+            return list(chain[:index])
+        below = proc.pid
+    return list(chain)
+
+
 def find_owner(
     harnesses: Harnesses, store: Store, environ: Mapping[str, str] | None = None
 ) -> Owner | Refusal:
     """Who this command acts for: the nearest recorded worker's thread, else an orchestrator."""
     env = os.environ if environ is None else environ
-    chain = ancestors()
+    chain = genuine(ancestors(), store)
     records = lineage(store)
     for proc in chain:
         for thread_id, recorded in records.get(proc.pid, []):
