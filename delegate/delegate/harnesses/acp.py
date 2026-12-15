@@ -719,6 +719,8 @@ class AcpSession(Session):
             turn.errored = True
         else:
             turn.reports.append(result)
+            if as_dict(result.get("usage")):
+                turn.live_report = None
             turn.stops.append(text_of(result.get("stopReason")))
         finally:
             turn.open -= 1
@@ -753,7 +755,13 @@ class AcpSession(Session):
         failure = turn.failure or self.worker.stop_failure(turn.stops)
         if failure is not None:
             self.emit(failure)
-        self.emit(TurnEnded(turn_id=turn.id, outcome=self.outcome(turn), usage=self.usage(turn)))
+        self.emit(
+            TurnEnded(
+                turn_id=turn.id,
+                outcome=self.outcome(turn),
+                usage=self.usage(turn, live=turn.live_report is not None),
+            )
+        )
 
     def outcome(self, turn: Turn) -> Outcome:
         if turn.interrupted or "cancelled" in turn.stops:
@@ -766,8 +774,8 @@ class AcpSession(Session):
         """The turn's usage in dg's convention: input counts cache reads and writes."""
         reports = [as_dict(report.get("usage")) for report in turn.reports]
         reports = [report for report in reports if report]
-        if live:
-            reports = [turn.live_report] if turn.live_report is not None else reports
+        if live and turn.live_report is not None:
+            reports = [*reports, turn.live_report]
         if not reports and (not live or self.cost is None):
             return None
         cost = None

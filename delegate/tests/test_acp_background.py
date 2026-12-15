@@ -88,3 +88,49 @@ def test_continuation_keeps_final_answer(
 
     monkeypatch.setattr(acp, "BACKGROUND_QUIET_S", 0.01, raising=False)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("covering_report", [True, False])
+def test_held_turn_retains_recorded_continuation_usage(
+    tmp_path: Path, covering_report: bool
+) -> None:
+    async def run() -> None:
+        session = session_for(tmp_path)
+        turn = acp.Turn("t", None)
+        turn.open = 1
+        session.turn = turn
+        frames = recording("background", "agy")
+        first = next(
+            frame["result"] for frame in frames if frame.get("result", {}).get("stopReason")
+        )
+        session.conn = SimpleNamespace(send_request=AsyncMock(return_value=first))
+        turn.background_pending = True
+        await session.run_prompt(turn, "run")
+        updates = [
+            frame["params"]["update"] for frame in frames if frame.get("method") == "session/update"
+        ]
+        last = next(
+            update for update in reversed(updates) if update.get("sessionUpdate") == "usage_update"
+        )
+        session.update(last)
+        expected = (
+            first["usage"]["outputTokens"]
+            + last["_meta"]["antigravity"]["turnUsage"]["outputTokens"]
+        )
+        if covering_report:
+            turn.open = 1
+            final = next(
+                frame["result"]
+                for frame in reversed(frames)
+                if frame.get("result", {}).get("stopReason")
+            )
+            session.conn = SimpleNamespace(send_request=AsyncMock(return_value=final))
+            await session.run_prompt(turn, "continuation")
+        session.finish(turn)
+        events = []
+        while not session.queue.empty():
+            events.append(session.queue.get_nowait())
+        ended = next(event for event in events if isinstance(event, TurnEnded))
+        assert ended.usage is not None and ended.usage.output_tokens == expected
+
+    asyncio.run(run())
