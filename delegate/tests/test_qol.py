@@ -96,7 +96,7 @@ def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     assert world.store.prompt(task_id).endswith("@say first\n\n@say second")
     follow = owner.dg("send", task_id, "--brief-file", str(second), "--brief-file", str(first))
     assert follow.code == 0, follow
-    assert world.settled(follow.json["task_id"]).result == "first"
+    assert world.settled(follow.json["task_id"]).result == "second\n\nfirst"
     bad = owner.dg(
         "delegate", "fake", "--brief-file", str(first), "--brief-file", str(world.root / "missing")
     )

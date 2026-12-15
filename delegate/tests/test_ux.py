@@ -20,7 +20,7 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
     result = orchestrator.dg("status", task_id, f"--messages={selection}")
     assert result.code == 0, result
     assert result.json["messages"] == expected
-    assert result.json["task"]["result"] == "third"
+    assert result.json["task"]["result"] == "first\n\nsecond\n\nthird"
     text = orchestrator.dg("status", task_id, f"--messages={selection}", json_output=False)
     for message in expected:
         assert message in text.stdout

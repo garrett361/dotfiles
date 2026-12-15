@@ -115,7 +115,7 @@ dg mcp                           # serve MCP tools over stdio
 
 `dg --help` and `dg <command> --help` are the single source of truth for all flags, defaults, and error recovery hints. Every refusal names a concrete `next` command to run.
 
-Background continuations preserve the preceding report alongside their final response. Message inspection accepts negative slices for recent messages; see `dg status --help`. Reducer status identifies pending input tasks and records unsuccessful inputs supplied when execution began; see `dg ls --help`.
+A task's result is the worker's final reply, every message after its last tool call, so a trailing remark keeps the report before it. Background continuations preserve the preceding report alongside their final response. Message inspection accepts negative slices for recent messages; see `dg status --help`. Reducer status identifies pending input tasks and records unsuccessful inputs supplied when execution began; see `dg ls --help`.
 
 ## Examples
 

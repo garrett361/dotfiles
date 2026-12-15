@@ -1307,3 +1307,44 @@ def test_silent_continuation_keeps_report_once() -> None:
     state, _ = step(TURN, TurnStarted(turn_id="next", continuation=True), CAPS)
     state, _ = step(state, TurnEnded(turn_id="next", outcome="completed", usage=None), CAPS)
     assert state.task.result == "draft"
+
+
+@pytest.mark.parametrize("name", ["afterthought-notice", "afterthought-emoji"])
+def test_a_recorded_afterthought_keeps_the_report_it_follows(name: str) -> None:
+    import json
+    from pathlib import Path
+
+    kinds = {"TurnStarted": TurnStarted, "ToolCall": ToolCall, "Message": Message}
+    path = Path(__file__).parent / "fixtures" / "dogfood" / f"{name}.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    events = [
+        kinds[row["type"]](**{key: value for key, value in row.items() if key != "type"})
+        if row["type"] in kinds
+        else ended("t", row["outcome"])
+        for row in rows
+    ]
+    state, _ = run(UNSTARTED, *events)
+    messages = [row["text"] for row in rows if row["type"] == "Message"]
+    assert state.task.status == "completed"
+    assert state.task.result == messages[-2] + "\n\n" + messages[-1]
+
+
+def test_a_message_before_the_last_tool_call_stays_out_of_the_result() -> None:
+    state, _ = run(
+        UNSTARTED,
+        TurnStarted(turn_id="t"),
+        Message(turn_id="t", text="I will look"),
+        ToolCall(turn_id="t", name="execute", summary="cell"),
+        ended("t"),
+    )
+    assert state.task.result == "I will look"
+    state, _ = run(
+        UNSTARTED,
+        TurnStarted(turn_id="t"),
+        Message(turn_id="t", text="I will look"),
+        ToolCall(turn_id="t", name="execute", summary="cell"),
+        Message(turn_id="t", text="report"),
+        Message(turn_id="t", text="done"),
+        ended("t"),
+    )
+    assert state.task.result == "report\n\ndone"
