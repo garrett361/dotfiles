@@ -341,7 +341,14 @@ class Shell:
         spec = SessionSpec(
             target=thread.target,
             cwd=thread.cwd,
-            env=worker_env(self.worker, route_env, thread, task_id, self.deps.environ),
+            env=worker_env(
+                self.worker,
+                route_env,
+                thread,
+                task_id,
+                self.deps.environ,
+                scratch=self.store.scratch(task_id),
+            ),
             route=route_env,
             runtime_mode=thread.runtime_mode,
             interaction_mode=thread.interaction_mode,

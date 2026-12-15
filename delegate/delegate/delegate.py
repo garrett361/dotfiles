@@ -1029,6 +1029,17 @@ def listed(store: Store, owner: Owner | None) -> tuple[list[tuple[Task, Thread]]
     ], listing.unreadable
 
 
+def clear_scratch(store: Store) -> list[TaskId]:
+    cleared = []
+    for task in store.tasks().tasks:
+        if task.status in TERMINAL:
+            path = store.scratch(task.id)
+            shutil.rmtree(path, ignore_errors=True)
+            path.mkdir(mode=0o700, exist_ok=True)
+            cleared.append(task.id)
+    return cleared
+
+
 def collect(store: Store, older_than_s: float) -> list[ThreadId]:
     """Delete threads on this host whose every task settled before the cutoff."""
     cutoff = time.time() - older_than_s

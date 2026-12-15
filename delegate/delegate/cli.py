@@ -144,7 +144,9 @@ def build_parser() -> argparse.ArgumentParser:
     route.add_argument("name")
     add("ls").add_argument("--all", action="store_true")
     add("usage").add_argument("--all", action="store_true")
-    add("gc").add_argument("--older-than", default="14d")
+    gc = add("gc")
+    gc.add_argument("--older-than", default="14d")
+    gc.add_argument("--scratch", action="store_true")
     add("config").add_argument("action", choices=("check",))
     hook = add("hook")
     hook.add_argument("harness")
@@ -798,9 +800,13 @@ def duration_s(text: str) -> float:
 
 
 def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome:
-    from delegate.delegate import collect
+    from delegate.delegate import clear_scratch, collect
 
-    deleted = collect(ctx.store, duration_s(args.older_than))
+    deleted = (
+        clear_scratch(ctx.store)
+        if args.scratch
+        else collect(ctx.store, duration_s(args.older_than))
+    )
     return Outcome(envelope={"ok": True, "deleted": deleted}, text="\n".join(deleted))
 
 

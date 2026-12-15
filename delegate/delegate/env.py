@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 from delegate.harnesses.base import WorkerRole
 from delegate.model import Thread
@@ -24,6 +25,8 @@ def worker_env(
     thread: Thread,
     task_id: TaskId,
     environ: Mapping[str, str] | None = None,
+    *,
+    scratch: Path | None = None,
 ) -> dict[str, str]:
     """Only the base variables, dg's own settings, the harness's credentials and the route's."""
     env = os.environ if environ is None else environ
@@ -37,4 +40,6 @@ def worker_env(
         "DG_DEPTH": str(thread.depth),
         "DG_MAX_DEPTH": str(thread.max_depth),
     }
+    if scratch is not None:
+        clean["DG_SCRATCH"] = str(scratch)
     return clean

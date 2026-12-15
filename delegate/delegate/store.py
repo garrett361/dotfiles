@@ -230,6 +230,7 @@ class Store:
         write_atomic(folder / PROMPT_FILE, prompt)
         if schema is not None:
             write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
+        self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
         self.save(task)
 
     def follow_up(self, task: Task, brief: str) -> None:
@@ -238,7 +239,11 @@ class Store:
         folder.mkdir(mode=0o700)
         write_atomic(folder / BRIEF_FILE, brief)
         write_atomic(folder / PROMPT_FILE, brief)
+        self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
         self.save(task)
+
+    def scratch(self, task_id: TaskId) -> Path:
+        return self.task_dir(task_id) / "scratch"
 
     def exists(self, task_id: TaskId) -> bool:
         return (self.task_dir(task_id) / TASK_FILE).exists()
