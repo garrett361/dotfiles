@@ -202,3 +202,18 @@ def test_invalid_deadline_is_refused_before_creation(world: World) -> None:
         assert result.code != 0, result
     assert world.store.tasks().tasks == ()
     assert list(world.store.tasks_dir.iterdir()) == []
+
+
+def test_result_headers_include_tokens_cost_and_wall_time(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say measured")
+    world.settled(task_id)
+    world.until(lambda: bool(owner.inbox()))
+    pushed = next(row["text"] for row in owner.inbox() if "text" in row)
+    assert "tokens" in pushed.splitlines()[0]
+    assert "$" in pushed.splitlines()[0]
+    assert "wall=" in pushed.splitlines()[0]
+    waited = owner.dg("wait", task_id, json_output=False)
+    assert "tokens" in waited.stdout.splitlines()[0]
+    assert "wall=" in waited.stdout.splitlines()[0]
+    assert world.task(task_id).finished_at >= world.task(task_id).created

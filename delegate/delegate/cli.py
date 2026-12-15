@@ -842,7 +842,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 else (task.result or "").split("\n", 1)[0]
             )
             lines.append(
-                f"{task.id} {task.status} {age(now - task.created)} "
+                f"{task.id} {task.status} {age((task.finished_at or now) - task.created)} "
                 f"{usage_field(ctx, task.usage)} {result}"
             )
         total, _ = usage(ctx.store, owner, members)

@@ -189,12 +189,16 @@ def finished(task_id: str, result: str | None) -> Task:
 
 
 def whole(task_id: str, result: str) -> str:
-    return f"Delegated task {task_id} (t) in child thread b7e2 [completed]:\n{result}"
+    return (
+        f"Delegated task {task_id} (t) in child thread b7e2 "
+        f"(0 tokens, $0.0000, wall=0.0s) [completed]:\n{result}"
+    )
 
 
 def pointer(task_id: str) -> str:
     return (
-        f"Delegated task {task_id} (t) in child thread b7e2 [completed]. "
+        f"Delegated task {task_id} (t) in child thread b7e2 "
+        "(0 tokens, $0.0000, wall=0.0s) [completed]. "
         f"Use dg status {task_id} to read the result."
     )
 

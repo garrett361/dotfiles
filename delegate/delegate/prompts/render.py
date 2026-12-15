@@ -164,6 +164,9 @@ def render_results(
             "title": task.title,
             "thread_id": task.thread_id,
             "status": task.status,
+            "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
+            "cost_usd": f"{task.usage.cost_usd:.4f}",
+            "wall_s": f"{max(0, (task.finished_at or task.created) - task.created):.1f}",
         }
         if task.result is not None:
             whole = fill(

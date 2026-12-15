@@ -220,6 +220,7 @@ class Shell:
             has_schema=self.has_schema,
             idle_close_s=self.thread.limits.idle_close_s,
             prices=self.prices,
+            now=self.deps.clock(),
         )
 
     def note(self, event: str, **fields: object) -> None:

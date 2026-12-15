@@ -67,6 +67,7 @@ class Caps:
     has_schema: bool
     idle_close_s: int
     prices: PriceTable
+    now: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -295,6 +296,9 @@ Step = tuple[ThreadState, tuple[Effect, ...]]
 
 def step(state: ThreadState, item: Input, caps: Caps) -> Step:
     after, effects = transition(state, item, caps)
+    if caps.now is not None:
+        after = replace(after, task=finished_time(after.task, caps.now))
+        effects = tuple(timed_effect(effect, caps.now) for effect in effects)
     notices: list[Effect] = []
     for effect in effects:
         if isinstance(effect, Record) and effect.task.status in TERMINAL:
@@ -308,6 +312,20 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
                 observers=tuple(entry for entry in after.observers if entry[0] != effect.task.id),
             )
     return after, (*effects, *notices)
+
+
+def finished_time(task: Task, now: float) -> Task:
+    if task.status in TERMINAL and task.finished_at is None:
+        return replace(task, finished_at=now)
+    return task
+
+
+def timed_effect(effect: Effect, now: float) -> Effect:
+    if isinstance(effect, (Record, Notify, Push)):
+        return replace(effect, task=finished_time(effect.task, now))
+    if isinstance(effect, AnswerCaller) and isinstance(effect.answer, Task):
+        return replace(effect, answer=finished_time(effect.answer, now))
+    return effect
 
 
 def transition(state: ThreadState, item: Input, caps: Caps) -> Step:

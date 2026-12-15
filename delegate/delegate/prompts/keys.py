@@ -72,7 +72,9 @@ TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
     "cannot_approve",
 )
 
-RESULT_FIELDS = frozenset({"task_id", "title", "thread_id", "status"})
+RESULT_FIELDS = frozenset(
+    {"task_id", "title", "thread_id", "status", "tokens", "cost_usd", "wall_s"}
+)
 USAGE_FIELDS = frozenset(
     {
         "label",
