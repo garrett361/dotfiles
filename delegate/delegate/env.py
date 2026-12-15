@@ -1,7 +1,7 @@
 """The worker's clean environment, built from an allowlist."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 
 from delegate.harnesses.base import WorkerRole
@@ -28,10 +28,13 @@ def worker_env(
     environ: Mapping[str, str] | None = None,
     *,
     scratch: Path | None = None,
+    config_variables: Collection[str] = (),
 ) -> dict[str, str]:
-    """Only the base variables, dg's own settings, the harness's credentials and the route's."""
+    """The allowlist, credentials and route, plus the config's variables if it may delegate."""
     env = os.environ if environ is None else environ
     kept = (*BASE, *role.credential_env)
+    if thread.depth < thread.max_depth:
+        kept = (*kept, *config_variables)
     clean = {name: env[name] for name in kept if name in env}
     clean |= {name: env[name] for name in OWN if name in env}
     clean |= route.env

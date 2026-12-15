@@ -219,3 +219,30 @@ def test_a_supervisor_that_only_adopted_the_caller_does_not_own_it(
         for process in (supervisor, worker, stranger):
             process.kill()
             process.wait()
+
+
+def keyed(world: World) -> None:
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(
+        config.read_text() + '[targets.keyed]\nharness = "fake"\nmodel = "$EXAMPLE_MODEL"\n'
+    )
+
+
+@pytest.mark.slow
+def test_a_worker_allowed_to_delegate_sees_targets_that_need_config_variables(
+    world: World,
+) -> None:
+    keyed(world)
+    orchestrator = world.orchestrator(env={"EXAMPLE_MODEL": "scripted"})
+    brief = f"@shell {PYTHON} -m delegate capabilities --json"
+    task_id = orchestrator.delegate(brief, "--max-depth", "2")
+    targets = json.loads(output(world, task_id))["targets"]
+    assert "keyed" in [target["name"] for target in targets]
+
+
+@pytest.mark.slow
+def test_a_worker_at_its_depth_limit_gets_no_config_variables(world: World) -> None:
+    keyed(world)
+    orchestrator = world.orchestrator(env={"EXAMPLE_MODEL": "scripted"})
+    task_id = orchestrator.delegate("@shell printenv EXAMPLE_MODEL || echo unset")
+    assert output(world, task_id).strip() == "unset"

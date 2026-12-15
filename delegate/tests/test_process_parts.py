@@ -66,6 +66,38 @@ def test_the_worker_env_is_an_allowlist_plus_credentials_route_and_lineage() -> 
     }
 
 
+CONFIG_VARIABLES = ("EXAMPLE_MODEL", "EXAMPLE_API_KEY", "EXAMPLE_UNSET")
+CONFIGURED_ENV = ORCHESTRATOR_ENV | {"EXAMPLE_MODEL": "m", "EXAMPLE_API_KEY": "WORKER_KEY"}
+
+
+def test_a_worker_that_may_delegate_gets_the_variables_its_config_references() -> None:
+    env = worker_env(
+        FakeWorker(),
+        RouteEnv(),
+        thread(depth=1, max_depth=2),
+        TaskId("a41c"),
+        CONFIGURED_ENV,
+        config_variables=CONFIG_VARIABLES,
+    )
+    assert env["EXAMPLE_MODEL"] == "m"
+    assert env["EXAMPLE_API_KEY"] == "WORKER_KEY"
+    assert "EXAMPLE_UNSET" not in env
+    assert "OTHER_API_KEY" not in env
+
+
+def test_a_worker_at_its_depth_limit_gets_none_of_the_config_variables() -> None:
+    env = worker_env(
+        FakeWorker(),
+        RouteEnv(),
+        thread(depth=2, max_depth=2),
+        TaskId("a41c"),
+        CONFIGURED_ENV,
+        config_variables=CONFIG_VARIABLES,
+    )
+    assert "EXAMPLE_MODEL" not in env
+    assert "EXAMPLE_API_KEY" not in env
+
+
 def test_a_route_key_never_shows_in_a_repr() -> None:
     route = RouteEnv(api_key="HIDDEN_VALUE", env={"KEY": "HIDDEN_VALUE"})
     assert "HIDDEN_VALUE" not in repr(route)

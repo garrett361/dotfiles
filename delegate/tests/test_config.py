@@ -206,6 +206,33 @@ def test_keys_and_key_env_values_may_be_references(tmp_path: Path) -> None:
     }
 
 
+def test_the_config_records_every_variable_it_references(tmp_path: Path) -> None:
+    text = (
+        '[routes."$EXAMPLE_ROUTE"]\nkind = "direct"\nkey_env = "$EXAMPLE_KEY_NAME"\n'
+        'headers = { "${EXAMPLE_HEADER}" = "$EXAMPLE_TEAM_ID" }\n'
+        '[targets.t]\nharness = "h"\nmodel = "$EXAMPLE_MODEL"\n'
+        'options = { team_env = "EXAMPLE_TEAM_VAR" }\n'
+        '[targets.gone]\nharness = "h"\nmodel = "$EXAMPLE_UNSET"\n'
+    )
+    environ = {
+        "EXAMPLE_ROUTE": "r",
+        "EXAMPLE_KEY_NAME": "EXAMPLE_API_KEY",
+        "EXAMPLE_HEADER": "X-Team",
+        "EXAMPLE_TEAM_ID": "7",
+        "EXAMPLE_MODEL": "m",
+    }
+    assert load_config(write(tmp_path, text), environ=environ).variables == (
+        "EXAMPLE_API_KEY",
+        "EXAMPLE_HEADER",
+        "EXAMPLE_KEY_NAME",
+        "EXAMPLE_MODEL",
+        "EXAMPLE_ROUTE",
+        "EXAMPLE_TEAM_ID",
+        "EXAMPLE_TEAM_VAR",
+        "EXAMPLE_UNSET",
+    )
+
+
 REFUSALS = {
     "a key value in key_env": (
         '[routes.r]\nkind = "direct"\nkey_env = "q8Zr2-L.mP"\n',

@@ -491,6 +491,7 @@ class Shell:
                     if scratch_group is not None
                     else (self.store.thread_dir(thread.id) / "scratch").absolute()
                 ),
+                config_variables=self.deps.config.variables,
             ),
             route=route_env,
             runtime_mode=thread.runtime_mode,

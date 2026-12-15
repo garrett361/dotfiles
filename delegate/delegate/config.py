@@ -27,6 +27,7 @@ ENTRY_SECTIONS = ("targets", "routes", "harnesses")
 NAMED_SECTIONS = ("targets", "routes")
 ROUTED_SECTIONS = ("targets", "harnesses")
 UNAVAILABLE = "unavailable"
+ENV_SUFFIX = "_env"
 RESERVED = "reserved"
 
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -113,6 +114,7 @@ class Config:
     metrics_dir: Path | None = None
     prompts_dir: Path | None = None
     unavailable: Mapping[str, str] = field(default_factory=dict)
+    variables: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -183,7 +185,11 @@ def check_config(
         return None, tuple(issues)
     config = build(shaped, issues)
     if config is not None:
-        config = replace(config, unavailable=unavailable)
+        config = replace(
+            config,
+            unavailable=unavailable,
+            variables=tuple(sorted(referenced_variables(raw, env))),
+        )
         issues += unknown_routes(config)
         for section, entries in (("targets", config.targets), ("harnesses", config.harnesses)):
             for name, entry in entries.items():
@@ -298,6 +304,27 @@ def expand_config(
     return shaped, unavailable
 
 
+def referenced_variables(value: object, env: Mapping[str, str], key: str = "") -> frozenset[str]:
+    """Every variable the config names: its references, and the variable each *_env field holds."""
+    if isinstance(value, dict):
+        return frozenset().union(
+            *(
+                referenced_variables(name, env) | referenced_variables(item, env, name)
+                for name, item in value.items()
+            )
+        )
+    if isinstance(value, list):
+        return frozenset().union(*(referenced_variables(item, env, key) for item in value))
+    if not isinstance(value, str):
+        return frozenset()
+    names = {first or second for first, second in REFERENCE.findall(value)}
+    if key.endswith(ENV_SUFFIX):
+        held = REFERENCE.sub(lambda match: env.get(match.group(1) or match.group(2), ""), value)
+        if ENV_NAME.fullmatch(held):
+            names.add(held)
+    return frozenset(names)
+
+
 def entry_label(name: str, env: Mapping[str, str]) -> str:
     """The entry's name with set variables expanded, or as written if it would show a secret."""
     label = REFERENCE.sub(lambda match: env.get(match.group(1) or match.group(2), match[0]), name)
@@ -325,7 +352,7 @@ def expand_tree(
     if not isinstance(value, str):
         return value
     place = ".".join(where)
-    if where[-1].endswith("_env"):
+    if where[-1].endswith(ENV_SUFFIX):
         known = len(issues)
         name = expand(value, place, env, issues)
         if len(issues) > known:
