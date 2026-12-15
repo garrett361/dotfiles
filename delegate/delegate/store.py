@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, TypeVar
 from delegate.model import Group, Owner, Task, Thread
 from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
 from delegate.state_version import UnsupportedVersion as UnsupportedVersion
-from delegate.types import Event, ProcRef, RequestId, TaskId, ThreadId
+from delegate.types import Event, PlanWindow, ProcRef, RequestId, TaskId, ThreadId
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
@@ -197,6 +197,29 @@ class Store:
         ):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder.chmod(0o700)
+
+    def save_plan(self, harness: str, windows: tuple[PlanWindow, ...], observed_at: float) -> None:
+        path = self.root / "plans" / f"{harness}.json"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomic(
+            path,
+            json.dumps(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "observed_at": observed_at,
+                    "windows": [asdict(window) for window in windows],
+                }
+            ),
+        )
+
+    def plans(self) -> dict[str, object]:
+        result = {}
+        for path in sorted((self.root / "plans").glob("*.json")):
+            try:
+                result[path.stem] = unversioned(path.read_bytes())
+            except (OSError, ValueError):
+                continue
+        return result
 
     def group_folder(self, name: str) -> Path:
         from urllib.parse import quote

@@ -151,6 +151,7 @@ class TargetResult(TypedDict):
 
 
 class CapabilitiesResult(TypedDict):
+    plans: dict[str, Any]
     guide: str
     orchestrator: OrchestratorResult
     targets: tuple[TargetResult, ...]
@@ -165,6 +166,7 @@ class DigestResult(TypedDict):
 
 
 class UsageResult(TypedDict):
+    plans: dict[str, Any]
     total: dict[str, Any]
     buckets: tuple[dict[str, Any], ...]
 
@@ -501,6 +503,7 @@ class Tools:
                 )
             )
         return CapabilitiesResult(
+            plans=services.store.plans(),
             guide=render_guide(),
             orchestrator=orchestrator,
             targets=tuple(targets),
@@ -531,7 +534,11 @@ class Tools:
             None if group is None else self.ok(group_members(self.services.store, owner, group))
         )
         total, buckets = usage(self.services.store, owner, members, config=self.services.config)
-        return UsageResult(total=asdict(total), buckets=tuple(asdict(bucket) for bucket in buckets))
+        return UsageResult(
+            total=asdict(total),
+            buckets=tuple(asdict(bucket) for bucket in buckets),
+            plans=self.services.store.plans(),
+        )
 
     @version_errors
     async def models(

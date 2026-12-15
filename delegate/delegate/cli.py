@@ -569,13 +569,17 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "ok": True,
         "orchestrator": orchestrator,
         "targets": targets,
+        "plans": ctx.store.plans(),
         "harnesses": sorted(ctx.harnesses),
         "unavailable": unavailable,
         "config_dir": str(folder),
         "config_readme": str(readme) if readme.is_file() else None,
         "next": after,
     }
-    lines = [f"config: {folder}"]
+    lines = [
+        f"config: {folder}",
+        *[f"{key}: {json.dumps(value)}" for key, value in ctx.store.plans().items()],
+    ]
     if readme.is_file():
         lines.append(f"readme: {readme}")
     if owner is not None and orchestrator is not None:
@@ -1097,6 +1101,7 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     labels = [f"{bucket.harness}/{bucket.model}" for bucket in buckets]
     width = max([30, *(len(label) for label in labels)])
     lines = [usage_row(ctx, TOTAL, total, width)]
+    lines += [f"{key}: {json.dumps(value)}" for key, value in ctx.store.plans().items()]
     lines += [
         usage_row(ctx, label, bucket, width) for label, bucket in zip(labels, buckets, strict=True)
     ]
@@ -1104,6 +1109,7 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "ok": True,
         "total": bucket_json(total),
         "buckets": [bucket_json(bucket) for bucket in buckets],
+        "plans": ctx.store.plans(),
         "unreadable": list(unreadable),
     }
     return Outcome(envelope=envelope, text="\n".join(lines))

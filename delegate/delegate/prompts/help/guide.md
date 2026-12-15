@@ -18,3 +18,5 @@ For isolated work, make a git worktree or archive yourself and pass `--cwd`. For
 `dg status ID` shows a task; `dg cancel ID` stops it.
 
 Improving dg: when this guide, a harness's NOTES.md, a prompt template under delegate/delegate/prompts/, or dg itself turns out wrong, missing or awkward, suggest a concrete change to the user with proposed wording or code and what exposed the gap. Edit only after the user approves, following delegate/AGENTS.md.
+
+`dg capabilities` and `dg usage` include the latest reported plan windows, overage and reset times per harness, with an observation timestamp; an absent value is unknown, and an old observation may no longer describe the plan.

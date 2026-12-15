@@ -48,6 +48,7 @@ from delegate.types import (
     InteractionMode,
     Message,
     NativeSessionId,
+    PlanWindow,
     Question,
     Reply,
     RequestId,
@@ -718,6 +719,20 @@ class CodexSession(Session):
         known = self.limits or wire.RateLimits()
         self.limits = wire.RateLimits(
             primary=update.primary or known.primary, secondary=update.secondary or known.secondary
+        )
+        self.plan_state = tuple(
+            PlanWindow(
+                window=name,
+                status="exhausted" if window.usedPercent >= 100 else "available",
+                used_percent=window.usedPercent,
+                window_minutes=window.windowDurationMins,
+                reset_at=window.resetsAt,
+            )
+            for name, window in (
+                ("primary", self.limits.primary),
+                ("secondary", self.limits.secondary),
+            )
+            if window is not None
         )
 
     async def serve(self, rpc_id: wire.RpcId, method: str, params: object) -> None:

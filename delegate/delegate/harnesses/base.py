@@ -20,6 +20,7 @@ from delegate.types import (
     Event,
     InteractionMode,
     NativeSessionId,
+    PlanWindow,
     Reply,
     RuntimeMode,
 )
@@ -97,6 +98,7 @@ class Session(ABC):
     native_id: NativeSessionId | None
     steering: Steering | None
     pids: tuple[int, ...]
+    plan_state: tuple[PlanWindow, ...] = ()
 
     @abstractmethod
     async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:

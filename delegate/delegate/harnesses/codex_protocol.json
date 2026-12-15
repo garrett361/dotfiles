@@ -722,6 +722,11 @@
            "integer"
           ]
          },
+         "windowDurationMins": {
+          "type": [
+           "integer"
+          ]
+         },
          "resetsAt": {
           "type": [
            "integer"
@@ -735,6 +740,11 @@
        "secondary": {
         "fields": {
          "usedPercent": {
+          "type": [
+           "integer"
+          ]
+         },
+         "windowDurationMins": {
           "type": [
            "integer"
           ]

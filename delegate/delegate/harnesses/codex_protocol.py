@@ -225,6 +225,7 @@ class ErrorNotification:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class RateLimitWindow:
     usedPercent: int
+    windowDurationMins: int | None = None
     resetsAt: int | None = None
 
 

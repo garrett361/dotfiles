@@ -260,3 +260,13 @@ class Refusal:
     def __post_init__(self) -> None:
         if set(self.fields) != ERROR_FIELDS[self.kind]:
             raise ValueError(self.kind, sorted(self.fields))
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PlanWindow:
+    window: str
+    window_minutes: int | None = None
+    status: str
+    reset_at: float | None = None
+    used_percent: float | None = None
+    overage: bool | None = None

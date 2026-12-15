@@ -194,6 +194,7 @@ class Shell:
         self.calls: dict[CallId, asyncio.Future[Response]] = {}
         self.ids = itertools.count(1)
         self.finished_turns = 0
+        self.plan_state = ()
         self.live: Live | None = None
         self.task_id: TaskId = TaskId("")
         self.has_schema = False
@@ -280,6 +281,9 @@ class Shell:
                     item = await asyncio.wait_for(self.inputs.get(), remaining)
                 except TimeoutError:
                     item = Deadline()
+            if self.live is not None and self.live.session.plan_state != self.plan_state:
+                self.plan_state = self.live.session.plan_state
+                self.store.save_plan(self.thread.target.harness, self.plan_state, self.deps.clock())
             if isinstance(item, IdleTick) and state.task.status == "starting" and state.task.after:
                 continue
             if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):

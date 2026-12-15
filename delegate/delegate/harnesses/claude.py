@@ -59,6 +59,7 @@ from delegate.types import (
     InteractionMode,
     Message,
     NativeSessionId,
+    PlanWindow,
     Question,
     Reply,
     RequestId,
@@ -1039,10 +1040,17 @@ class ClaudeSession(Session):
 
     def on_limit(self, info: LimitInfo) -> None:
         """T3 keeps each limit type's rejection until that type is allowed again."""
+        kind = info.rateLimitType or UNKNOWN_LIMIT
+        window = PlanWindow(
+            window=kind,
+            status=info.status,
+            reset_at=info.resetsAt,
+            overage=info.isUsingOverage or info.overageInUse,
+        )
+        self.plan_state = (*tuple(item for item in self.plan_state if item.window != kind), window)
         turn = self.wake or self.current()
         if turn is None:
             return
-        kind = info.rateLimitType or UNKNOWN_LIMIT
         if limit_blocks(info):
             turn.blocked[kind] = info.resetsAt
         else:
