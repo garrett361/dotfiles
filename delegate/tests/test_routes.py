@@ -293,8 +293,17 @@ def test_stop_escalates_and_keeps_the_record_when_the_process_survives(
     monkeypatch.setattr(route, "running", lambda: record)
     monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 123, "route": "r"})
     monkeypatch.setattr(gt, "STOP_TIMEOUT_S", 0.001)
+    from types import SimpleNamespace
+
+    import psutil
+
     sent = []
-    monkeypatch.setattr(gt.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+
+    def wait(timeout: float) -> None:
+        raise psutil.TimeoutExpired(timeout)
+
+    process = SimpleNamespace(send_signal=lambda sig: sent.append((123, sig)), wait=wait)
+    monkeypatch.setattr(psutil, "Process", lambda _: process)
     assert route.stop() is False
     assert (123, signal.SIGTERM) in sent and (123, signal.SIGKILL) in sent
     assert route.record_path.exists()
@@ -369,3 +378,164 @@ def test_malformed_upstream_is_a_gemini_502(world: World, stream: bool, reply: b
         finally:
             dg(env, "route", "stop", "gt")
             server.shutdown()
+
+
+def test_stop_waits_for_the_process_even_when_health_disappears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.routes import gemini_translator as gt
+
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+            'print("ready",flush=True); time.sleep(60)',
+        ],
+        stdout=subprocess.PIPE,
+    )
+    assert process.stdout is not None and process.stdout.readline() == b"ready\n"
+    route = GeminiTranslatorRoute(RouteConfig(name="r", kind=KIND), tmp_path)
+    record = gt.Record(pid=process.pid, port=1234, fingerprint="f")
+    monkeypatch.setattr(route, "running", lambda: record)
+    monkeypatch.setattr(gt, "read_health", lambda _: None)
+    monkeypatch.setattr(gt, "STOP_TIMEOUT_S", 0.1)
+    try:
+        assert route.stop()
+        assert process.poll() is not None
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+
+
+def test_start_serializes_process_creation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from delegate.routes import gemini_translator as gt
+
+    route = GeminiTranslatorRoute(RouteConfig(name="r", kind=KIND), tmp_path)
+    spawned = []
+
+    def spawn(*args: object, **kwargs: object) -> SimpleNamespace:
+        spawned.append(123)
+        time.sleep(0.05)
+        return SimpleNamespace(pid=123, poll=lambda: None)
+
+    monkeypatch.setattr(gt.subprocess, "Popen", spawn)
+    monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 123, "route": "r"})
+    monkeypatch.setattr(gt, "free", lambda _: True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: route.start(), range(2)))
+    assert [result.pid for result in results] == [123, 123]
+    assert spawned == [123]
+
+
+def test_state_readers_never_observe_partial_record_or_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    from delegate.routes import gemini_translator as gt
+
+    route = GeminiTranslatorRoute(RouteConfig(name="r", kind=KIND), tmp_path)
+    route.folder.mkdir()
+    before = json.dumps({"pid": 1, "port": 1, "fingerprint": "old"})
+    route.record_path.write_text(before)
+    observed = []
+    original_open, original_replace = os.open, os.replace
+
+    def observe(path: Path) -> None:
+        if path in (route.record_path, route.key_path) and path.exists():
+            observed.append((path, path.read_text()))
+
+    def opening(path: str, flags: int, mode: int = 0o777, **kwargs: object) -> int:
+        fd = original_open(path, flags, mode, **kwargs)
+        observe(Path(path))
+        return fd
+
+    def replacing(source: str, destination: str) -> None:
+        observe(Path(destination))
+        original_replace(source, destination)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "replace", replacing)
+    monkeypatch.setattr(route, "running", lambda: None)
+    monkeypatch.setattr(
+        gt.subprocess, "Popen", lambda *a, **k: SimpleNamespace(pid=123, poll=lambda: None)
+    )
+    monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 123, "route": "r"})
+    monkeypatch.setattr(gt, "free", lambda _: True)
+    assert route.start().pid == 123
+    assert observed
+    assert all(bool(contents) for _, contents in observed)
+    assert all(
+        json.loads(contents)["pid"] in (1, 123)
+        for path, contents in observed
+        if path == route.record_path
+    )
+    assert route.key_path.stat().st_mode & 0o077 == 0
+    assert route.record_path.stat().st_mode & 0o077 == 0
+
+
+def test_server_instances_keep_their_own_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from delegate.routes import gemini_translator as gt
+
+    configs = {
+        name: RouteConfig(
+            name=name, kind=KIND, upstream="http://127.0.0.1:9", key_env="EXAMPLE_API_KEY"
+        )
+        for name in ("one", "two")
+    }
+    monkeypatch.setattr(gt, "load_config", lambda: SimpleNamespace(routes=configs))
+    monkeypatch.setattr(
+        gt, "resolve_secret", lambda _: SimpleNamespace(get_secret_value=lambda: "local")
+    )
+    monkeypatch.setattr(gt.signal, "signal", lambda *args: None)
+    servers = []
+    original = ThreadingHTTPServer.__init__
+    ready = threading.Event()
+
+    def initialized(server: ThreadingHTTPServer, *args: object, **kwargs: object) -> None:
+        original(server, *args, **kwargs)
+        servers.append(server)
+        ready.set()
+
+    monkeypatch.setattr(ThreadingHTTPServer, "__init__", initialized)
+    threads = []
+    try:
+        for name in configs:
+            ready.clear()
+            thread = threading.Thread(target=gt.serve, args=(name, 0, tmp_path), daemon=True)
+            threads.append(thread)
+            thread.start()
+            assert ready.wait(5)
+        for server, name in zip(servers, configs, strict=True):
+            with urllib.request.urlopen(
+                f"{ORIGIN}:{server.server_port}/health", timeout=5
+            ) as response:
+                assert json.load(response)["route"] == name
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join(5)
+
+
+def test_serve_exits_cleanly_when_the_selected_config_has_no_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from delegate.routes import gemini_translator as gt
+
+    monkeypatch.setattr(gt, "load_config", lambda: SimpleNamespace(routes={}))
+    assert gt.serve("absent", 0, tmp_path) == 2

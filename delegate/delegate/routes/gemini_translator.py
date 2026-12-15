@@ -799,25 +799,27 @@ class GeminiTranslatorRoute(Route):
             return self.stop_locked()
 
     def stop_locked(self) -> bool:
+        import psutil
+
         current = self.running()
         if current is None:
             self.record_path.unlink(missing_ok=True)
             return False
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.kill(current.pid, sig)
-            except ProcessLookupError:
+        try:
+            process = psutil.Process(current.pid)
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                process.send_signal(sig)
+                try:
+                    process.wait(timeout=STOP_TIMEOUT_S)
+                except psutil.TimeoutExpired:
+                    continue
                 self.record_path.unlink(missing_ok=True)
                 return True
-            except PermissionError:
-                return False
-            deadline = time.monotonic() + STOP_TIMEOUT_S
-            while time.monotonic() < deadline:
-                health = read_health(current.port)
-                if health is None or health.get("pid") != current.pid:
-                    self.record_path.unlink(missing_ok=True)
-                    return True
-                time.sleep(POLL_S)
+        except psutil.NoSuchProcess:
+            self.record_path.unlink(missing_ok=True)
+            return True
+        except psutil.AccessDenied:
+            return False
         return False
 
 
