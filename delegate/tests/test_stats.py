@@ -103,3 +103,35 @@ def test_metrics_and_stats_follow_worker_turns(world: World) -> None:
         for line in path.read_text().splitlines()
     ]
     assert {turn["task_id"] for turn in turns} == {first, second}
+
+
+def test_newer_metric_version_is_refused_even_outside_date_filter(tmp_path: Path) -> None:
+    from delegate.state_version import UnsupportedVersion
+
+    append(tmp_path, "tasks", record(1) | {"v": 2})
+    with pytest.raises(UnsupportedVersion, match=r"metrics\.v=2"):
+        list(read(tmp_path, datetime(2030, 1, 1, tzinfo=UTC)))
+
+
+def test_unknown_metric_fields_are_ignored(tmp_path: Path) -> None:
+    append(tmp_path, "tasks", record(1) | {"future": {"nested": [1, 2]}})
+    assert aggregate(read(tmp_path), ()) == aggregate([record(1)], ())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"v": True},
+        {"v": 0},
+        {"v": "1"},
+        {"wall_s": -1},
+        {"wall_s": "bad"},
+        {"ended_at": "2026-01-02"},
+        {"reasoning_tokens": -1},
+        {"harness": []},
+    ],
+)
+def test_malformed_metrics_are_refused(tmp_path: Path, change: dict) -> None:
+    append(tmp_path, "tasks", record(1) | change)
+    with pytest.raises((ValueError, RuntimeError)):
+        list(read(tmp_path))

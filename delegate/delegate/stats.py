@@ -8,6 +8,8 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from delegate.state_version import METRICS_VERSION, UnsupportedVersion
+
 GROUP_KEYS = ("harness", "model", "effort", "target", "outcome")
 COUNTERS = (
     "turns",
@@ -21,11 +23,53 @@ COUNTERS = (
 )
 
 
+class InvalidMetrics(ValueError):
+    pass
+
+
+def validate(row: object) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        raise ValueError("record")
+    version = row.get("v")
+    if type(version) is not int or version < 1:
+        raise ValueError("v")
+    if version > METRICS_VERSION:
+        raise UnsupportedVersion(version, field="metrics.v", supported=METRICS_VERSION)
+    for key in GROUP_KEYS:
+        value = row.get(key)
+        allowed = (str, int) if key == "effort" else (str,)
+        if value is not None and type(value) not in allowed:
+            raise ValueError(key)
+    if row.get("outcome") not in ("completed", "failed", "cancelled", "interrupted"):
+        raise ValueError("outcome")
+    if row.get("billing") not in ("api", "metered", "subscription", "unknown"):
+        raise ValueError("billing")
+    for key in (*COUNTERS, "wall_s", "cost_usd"):
+        value = row.get(key)
+        if value is None and key not in ("wall_s", "turns", "tool_calls"):
+            continue
+        allowed = (int, float) if key in ("wall_s", "cost_usd", "reasoning_cost_usd") else (int,)
+        if (
+            not isinstance(value, (int, float))
+            or type(value) not in allowed
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError(key)
+    ended = row.get("ended_at")
+    if not isinstance(ended, str) or datetime.fromisoformat(ended).tzinfo is None:
+        raise ValueError("ended_at")
+    return row
+
+
 def read(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
     for path in sorted((root / "tasks").glob("*.jsonl")):
         with path.open() as file:
-            for line in file:
-                row = json.loads(line)
+            for number, line in enumerate(file, 1):
+                try:
+                    row = validate(json.loads(line))
+                except (ValueError, TypeError, OverflowError) as error:
+                    raise InvalidMetrics(f"{path}:{number}; invalid_record") from error
                 ended = datetime.fromisoformat(row["ended_at"])
                 if since is None or ended.astimezone(UTC) >= since:
                     yield row

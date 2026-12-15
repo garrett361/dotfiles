@@ -1167,10 +1167,13 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     from delegate.metrics import metrics_dir
-    from delegate.stats import aggregate, read
+    from delegate.stats import InvalidMetrics, aggregate, read
 
     root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
-    rows = aggregate(read(root, args.since), args.by)
+    try:
+        rows = aggregate(read(root, args.since), args.by)
+    except (InvalidMetrics, OSError) as error:
+        raise BadArguments(f"{error}; next=dg stats --help") from error
     columns = (
         *args.by,
         "count",
