@@ -233,6 +233,26 @@ def test_the_config_records_every_variable_it_references(tmp_path: Path) -> None
     )
 
 
+def test_a_key_that_expands_to_an_env_field_records_the_variable_it_holds(
+    tmp_path: Path,
+) -> None:
+    text = (
+        '[targets.t]\nharness = "h"\nmodel = "m"\n'
+        'options = { "$EXAMPLE_FIELD" = "EXAMPLE_API_KEY" }\n'
+    )
+    environ = {"EXAMPLE_FIELD": "team_env"}
+    variables = load_config(write(tmp_path, text), environ=environ).variables
+    assert variables == ("EXAMPLE_API_KEY", "EXAMPLE_FIELD")
+
+
+def test_an_env_field_with_an_unset_reference_records_no_held_variable(tmp_path: Path) -> None:
+    text = '[routes.r]\nkind = "direct"\nkey_env = "${EXAMPLE_PREFIX}EXAMPLE_API_KEY"\n'
+    environ = {"EXAMPLE_API_KEY": "set by chance"}
+    assert check_config(write(tmp_path, text), environ)[0] is not None
+    variables = load_config(write(tmp_path, text), environ=environ).variables
+    assert variables == ("EXAMPLE_PREFIX",)
+
+
 REFUSALS = {
     "a key value in key_env": (
         '[routes.r]\nkind = "direct"\nkey_env = "q8Zr2-L.mP"\n',

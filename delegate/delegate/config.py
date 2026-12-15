@@ -309,7 +309,8 @@ def referenced_variables(value: object, env: Mapping[str, str], key: str = "") -
     if isinstance(value, dict):
         return frozenset().union(
             *(
-                referenced_variables(name, env) | referenced_variables(item, env, name)
+                referenced_variables(name, env)
+                | referenced_variables(item, env, resolved(name, env) or "")
                 for name, item in value.items()
             )
         )
@@ -318,11 +319,18 @@ def referenced_variables(value: object, env: Mapping[str, str], key: str = "") -
     if not isinstance(value, str):
         return frozenset()
     names = {first or second for first, second in REFERENCE.findall(value)}
-    if key.endswith(ENV_SUFFIX):
-        held = REFERENCE.sub(lambda match: env.get(match.group(1) or match.group(2), ""), value)
-        if ENV_NAME.fullmatch(held):
-            names.add(held)
+    held = resolved(value, env) if key.endswith(ENV_SUFFIX) else None
+    if held is not None and ENV_NAME.fullmatch(held):
+        names.add(held)
     return frozenset(names)
+
+
+def resolved(text: str, env: Mapping[str, str]) -> str | None:
+    """The text with its references expanded, or None when any of them is unset."""
+    names = [first or second for first, second in REFERENCE.findall(text)]
+    if any(name not in env for name in names):
+        return None
+    return REFERENCE.sub(lambda match: env[match.group(1) or match.group(2)], text)
 
 
 def entry_label(name: str, env: Mapping[str, str]) -> str:
