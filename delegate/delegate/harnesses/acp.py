@@ -743,7 +743,16 @@ class AcpSession(Session):
             harness=self.worker.harness,
             model=self.spec.target.model,
             billing=self.worker.billing(self.spec.route),
-            status="complete" if not live and len(reports) == len(turn.reports) else "partial",
+            status="complete"
+            if not live
+            and (
+                len(reports) == len(turn.reports)
+                or (
+                    self.worker.final_usage_covers_turn
+                    and bool(as_dict(turn.reports[-1].get("usage")))
+                )
+            )
+            else "partial",
             input_tokens=uncached + reads + writes,
             cache_read_tokens=reads,
             cache_write_tokens=writes,
@@ -835,6 +844,7 @@ class AcpWorker(WorkerRole):
 
     harness: str
     inactivity_timeout_s: float | None = None
+    final_usage_covers_turn: bool = False
     failed_stops: frozenset[str] = frozenset({"refusal"})
 
     def __init__(self, binary: str) -> None:

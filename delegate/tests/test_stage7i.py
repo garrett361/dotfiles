@@ -421,3 +421,19 @@ def test_codex_reports_recorded_command_start(tmp_path: Path) -> None:
     event = session.queue.get_nowait()
     assert isinstance(event, ToolCall)
     assert event.summary == started["params"]["item"]["command"]
+
+
+def test_agy_steer_final_usage_is_complete(tmp_path: Path) -> None:
+    from delegate.harnesses.acp import Turn
+    from tests.test_acp_lifecycle import session_for
+
+    session = session_for(tmp_path)
+    turn = Turn("turn", None)
+    turn.reports = [
+        {"stopReason": "end_turn"},
+        {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}},
+    ]
+    usage = session.usage(turn)
+    assert usage is not None
+    assert usage.status == "complete"
+    assert (usage.input_tokens, usage.output_tokens) == (10, 2)
