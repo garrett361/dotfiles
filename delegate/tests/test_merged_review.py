@@ -82,3 +82,31 @@ def test_activity_does_not_write_every_event() -> None:
         writes += sum(isinstance(effect, Record) for effect in effects)
     assert state.task.last_event_at == 99
     assert writes <= 10
+
+
+@pytest.mark.parametrize("ending", ["deadline", "cancel", "crash"])
+def test_unfinished_usage_is_incomplete_until_final(ending: str) -> None:
+    from dataclasses import replace
+
+    from test_live_usage import report
+    from test_machine import CAPS, TURN
+
+    from delegate.machine import CancelCmd, Deadline, step
+    from delegate.types import HarnessFailed, TurnEnded, UsageUpdated
+
+    usage = replace(report(100), status="complete")
+    state, _ = step(TURN, UsageUpdated(turn_id="t1", usage=usage), CAPS)
+    event = {
+        "deadline": Deadline(),
+        "cancel": CancelCmd(call=None),
+        "crash": HarnessFailed(kind="crashed"),
+    }[ending]
+    state, _ = step(state, event, CAPS)
+    assert state.task.usage.turns == 0
+    assert state.task.usage.incomplete_turns == 1
+    assert state.task.usage.cost_usd == 1
+    state, _ = step(state, TurnEnded(turn_id="t1", outcome="completed", usage=usage), CAPS)
+    assert state.task.usage.turns == 1
+    assert state.task.usage.incomplete_turns == 0
+    assert state.task.usage.input_tokens == 100
+    assert state.task.usage.cost_usd == 1

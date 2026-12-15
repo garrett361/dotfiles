@@ -403,7 +403,7 @@ def usage_event(
         )
         entries = tuple(entry for entry in state.task.live_usage if entry[0] != item.turn_id)
         if isinstance(item, UsageUpdated):
-            totals = replace(totals, turns=0)
+            totals = replace(totals, turns=0, incomplete_turns=1)
             entries = (*entries, (item.turn_id, totals))
         task = replace(
             state.task,
