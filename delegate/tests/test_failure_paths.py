@@ -73,6 +73,7 @@ def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: Wo
     while not world.store.procs(thread_id):
         assert time.monotonic() < deadline
         time.sleep(0.02)
+    world.started(task_id)
     supervisor = world.task(task_id).supervisor
     assert supervisor is not None
     os.kill(supervisor.pid, signal.SIGKILL)
@@ -320,6 +321,7 @@ def test_a_new_delegation_stops_the_hung_worker_of_a_dead_supervisor(world: Worl
     while not world.store.procs(thread_id):
         assert time.monotonic() < deadline
         time.sleep(0.02)
+    world.started(task_id)
     supervisor = world.task(task_id).supervisor
     assert supervisor is not None
     os.kill(supervisor.pid, signal.SIGKILL)
