@@ -191,8 +191,9 @@ def recorder(env: Mapping[str, str]) -> IO[str] | None:
     if not folder:
         return None
     path = Path(folder)
-    path.mkdir(parents=True, exist_ok=True)
-    return (path / f"{NAME}-{time.time_ns()}-{os.getpid()}.jsonl").open("a")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = path / f"{NAME}-{time.time_ns()}-{os.getpid()}.jsonl"
+    return os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
 
 
 def thread_config(spec: SessionSpec) -> dict[str, object]:
@@ -500,12 +501,13 @@ class CodexSession(Session):
                 await self.dispatch(frame)
         except (ValueError, TypeError, KeyError, AttributeError, HarnessError):
             failure = HarnessFailed(kind="protocol")
-        code = await self.process.wait()
-        self.exited = True
-        self.record({"exit": code})
+        else:
+            code = await self.process.wait()
+            self.exited = True
+            self.record({"exit": code})
         for answer in self.calls.values():
             if not answer.done():
-                answer.set_exception(HarnessError("crashed"))
+                answer.set_exception(HarnessError(failure.kind))
         self.queue.put_nowait(failure)
         self.queue.put_nowait(None)
 

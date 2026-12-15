@@ -1,8 +1,4 @@
-"""Replay tests for the Codex worker role, plus the replay player and the fixture recorder.
-
-Run as a script: `play FIXTURE CWD REPORT` serves a transcript in place of codex app-server;
-`record SCENARIO` records one scenario against the real codex into tests/fixtures/codex/.
-"""
+"""Codex replay tests; as a script, `play FIXTURE CWD REPORT` serves one, `record NAME` records."""
 
 import asyncio
 import contextlib
@@ -47,6 +43,7 @@ OPTIONS = {"effort": "low"}
 WORK = "/work"
 RESET_AT = 1_900_000_000
 STEER_DELAY_S = 1.0
+REPLAY_TIMEOUT_S = 20.0
 TIME_KEYS = frozenset(
     {
         "createdAt",
@@ -461,17 +458,17 @@ class Replay:
     report: dict
 
 
-async def replay(name: str, tmp: Path) -> Replay:
-    transcript = fixture(name)
-    scenario = SCENARIOS.get(name, SCENARIOS["start"])
+async def replay(transcript: dict, scenario: Scenario, tmp: Path) -> Replay:
     cwd = tmp / "work"
     cwd.mkdir(exist_ok=True)
     report = tmp / "report.json"
-    worker = CodexWorker((*PLAYER, str(FIXTURES / f"{name}.json"), str(cwd), str(report)))
+    served = tmp / "transcript.json"
+    served.write_text(json.dumps(transcript))
+    worker = CodexWorker((*PLAYER, str(served), str(cwd), str(report)))
     resume = transcript["metadata"].get("resume")
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp)}
     session_spec = spec(scenario, cwd, env, None if resume is None else NativeSessionId(resume))
-    outcome = await run(worker, scenario, session_spec)
+    outcome = await asyncio.wait_for(run(worker, scenario, session_spec), REPLAY_TIMEOUT_S)
     return Replay(outcome=outcome, report=json.loads(report.read_text()))
 
 
@@ -479,11 +476,34 @@ def names() -> Iterator[str]:
     yield from sorted(path.stem for path in FIXTURES.glob("*.json"))
 
 
-def replayed(name: str, tmp_path: Path) -> Replay:
-    result = asyncio.run(replay(name, tmp_path))
-    assert result.report["problem"] is None
-    assert result.report["cursor"] == result.report["total"]
+def replayed(
+    name: str, tmp_path: Path, transcript: dict | None = None, *, served: bool = True
+) -> Replay:
+    scenario = SCENARIOS.get(name, SCENARIOS["start"])
+    result = asyncio.run(replay(transcript or fixture(name), scenario, tmp_path))
+    if served:
+        assert result.report["problem"] is None
+        assert result.report["cursor"] == result.report["total"]
     return result
+
+
+def edited(name: str, method: str, change: Callable[[dict], None]) -> dict:
+    """A recorded transcript with change applied to the params of its first frame of method."""
+    transcript = fixture(name)
+    frame = next(
+        e["frame"] for e in transcript["entries"] if e.get("frame", {}).get("method") == method
+    )
+    change(frame["params"])
+    return transcript
+
+
+def test_a_frame_that_breaks_the_schema_fails_the_session_as_protocol(tmp_path: Path) -> None:
+    def paused(params: dict) -> None:
+        params["turn"]["status"] = "paused"
+
+    transcript = edited("start", "turn/completed", paused)
+    outcome = replayed("start", tmp_path, transcript, served=False).outcome
+    assert outcome.events[-1] == HarnessFailed(kind="protocol")
 
 
 def test_every_scenario_has_a_fixture() -> None:
@@ -566,6 +586,48 @@ def test_usage_limit_fails_with_its_reset_time(tmp_path: Path) -> None:
     outcome = replayed("usage_limit", tmp_path).outcome
     assert HarnessFailed(kind="usage_limit", reset_at=float(RESET_AT)) in outcome.events
     assert ended(outcome).outcome == "failed"
+
+
+def test_a_server_request_dg_does_not_answer_gets_an_error(tmp_path: Path) -> None:
+    transcript = fixture("start")
+    entries = transcript["entries"]
+    started = next(
+        index for index, e in enumerate(entries) if e["frame"].get("method") == "turn/started"
+    )
+    method = "mcpServer/elicitation/request"
+    asked = {"id": 7, "method": method, "params": {"threadId": "id-1", "turnId": "id-2"}}
+    refused = {"id": 7, "error": {"code": -32601, "message": method}}
+    entries[started + 1 : started + 1] = [
+        {"type": "emit_inbound", "frame": asked},
+        {"type": "expect_outbound", "frame": refused},
+    ]
+    outcome = replayed("start", tmp_path, transcript).outcome
+    assert ended(outcome).outcome == "completed"
+
+
+def test_each_of_several_questions_is_asked_and_answered_together(tmp_path: Path) -> None:
+    transcript = fixture("question")
+    size = {
+        "id": "size",
+        "header": "Size",
+        "question": "Which size?",
+        "isOther": False,
+        "isSecret": False,
+        "options": [{"label": "Small", "description": ""}, {"label": "Large", "description": ""}],
+    }
+    for entry in transcript["entries"]:
+        frame = entry.get("frame", {})
+        if frame.get("method") == "item/tool/requestUserInput":
+            frame["params"]["questions"].append(size)
+        elif "answers" in frame.get("result", {}):
+            frame["result"]["answers"]["size"] = {"answers": ["Large"]}
+    outcome = replayed("question", tmp_path, transcript).outcome
+    asked = [event for event in outcome.events if isinstance(event, Question)]
+    assert [(event.request_id, event.text) for event in asked] == [
+        ("q0.1", "Which color do you prefer?"),
+        ("q0.2", "Which size?"),
+    ]
+    assert ended(outcome).outcome == "completed"
 
 
 def test_a_frame_the_transcript_does_not_expect_is_reported(tmp_path: Path) -> None:
