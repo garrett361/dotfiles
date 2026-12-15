@@ -134,6 +134,9 @@ def build_parser() -> argparse.ArgumentParser:
         decide.add_argument("task_id")
         decide.add_argument("--request")
     add("cancel").add_argument("task_id")
+    route = add("route")
+    route.add_argument("action", choices=("start", "stop"))
+    route.add_argument("name")
     add("ls").add_argument("--all", action="store_true")
     add("usage").add_argument("--all", action="store_true")
     add("gc").add_argument("--older-than", default="14d")
@@ -464,7 +467,7 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome:
     from delegate.registry import routes
 
     found = []
-    route_map = routes(ctx.config)
+    route_map = routes(ctx.config, ctx.environ)
     for name, harness in sorted(ctx.harnesses.items()):
         if args.harness and name != args.harness:
             continue
@@ -543,7 +546,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             config=ctx.config,
             store=ctx.store,
             harnesses=ctx.harnesses,
-            routes=registry.routes(ctx.config),
+            routes=registry.routes(ctx.config, ctx.environ),
             spawn=registry.spawner(ctx.environ),
             environ=ctx.environ,
             config_dir=config_dir(ctx.environ),
@@ -813,6 +816,28 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
     return replace(failed, envelope={**failed.envelope, "issues": found})
 
 
+def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    """Start or stop a configured route's translator, which records its pid and port."""
+    from delegate import registry
+    from delegate.routes.base import RouteDown
+
+    route = registry.routes(ctx.config, ctx.environ).get(args.name)
+    if route is None:
+        return Refusal(kind="bad_arguments", fields={"detail": args.name})
+    if args.action == "stop":
+        stopped = route.stop()
+        return Outcome(envelope={"ok": True, "route": args.name, "stopped": stopped}, text="")
+    try:
+        started = route.start()
+    except RouteDown:
+        return Refusal(kind="route_down", fields={"route": args.name})
+    if started is None:
+        return Refusal(kind="bad_arguments", fields={"detail": args.name})
+    pid, port = started.pid, started.port
+    envelope = {"ok": True, "route": args.name, "pid": pid, "port": port}
+    return Outcome(envelope=envelope, text=f"{args.name}\t{pid or ''}\t{port or ''}")
+
+
 def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     harness = ctx.harnesses.get(args.harness)
     if harness is None:
@@ -837,6 +862,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "ls": ls_command,
     "usage": usage_command,
     "gc": gc_command,
+    "route": route_command,
     "hook": hook_command,
 }
 

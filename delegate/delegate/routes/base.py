@@ -13,7 +13,16 @@ class RouteEnv:
 
     base_url: str | None = None
     api_key: str | None = field(default=None, repr=False)
+    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class RouteProcess:
+    """A route's running translator, as dg route start reports it."""
+
+    pid: int
+    port: int
 
 
 class RouteDown(Exception):
@@ -27,10 +36,17 @@ class RouteDown(Exception):
 class Route(ABC):
     kind: str
     name: str
-    serves: str | None
 
     @abstractmethod
     def env(self, target: Target) -> RouteEnv: ...
 
     @abstractmethod
     async def health(self) -> None: ...
+
+    def start(self) -> RouteProcess | None:
+        """Start what the route runs, if anything; None when it runs nothing."""
+        return None
+
+    def stop(self) -> bool:
+        """Stop what the route runs; False when nothing was running."""
+        return False

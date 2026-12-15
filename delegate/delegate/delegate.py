@@ -35,7 +35,7 @@ from delegate.owner import SUPERVISE, info
 from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_brief, render_issue
-from delegate.routes.base import Route
+from delegate.routes.base import Route, RouteDown
 from delegate.store import (
     NotFound,
     Store,
@@ -226,6 +226,9 @@ def resolve_modes(
     runtime = resolve_runtime_mode(ceiling, req.mode, caps.modes)
     if isinstance(runtime, Refusal):
         return runtime
+    if caps.modes and runtime not in caps.modes:
+        supported = ", ".join(caps.modes)
+        return Refusal(kind="mode_unsupported", fields={"mode": runtime, "supported": supported})
     interaction = resolve_interaction_mode(parent[1], "plan" if req.plan else None)
     if isinstance(interaction, Refusal):
         return interaction
@@ -329,6 +332,8 @@ async def delegate(
     )
     if isinstance(target, Refusal):
         return target
+    if not await route_up(routes.get(target.route)):
+        return Refusal(kind="route_down", fields={"route": target.route})
     harness = harnesses[target.harness]
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
@@ -395,6 +400,17 @@ async def delegate(
         store.save(settled)
         return settled
     return store.task(task.id)
+
+
+async def route_up(route: Route | None) -> bool:
+    """Whether the target's route can serve a worker now: its translator, if any, answers."""
+    if route is None:
+        return False
+    try:
+        await route.health()
+    except RouteDown:
+        return False
+    return True
 
 
 def discard(store: Store, thread_id: ThreadId, task_id: TaskId) -> None:

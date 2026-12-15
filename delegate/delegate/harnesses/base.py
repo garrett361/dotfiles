@@ -141,7 +141,6 @@ class OrchestratorRole(ABC):
 
 class Harness(ABC):
     name: str
-    speaks: tuple[str, ...] = ()
     worker: WorkerRole
     orchestrator: OrchestratorRole
 
