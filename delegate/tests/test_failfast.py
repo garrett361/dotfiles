@@ -608,9 +608,6 @@ def test_invalid_supervisor_arguments_are_read_only(world: World, args: tuple[st
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.xfail(
-    strict=True, reason="List the registered route kinds when a configured kind is invalid"
-)
 def test_invalid_route_kind_lists_choices(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(config.read_text() + '\n[routes.bad]\nkind = "unknown"\n')

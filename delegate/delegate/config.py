@@ -223,7 +223,11 @@ def check_config(
             if route.prices == "upstream" and not valid_endpoint(route.upstream)
         ]
         issues += [
-            ConfigIssue(kind="invalid_value", where=f"routes.{name}.kind", detail=route.kind)
+            ConfigIssue(
+                kind="invalid_value",
+                where=f"routes.{name}.kind",
+                detail=f"{route.kind}: {', '.join(ROUTE_KINDS)}",
+            )
             for name, route in config.routes.items()
             if route.kind not in ROUTE_KINDS
         ]
