@@ -151,6 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
         command = add(verb)
         if verb == "ls":
             command.add_argument("--fields")
+            command.add_argument("--pending", action="store_true")
         command.add_argument("--all", action="store_true")
         command.add_argument("--group")
     gc = add("gc")
@@ -782,13 +783,23 @@ def request_text(request: Question | Approval) -> str:
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import listed, usage
-    from delegate.store import provably_dead
+    from delegate.store import owner_key, provably_dead
 
     owner = None if args.all else agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
     entries, unreadable = listed(ctx.store, owner, members)
+    if args.pending:
+        caller = agent_owner(ctx)
+        if caller is None:
+            return Refusal(kind="owner_not_found", fields={})
+        entries = [
+            (task, thread)
+            for task, thread in entries
+            if owner_key(thread.owner) == owner_key(caller)
+            and (task.status in (*UNSETTLED, "waiting") or task.delivery == "pending")
+        ]
     if args.fields is not None and (
         args.group is None or any(not key for key in args.fields.split(","))
     ):

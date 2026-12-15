@@ -158,3 +158,23 @@ def test_group_digest_selects_structured_fields(world: World) -> None:
     assert "completed" in digest.stdout
     plain = owner.dg("ls", "--group", "digest", json_output=False)
     assert '{"score": 3}' in plain.stdout
+
+
+def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
+    from dataclasses import replace
+
+    owner = world.orchestrator()
+    done = owner.delegate("@say done")
+    world.settled(done)
+    owner.dg("close", done)
+    active = owner.delegate("@gate")
+    question = owner.delegate("@ask ready?")
+    world.until(lambda: world.task(question).status == "waiting")
+    other = world.orchestrator().delegate("@gate")
+    rows = owner.dg("ls", "--pending")
+    assert rows.code == 0, rows
+    assert {row["task_id"] for row in rows.json["tasks"]} == {active, question}
+    world.store.save(replace(world.task(done), delivery="pending"))
+    rows = owner.dg("ls", "--pending").json["tasks"]
+    assert {row["task_id"] for row in rows} == {done, active, question}
+    assert other not in {row["task_id"] for row in rows}
