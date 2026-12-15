@@ -5,7 +5,7 @@ Read this before your first delegation. Target names refer to `config.toml`.
 ## Which target for what
 
 - `astra`: implementation (runs the tests, commits in a worktree you give it) and correctness reviews. Strongest all-round worker.
-- `neon`: design and structural-safety reviews, and drafting prose. Paid per token, so prefer it for work that needs it. It runs shell commands unattended only when the task's mode allows full access; for read-only work, tell it to use file tools.
+- `neon`: design and structural-safety reviews, and drafting prose. Paid per token, so prefer it for work that needs it. It runs shell commands unattended only when the task's mode allows full access; for read-only work, tell it to use file tools. It needs its translator route: if a delegation naming neon is refused with `route_down`, run `dg route start pi` (it keeps running until `dg route stop pi`).
 - `glm`: careful, free reviews and re-checks; slower than `flash`.
 - `flash`: free and fast; good at verifying work against a numbered list with file and line evidence, and at simplification reviews. When asked to shorten text it can cut too much: name what must stay.
 - When the user names none of these, choose from these notes; when the user's words are ambiguous, ask.
