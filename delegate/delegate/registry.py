@@ -14,23 +14,27 @@ FAKE_ENV = "DG_FAKE"
 
 
 def harnesses(environ: Mapping[str, str]) -> dict[str, Harness]:
-    """Every harness this build can drive, or the scripted one alone when DG_FAKE is set."""
-    if environ.get(FAKE_ENV):
-        from delegate.harnesses.fake import FakeHarness
-
-        return {FakeHarness.name: FakeHarness()}
+    """Every harness; under DG_FAKE, the scripted one beside only the real ones it names."""
     from delegate.harnesses.agy import AgyHarness
     from delegate.harnesses.claude import ClaudeHarness
     from delegate.harnesses.codex import CodexHarness
     from delegate.harnesses.prime_agent import PrimeAgentHarness
 
     claude = ClaudeHarness(state_dir(environ))
-    return {
+    real: dict[str, Harness] = {
         claude.name: claude,
         CodexHarness.name: CodexHarness(),
         AgyHarness.name: AgyHarness(),
         PrimeAgentHarness.name: PrimeAgentHarness(),
     }
+    fake = environ.get(FAKE_ENV)
+    if not fake:
+        return real
+    from delegate.harnesses.fake import FakeHarness
+
+    named = fake.split(",")
+    beside = {name: harness for name, harness in real.items() if name in named}
+    return {FakeHarness.name: FakeHarness(), **beside}
 
 
 def routes(config: Config, environ: Mapping[str, str]) -> dict[str, Route]:

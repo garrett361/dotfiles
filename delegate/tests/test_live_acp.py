@@ -58,6 +58,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
     world: World, tmp_path: Path, daemon_socket: Path
 ) -> None:
     needs(MODEL, PROVIDER, KEY_ENV, binary="prime-agent")
+    world.env["DG_FAKE"] = "prime-agent"
     team = f', team_env = "${TEAM_ENV}"' if os.environ.get(TEAM_ENV) else ""
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
@@ -142,6 +143,7 @@ def steer_after_tool(world: World, orchestrator: Orchestrator, task_id: str) -> 
 @pytest.mark.live
 def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -> None:
     needs(MODEL, UPSTREAM, KEY_ENV, binary="agy")
+    world.env["DG_FAKE"] = "agy"
     wire = os.environ.get(AGY_WIRE, DEFAULT_AGY_WIRE).split(",")
     models = ", ".join(f'"{name}" = "${MODEL}"' for name in wire)
     headers = ""

@@ -146,3 +146,12 @@ def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
     again = orchestrator.dg("cancel", task_id)
     assert (again.code, again.json["task"]["status"]) == (0, "cancelled")
     assert world.all_gone()
+
+
+def test_dg_fake_replaces_the_real_harnesses_unless_it_names_them(tmp_path: Path) -> None:
+    from delegate import registry
+
+    state = {"DG_STATE_DIR": str(tmp_path)}
+    assert set(registry.harnesses(state)) == {"claude", "codex", "agy", "prime-agent"}
+    assert set(registry.harnesses({**state, "DG_FAKE": "1"})) == {"fake"}
+    assert set(registry.harnesses({**state, "DG_FAKE": "agy,codex"})) == {"fake", "agy", "codex"}

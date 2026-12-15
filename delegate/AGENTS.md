@@ -38,7 +38,7 @@ The repo is public. No endpoint hosts, key variable names, team headers, interna
 
 - Tests assert behavior: outputs, state changes, exceptions, side effects.
 - `@pytest.mark.live` tests drive a real harness and the check skips them; `@pytest.mark.perf` tests measure time and memory (`-m perf`).
-- Process-level tests run dg under the scripted fake harness (`harnesses/fake.py`, wired in when `DG_FAKE=1`) and its fake orchestrator, through the fixtures in `tests/conftest.py`; a brief's `@` lines script the fake worker. `uv run python tests/smoke.py` is the end-to-end smoke run.
+- Process-level tests run dg under the scripted fake harness (`harnesses/fake.py`, which replaces the real harnesses when `DG_FAKE=1`; a live test keeps a real one beside it by setting `DG_FAKE` to that harness's name) and its fake orchestrator, through the fixtures in `tests/conftest.py`; a brief's `@` lines script the fake worker. `uv run python tests/smoke.py` is the end-to-end smoke run.
 - A known bug is a `@pytest.mark.xfail(strict=True, reason=...)` test whose reason is a work item someone with no context can pick up; the fix removes the marker in the same commit. `uv run pytest -q -rx` lists them.
 
 ## Conventions
