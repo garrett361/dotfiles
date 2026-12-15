@@ -1227,3 +1227,59 @@ def test_send_before_dependency_ready_does_not_open() -> None:
     assert not any(isinstance(effect, Open | Prompt) for effect in effects)
     assert after.task.id == TASK_ID
     assert after.queue[0].task.id == NEXT_ID
+
+
+def test_observers_register_without_consuming_delivery() -> None:
+    from delegate.machine import WatchCmd
+
+    after, effects = step(TURN, WatchCmd(call=CALL, task_id=TASK_ID), CAPS)
+    assert after.observers == ((TASK_ID, CALL),)
+    assert after.task == TURN.task
+    assert effects == ()
+    known = replace(COMPLETED, id=NEXT_ID)
+    same, effects = step(TURN, WatchCmd(call=CALL, task_id=NEXT_ID, known=known), CAPS)
+    assert same == TURN
+    assert effects == (AnswerCaller(call=CALL, answer=known),)
+
+
+def test_observers_answer_their_terminal_record_while_the_next_task_runs() -> None:
+    state, _ = step(TURN, send("queue"), CAPS)
+    state = replace(state, observers=((TASK_ID, CALL), (NEXT_ID, OTHER_CALL)))
+    after, effects = step(state, ended(), CAPS)
+    assert after.task.id == NEXT_ID
+    assert after.observers == ((NEXT_ID, OTHER_CALL),)
+    answers = [effect for effect in effects if isinstance(effect, AnswerCaller)]
+    assert len(answers) == 1
+    assert answers[0].call == CALL
+    assert answers[0].answer.id == TASK_ID
+    assert answers[0].answer.status == "completed"
+    assert answers[0].answer.delivery == "pushed"
+
+
+def test_wait_gone_removes_only_its_waiter_and_observer() -> None:
+    from delegate.machine import WaitGone
+
+    state = replace(
+        TURN,
+        observers=((TASK_ID, CALL), (NEXT_ID, OTHER_CALL)),
+        waiters=((TASK_ID, CALL, None), (NEXT_ID, OTHER_CALL, None)),
+    )
+    after, effects = step(state, WaitGone(call=CALL), CAPS)
+    assert after.observers == ((NEXT_ID, OTHER_CALL),)
+    assert after.waiters == ((NEXT_ID, OTHER_CALL, None),)
+    assert effects == ()
+
+
+def test_finished_at_is_stamped_once_in_state_and_delivery_effects() -> None:
+    first, effects = step(TURN, ended(), replace(CAPS, now=10.0))
+    assert first.task.finished_at == 10.0
+    assert all(
+        effect.task.finished_at == 10.0 for effect in effects if isinstance(effect, Record | Push)
+    )
+    second, effects = step(first, wait(), replace(CAPS, now=20.0))
+    assert second.task.finished_at == 10.0
+    assert all(
+        effect.task.finished_at == 10.0 for effect in effects if isinstance(effect, Record | Notify)
+    )
+    running, _ = step(TURN, TurnStarted(turn_id="t2"), replace(CAPS, now=20.0))
+    assert running.task.finished_at is None
