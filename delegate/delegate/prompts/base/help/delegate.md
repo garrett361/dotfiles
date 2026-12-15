@@ -4,7 +4,7 @@ TARGET is a name from dg capabilities; or give --harness H --model M, picking th
 --mode narrows the runtime mode; --plan runs it in plan mode; --max-depth lets it delegate further, only when the user asked.
 --skill NAME has it use a skill (repeatable); --output-schema FILE makes it end with JSON matching that JSON Schema.
 --request-id ID makes a re-run return the same task instead of starting another.
---wait blocks until it settles or asks, and prints the result; --timeout S bounds that wait.
+--wait blocks until it settles or asks, and prints the result.
 
 Use --group NAME to join an owner-scoped group.
 

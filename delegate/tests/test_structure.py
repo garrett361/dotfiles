@@ -845,7 +845,7 @@ def test_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["--help"])
     assert exit_info.value.code == 0
-    assert capsys.readouterr().out.startswith("usage: dg")
+    assert "usage: dg" in capsys.readouterr().out
 
 
 def test_help_loads_no_runtime_dependency() -> None:

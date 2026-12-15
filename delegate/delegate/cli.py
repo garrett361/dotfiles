@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, get_args
 from typing_extensions import override
 
 from delegate.prompts.keys import Command, PromptKey
-from delegate.prompts.render import render, render_error, render_help
+from delegate.prompts.render import render, render_error, render_guide, render_help
 from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
 
 if TYPE_CHECKING:
@@ -53,6 +53,11 @@ class BadArguments(Exception):
 
 
 class Parser(argparse.ArgumentParser):
+    @override
+    def format_help(self) -> str:
+        text = super().format_help()
+        return f"{render_guide()}\n\n{text}" if self.prog == PROG else text
+
     @override
     def error(self, message: str) -> NoReturn:
         raise BadArguments(message)

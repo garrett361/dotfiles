@@ -37,7 +37,7 @@ from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
-from delegate.prompts.render import render_issue, render_tool, render_tool_error
+from delegate.prompts.render import render_guide, render_issue, render_tool, render_tool_error
 from delegate.types import (
     Approval,
     InteractionMode,
@@ -133,6 +133,7 @@ class TargetResult(TypedDict):
 
 
 class CapabilitiesResult(TypedDict):
+    guide: str
     orchestrator: OrchestratorResult
     targets: tuple[TargetResult, ...]
     harnesses: tuple[str, ...]
@@ -401,6 +402,7 @@ class Tools:
             for target in available_targets(config, services.harnesses)
         )
         return CapabilitiesResult(
+            guide=render_guide(),
             orchestrator=orchestrator,
             targets=targets,
             harnesses=tuple(sorted(services.harnesses)),

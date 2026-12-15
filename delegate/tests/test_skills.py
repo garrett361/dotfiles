@@ -9,7 +9,8 @@ from delegate.cli import BadArguments, build_parser
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 MAX_WORDS = 500
 HARNESSES = ("claude", "codex", "agy", "prime-agent")
-DOCUMENTS = [SKILL / "SKILL.md", *(SKILL / harness / "NOTES.md" for harness in HARNESSES)]
+GUIDE = SKILL.parents[1] / "delegate" / "prompts" / "help" / "guide.md"
+DOCUMENTS = [GUIDE, SKILL / "SKILL.md", *(SKILL / harness / "NOTES.md" for harness in HARNESSES)]
 INLINE = re.compile(r"`dg ([^`\n]+)`")
 
 
@@ -47,18 +48,24 @@ def test_every_harness_has_notes() -> None:
     assert all(path.is_file() for path in DOCUMENTS)
 
 
-@pytest.mark.parametrize("path", DOCUMENTS, ids=lambda path: path.relative_to(SKILL).as_posix())
+@pytest.mark.parametrize(
+    "path",
+    DOCUMENTS,
+    ids=lambda path: path.name if path == GUIDE else path.relative_to(SKILL).as_posix(),
+)
 def test_every_documented_command_parses(path: Path) -> None:
     parser = build_parser()
     for argv in invocations(path):
-        if len(argv) == 1 and argv[0] not in ("capabilities", "ls"):
+        if len(argv) == 1 and argv[0] not in ("capabilities", "ls", "--help"):
             continue
         try:
             parser.parse_args(argv)
+        except SystemExit as error:
+            assert argv == ["--help"] and error.code == 0
         except BadArguments as error:
             pytest.fail(f"{path.name}: dg {shlex.join(argv)}: {error.detail}")
 
 
 def test_the_skill_documents_the_commands_an_orchestrator_needs() -> None:
-    used = {argv[0] for argv in invocations(SKILL / "SKILL.md")}
+    used = {argv[0] for argv in invocations(GUIDE)}
     assert {"capabilities", "models", "delegate", "send", "answer", "status"} <= used

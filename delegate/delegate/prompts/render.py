@@ -101,6 +101,10 @@ def render_issue(
     )
 
 
+def render_guide() -> str:
+    return (PROMPTS / "help" / "guide.md").read_text().removesuffix("\n")
+
+
 def render_help(command: Command, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
     return fill(
         help_template(command), {}, audience_harness=audience_harness, prompts_dir=prompts_dir
