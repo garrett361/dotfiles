@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, cast
 from typing_extensions import override
 
 from delegate.config import RouteConfig, Target, load_config, resolve_secret
-from delegate.routes.base import Route, RouteDown, RouteEnv, RouteProcess
+from delegate.routes.base import Route, RouteBusy, RouteDown, RouteEnv, RouteProcess
 from delegate.routes.pricing import route_prices
 from delegate.state_version import unversioned, versioned
 from delegate.usage import Price
@@ -106,6 +106,7 @@ def default_port(uid: int, name: str) -> int:
 
 def free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((HOST, port))
         except OSError:
@@ -765,12 +766,15 @@ class GeminiTranslatorRoute(Route):
         current = self.running()
         if current is not None and current.fingerprint == fingerprint(self.config):
             return RouteProcess(pid=current.pid, port=current.port)
+        previous = self.record()
+        if current is not None and (threads := self.active_threads()):
+            raise RouteBusy(self.name, threads)
         if current is not None and not self.stop_locked():
             raise RouteDown(self.name)
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.local_key() is None:
             write_atomic(self.key_path, secrets.token_hex(32))
-        preferred = default_port(self.uid, self.name)
+        preferred = previous.port if previous is not None else default_port(self.uid, self.name)
         port = preferred if free(preferred) else any_free_port()
         argv = [sys.executable, "-m", MODULE, "serve", self.name, "--port", str(port)]
         argv += ["--state", str(self.folder.parent)]

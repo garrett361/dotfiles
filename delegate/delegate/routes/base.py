@@ -1,7 +1,7 @@
 """Route and RouteEnv: model access for a target."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from delegate.config import Target
@@ -34,7 +34,16 @@ class RouteDown(Exception):
         self.route = route
 
 
+class RouteBusy(RouteDown):
+    def __init__(self, route: str, threads: tuple[str, ...]) -> None:
+        super().__init__(route)
+        self.threads = threads
+        self.args = (route, threads)
+
+
 class Route(ABC):
+    active_threads: Callable[[], tuple[str, ...]] = staticmethod(lambda: ())
+
     kind: str
     name: str
 

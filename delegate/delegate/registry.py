@@ -9,7 +9,7 @@ from delegate.delegate import Spawner, start_supervisor
 from delegate.harnesses.base import Harness
 from delegate.route_kinds import ROUTE_KINDS
 from delegate.routes.base import Route
-from delegate.store import Store, state_dir
+from delegate.store import Store, is_running, state_dir
 from delegate.supervisor import Deps
 
 FAKE_ENV = "DG_FAKE"
@@ -48,7 +48,22 @@ def routes(config: Config, environ: Mapping[str, str]) -> dict[str, Route]:
         module, constructor = ROUTE_KINDS[entry.kind]
         factory = getattr(import_module(module), constructor)
         found[name] = factory(entry, state=state_dir(environ), environ=environ)
+        found[name].active_threads = partial(route_threads, store(environ), name)
     return found
+
+
+def route_threads(records: Store, route: str) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            {
+                task.thread_id
+                for task in records.tasks().tasks
+                if task.supervisor is not None
+                and is_running(task.supervisor)
+                and records.thread(task.thread_id).target.route == route
+            }
+        )
+    )
 
 
 def store(environ: Mapping[str, str]) -> Store:

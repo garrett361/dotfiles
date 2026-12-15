@@ -318,3 +318,32 @@ def test_mcp_notes_points_to_installed_harness_notes(
     assert result["orchestrator"]["notes"] == str(
         Path(__file__).resolve().parents[1] / "skills" / "delegate" / "claude" / "NOTES.md"
     )
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_translator_restart_preserves_clients(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from delegate.config import RouteConfig
+    from delegate.routes import gemini_translator as gt
+    from delegate.routes.base import RouteDown
+
+    route = gt.GeminiTranslatorRoute(RouteConfig(name="r", kind="gemini-translator"), tmp_path)
+    previous = gt.Record(pid=123, port=32123, fingerprint="old")
+    monkeypatch.setattr(route, "record", lambda: previous)
+    monkeypatch.setattr(route, "running", lambda: previous)
+    monkeypatch.setattr(route, "stop_locked", lambda: True)
+    monkeypatch.setattr(route, "active_threads", lambda: ("abcd",) if live else (), raising=False)
+    monkeypatch.setattr(
+        gt.subprocess, "Popen", lambda *a, **k: SimpleNamespace(pid=456, poll=lambda: None)
+    )
+    monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 456, "route": "r"})
+    monkeypatch.setattr(gt, "free", lambda _: True)
+    if live:
+        with pytest.raises(RouteDown) as error:
+            route.start()
+        assert "abcd" in str(error.value)
+    else:
+        assert route.start().port == previous.port

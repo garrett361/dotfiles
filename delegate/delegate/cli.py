@@ -1170,7 +1170,7 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
 def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     """Start or stop a configured route's translator, which records its pid and port."""
     from delegate import registry
-    from delegate.routes.base import RouteDown
+    from delegate.routes.base import RouteBusy, RouteDown
 
     configured = ctx.config.routes.get(args.name)
     if (
@@ -1193,6 +1193,10 @@ def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return Outcome(envelope={"ok": True, "route": args.name, "stopped": stopped}, text="")
     try:
         started = route.start()
+    except RouteBusy as error:
+        return Refusal(
+            kind="route_busy", fields={"route": args.name, "threads": ", ".join(error.threads)}
+        )
     except RouteDown:
         return Refusal(kind="route_down", fields={"route": args.name})
     if started is None:
