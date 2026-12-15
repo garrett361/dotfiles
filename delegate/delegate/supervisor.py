@@ -617,6 +617,13 @@ class Shell:
                 )
             write_atomic(folder / "manifest.json", json.dumps(manifest))
         text = self.store.prompt(task.id)
+        if inputs:
+            text += "\n\n" + render(
+                PromptKey.REDUCER_INPUTS,
+                audience_harness=self.thread.target.harness,
+                prompts_dir=self.deps.config.prompts_dir,
+                folder=str(folder),
+            )
         await self.inputs.put(DependenciesReady(task_id=task.id, text=text, now=self.deps.clock()))
 
     async def tick(self) -> None:

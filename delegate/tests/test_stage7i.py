@@ -174,3 +174,79 @@ def test_codex_defers_completion_until_idle(
     assert not role.push_ready(owner("t-1"))
     log.write_text(log.read_text() + '{"type":"event_msg","payload":{"type":"task_complete"}}\n')
     assert role.push_ready(owner("t-1"))
+
+
+@pytest.mark.parametrize("check", ["fields", "pairs", "config", "input", "phase", "host"])
+def test_small_cli_fixes(world: World, check: str) -> None:
+    from delegate.store import hostname
+
+    owner = world.orchestrator()
+    if check == "fields":
+        task = owner.dg("delegate", "fake", "--group", "g", input="@say done").json["task_id"]
+        world.settled(task)
+        assert owner.dg("ls", "--group", "g", "--fields", "typo").code == 2
+    elif check == "pairs":
+        result = owner.dg("delegate", "fake", "rigid", input="@say done")
+        assert result.json["tasks"] == [
+            {"target": target, "task_id": task}
+            for target, task in zip(("fake", "rigid"), result.json["task_ids"], strict=True)
+        ]
+    elif check == "config":
+        assert owner.dg("config").json["error"]["next"] == "dg config check"
+    elif check == "input":
+        result = owner.dg("send", "ffff", input="")
+        assert "with dg delegate" not in result.json["error"]["message"]
+    elif check == "phase":
+        task = owner.delegate("@sleep 30")
+        world.started(task)
+        assert owner.dg("status", task).json["task"].get("thread_phase") != "closed"
+    else:
+        task = owner.delegate("@say done")
+        world.settled(task)
+        assert hostname() not in owner.dg("ls", json_output=False).stdout
+
+
+def test_reducer_prompt_names_inputs(world: World) -> None:
+    import asyncio
+    import io
+    import time
+    from dataclasses import replace
+
+    from delegate.machine import DependenciesReady
+    from delegate.supervisor import Shell
+    from tests.test_failure_paths import in_process
+
+    store, deps, task = in_process(world, "@say reduce", time.time)
+    source = replace(task, status="completed", result="input")
+    store.save(source)
+    task = replace(task, after=(source.id,))
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+
+            async def dependency(task_id: str) -> object:
+                return source
+
+            shell.dependency = dependency
+            await shell.begin(task)
+            event = await shell.inputs.get()
+            assert isinstance(event, DependenciesReady)
+            assert str(store.scratch(task.id) / "inputs") in event.text
+
+    asyncio.run(scenario())
+
+
+def test_prime_usage_is_metered() -> None:
+    from delegate.routes.base import RouteEnv
+
+    assert PrimeAgentWorker("unused").billing(RouteEnv()) == "metered"
+
+
+def test_send_reads_dev_stdin(world: World) -> None:
+    owner = world.orchestrator()
+    task = owner.delegate("@say first")
+    world.settled(task)
+    result = owner.dg("send", task, "--brief-file", "/dev/stdin", input="@say followup")
+    assert result.code == 0, result
+    assert world.settled(result.json["task_id"]).result == "followup"

@@ -177,7 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     gc = add("gc")
     gc.add_argument("--older-than")
     gc.add_argument("--scratch", action="store_true")
-    add("config").add_argument("action", choices=("check",))
+    add("config").add_argument("action", choices=("check",), nargs="?")
     hook = add("hook")
     hook.add_argument("harness")
     hook.add_argument("event")
@@ -272,14 +272,17 @@ def say(ctx: Context, key: PromptKey, **fields: object) -> str:
 def task_json(task: Task) -> dict[str, object]:
     from delegate.store import task_adapter
 
-    return task_adapter().dump_python(task, mode="json")
+    return task_adapter().dump_python(task, mode="json", exclude={"thread_phase"})
 
 
 def read_text(command: str, path: list[Path] | None) -> str | Refusal:
     """The command's text from a file or stdin; refused rather than waiting on a terminal."""
     if path is not None:
         try:
-            text = "\n\n".join(file.read_text() for file in path)
+            text = "\n\n".join(
+                sys.stdin.read() if file == Path("/dev/stdin") else file.read_text()
+                for file in path
+            )
         except (OSError, UnicodeError) as error:
             raise BadArguments(f"{path}: {type(error).__name__}") from error
     elif sys.stdin.isatty():
@@ -702,7 +705,18 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             if isinstance(result, Refusal):
                 return result
             return tasks_outcome(ctx, owner, result.tasks, result.timed_out)
-        return Outcome(envelope={"ok": True, "task_ids": ids, "group": group}, text="\n".join(ids))
+        return Outcome(
+            envelope={
+                "ok": True,
+                "task_ids": ids,
+                "group": group,
+                "tasks": [
+                    {"target": target, "task_id": task.id}
+                    for target, task in zip(args.target, tasks, strict=True)
+                ],
+            },
+            text="\n".join(ids),
+        )
     task = run(delegate(request, owner=owner, services=services_for(ctx)))
     if isinstance(task, Refusal):
         return task
@@ -915,7 +929,7 @@ def request_text(request: Question | Approval) -> str:
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import activity, listed, usage
-    from delegate.store import owner_key, provably_dead
+    from delegate.store import hostname, owner_key, provably_dead
 
     if args.fields is not None and (
         args.group is None or any(not key for key in args.fields.split(","))
@@ -927,6 +941,17 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if isinstance(members, Refusal):
         return members
     entries, unreadable = listed(ctx.store, owner, members)
+    if args.fields is not None:
+        accepted = set()
+        for task, _ in entries:
+            accepted.update(task.result_json or {})
+            schema = ctx.store.schema(task.id) or {}
+            properties = schema.get("properties", {})
+            if isinstance(properties, dict):
+                accepted.update(properties)
+        unknown = set(args.fields.split(",")) - accepted
+        if unknown:
+            raise BadArguments(", ".join(sorted(unknown)))
     if args.pending:
         caller = agent_owner(ctx)
         if caller is None:
@@ -962,7 +987,9 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
             "age_s": round(now - task.created),
             "usage": asdict(task.usage),
-            "host": task.supervisor.host if task.supervisor else "",
+            "host": task.supervisor.host
+            if task.supervisor and task.supervisor.host != hostname()
+            else "",
             "asks": "; ".join(request_text(request) for request in task.pending),
         }
         for task, thread in entries
@@ -1005,7 +1032,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             age(now - task.created),
             usage_field(ctx, task.usage),
             labels[task.id],
-            task.supervisor.host if task.supervisor else "",
+            task.supervisor.host if task.supervisor and task.supervisor.host != hostname() else "",
             "; ".join(request_text(request) for request in task.pending),
             str(provably_dead(thread.owner.proc)).lower(),
         )
@@ -1307,6 +1334,15 @@ def main(argv: list[str] | None = None) -> int:
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
         args = build_parser().parse_args(args_list)
+        if args.command == "config" and args.action is None:
+            return emit(
+                error_outcome(
+                    Refusal(kind="bad_arguments", fields={"detail": "config"}),
+                    None,
+                    render(PromptKey.NEXT_CONFIG_CHECK, audience_harness=None, prompts_dir=None),
+                ),
+                as_json,
+            )
         if args.command == "config":
             return emit(config_command(args, environment(args.config_dir)), as_json)
         ctx = context(environment(args.config_dir))
