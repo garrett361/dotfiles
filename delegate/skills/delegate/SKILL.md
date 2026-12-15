@@ -12,6 +12,8 @@ description: Hand part of a task to another harness or model (codex, agy, claude
 7. A worker waiting on a question: answer with `dg answer ID --option CHOICE` (or the text on stdin) if the user's instructions settle it; otherwise ask the user. Never try to approve permission requests; tell the user to run `dg approve ID` from their own terminal.
 8. Check results against the code before relying on them. Report the outcome in a few lines with the task id. Do not paste whole results.
 
+`dg ls --all` marks threads whose owner has exited; `dg send ID` adopts one and resumes its conversation when the harness supports resume.
+
 `dg status ID` shows one task in full, `dg cancel ID` stops it, and `dg ls` lists your tasks.
 
 Improving this skill: when this skill, a harness's NOTES.md, a prompt template under delegate/delegate/prompts/, or dg itself turns out wrong, missing or awkward, suggest a concrete change to the user at a natural break: the proposed wording or code, and what exposed the gap. Edit only after the user approves, following delegate/AGENTS.md.

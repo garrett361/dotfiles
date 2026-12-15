@@ -44,7 +44,7 @@ NOTES = "NOTES.md"
 README = "README.md"
 TOTAL = "total"
 Result = TypeVar("Result")
-COLUMNS = ("ID", "TITLE", "TARGET", "STATUS", "AGE", "USAGE", "HOST", "ASKS")
+COLUMNS = ("ID", "TITLE", "TARGET", "STATUS", "AGE", "USAGE", "HOST", "ASKS", "OWNER_GONE")
 
 
 class BadArguments(Exception):
@@ -698,6 +698,7 @@ def request_text(request: Question | Approval) -> str:
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     from delegate.delegate import listed, usage
+    from delegate.store import provably_dead
 
     owner = None if args.all else agent_owner(ctx)
     entries, unreadable = listed(ctx.store, owner)
@@ -707,6 +708,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome:
             "task_id": task.id,
             "thread_id": task.thread_id,
             "parent_thread": thread.owner.parent_thread,
+            "owner_gone": provably_dead(thread.owner.proc),
             "depth": thread.depth,
             "title": task.title,
             "target": thread.target.name,
@@ -733,6 +735,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome:
             usage_field(ctx, task.usage),
             task.supervisor.host if task.supervisor else "",
             "; ".join(request_text(request) for request in task.pending),
+            str(provably_dead(thread.owner.proc)).lower(),
         )
         for task, thread in entries
     ]

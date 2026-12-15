@@ -613,6 +613,25 @@ def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent 
     return reply.refusal or reply.sent or reply.task or task
 
 
+async def adopt(store: Store, thread: Thread, owner: Owner | None) -> Thread | Refusal:
+    if owner is None or owner_key(owner) == owner_key(thread.owner):
+        return thread
+    while True:
+        with store.lock(thread.owner):
+            current = store.thread(thread.id)
+            if owner_key(current.owner) != owner_key(thread.owner):
+                thread = current
+                continue
+            if owner_key(current.owner) == owner_key(owner):
+                return current
+            if not provably_dead(current.owner.proc):
+                return Refusal(kind="owner_alive", fields={"thread_id": thread.id})
+            await end_thread(store, thread.id)
+            adopted = replace(store.thread(thread.id), owner=owner)
+            store.save(adopted)
+            return adopted
+
+
 async def send(
     task_id: str, text: str, mode: SendMode, *, owner: Owner | None, services: Services
 ) -> Sent | Task | Refusal:
@@ -625,6 +644,10 @@ async def send(
     thread = store.thread(task.thread_id)
     if thread.ended:
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
+    adopted = await adopt(store, thread, owner)
+    if isinstance(adopted, Refusal):
+        return adopted
+    thread = adopted
     if owner is not None:
         text = render_brief(
             "general",

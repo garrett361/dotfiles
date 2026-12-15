@@ -75,3 +75,23 @@ def test_status_shows_recent_activity_while_running(world: World) -> None:
     text = orchestrator.dg("status", task_id, json_output=False)
     assert "inspecting files" in text.stdout
     assert "ago" in text.stdout
+
+
+def test_send_adopts_only_after_owner_exits(world: World) -> None:
+    first = world.orchestrator()
+    second = world.orchestrator()
+    task_id = first.delegate("@say original")
+    world.settled(task_id)
+    refused = second.dg("send", task_id, input="@say stolen")
+    assert refused.json["error"]["kind"] == "owner_alive"
+    first.kill()
+    assert world.all_gone()
+    listing = second.dg("ls", "--all").json["tasks"]
+    assert next(task for task in listing if task["task_id"] == task_id)["owner_gone"]
+    sent = second.dg("send", task_id, input="continue")
+    assert sent.code == 0, sent
+    assert world.settled(sent.json["task_id"]).result == "turns=2"
+    assert world.store.thread(world.task(task_id).thread_id).owner.proc.pid == second.proc.pid
+    assert not next(
+        task for task in second.dg("ls", "--all").json["tasks"] if task["task_id"] == task_id
+    )["owner_gone"]
