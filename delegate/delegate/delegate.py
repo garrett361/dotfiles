@@ -525,6 +525,20 @@ def status(store: Store, task_id: str) -> Task | Refusal:
     return task if isinstance(task, Refusal) else settle_lost(store, task)
 
 
+def messages(store: Store, task: Task, selection: str) -> tuple[str, ...] | Refusal:
+    texts = tuple(event["text"] for event in store.task_events(task) if event["type"] == "Message")
+    try:
+        if ":" not in selection:
+            index = int(selection)
+            return (texts[index],) if -len(texts) <= index < len(texts) else ()
+        parts = selection.split(":")
+        if len(parts) > 3:
+            raise ValueError(selection)
+        return texts[slice(*(int(part) if part else None for part in parts))]
+    except ValueError:
+        return Refusal(kind="bad_arguments", fields={"detail": selection})
+
+
 def delivered(task: Task) -> Task:
     """The task as a reader gets it: a result already pushed is a pointer, never sent twice."""
     return replace(task, result=None) if task.delivery == "pushed" else task

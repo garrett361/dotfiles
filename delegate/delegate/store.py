@@ -303,13 +303,29 @@ class Store:
             raise NotFound(thread_id)
         return max(tasks, key=lambda task: task.created)
 
-    def append_event(self, thread_id: ThreadId, event: Event) -> None:
-        record = {"type": type(event).__name__, "at": time.time()}
+    def append_event(
+        self, thread_id: ThreadId, event: Event, task_id: TaskId | None = None
+    ) -> None:
+        record = {"type": type(event).__name__, "at": time.time(), "task_id": task_id}
         record |= event_adapter().dump_python(event, mode="json")
         path = self.thread_dir(thread_id) / "events.jsonl"
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
         with os.fdopen(fd, "a") as file:
             file.write(json.dumps(record) + "\n")
+
+    def task_events(self, task: Task) -> list[dict]:
+        path = self.thread_dir(task.thread_id) / "events.jsonl"
+        if not path.exists():
+            return []
+        events = []
+        for line in path.read_text().splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("task_id") == task.id:
+                events.append(event)
+        return events
 
     def record_procs(self, thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:
         """Append processes a session started to procs.jsonl, before anything is sent to them."""

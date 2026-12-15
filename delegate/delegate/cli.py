@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -94,6 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
             description=help_text(command),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
+        sub._negative_number_matcher = re.compile(r"^-\d+(?::.*)?$")
         sub.add_argument("--json", action="store_true")
         return sub
 
@@ -117,7 +119,9 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("--brief-file", type=Path)
     delegate.add_argument("--wait", action="store_true")
     delegate.add_argument("--timeout", type=float)
-    add("status").add_argument("task_id")
+    status = add("status")
+    status.add_argument("task_id")
+    status.add_argument("--messages")
     wait = add("wait")
     wait.add_argument("task_ids", nargs="+")
     wait.add_argument("--any", action="store_true")
@@ -557,7 +561,7 @@ def request_json(request: Question | Approval) -> dict[str, object]:
 
 
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import status
+    from delegate.delegate import messages, status
 
     task = status(ctx.store, args.task_id)
     if isinstance(task, Refusal):
@@ -577,6 +581,12 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "next": after,
     }
     result = task.result if task.result and task.delivery == "pushed" else ""
+    if args.messages is not None:
+        selected = messages(ctx.store, task, args.messages)
+        if isinstance(selected, Refusal):
+            return selected
+        envelope["messages"] = list(selected)
+        text, result = "\n\n".join(selected), ""
     lines = [head, text, result, after and f"next: {after}"]
     return Outcome(
         envelope=envelope,

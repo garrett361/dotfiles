@@ -30,6 +30,7 @@ from delegate.delegate import (
     title_of,
 )
 from delegate.delegate import answer as answer_task
+from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
@@ -82,6 +83,7 @@ class TaskResult(TypedDict):
     title: str
     status: Status
     summary: str | None
+    messages: tuple[str, ...]
     output: Mapping[str, object] | None
     failure: Failure | None
     hasPendingQuestion: bool
@@ -205,6 +207,7 @@ class Tools:
             title=task.title,
             status=task.status,
             summary=task.result,
+            messages=(),
             output=task.result_json,
             failure=task.failure,
             hasPendingQuestion=bool(questions),
@@ -271,9 +274,14 @@ class Tools:
         )
         return self.task_result(owner, delivered(waited.tasks[0]), timed_out=waited.timed_out)
 
-    async def task_status(self, ctx: Context, taskId: str) -> TaskResult:
+    async def task_status(
+        self, ctx: Context, taskId: str, messages: str | None = None
+    ) -> TaskResult:
         task = self.ok(status(self.services.store, taskId))
-        return self.task_result(self.caller(ctx), task, timed_out=False)
+        result = self.task_result(self.caller(ctx), task, timed_out=False)
+        if messages is not None:
+            result["messages"] = self.ok(task_messages(self.services.store, task, messages))
+        return result
 
     async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
         reply = self.ok(await cancel(self.services.store, taskId, include_followups=True))

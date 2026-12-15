@@ -227,7 +227,7 @@ class Shell:
         while state.phase != "ended" or self.backlog:
             item = self.backlog.popleft() if self.backlog else await self.inputs.get()
             if isinstance(item, EVENT_TYPES):
-                self.store.append_event(self.thread.id, item)
+                self.store.append_event(self.thread.id, item, state.task.id)
             state, effects = step(state, item, self.caps())
             self.follow(state.task.id)
             self.note(
