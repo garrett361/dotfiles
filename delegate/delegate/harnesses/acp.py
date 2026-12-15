@@ -1,1 +1,788 @@
 """The Agent Client Protocol worker client shared by agy and prime-agent."""
+
+import asyncio
+import contextlib
+import itertools
+import json
+import os
+import re
+import time
+from abc import abstractmethod
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any, Literal
+
+from typing_extensions import override
+
+from delegate.harnesses.base import (
+    ModelInfo,
+    Session,
+    SessionSpec,
+    Steering,
+    WorkerRole,
+    end,
+    spawn,
+)
+from delegate.routes.base import RouteEnv
+from delegate.types import (
+    Answer,
+    Approval,
+    Billing,
+    Decision,
+    Event,
+    HarnessError,
+    HarnessFailed,
+    Message,
+    NativeSessionId,
+    Question,
+    Reply,
+    RequestId,
+    RuntimeMode,
+    ToolCall,
+    TurnEnded,
+    TurnStarted,
+    Usage,
+)
+
+if TYPE_CHECKING:
+    from acp.connection import Connection, StreamEvent, StreamObserver
+
+Json = dict[str, Any]
+Disposition = Literal["allow", "ask", "deny"]
+Outcome = Literal["completed", "failed", "interrupted"]
+
+PROTOCOL_VERSION = 1
+CLIENT_INFO = {"name": "dg", "version": "1"}
+RECORD_ENV = "DG_RECORD_DIR"
+START_TIMEOUT_S = 120.0
+SETTLE_TIMEOUT_S = 15.0
+AUTH_REQUIRED = -32000
+CANCELLED: Json = {"outcome": {"outcome": "cancelled"}}
+READ_KINDS = frozenset({"read", "search", "think"})
+MUTATION_KINDS = frozenset({"edit", "delete", "move"})
+PATH_KEYS = ("path", "filePath", "file_path")
+CHANGE_OPERATIONS = frozenset({"add", "delete", "modify", "copy"})
+SUMMARY_CHARS = 400
+FORM_FIELD = re.compile(r"q(\d+)")
+OTHER_SUFFIX = "_other"
+PASS_SUFFIX = "_env"
+VERDICT_KINDS: Mapping[str, tuple[str, ...]] = {
+    "allow_once": ("allow_once",),
+    "allow_session": ("allow_always", "allow_once"),
+    "deny": ("reject_once", "reject_always"),
+}
+USAGE_LIMIT = re.compile(r"QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|\b429\b", re.IGNORECASE)
+RESET_STAMP = re.compile(r"quotaResetTimeStamp\"?\s*:\s*\"?([^\s\]\",}]+)")
+RESET_DELAY = re.compile(
+    r"(?:quotaResetDelay|retryDelay)\"?\s*:\s*\"?((?:\d+(?:\.\d+)?(?:ns|us|ms|h|m|s))+)"
+)
+RESETS_IN = re.compile(r"Resets in ((?:\d+(?:\.\d+)?(?:ns|us|ms|h|m|s))+)")
+DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ns|us|ms|h|m|s)")
+DURATION_UNIT_S = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def go_duration_s(text: str) -> float:
+    return sum(float(n) * DURATION_UNIT_S[unit] for n, unit in DURATION_PART.findall(text))
+
+
+def reset_at(text: str, now: float) -> float | None:
+    """When a usage limit lifts, from the reset stamp or delay an error names, as T3 reads them."""
+    from datetime import datetime
+
+    stamp = RESET_STAMP.search(text)
+    if stamp:
+        with contextlib.suppress(ValueError):
+            return datetime.fromisoformat(stamp.group(1).replace("Z", "+00:00")).timestamp()
+    delay = RESET_DELAY.search(text) or RESETS_IN.search(text)
+    return now + go_duration_s(delay.group(1)) if delay else None
+
+
+def error_failure(code: int, text: str, now: float) -> HarnessFailed | None:
+    """The failure an agent's error reply means, or None for a failed turn the thread survives."""
+    if code == AUTH_REQUIRED:
+        return HarnessFailed(kind="auth")
+    if USAGE_LIMIT.search(text):
+        return HarnessFailed(kind="usage_limit", reset_at=reset_at(text, now))
+    return None
+
+
+def as_dict(value: object) -> Json:
+    return value if isinstance(value, dict) else {}
+
+
+def as_list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def text_of(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def bounded(text: str, limit: int = SUMMARY_CHARS) -> str:
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def changed_paths(tool: Json) -> tuple[str, ...] | None:
+    """Every path a tool call changes, or None when any part cannot be read (T3's clientPolicy)."""
+    paths: list[str] = []
+    for location in as_list(tool.get("locations")):
+        paths.append(text_of(as_dict(location).get("path")))
+    for entry in map(as_dict, as_list(tool.get("content"))):
+        kind = entry.get("type")
+        if kind in ("content", "terminal"):
+            continue
+        if kind != "diff":
+            return None
+        paths.append(text_of(entry.get("path")))
+        for change in map(as_dict, as_list(entry.get("changes"))):
+            operation = change.get("operation")
+            if operation == "move":
+                paths += [text_of(change.get("oldPath")), text_of(change.get("path"))]
+            elif operation in CHANGE_OPERATIONS:
+                paths.append(text_of(change.get("path")))
+            else:
+                return None
+    raw = as_dict(tool.get("rawInput"))
+    paths += [text_of(raw[key]) for key in PATH_KEYS if raw.get(key) is not None]
+    if any(not path.strip() or "\0" in path or path.startswith("~") for path in paths):
+        return None
+    return tuple(paths)
+
+
+def within(paths: tuple[str, ...] | None, root: Path) -> bool:
+    """True when the change names a path and every one resolves inside root."""
+    if not paths:
+        return False
+    base = root.resolve()
+    for path in paths:
+        resolved = (root / path).resolve()
+        if resolved != base and base not in resolved.parents:
+            return False
+    return True
+
+
+def disposition(mode: RuntimeMode, tool: Json, cwd: Path) -> Disposition:
+    """T3's acpPermissionDisposition without a sandbox: reads pass, the mode decides the rest."""
+    kind = text_of(tool.get("kind")) or "other"
+    if kind in READ_KINDS:
+        return "allow"
+    if mode == "approval-required":
+        return "ask"
+    if mode == "auto-accept-edits":
+        return "allow" if kind in MUTATION_KINDS and within(changed_paths(tool), cwd) else "ask"
+    return "allow"
+
+
+def option_for(options: Sequence[Json], kinds: Sequence[str]) -> Json:
+    """The first option of the first listed kind, as T3's selectPermissionOptionId picks it."""
+    for kind in kinds:
+        for option in options:
+            if option.get("kind") == kind and text_of(option.get("optionId")).strip():
+                return {"outcome": {"outcome": "selected", "optionId": option["optionId"]}}
+    return CANCELLED
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class FormField:
+    """One question of a form elicitation; choices map each label to the value it sends."""
+
+    key: str
+    title: str
+    choices: tuple[tuple[str, str], ...]
+    other: str | None
+    many: bool
+
+
+def choice_entries(prop: Json) -> list[Json]:
+    if prop.get("type") == "array":
+        items = as_dict(prop.get("items"))
+        return [as_dict(entry) for entry in as_list(items.get("anyOf") or items.get("oneOf"))]
+    entries = as_list(prop.get("oneOf") or prop.get("anyOf"))
+    if entries:
+        return [as_dict(entry) for entry in entries]
+    return [{"const": value} for value in as_list(prop.get("enum")) if isinstance(value, str)]
+
+
+def form_fields(schema: Json) -> list[FormField]:
+    """A form's questions in T3's order for agy's ask_question: qN by N, each with its qN_other."""
+    properties = {key: as_dict(prop) for key, prop in as_dict(schema.get("properties")).items()}
+    keys = [
+        key
+        for key in properties
+        if not (key.endswith(OTHER_SUFFIX) and key.removesuffix(OTHER_SUFFIX) in properties)
+    ]
+    if all(FORM_FIELD.fullmatch(key) for key in keys):
+        keys.sort(key=lambda key: int(key[1:]))
+    fields = []
+    for key in keys:
+        prop = properties[key]
+        entries = [entry for entry in choice_entries(prop) if isinstance(entry.get("const"), str)]
+        choices = tuple(
+            (text_of(entry.get("title")).strip() or entry["const"], entry["const"])
+            for entry in entries
+        )
+        other = f"{key}{OTHER_SUFFIX}"
+        fields.append(
+            FormField(
+                key=key,
+                title=text_of(prop.get("title")).strip() or key,
+                choices=choices,
+                other=other if other in properties else None,
+                many=prop.get("type") == "array",
+            )
+        )
+    return fields
+
+
+def form_answer(field: FormField, reply: Reply | None) -> Json:
+    """The form content one answer fills in: a chosen value, or free text in the other field."""
+    if not isinstance(reply, Answer):
+        return {}
+    picked = reply.choice if reply.choice is not None else reply.text
+    if picked is None:
+        return {}
+    for label, value in field.choices:
+        if picked in (label, value):
+            return {field.key: [value] if field.many else value}
+    if field.other is not None:
+        return {field.other: picked}
+    return {} if field.choices else {field.key: picked}
+
+
+def usage_tokens(report: Json, key: str) -> int:
+    value = report.get(key)
+    return value if isinstance(value, int) else 0
+
+
+class Turn:
+    """One dg turn: one or more ACP prompts, the first and any steers that join it."""
+
+    def __init__(self, turn_id: str, cost: float | None) -> None:
+        self.id = turn_id
+        self.open = 0
+        self.interrupted = False
+        self.lost = False
+        self.reports: list[Json] = []
+        self.stops: list[str] = []
+        self.failure: HarnessFailed | None = None
+        self.errored = False
+        self.cost_start = cost
+        self.done = asyncio.Event()
+
+
+class Recorder:
+    """Record mode: every frame both ways, appended as JSON lines for the fixture tools."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.file: IO[str] = path.open("a")
+
+    def observe(self, event: "StreamEvent") -> None:
+        self.write({"dir": event.direction.value, "msg": event.message})
+
+    def write(self, record: Json) -> None:
+        self.file.write(json.dumps(record) + "\n")
+        self.file.flush()
+
+    def close(self, code: int | None) -> None:
+        self.write({"exit": code})
+        self.file.close()
+
+
+def passed_env(options: Mapping[str, str]) -> dict[str, str]:
+    """The variables a target's *_env options name, copied from dg's own environment."""
+    names = [name for key, name in options.items() if key.endswith(PASS_SUFFIX)]
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def recorder(spec: SessionSpec, harness: str) -> Recorder | None:
+    folder = spec.env.get(RECORD_ENV)
+    if not folder:
+        return None
+    return Recorder(Path(folder) / f"{harness}-{int(time.time() * 1000)}-{os.getpid()}.jsonl")
+
+
+class AcpSession(Session):
+    """One ACP session over the agent's stdio: turns, requests and events."""
+
+    def __init__(
+        self,
+        worker: "AcpWorker",
+        spec: SessionSpec,
+        process: asyncio.subprocess.Process,
+        group: asyncio.TaskGroup,
+    ) -> None:
+        self.worker = worker
+        self.spec = spec
+        self.process = process
+        self.group = group
+        self.native_id: NativeSessionId | None = None
+        self.agent_id = ""
+        self.steering: Steering | None = None
+        self.pids: tuple[int, ...] = (process.pid,)
+        self.conn: Connection | None = None
+        self.queue: asyncio.Queue[Event | None] = asyncio.Queue()
+        self.turn: Turn | None = None
+        self.turn_numbers = itertools.count(1)
+        self.request_numbers = itertools.count(1)
+        self.pending: dict[RequestId, asyncio.Future[Reply | None]] = {}
+        self.chunks: list[str] = []
+        self.message_id: object = None
+        self.cost: float | None = None
+        self.closing = False
+        self.info: Json = {}
+        self.started: Json = {}
+
+    def connection(self) -> "Connection":
+        if self.conn is None:
+            raise HarnessError("crashed")
+        return self.conn
+
+    async def request(self, method: str, params: Json) -> Json:
+        """Send one request; a closed connection is a crash, an error reply a RequestError."""
+        try:
+            result = await self.connection().send_request(method, params)
+        except ConnectionError as error:
+            raise HarnessError("crashed") from error
+        return as_dict(result)
+
+    async def notify(self, method: str, params: Json) -> None:
+        try:
+            await self.connection().send_notification(method, params)
+        except ConnectionError as error:
+            raise HarnessError("crashed") from error
+
+    def emit(self, event: Event) -> None:
+        self.queue.put_nowait(event)
+
+    async def start(self) -> None:
+        """Initialize, then open a new session or resume the one named, then apply the spec."""
+        from acp.exceptions import RequestError
+
+        try:
+            self.info = await self.request(
+                "initialize",
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "clientCapabilities": self.worker.client_capabilities(),
+                    "clientInfo": CLIENT_INFO,
+                },
+            )
+            await self.worker.authenticate(self)
+            cwd = str(self.spec.cwd)
+            if self.spec.resume is not None:
+                method = self.worker.resume_method(self.info)
+                params = {"sessionId": self.spec.resume, "cwd": cwd, "mcpServers": []}
+                self.started = await self.request(method, params)
+                self.native_id = self.spec.resume
+            else:
+                self.started = await self.request("session/new", {"cwd": cwd, "mcpServers": []})
+                self.native_id = NativeSessionId(text_of(self.started.get("sessionId")))
+                self.cost = 0.0
+            await self.worker.configure(self)
+        except RequestError as error:
+            kind = "auth" if error.code == AUTH_REQUIRED else "protocol"
+            raise HarnessError(kind, str(error)) from error
+        if not self.native_id:
+            raise HarnessError("protocol")
+        self.steering = self.worker.steering(self)
+
+    async def handle(self, method: str, params: object, is_notification: bool) -> object:
+        """The connection's handler for everything the agent sends."""
+        from acp.exceptions import RequestError
+
+        body = as_dict(params)
+        if method == "session/update":
+            self.update(as_dict(body.get("update")))
+            return None
+        if method == "session/request_permission":
+            return await self.permission(body)
+        if method == "elicitation/create":
+            return await self.elicit(body)
+        if is_notification:
+            return None
+        raise RequestError.method_not_found(method)
+
+    def update(self, update: Json) -> None:
+        kind = update.get("sessionUpdate")
+        if kind == "usage_update":
+            cost = as_dict(update.get("cost"))
+            if cost.get("currency") == "USD" and isinstance(cost.get("amount"), int | float):
+                self.cost = float(cost["amount"])
+            return
+        turn = self.turn
+        if turn is None:
+            return
+        if kind == "agent_message_chunk":
+            content = as_dict(update.get("content"))
+            if content.get("type") != "text":
+                return
+            message_id = update.get("messageId")
+            if message_id != self.message_id:
+                self.flush(turn)
+                self.message_id = message_id
+            self.chunks.append(text_of(content.get("text")))
+        elif kind == "tool_call":
+            self.flush(turn)
+            name = text_of(update.get("kind")) or "other"
+            summary = text_of(update.get("title")) or text_of(update.get("name"))
+            self.emit(ToolCall(turn_id=turn.id, name=name, summary=bounded(summary)))
+
+    def flush(self, turn: Turn) -> None:
+        text = "".join(self.chunks)
+        self.chunks = []
+        self.message_id = None
+        if text.strip():
+            self.emit(Message(turn_id=turn.id, text=text))
+
+    async def ask(self, request: Question | Approval) -> Reply | None:
+        future: asyncio.Future[Reply | None] = asyncio.get_running_loop().create_future()
+        self.pending[request.request_id] = future
+        self.emit(request)
+        try:
+            return await future
+        finally:
+            self.pending.pop(request.request_id, None)
+
+    def request_id(self) -> RequestId:
+        return RequestId(f"r{next(self.request_numbers)}")
+
+    async def permission(self, body: Json) -> Json:
+        """Answer session/request_permission from the mode, asking dg only where T3 would ask."""
+        tool = as_dict(body.get("toolCall"))
+        options = [as_dict(option) for option in as_list(body.get("options"))]
+        turn = self.turn
+        if turn is None or turn.interrupted:
+            return CANCELLED
+        title = text_of(tool.get("title")) or text_of(tool.get("kind")) or "tool"
+        if self.worker.is_question(tool):
+            labels = [text_of(o.get("name")).strip() or text_of(o.get("optionId")) for o in options]
+            question = Question(
+                request_id=self.request_id(), turn_id=turn.id, text=title, choices=tuple(labels)
+            )
+            reply = await self.ask(question)
+            picked = (reply.choice or reply.text) if isinstance(reply, Answer) else None
+            for label, option in zip(labels, options, strict=True):
+                if picked is not None and picked in (label, option.get("optionId")):
+                    return {"outcome": {"outcome": "selected", "optionId": option["optionId"]}}
+            return CANCELLED
+        decided = self.worker.disposition(self.spec, tool)
+        if decided != "ask":
+            return option_for(
+                options, VERDICT_KINDS["allow_once" if decided == "allow" else "deny"]
+            )
+        detail = json.dumps(tool.get("rawInput") or {}, sort_keys=True)
+        approval = Approval(
+            request_id=self.request_id(), turn_id=turn.id, action=title, detail=bounded(detail)
+        )
+        reply = await self.ask(approval)
+        if not isinstance(reply, Decision):
+            return CANCELLED
+        return option_for(options, VERDICT_KINDS[reply.verdict])
+
+    async def elicit(self, body: Json) -> Json:
+        """A form elicitation, as T3 handles agy's ask_question: one dg question per field."""
+        turn = self.turn
+        schema = as_dict(body.get("requestedSchema"))
+        fields = form_fields(schema)
+        if body.get("mode") != "form" or not fields or turn is None or turn.interrupted:
+            return {"action": "decline"}
+        questions = [
+            Question(
+                request_id=self.request_id(),
+                turn_id=turn.id,
+                text=field.title,
+                choices=tuple(label for label, _ in field.choices),
+            )
+            for field in fields
+        ]
+        replies = await asyncio.gather(*(self.ask(question) for question in questions))
+        if any(reply is None for reply in replies):
+            return {"action": "cancel"}
+        content: Json = {}
+        for field, reply in zip(fields, replies, strict=True):
+            content |= form_answer(field, reply)
+        if {key for key in as_list(schema.get("required")) if isinstance(key, str)} - set(content):
+            return {"action": "cancel"}
+        return {"action": "accept", "content": content}
+
+    @override
+    async def prompt(self, text: str) -> None:
+        previous = self.turn
+        if previous is not None and previous.interrupted:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(previous.done.wait(), SETTLE_TIMEOUT_S)
+        elif previous is not None:
+            raise HarnessError("protocol")
+        if self.native_id is None or self.process.returncode is not None:
+            raise HarnessError("crashed")
+        turn = Turn(f"{self.native_id}:{next(self.turn_numbers)}", self.cost)
+        self.turn = turn
+        self.chunks = []
+        self.message_id = None
+        self.emit(TurnStarted(turn_id=turn.id))
+        self.send_prompt(turn, text)
+
+    def send_prompt(self, turn: Turn, text: str) -> None:
+        turn.open += 1
+        self.group.create_task(self.run_prompt(turn, text))
+
+    async def run_prompt(self, turn: Turn, text: str) -> None:
+        from acp.exceptions import RequestError
+
+        params = {"sessionId": self.native_id, "prompt": [{"type": "text", "text": text}]}
+        try:
+            result = await self.request("session/prompt", params)
+        except RequestError as error:
+            detail = f"{error} {json.dumps(error.data)}"
+            turn.failure = error_failure(error.code, detail, time.time())
+            turn.errored = True
+        except HarnessError:
+            turn.lost = True
+        else:
+            turn.reports.append(result)
+            turn.stops.append(text_of(result.get("stopReason")))
+        finally:
+            turn.open -= 1
+            if turn.open == 0:
+                self.finish(turn)
+
+    def finish(self, turn: Turn) -> None:
+        if self.turn is turn:
+            self.flush(turn)
+            self.turn = None
+        turn.done.set()
+        if turn.lost:
+            return
+        failure = turn.failure or self.worker.stop_failure(turn.stops)
+        if failure is not None:
+            self.emit(failure)
+        self.emit(TurnEnded(turn_id=turn.id, outcome=self.outcome(turn), usage=self.usage(turn)))
+
+    def outcome(self, turn: Turn) -> Outcome:
+        if turn.interrupted or "cancelled" in turn.stops:
+            return "interrupted"
+        if turn.errored or any(stop in self.worker.failed_stops for stop in turn.stops):
+            return "failed"
+        return "completed"
+
+    def usage(self, turn: Turn) -> Usage | None:
+        """The turn's usage in dg's convention: input counts cache reads and writes."""
+        reports = [as_dict(report.get("usage")) for report in turn.reports]
+        reports = [report for report in reports if report]
+        if not reports:
+            return None
+        cost = None
+        if turn.cost_start is not None and self.cost is not None:
+            cost = max(self.cost - turn.cost_start, 0.0)
+        thoughts = [usage_tokens(report, "thoughtTokens") for report in reports]
+        reads = sum(usage_tokens(report, "cachedReadTokens") for report in reports)
+        writes = sum(usage_tokens(report, "cachedWriteTokens") for report in reports)
+        uncached = sum(usage_tokens(report, "inputTokens") for report in reports)
+        return Usage(
+            harness=self.worker.harness,
+            model=self.spec.target.model,
+            billing=self.worker.billing(self.spec.route),
+            status="complete" if len(reports) == len(turn.reports) else "partial",
+            input_tokens=uncached + reads + writes,
+            cache_read_tokens=reads,
+            cache_write_tokens=writes,
+            output_tokens=sum(usage_tokens(report, "outputTokens") for report in reports),
+            reasoning_tokens=sum(thoughts) if any("thoughtTokens" in r for r in reports) else None,
+            reported_cost_usd=cost,
+        )
+
+    @override
+    async def interrupt(self) -> None:
+        turn = self.turn
+        if turn is None:
+            return
+        turn.interrupted = True
+        for future in self.pending.values():
+            if not future.done():
+                future.set_result(None)
+        await self.notify("session/cancel", {"sessionId": self.native_id})
+
+    @override
+    async def respond(self, reply: Reply) -> None:
+        future = self.pending.get(reply.request_id)
+        if future is None:
+            raise HarnessError("protocol")
+        if not future.done():
+            future.set_result(reply)
+
+    @override
+    async def events(self) -> AsyncIterator[Event]:
+        while (event := await self.queue.get()) is not None:
+            yield event
+
+    async def watch(self) -> None:
+        """End the event stream when the agent exits; an exit dg did not ask for is a crash."""
+        await self.process.wait()
+        for future in self.pending.values():
+            if not future.done():
+                future.set_result(None)
+        if not self.closing:
+            self.emit(HarnessFailed(kind="crashed"))
+        self.queue.put_nowait(None)
+
+
+class PromptSteering(Steering):
+    """Steering by a second session/prompt, which joins the running turn (agy 1.5.0 and later)."""
+
+    def __init__(self, session: AcpSession) -> None:
+        self.session = session
+
+    @override
+    async def steer(self, text: str) -> None:
+        session = self.session
+        turn = session.turn
+        if turn is None or turn.interrupted or turn.open == 0 or session.pending:
+            raise HarnessError("steer_rejected")
+        session.send_prompt(turn, text)
+
+
+class MethodSteering(Steering):
+    """Steering by an extension request that answers at once whether the turn took it."""
+
+    def __init__(self, session: AcpSession, method: str, accepted: str) -> None:
+        self.session = session
+        self.method = method
+        self.accepted = accepted
+
+    @override
+    async def steer(self, text: str) -> None:
+        from acp.exceptions import RequestError
+
+        session = self.session
+        if session.turn is None or session.turn.interrupted:
+            raise HarnessError("steer_rejected")
+        params = {"sessionId": session.native_id, "prompt": [{"type": "text", "text": text}]}
+        try:
+            result = await session.request(self.method, params)
+        except (RequestError, HarnessError) as error:
+            raise HarnessError("steer_rejected") from error
+        if result.get("outcome") != self.accepted:
+            raise HarnessError("steer_rejected")
+
+
+class AcpWorker(WorkerRole):
+    """An ACP harness's worker role; subclasses name the command and the harness's own rules."""
+
+    harness: str
+    failed_stops: frozenset[str] = frozenset({"refusal"})
+
+    def __init__(self, binary: str) -> None:
+        self.binary = binary
+
+    @abstractmethod
+    def argv(self, spec: SessionSpec) -> list[str]: ...
+
+    def env(self, spec: SessionSpec) -> dict[str, str]:
+        return {**spec.env, **passed_env(spec.target.options)}
+
+    def billing(self, route: RouteEnv) -> Billing:
+        return "api"
+
+    def client_capabilities(self) -> Json:
+        return {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}
+
+    async def authenticate(self, session: AcpSession) -> None:
+        return None
+
+    def resume_method(self, info: Json) -> str:
+        """session/resume where offered (no history replay, as T3 prefers), else session/load."""
+        capabilities = as_dict(as_dict(info.get("agentCapabilities")).get("sessionCapabilities"))
+        return "session/resume" if "resume" in capabilities else "session/load"
+
+    async def configure(self, session: AcpSession) -> None:
+        return None
+
+    def steering(self, session: AcpSession) -> Steering | None:
+        return None
+
+    def is_question(self, tool: Json) -> bool:
+        return False
+
+    def disposition(self, spec: SessionSpec, tool: Json) -> Disposition:
+        return disposition(spec.runtime_mode, tool, spec.cwd)
+
+    def stop_failure(self, stops: Sequence[str]) -> HarnessFailed | None:
+        return None
+
+    async def release(self, session: AcpSession) -> None:
+        return None
+
+    @override
+    def open(self, spec: SessionSpec) -> AbstractAsyncContextManager[Session]:
+        return open_session(self, spec)
+
+    @override
+    def list_models(self, route: RouteEnv) -> list[ModelInfo]:
+        return []
+
+
+def sole(error: BaseExceptionGroup) -> BaseException:
+    """The one exception a task group wrapped, so callers see a HarnessError and not a group."""
+    leaves: list[BaseException] = []
+    pending: list[BaseException] = [error]
+    while pending:
+        found = pending.pop()
+        if isinstance(found, BaseExceptionGroup):
+            pending += found.exceptions
+        else:
+            leaves.append(found)
+    return leaves[0] if len(leaves) == 1 else error
+
+
+@contextlib.asynccontextmanager
+async def grouped() -> AsyncGenerator[asyncio.TaskGroup]:
+    """A TaskGroup whose block's own exception leaves it unwrapped."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            yield group
+    except BaseExceptionGroup as error:
+        raise sole(error) from None
+
+
+@contextlib.asynccontextmanager
+async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[Session]:
+    """Start the agent in its own process group and hold one ACP session until the block ends."""
+    from acp.connection import Connection
+
+    try:
+        process = await spawn(worker.argv(spec), env=worker.env(spec), cwd=spec.cwd)
+    except FileNotFoundError as error:
+        raise HarnessError("not_installed") from error
+    record = recorder(spec, worker.harness)
+    try:
+        async with grouped() as group:
+            session = AcpSession(worker, spec, process, group)
+            assert process.stdin is not None and process.stdout is not None
+            observers: list[StreamObserver] | None = None
+            if record is not None:
+                observers = [record.observe]
+            session.conn = Connection(
+                session.handle, process.stdin, process.stdout, observers=observers
+            )
+            watcher = group.create_task(session.watch())
+            try:
+                try:
+                    await asyncio.wait_for(session.start(), START_TIMEOUT_S)
+                except TimeoutError as error:
+                    raise HarnessError("protocol") from error
+                yield session
+            finally:
+                session.closing = True
+                with contextlib.suppress(HarnessError, OSError):
+                    await worker.release(session)
+                await session.connection().close()
+                await end(process)
+                await watcher
+    finally:
+        if process.returncode is None:
+            await end(process)
+        if record is not None:
+            record.close(process.returncode)
