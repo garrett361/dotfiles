@@ -1,0 +1,146 @@
+import asyncio
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from delegate.config import Target
+from delegate.control import Response, SendRequest, WaitRequest, call, serve, socket_path
+from delegate.env import worker_env
+from delegate.harnesses.fake import FakeWorker
+from delegate.machine import Sent
+from delegate.model import Owner, Thread
+from delegate.owner import gone, supervised_thread
+from delegate.routes.base import RouteEnv
+from delegate.store import proc_ref
+from delegate.types import TaskId, ThreadId
+
+ORCHESTRATOR_ENV = {
+    "PATH": "/usr/bin",
+    "HOME": "/home/you",
+    "LANG": "C.UTF-8",
+    "DG_STATE_DIR": "/state",
+    "DG_FAKE_API_KEY": "WORKER_VALUE",
+    "OTHER_API_KEY": "ORCHESTRATOR_VALUE",
+    "SESSION_TOKEN": "ORCHESTRATOR_VALUE",
+    "DG_THREAD_ID": "beef",
+}
+
+
+def thread(depth: int = 2, max_depth: int = 3) -> Thread:
+    return Thread(
+        id=ThreadId("b7e2"),
+        target=Target(name="fake", harness="fake", model="scripted"),
+        cwd=Path("/work"),
+        owner=Owner(proc=proc_ref(), harness="fake", parent_thread=None),
+        runtime_mode="auto",
+        interaction_mode="default",
+        depth=depth,
+        max_depth=max_depth,
+        created=0.0,
+    )
+
+
+def test_the_worker_env_is_an_allowlist_plus_credentials_route_and_lineage() -> None:
+    route = RouteEnv(env={"EXAMPLE_BASE_URL": "http://localhost:8080"})
+    env = worker_env(FakeWorker(), route, thread(), TaskId("a41c"), ORCHESTRATOR_ENV)
+    assert env == {
+        "PATH": "/usr/bin",
+        "HOME": "/home/you",
+        "LANG": "C.UTF-8",
+        "DG_STATE_DIR": "/state",
+        "DG_FAKE_API_KEY": "WORKER_VALUE",
+        "EXAMPLE_BASE_URL": "http://localhost:8080",
+        "DG_THREAD_ID": "b7e2",
+        "DG_TASK_ID": "a41c",
+        "DG_DEPTH": "2",
+        "DG_MAX_DEPTH": "3",
+    }
+
+
+def test_a_route_key_never_shows_in_a_repr() -> None:
+    route = RouteEnv(api_key="HIDDEN_VALUE", env={"KEY": "HIDDEN_VALUE"})
+    assert "HIDDEN_VALUE" not in repr(route)
+
+
+SUPERVISORS = {
+    "supervisor": (
+        ["/venv/python", "-m", "delegate", "supervise", "b7e2", "--ready-fd", "5"],
+        "b7e2",
+    ),
+    "other command": (["/venv/python", "-m", "delegate", "status", "b7e2"], None),
+    "too short": (["python", "-m", "delegate", "supervise"], None),
+}
+
+
+@pytest.mark.parametrize(("argv", "found"), SUPERVISORS.values(), ids=SUPERVISORS.keys())
+def test_a_supervisor_is_known_by_its_argv(argv: list[str], found: str | None) -> None:
+    assert supervised_thread(argv) == found
+
+
+def test_the_control_socket_is_owner_only_and_names_its_peer(tmp_path: Path) -> None:
+    runtime = Path(f"/tmp/dgt-{os.getpid()}")
+    path = socket_path(tmp_path, ThreadId("b7e2"), {"DG_RUNTIME_DIR": str(runtime)})
+    peers: list[int | None] = []
+
+    async def handle(request: object, peer: int | None) -> Response:
+        peers.append(peer)
+        return Response(sent=Sent(delivery="queued", task_id=TaskId("a41c")))
+
+    async def scenario() -> Response:
+        async with serve(path, handle):
+            assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+            return await call(path, SendRequest(text="hi", mode="queue"))
+
+    try:
+        answer = asyncio.run(scenario())
+    finally:
+        runtime.rmdir()
+    assert answer.sent == Sent(delivery="queued", task_id=TaskId("a41c"))
+    assert peers == [os.getpid()]
+    assert len(str(path)) < 104
+
+
+def test_a_waiter_that_hangs_up_is_dropped(tmp_path: Path) -> None:
+    runtime = Path(f"/tmp/dgt-{os.getpid()}")
+    path = socket_path(tmp_path, ThreadId("b7e2"), {"DG_RUNTIME_DIR": str(runtime)})
+    cancelled = asyncio.Event()
+
+    async def handle(request: object, peer: int | None) -> Response:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return Response()
+
+    async def scenario() -> None:
+        async with serve(path, handle):
+            with pytest.raises(TimeoutError):
+                await call(path, WaitRequest(task_id=TaskId("a41c")), timeout_s=0.1)
+            await asyncio.wait_for(cancelled.wait(), 5)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        runtime.rmdir()
+
+
+def test_an_owner_exit_is_seen_at_once_without_polling() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+    ref = proc_ref(child.pid)
+
+    async def watch() -> float:
+        start = time.monotonic()
+        await asyncio.wait_for(gone(ref, poll_s=60), 10)
+        return time.monotonic() - start
+
+    try:
+        waited = asyncio.run(watch())
+    finally:
+        child.wait()
+    assert waited < 5

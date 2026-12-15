@@ -76,7 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
     def add(command: Command) -> argparse.ArgumentParser:
-        sub = commands.add_parser(command, help=summary(command), description=help_text(command))
+        sub = commands.add_parser(
+            command,
+            help=summary(command),
+            description=help_text(command),
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
         sub.add_argument("--json", action="store_true")
         return sub
 
