@@ -13,7 +13,6 @@ from delegate.usage import (
     load_prices,
     over_budget,
     parse_prices,
-    summed,
     turn_totals,
 )
 
@@ -80,9 +79,17 @@ TOTALS = {
         usage(billing="unknown"),
         UsageTotals(turns=1, input_tokens=1_000_000, cost_usd=2.0),
     ),
-    "an unpriced turn is counted as such": (
+    "an unpriced turn falls back to the reported cost": (
+        usage("unknown", reported=0.25),
+        UsageTotals(turns=1, input_tokens=1_000_000, cost_usd=0.25),
+    ),
+    "an unpriced turn with no reported cost names its model": (
         usage("unknown"),
-        UsageTotals(turns=1, input_tokens=1_000_000, unpriced_turns=1),
+        UsageTotals(turns=1, input_tokens=1_000_000, unpriced_turns=1, unpriced_model="unknown"),
+    ),
+    "an unpriced subscription turn is only notional": (
+        usage("unknown", billing="subscription"),
+        UsageTotals(turns=1, input_tokens=1_000_000),
     ),
     "a partial report is counted as incomplete": (
         replace(usage(output=5, reasoning=3), status="partial"),
@@ -106,17 +113,20 @@ def test_turn_totals_keep_subscription_usage_out_of_real_dollars(
 
 
 def test_totals_sum_across_tasks_threads_and_trees() -> None:
-    task_a = summed(turn_totals(turn, PRICES) for turn in (usage(), usage(output=1_000_000)))
-    task_b = turn_totals(usage(billing="subscription"), PRICES)
-    tree = summed([task_a, task_b])
+    turns = (usage(), usage(output=1_000_000), usage("unpriced-a"), usage("unpriced-b"))
+    task_a = sum((turn_totals(turn, PRICES) for turn in turns), UsageTotals())
+    task_b = turn_totals(usage(billing="subscription", reasoning=7), PRICES)
+    tree = task_b + task_a
     assert tree == UsageTotals(
-        turns=3,
-        input_tokens=3_000_000,
+        turns=5,
+        input_tokens=5_000_000,
         output_tokens=1_000_000,
+        reasoning_tokens=7,
         cost_usd=14.0,
         notional_usd=2.0,
+        unpriced_turns=2,
+        unpriced_model="unpriced-a",
     )
-    assert summed([]) == UsageTotals()
 
 
 DELTAS = {
@@ -159,6 +169,16 @@ BUDGETS = {
         Refusal(kind="budget_exceeded", fields={"spent": "5.00", "limit": "5.00"}),
     ),
     "notional spend never trips it": (UsageTotals(notional_usd=1e9), 5.0, None),
+    "unpriced turns under a limit name the model": (
+        UsageTotals(cost_usd=1.0, unpriced_turns=1, unpriced_model="org/m"),
+        5.0,
+        Refusal(kind="budget_unpriced", fields={"model": "org/m", "limit": "5.00"}),
+    ),
+    "unpriced turns without a limit are allowed": (
+        UsageTotals(unpriced_turns=1, unpriced_model="org/m"),
+        None,
+        None,
+    ),
 }
 
 

@@ -1,8 +1,8 @@
 """Pricing and usage totals over the per-turn Usage records defined in types."""
 
 import tomllib
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from delegate.types import FORBID, Refusal, Usage
@@ -12,7 +12,7 @@ PER_TOKENS = 1_000_000
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Price:
-    """USD per million tokens; a missing cache price falls back to the input price."""
+    """USD per million tokens; a missing cache price is approximated by the input price."""
 
     __pydantic_config__ = FORBID
 
@@ -40,21 +40,16 @@ class UsageTotals:
     cost_usd: float = 0.0
     notional_usd: float = 0.0
     unpriced_turns: int = 0
+    unpriced_model: str = ""
     incomplete_turns: int = 0
 
     def __add__(self, other: "UsageTotals") -> "UsageTotals":
-        return UsageTotals(
-            turns=self.turns + other.turns,
-            input_tokens=self.input_tokens + other.input_tokens,
-            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
-            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
-            output_tokens=self.output_tokens + other.output_tokens,
-            reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
-            cost_usd=self.cost_usd + other.cost_usd,
-            notional_usd=self.notional_usd + other.notional_usd,
-            unpriced_turns=self.unpriced_turns + other.unpriced_turns,
-            incomplete_turns=self.incomplete_turns + other.incomplete_turns,
-        )
+        """Counters add up; unpriced_model keeps the first model seen without a price."""
+        combined = {}
+        for field in fields(self):
+            left, right = getattr(self, field.name), getattr(other, field.name)
+            combined[field.name] = (left or right) if isinstance(left, str) else left + right
+        return UsageTotals(**combined)
 
 
 def cost(usage: Usage, prices: PriceTable) -> float | None:
@@ -76,7 +71,10 @@ def cost(usage: Usage, prices: PriceTable) -> float | None:
 def turn_totals(usage: Usage, prices: PriceTable) -> UsageTotals:
     """One turn as totals; subscription usage counts as notional, never as real dollars."""
     turn_cost = cost(usage, prices)
+    if turn_cost is None:
+        turn_cost = usage.reported_cost_usd
     real = usage.billing != "subscription"
+    unpriced = real and turn_cost is None
     return UsageTotals(
         turns=1,
         input_tokens=usage.input_tokens,
@@ -86,13 +84,10 @@ def turn_totals(usage: Usage, prices: PriceTable) -> UsageTotals:
         reasoning_tokens=usage.reasoning_tokens or 0,
         cost_usd=(turn_cost or 0.0) if real else 0.0,
         notional_usd=0.0 if real else (turn_cost or 0.0),
-        unpriced_turns=int(turn_cost is None),
+        unpriced_turns=int(unpriced),
+        unpriced_model=usage.model if unpriced else "",
         incomplete_turns=int(usage.status != "complete"),
     )
-
-
-def summed(items: Iterable[UsageTotals]) -> UsageTotals:
-    return sum(items, UsageTotals())
 
 
 def delta(current: Usage, previous: Usage | None) -> Usage:
@@ -119,13 +114,19 @@ def delta(current: Usage, previous: Usage | None) -> Usage:
 
 
 def over_budget(spent: UsageTotals, max_cost_usd: float | None) -> Refusal | None:
-    """A budget_exceeded refusal once a tree's real-dollar spend reaches the limit."""
-    if max_cost_usd is None or spent.cost_usd < max_cost_usd:
+    """Why a tree may start no new delegation: its real spend reached the limit, or is unknown."""
+    if max_cost_usd is None:
         return None
-    return Refusal(
-        kind="budget_exceeded",
-        fields={"spent": f"{spent.cost_usd:.2f}", "limit": f"{max_cost_usd:.2f}"},
-    )
+    limit = f"{max_cost_usd:.2f}"
+    if spent.cost_usd >= max_cost_usd:
+        return Refusal(
+            kind="budget_exceeded", fields={"spent": f"{spent.cost_usd:.2f}", "limit": limit}
+        )
+    if spent.unpriced_turns:
+        return Refusal(
+            kind="budget_unpriced", fields={"model": spent.unpriced_model, "limit": limit}
+        )
+    return None
 
 
 def parse_prices(table: Mapping[str, Mapping[str, float]]) -> dict[str, Price]:
