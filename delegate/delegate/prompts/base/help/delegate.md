@@ -9,3 +9,5 @@ TARGET is a name from dg capabilities; or give --harness H --model M, picking th
 Use --group NAME to join an owner-scoped group.
 
 Name several targets to validate them all before starting a task per target. They join --group NAME, or a group named after --title.
+
+Repeat --brief-file to join files in argument order, separated by a blank line.

@@ -78,3 +78,23 @@ def test_multi_target_validates_all_then_starts_group(world: World) -> None:
     assert result.json["group"] == "fanout"
     rows = owner.dg("ls", "--group", "fanout").json["tasks"]
     assert {row["target"] for row in rows} == {"fake", "rigid"}
+
+
+def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
+    owner = world.orchestrator()
+    first, second = world.root / "first.md", world.root / "second.md"
+    first.write_text("@say first")
+    second.write_text("@say second")
+    result = owner.dg("delegate", "fake", "--brief-file", str(first), "--brief-file", str(second))
+    assert result.code == 0, result
+    task_id = result.json["task_id"]
+    world.settled(task_id)
+    assert world.store.prompt(task_id).endswith("@say first\n\n@say second")
+    follow = owner.dg("send", task_id, "--brief-file", str(second), "--brief-file", str(first))
+    assert follow.code == 0, follow
+    assert world.settled(follow.json["task_id"]).result == "first"
+    bad = owner.dg(
+        "delegate", "fake", "--brief-file", str(first), "--brief-file", str(world.root / "missing")
+    )
+    assert bad.code != 0
+    assert len(world.store.tasks().tasks) == 2

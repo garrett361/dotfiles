@@ -115,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("--skill", action="append", default=[])
     delegate.add_argument("--output-schema", type=Path)
     delegate.add_argument("--request-id")
-    delegate.add_argument("--brief-file", type=Path)
+    delegate.add_argument("--brief-file", type=Path, action="append")
     delegate.add_argument("--wait", action="store_true")
     delegate.add_argument("--timeout", type=float)
     status = add("status")
@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("--group")
     send = add("send")
     send.add_argument("task_id")
-    send.add_argument("--brief-file", type=Path)
+    send.add_argument("--brief-file", type=Path, action="append")
     send.add_argument("--mode", choices=get_args(SendMode), default="auto")
     answer = add("answer")
     answer.add_argument("task_id")
@@ -248,11 +248,11 @@ def task_json(task: Task) -> dict[str, object]:
     return task_adapter().dump_python(task, mode="json")
 
 
-def read_text(command: str, path: Path | None) -> str | Refusal:
+def read_text(command: str, path: list[Path] | None) -> str | Refusal:
     """The command's text from a file or stdin; refused rather than waiting on a terminal."""
     if path is not None:
         try:
-            text = path.read_text()
+            text = "\n\n".join(file.read_text() for file in path)
         except OSError as error:
             raise BadArguments(f"{path}: {error.strerror}") from error
     elif sys.stdin.isatty():
