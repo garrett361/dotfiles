@@ -24,6 +24,7 @@ from delegate.delegate import (
     config_issues,
     delegate,
     delivered,
+    effective_mode,
     may_request_approval,
     orchestrator_caps,
     outstanding,
@@ -133,6 +134,7 @@ class TargetResult(TypedDict):
     route: str
     mayRequestApproval: bool
     mode: RuntimeMode | None
+    effectiveMode: RuntimeMode | None
     modeLimit: RuntimeMode
     effort: Effort | None
     acceptedEfforts: tuple[Effort, ...] | None
@@ -419,6 +421,15 @@ class Tools:
                     model=target.model,
                     route=target.route,
                     mode=target.mode,
+                    effectiveMode=effective_mode(
+                        target,
+                        services.harnesses,
+                        limits=config.limits,
+                        owner=owner,
+                        parent=services.store.thread(owner.parent_thread)
+                        if owner.parent_thread
+                        else None,
+                    ),
                     mayRequestApproval=may_request_approval(
                         target,
                         services.harnesses,

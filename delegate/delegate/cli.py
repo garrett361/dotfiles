@@ -449,6 +449,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import (
         available_targets,
         config_issues,
+        effective_mode,
         may_request_approval,
         orchestrator_caps,
         resolve_effort,
@@ -504,7 +505,13 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                             detail=f"{target.effort} not in {checked.fields['accepted']}",
                         )
                     )
-        effective_mode = target.mode or target.mode_limit
+        resolved_mode = effective_mode(
+            target,
+            ctx.harnesses,
+            limits=ctx.config.limits,
+            owner=owner,
+            parent=ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None,
+        )
         targets.append(
             {
                 "name": target.name,
@@ -513,7 +520,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "route": target.route,
                 "mode": target.mode,
                 "mode_limit": target.mode_limit,
-                "effective_mode": effective_mode,
+                "effective_mode": resolved_mode,
                 "may_request_approval": may_request_approval(
                     target,
                     ctx.harnesses,
@@ -530,8 +537,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             }
         )
         parts = [target.name, target.harness, target.model]
-        if target.mode is not None:
-            parts.append(f"mode={effective_mode}")
+        parts.append(f"mode={resolved_mode}")
+        parts.append(f"approvals={targets[-1]['may_request_approval']}")
         if target.effort is not None:
             parts.append(f"effort={target.effort}")
         if accepted:

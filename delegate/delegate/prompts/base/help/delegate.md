@@ -8,7 +8,7 @@ TARGET is a name from dg capabilities; or give --harness H --model M, picking th
 
 Use --group NAME to join an owner-scoped group.
 
-Name several targets to validate them all before starting a task per target. They join --group NAME, or a group named after --title.
+Name several targets to validate them all before starting a task per target. One --effort applies to every target and must be accepted by each. They join --group NAME, or a group named after --title.
 
 Repeat --brief-file to join files in argument order, separated by a blank line.
 
@@ -17,3 +17,5 @@ Use after (CLI: --after ID,ID) to start only when every input settles, including
 Set a task deadline with --timeout DURATION (seconds, or s/m/h/d suffix), or taskTimeoutMs in MCP. It cancels the task when its lifetime reaches the limit, including time waiting for inputs.
 
 Use dg wait --timeout to bound only how long you wait without cancelling the task.
+
+Use an effort listed by dg capabilities. The target's effort is the default; --effort overrides it. A configured target mode pins its runtime mode instead of inheriting the orchestrator's ceiling; --mode can narrow it. Check effective_mode in dg capabilities.

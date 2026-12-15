@@ -163,7 +163,10 @@ class AgyWorker(AcpWorker):
 
     @override
     def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
-        return self.catalog().get(target.model)
+        values = self.catalog().get(target.model)
+        if values is None:
+            raise EffortDiscoveryError(f"{target.model}: configOptions")
+        return values
 
     @override
     def argv(self, spec: SessionSpec) -> list[str]:

@@ -1,7 +1,7 @@
 Before your first delegation, follow this workflow.
 
 1. Run `dg capabilities --json`. It lists the targets with their notes, names your harness and its NOTES.md, and prints the config folder: before your first delegation, read that NOTES.md and the folder's README.md if it has one.
-2. Map the user's words to a target, or to a harness and model with `dg models --search TEXT`. If the harness or the model id is not unambiguous, ask the user with the candidates; never guess.
+2. Map the user's words to target, count and effort, or to a harness and model with `dg models --search TEXT`. If the harness or the model id is not unambiguous, ask the user with the candidates; never guess. Check accepted_efforts in capabilities before choosing --effort; if the exact value is not offered, pick the closest accepted value and tell the user. A count of two means `dg delegate TARGET TARGET --effort VALUE`.
 3. Write a self-contained brief: goal, relevant paths, constraints, what "done" means, and what to report back. The worker has none of your context. No secrets.
 4. `dg delegate TARGET --title SHORT --brief-file FILE` (or the brief on stdin) prints a task id and how you will get the result. Add `--max-depth 2` only when the user asked for deeper delegation. Every command takes `--json`; on an error, run the command in its `next`.
 5. Keep working. If results wake you, do not wait or poll; otherwise run the wait command `dg capabilities` gave you when you need results.
@@ -10,6 +10,8 @@ Before your first delegation, follow this workflow.
 8. Check results against the code before relying on them. Report the outcome in a few lines with the task id. Do not paste whole results.
 
 `dg ls --all` marks threads whose owner has exited; `dg send ID` adopts one and resumes its conversation when the harness supports resume.
+
+A target's effort is its default; --effort overrides it while keeping the target's note. A configured mode pins the target's runtime mode; otherwise it inherits the orchestrator's mode within configured limits. Check effective_mode in capabilities.
 
 For isolated work, make a git worktree or archive yourself and pass `--cwd`. For fan-out, use `dg delegate T1 T2 --group G --output-schema SCHEMA`, then a reducer with `dg delegate TARGET --after ID1,ID2`. Read the digest with `dg ls --group G --fields FIELD`.
 

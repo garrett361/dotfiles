@@ -407,7 +407,9 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
             ConfigIssue(
                 kind="invalid_value",
                 where=".".join(str(part) for part in problem["loc"]),
-                detail=problem["msg"],
+                detail="ignore_mode_ceiling -> mode"
+                if problem["loc"][-1] == "ignore_mode_ceiling"
+                else problem["msg"],
             )
             for problem in error.errors(include_input=False, include_url=False)
         ]

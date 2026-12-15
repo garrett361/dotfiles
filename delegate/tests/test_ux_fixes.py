@@ -264,10 +264,8 @@ def test_approval_capability_uses_resolved_target_mode() -> None:
     harnesses = {h.name: h for h in (AgyHarness(), CodexHarness(), PrimeAgentHarness())}
     targets = [
         Target(name="ask", harness=AgyHarness.name, model="example"),
-        Target(name="client", harness=CodexHarness.name, model="example", ignore_mode_ceiling=True),
-        Target(
-            name="none", harness=PrimeAgentHarness.name, model="example", ignore_mode_ceiling=True
-        ),
+        Target(name="client", harness=CodexHarness.name, model="example", mode="full-access"),
+        Target(name="none", harness=PrimeAgentHarness.name, model="example", mode="full-access"),
     ]
     assert [may_request_approval(target, harnesses) for target in targets] == [True, False, False]
 

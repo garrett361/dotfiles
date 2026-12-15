@@ -909,7 +909,6 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
                 default=inherited.default_runtime_mode,
                 max_mode=inherited.max_mode,
                 mode_limit=current.runtime_mode,
-                ignore_ceiling=False,
             )
             adopted = replace(
                 current,
@@ -1010,6 +1009,26 @@ def answered(reply: Sent | Task, after: str) -> tuple[dict[str, object], str]:
     return envelope, text + (f"\nnext: {after}" if after else "")
 
 
+def effective_mode(
+    target: Target,
+    harnesses: Harnesses,
+    *,
+    limits: Limits | None = None,
+    owner: Owner | None = None,
+    parent: Thread | None = None,
+) -> RuntimeMode | None:
+    harness = harnesses[target.harness]
+    caps = harness.worker.capabilities(harness.version())
+    modes = resolve_modes(
+        DelegateRequest(brief="", title="", cwd=Path(".")),
+        target,
+        parent_modes(owner, parent, harnesses) if owner else (None, "default"),
+        parent.limits if parent else limits or Limits(),
+        caps,
+    )
+    return None if isinstance(modes, Refusal) else modes[0]
+
+
 def may_request_approval(
     target: Target,
     harnesses: Harnesses,
@@ -1020,18 +1039,8 @@ def may_request_approval(
 ) -> bool:
     harness = harnesses[target.harness]
     caps = harness.worker.capabilities(harness.version())
-    modes = resolve_modes(
-        DelegateRequest(brief="", title="", cwd=Path(".")),
-        target,
-        parent_modes(owner, parent, harnesses) if owner else (None, "default"),
-        parent.limits if parent else limits or Limits(),
-        caps,
-    )
-    return (
-        not isinstance(modes, Refusal)
-        and caps.can_request_approval
-        and modes[0] in caps.approval_modes
-    )
+    mode = effective_mode(target, harnesses, limits=limits, owner=owner, parent=parent)
+    return caps.can_request_approval and mode in caps.approval_modes
 
 
 async def answer(

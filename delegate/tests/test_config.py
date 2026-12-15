@@ -272,7 +272,7 @@ REFUSALS = {
         ConfigIssue(
             kind="invalid_value",
             where="targets.t.ignore_mode_ceiling",
-            detail="Unexpected keyword argument",
+            detail="ignore_mode_ceiling -> mode",
         ),
     ),
     "a route no table defines": (

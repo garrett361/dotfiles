@@ -489,7 +489,17 @@ class Store:
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
     try:
-        return adapter.validate_python(unversioned(path.read_text()))
+        record = unversioned(path.read_text())
+        if adapter is thread_adapter():
+            target = record.get("target")
+            if isinstance(target, dict) and "ignore_mode_ceiling" in target:
+                ignored = target.pop("ignore_mode_ceiling")
+                if type(ignored) is not bool:
+                    raise ValueError("ignore_mode_ceiling")
+                target.setdefault(
+                    "mode", target.get("mode_limit", "full-access") if ignored else None
+                )
+        return adapter.validate_python(record)
     except FileNotFoundError as error:
         raise NotFound(record_id) from error
     except ValueError as error:

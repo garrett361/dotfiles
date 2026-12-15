@@ -71,8 +71,8 @@ def test_the_skill_documents_the_commands_an_orchestrator_needs() -> None:
     assert {"capabilities", "models", "delegate", "send", "answer", "status"} <= used
 
 
-def test_the_skill_covers_count_and_effort_mapping() -> None:
-    text = (SKILL / "SKILL.md").read_text()
-    commands = invocations(SKILL / "SKILL.md")
+def test_the_guide_covers_count_and_effort_mapping() -> None:
+    text = GUIDE.read_text()
+    commands = invocations(GUIDE)
     assert any(argv[0] == "delegate" and "--effort" in argv for argv in commands)
     assert "closest" in text and "accepted" in text

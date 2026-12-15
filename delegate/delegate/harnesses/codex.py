@@ -814,8 +814,6 @@ async def open_session(
 
 
 class CodexWorker(WorkerRole):
-    option_names = frozenset({EFFORT_OPTION})
-
     credential_env = (HOME_ENV, "OPENAI_API_KEY")
 
     def __init__(self, command: Sequence[str] = COMMAND) -> None:
