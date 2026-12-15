@@ -9,6 +9,7 @@ import secrets
 import socket
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
@@ -47,6 +48,10 @@ class LockNotHeld(RuntimeError):
     """A store call that must run under the owner's lock ran without it."""
 
 
+class LockHeld(RuntimeError):
+    """This thread asked for an owner lock it already holds, which would wait forever."""
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Listing:
     """Every readable task, and the ids of task or thread records that could not be read."""
@@ -65,13 +70,14 @@ def hostname() -> str:
 
 
 def start_key(pid: int) -> str:
-    """When pid started, immune to clock steps: boot id and start ticks on Linux."""
+    """When pid started, immune to clock steps: boot id and start ticks on Linux, else the
+    unshifted start time psutil keeps privately for its own pid-reuse check (psutil pinned < 8)."""
     if sys.platform.startswith("linux"):
         fields = (PROC / str(pid) / "stat").read_text().rpartition(")")[2].split()
         return f"{BOOT_ID.read_text().strip()}:{fields[START_TICKS_FIELD]}"
     import psutil
 
-    return repr(psutil.Process(pid).create_time())
+    return repr(psutil.Process(pid)._proc.create_time(monotonic=True))
 
 
 def proc_ref(pid: int | None = None) -> ProcRef:
@@ -150,7 +156,7 @@ class Store:
         self.tasks_dir = root / "tasks"
         self.locks_dir = root / "locks"
         self.requests_dir = root / "requests"
-        self.held: set[str] = set()
+        self.held: dict[str, int] = {}
         for folder in (root, self.threads_dir, self.tasks_dir, self.locks_dir, self.requests_dir):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder.chmod(0o700)
@@ -237,19 +243,21 @@ class Store:
     def lock(self, owner: Owner) -> Generator[None, None, None]:
         """Hold the owner's file lock; lose_if_dead and claim_request require it, not reentrant."""
         key = owner_key(owner)
+        if self.held.get(key) == threading.get_ident():
+            raise LockHeld(key)
         fd = os.open(self.locks_dir / f"{key}.lock", os.O_RDWR | os.O_CREAT, OWNER_ONLY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            self.held.add(key)
+            self.held[key] = threading.get_ident()
             try:
                 yield
             finally:
-                self.held.discard(key)
+                del self.held[key]
         finally:
             os.close(fd)
 
     def require_lock(self, owner: Owner) -> None:
-        if owner_key(owner) not in self.held:
+        if self.held.get(owner_key(owner)) != threading.get_ident():
             raise LockNotHeld(owner_key(owner))
 
     def claim_request(self, owner: Owner, request_id: RequestId, task_id: TaskId) -> TaskId:

@@ -1,4 +1,5 @@
 import fcntl
+import importlib
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from delegate.machine import lost, new_task
 from delegate.model import Owner, Status, Task, Thread
 from delegate.store import (
     Corrupt,
+    LockHeld,
     LockNotHeld,
     NotFound,
     Store,
@@ -255,6 +257,14 @@ def test_calls_that_need_the_owner_lock_refuse_without_it(
         call(store, task.id)
 
 
+def test_taking_a_lock_this_thread_holds_raises_instead_of_waiting(store: Store) -> None:
+    task = created(store)
+    with store.lock(owner()):
+        with pytest.raises(LockHeld):
+            store.mark_lost(task.id, lost)
+        assert store.lose_if_dead(task.id, lost) == task
+
+
 def test_a_malformed_request_id_is_refused(store: Store) -> None:
     with pytest.raises(NotFound):
         claim(store, owner(), "../escape", TaskId("a41c"))
@@ -276,6 +286,27 @@ def test_the_owner_lock_excludes_other_holders_of_that_owner_only(store: Store) 
         assert not lock_is_free(store, owner())
         assert lock_is_free(store, owner(pid=7))
     assert lock_is_free(store, owner())
+
+
+def test_psutils_private_unshifted_start_time_still_exists() -> None:
+    import psutil
+
+    start = psutil.Process()._proc.create_time(monotonic=True)
+    assert isinstance(start, float)
+    assert start > 0
+
+
+def test_a_clock_step_leaves_a_live_process_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    me = proc_ref()
+    platform = importlib.import_module(
+        "psutil._psosx" if sys.platform == "darwin" else "psutil._pslinux"
+    )
+    stepped = platform.boot_time() - 5.0
+    monkeypatch.setattr(platform, "boot_time", lambda: stepped)
+    if hasattr(platform, "INIT_BOOT_TIME"):
+        monkeypatch.setattr(platform, "INIT_BOOT_TIME", stepped + 10.0)
+    assert is_running(me)
+    assert proc_ref() == me
 
 
 def test_a_process_is_identified_by_its_start_not_its_wall_clock_time(dead_proc: ProcRef) -> None:
