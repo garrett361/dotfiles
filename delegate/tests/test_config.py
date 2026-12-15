@@ -274,18 +274,70 @@ def test_target_names_come_from_their_tables(tmp_path: Path) -> None:
     }
 
 
-def test_a_secret_given_through_a_reference_is_refused_without_its_value(tmp_path: Path) -> None:
-    canary = "sk" + "-" + secrets.token_hex(16)
-    path = write(
-        tmp_path, '[targets.t]\nharness = "h"\nmodel = "m"\noptions = { provider = "$SNEAKY" }\n'
-    )
-    with pytest.raises(ConfigError) as refused:
-        load_config(path, environ={"SNEAKY": canary})
-    assert refused.value.issues == (
+TARGET = '[targets.t]\nharness = "h"\nmodel = "m"\n'
+SECRET_PLACES = {
+    "an option value": (
+        TARGET + 'options = { provider = "$SNEAKY" }\n',
         ConfigIssue(kind="secret_reference", where="targets.t.options.provider", detail="SNEAKY"),
-    )
+    ),
+    "an option key": (
+        TARGET + 'options = { "$SNEAKY" = "x" }\n',
+        ConfigIssue(kind="secret_reference", where="targets.t.options.$SNEAKY", detail="SNEAKY"),
+    ),
+    "a header key with a value that would not validate": (
+        '[routes.r]\nkind = "k"\nheaders = { "$SNEAKY" = 5 }\n',
+        ConfigIssue(kind="secret_reference", where="routes.r.headers.$SNEAKY", detail="SNEAKY"),
+    ),
+    "a target name": (
+        '[targets."$SNEAKY"]\nharness = "h"\nmodel = "m"\n',
+        ConfigIssue(kind="secret_reference", where="targets.$SNEAKY", detail="SNEAKY"),
+    ),
+    "a route name": (
+        '[routes."${SNEAKY}"]\nkind = "k"\n',
+        ConfigIssue(kind="secret_reference", where="routes.${SNEAKY}", detail="SNEAKY"),
+    ),
+    "a key_env reference": (
+        '[routes.r]\nkind = "k"\nkey_env = "$SNEAKY"\n',
+        ConfigIssue(kind="secret_reference", where="routes.r.key_env", detail="SNEAKY"),
+    ),
+}
+
+
+@pytest.mark.parametrize(("text", "issue"), SECRET_PLACES.values(), ids=SECRET_PLACES.keys())
+def test_a_secret_given_through_a_reference_is_refused_without_its_value(
+    tmp_path: Path, text: str, issue: ConfigIssue
+) -> None:
+    canary = "hf" + "_" + secrets.token_hex(16)
+    with pytest.raises(ConfigError) as refused:
+        load_config(write(tmp_path, text), environ={"SNEAKY": canary})
+    assert refused.value.issues == (issue,)
     assert canary not in str(refused.value)
     assert canary not in repr(refused.value.issues)
+
+
+def test_a_credential_written_into_key_env_is_a_literal_key(tmp_path: Path) -> None:
+    token = "hf" + "_" + "a1B2" * 9
+    config, issues = check_config(
+        write(tmp_path, f'[routes.r]\nkind = "k"\nkey_env = "{token}"\n'), environ={}
+    )
+    assert config is None
+    assert issues == (ConfigIssue(kind="literal_key", where="routes.r.key_env"),)
+
+
+def test_an_unavailable_route_named_by_a_reference_takes_its_targets_with_it(
+    tmp_path: Path,
+) -> None:
+    text = (
+        '[routes."$EXAMPLE_ROUTE"]\nkind = "k"\nheaders = { "X-Team" = "$EXAMPLE_TEAM_ID" }\n\n'
+        '[targets.on-route]\nharness = "h"\nmodel = "m"\nroute = "$EXAMPLE_ROUTE"\n\n'
+        '[targets.plain]\nharness = "h"\nmodel = "m"\n'
+    )
+    config = load_config(write(tmp_path, text), environ={"EXAMPLE_ROUTE": "r"})
+    assert config.unavailable == {
+        "routes.r": "EXAMPLE_TEAM_ID",
+        "targets.on-route": "EXAMPLE_TEAM_ID",
+    }
+    assert set(config.targets) == {"plain"}
 
 
 def test_a_resolved_secret_never_appears_in_reprs_errors_or_dumps(tmp_path: Path) -> None:

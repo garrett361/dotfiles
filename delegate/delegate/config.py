@@ -188,7 +188,7 @@ def expand_config(
             missing = [issue.detail for issue in found if issue.kind == "missing_variable"]
             issues += [issue for issue in found if issue.kind != "missing_variable"]
             if missing:
-                unavailable[f"{section}.{name}"] = missing[0]
+                unavailable[f"{section}.{entry_label(name, env)}"] = missing[0]
             elif isinstance(expanded, dict):
                 entries |= expanded
         shaped[section] = entries
@@ -204,6 +204,12 @@ def expand_config(
     return shaped, unavailable
 
 
+def entry_label(name: str, env: Mapping[str, str]) -> str:
+    """The entry's name with set variables expanded, or as written if it would show a secret."""
+    label = REFERENCE.sub(lambda match: env.get(match.group(1) or match.group(2), match[0]), name)
+    return name if CREDENTIAL.search(label) else label
+
+
 def expand_tree(
     value: object, where: tuple[str, ...], env: Mapping[str, str], issues: list[ConfigIssue]
 ) -> object:
@@ -212,9 +218,14 @@ def expand_tree(
         for key, item in value.items():
             place = (*where, key)
             name = expand(key, ".".join(place), env, issues)
-            if SECRET_FIELD.search(key) or SECRET_FIELD.search(name):
-                issues.append(ConfigIssue(kind="literal_key", where=".".join(place)))
+            refusal = secret_issue(key, name, ".".join(place))
+            if refusal is None and (SECRET_FIELD.search(key) or SECRET_FIELD.search(name)):
+                refusal = ConfigIssue(kind="literal_key", where=".".join(place))
+            if refusal is not None:
+                issues.append(refusal)
                 continue
+            if CREDENTIAL.search(key):
+                issues.append(ConfigIssue(kind="credential", where=".".join(place)))
             expanded[name] = expand_tree(item, place, env, issues)
         return expanded
     if not isinstance(value, str):
@@ -223,17 +234,32 @@ def expand_tree(
     if where[-1].endswith("_env"):
         known = len(issues)
         name = expand(value, place, env, issues)
-        if len(issues) == known and not ENV_NAME.fullmatch(name):
-            issues.append(ConfigIssue(kind="literal_key", where=place))
+        if len(issues) > known:
+            return value
+        refusal = secret_issue(value, name, place)
+        if refusal is None and (CREDENTIAL.search(name) or not ENV_NAME.fullmatch(name)):
+            refusal = ConfigIssue(kind="literal_key", where=place)
+        if refusal is not None:
+            issues.append(refusal)
+            return value
         return name
     if CREDENTIAL.search(value):
         issues.append(ConfigIssue(kind="credential", where=place))
         return value
     expanded = expand(value, place, env, issues)
-    if CREDENTIAL.search(expanded):
-        names = ", ".join(a or b for a, b in REFERENCE.findall(value))
-        issues.append(ConfigIssue(kind="secret_reference", where=place, detail=names))
+    refusal = secret_issue(value, expanded, place)
+    if refusal is not None:
+        issues.append(refusal)
+        return value
     return expanded
+
+
+def secret_issue(raw: str, expanded: str, place: str) -> ConfigIssue | None:
+    """A secret_reference issue when raw's references expand to credential-looking text."""
+    names = [a or b for a, b in REFERENCE.findall(raw)]
+    if names and CREDENTIAL.search(expanded) and not CREDENTIAL.search(raw):
+        return ConfigIssue(kind="secret_reference", where=place, detail=", ".join(names))
+    return None
 
 
 def expand(text: str, place: str, env: Mapping[str, str], issues: list[ConfigIssue]) -> str:
