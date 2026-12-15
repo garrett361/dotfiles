@@ -347,6 +347,7 @@ class CodexSession(Session):
         self.limits: wire.RateLimits | None = None
         self.billing: Billing = "unknown"
         self.exited = False
+        self.closed: HarnessFailed | None = None
         self.notices = {
             "turn/started": self.turn_started,
             "turn/completed": self.turn_completed,
@@ -375,6 +376,8 @@ class CodexSession(Session):
 
     async def request(self, method: str, params: object, result: type[T] | None) -> T | None:
         """Send one request and return its parsed result; an error answer raises RpcError."""
+        if self.closed is not None:
+            raise HarnessError(self.closed.kind)
         call_id = next(self.ids)
         answer: asyncio.Future[object] = asyncio.get_running_loop().create_future()
         self.calls[call_id] = answer
@@ -499,12 +502,15 @@ class CodexSession(Session):
                 frame = json.loads(line)
                 self.record({"dir": "in", "frame": frame})
                 await self.dispatch(frame)
-        except (ValueError, TypeError, KeyError, AttributeError, HarnessError):
-            failure = HarnessFailed(kind="protocol")
+        except Exception as error:
+            failure = HarnessFailed(
+                kind=error.kind if isinstance(error, HarnessError) else "protocol"
+            )
         else:
             code = await self.process.wait()
             self.exited = True
             self.record({"exit": code})
+        self.closed = failure
         for answer in self.calls.values():
             if not answer.done():
                 answer.set_exception(HarnessError(failure.kind))

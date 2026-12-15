@@ -48,6 +48,7 @@ known-first-party = ["delegate"]
 "tests/**" = ["TC"]
 "delegate/supervisor.py" = ["BLE001"]
 "delegate/cli.py" = ["BLE001"]
+"delegate/harnesses/codex.py" = ["BLE001"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

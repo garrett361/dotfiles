@@ -519,6 +519,17 @@ def test_a_frame_that_breaks_the_schema_fails_the_session_as_protocol(tmp_path: 
     assert outcome.events[-1] == HarnessFailed(kind="protocol")
 
 
+def test_prompt_after_a_bad_frame_fails_fast(tmp_path: Path) -> None:
+    def paused(params: dict) -> None:
+        params["turn"]["status"] = "paused"
+
+    transcript = edited("start", "turn/completed", paused)
+    scenario = Scenario(acts=(*SCENARIOS["start"].acts, Act(text="again")))
+    with pytest.raises(HarnessError) as raised:
+        asyncio.run(asyncio.wait_for(replay(transcript, scenario, tmp_path), 2))
+    assert raised.value.kind == "protocol"
+
+
 def test_every_scenario_has_a_fixture() -> None:
     assert sorted([*SCENARIOS, "usage_limit"]) == list(names())
 
