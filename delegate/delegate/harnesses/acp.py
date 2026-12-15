@@ -504,11 +504,11 @@ class AcpSession(Session):
 
     def update(self, update: Json) -> None:
         kind = update.get("sessionUpdate")
-        if self.worker.heartbeat(update):
-            return
         if self.turn is not None and self.worker.backgrounded(update):
             self.turn.background_pending = True
             self.turn.continuation_started = False
+        if self.worker.heartbeat(update):
+            return
         if self.turn is not None and kind in (
             "agent_message",
             "agent_message_chunk",

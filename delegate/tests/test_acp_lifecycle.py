@@ -338,22 +338,20 @@ def test_prime_shell_heartbeat_does_not_advance_activity(tmp_path: Path) -> None
     session.worker = PrimeAgentWorker()
     session.turn = acp.Turn("t", None)
     session.turn.activity_at = 1.0
-    session.update(
-        {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "shell",
-            "status": "in_progress",
-            "content": [
-                {
-                    "type": "content",
-                    "content": {
-                        "type": "text",
-                        "text": "bash: still running after 30s (pid 123); wait for completion",
-                    },
-                }
-            ],
-        }
+    import json
+
+    recording = Path(__file__).parent / "fixtures/prime-agent/heartbeat.jsonl"
+    updates = [
+        json.loads(line)["frame"].get("params", {}).get("update", {})
+        for line in recording.read_text().splitlines()[1:]
+    ]
+    heartbeat = next(
+        update
+        for update in updates
+        if update.get("status") == "in_progress"
+        and "bash: still running after" in json.dumps(update.get("content", []))
     )
+    session.update(heartbeat)
     assert session.turn.activity_at == 1.0
     session.update(
         {

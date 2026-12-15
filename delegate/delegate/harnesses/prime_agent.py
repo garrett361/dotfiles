@@ -62,7 +62,10 @@ INJECTED = "injected"
 STEERING_META = "steering"
 DAEMON_MODE = "daemon"
 ACTIVE_STATES = frozenset({"active", "hidden"})
-SHELL_HEARTBEAT = re.compile(r"^bash: still running after [0-9.]+s \(pid [0-9]+\);[^\n]*$")
+SHELL_HEARTBEAT = re.compile(
+    r"(?m)^bash: still running after [0-9.]+s \(pid [0-9]+, snapshot at [^)]*\)\.[^\n]*$"
+)
+SHELL_SNAPSHOT = re.compile(r"(?m)^<BashSnapshot running pid=[0-9]+ after [^\n]*>$")
 BACKGROUND_COMMAND = re.compile(r"The command continues running in the background:")
 AUTHENTICATION = re.compile(r"\"category\": \"authentication\"")
 
@@ -195,10 +198,14 @@ class PrimeAgentWorker(AcpWorker):
             return False
         contents = as_list(update.get("content"))
         return bool(contents) and all(
-            SHELL_HEARTBEAT.fullmatch(
-                text_of(as_dict(as_dict(item).get("content")).get("text")).strip()
-            )
+            self.heartbeat_text(text_of(as_dict(as_dict(item).get("content")).get("text")))
             for item in contents
+        )
+
+    def heartbeat_text(self, text: str) -> bool:
+        return (
+            bool(SHELL_HEARTBEAT.search(text))
+            and not SHELL_SNAPSHOT.sub("", SHELL_HEARTBEAT.sub("", text)).strip()
         )
 
     @override
