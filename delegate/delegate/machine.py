@@ -46,7 +46,7 @@ class ThreadState:
     turn_id: str | None = None
     queue: Queue = ()
     queued_tasks: tuple[Task, ...] = ()
-    waiters: tuple[CallId, ...] = ()
+    waiters: tuple[tuple[TaskId, CallId], ...] = ()
     idle_since: float | None = None
     last_message: str | None = None
     corrections: int = 0
@@ -84,6 +84,7 @@ class ReplyCmd:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class CancelCmd:
     call: CallId
+    task_id: TaskId | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -307,6 +308,8 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
             return reply(state, command)
         case _, WaitCmd() as wait:
             return attach(state, wait)
+        case _, CancelCmd() as command if command.task_id not in (None, state.task.id):
+            return cancel_queued(state, command)
         case _, CancelCmd() as command:
             return stop(state, "cancelled", command.call, caps)
         case _, OwnerGone():
@@ -372,10 +375,12 @@ def announce(state: ThreadState, caps: Caps, *, push: bool) -> Step:
     """Record the task, then hand it to attached waiters, or push it when none is attached."""
     task = state.task
     settled = task.status in TERMINAL
-    if state.waiters:
+    calls = tuple(call for task_id, call in state.waiters if task_id == task.id)
+    remaining = tuple(entry for entry in state.waiters if entry[0] != task.id)
+    if calls:
         task = replace(task, delivery="read") if settled else task
-        notify = Notify(calls=state.waiters, task=task)
-        return replace(state, task=task, waiters=()), (Record(task=task), notify)
+        notify = Notify(calls=calls, task=task)
+        return replace(state, task=task, waiters=remaining), (Record(task=task), notify)
     if push and caps.can_push:
         task = replace(task, delivery="pushed") if settled else task
         return replace(state, task=task), (Record(task=task), Push(task=task))
@@ -468,8 +473,17 @@ def end(
             replace(ended, task=replace(task, dropped_sends=dropped)), caps, push=push
         )
     cancelled = tuple(
-        Record(task=replace(queued_task, status="cancelled")) for queued_task in state.queued_tasks
+        effect
+        for queued_task in state.queued_tasks
+        for effect in (
+            Record(task=replace(queued_task, status="cancelled")),
+            Notify(
+                calls=tuple(call for task_id, call in state.waiters if task_id == queued_task.id),
+                task=replace(queued_task, status="cancelled"),
+            ),
+        )
     )
+    after = replace(after, waiters=())
     return after, (
         *effects,
         *cancelled,
@@ -646,14 +660,38 @@ def reply(state: ThreadState, command: ReplyCmd) -> Step:
             assert_never((request, command.reply))
 
 
+def cancel_queued(state: ThreadState, command: CancelCmd) -> Step:
+    found = next((task for task in state.queued_tasks if task.id == command.task_id), None)
+    if found is None:
+        return state, answer(
+            command.call, Refusal(kind="task_settled", fields={"task_id": command.task_id or ""})
+        )
+    index = state.queued_tasks.index(found)
+    offset = len(state.queue) - len(state.queued_tasks)
+    task = replace(found, status="cancelled", delivery="read")
+    calls = tuple(call for task_id, call in state.waiters if task_id == task.id)
+    after = replace(
+        state,
+        queue=tuple(
+            entry for position, entry in enumerate(state.queue) if position != index + offset
+        ),
+        queued_tasks=tuple(queued for queued in state.queued_tasks if queued.id != task.id),
+        waiters=tuple(entry for entry in state.waiters if entry[0] != task.id),
+    )
+    notices = (Notify(calls=calls, task=task),) if calls else ()
+    return after, (Record(task=task), *notices, *answer(command.call, task))
+
+
 def attach(state: ThreadState, wait: WaitCmd) -> Step:
     """Hold a waiter until its task settles or asks; answer at once if it already has."""
     task = state.task
+    if any(queued.id == wait.task_id for queued in state.queued_tasks):
+        return replace(state, waiters=(*state.waiters, (wait.task_id, wait.call))), ()
     if wait.task_id != task.id:
         refusal = Refusal(kind="task_settled", fields={"task_id": wait.task_id})
         return state, answer(wait.call, refusal)
     if task.status in ("starting", "running"):
-        return replace(state, waiters=(*state.waiters, wait.call)), ()
+        return replace(state, waiters=(*state.waiters, (wait.task_id, wait.call))), ()
     if task.status in TERMINAL and task.delivery == "pending":
         task = replace(task, delivery="read")
         return replace(state, task=task), (Record(task=task), Notify(calls=(wait.call,), task=task))

@@ -417,7 +417,7 @@ class Shell:
                     return Response(refusal=Refusal(kind="cannot_approve", fields=fields))
                 item = ReplyCmd(call=call, reply=reply)
             case CancelRequest():
-                item = CancelCmd(call=call)
+                item = CancelCmd(call=call, task_id=request.task_id)
             case WaitRequest(task_id=task_id):
                 item = WaitCmd(call=call, task_id=task_id)
             case _:

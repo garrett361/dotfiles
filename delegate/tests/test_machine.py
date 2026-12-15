@@ -296,7 +296,7 @@ def test_a_turn_end_without_push_records_and_leaves_delivery_pending() -> None:
 def test_a_turn_end_with_waiters_notifies_them_instead_of_pushing() -> None:
     task = settled("completed", delivery="read")
     effects = (Record(task=task), Notify(calls=(CALL, OTHER_CALL), task=task))
-    state = replace(TURN, waiters=(CALL, OTHER_CALL))
+    state = replace(TURN, waiters=((TASK_ID, CALL), (TASK_ID, OTHER_CALL)))
     assert step(state, ended(), CAPS) == (ThreadState(phase="idle", task=task), effects)
 
 
@@ -426,7 +426,7 @@ def test_a_request_goes_to_attached_waiters_and_releases_them(
 ) -> None:
     task = replace(ASKED, pending=(open_request,))
     effects = (Record(task=task), Notify(calls=(CALL,), task=task))
-    assert step(replace(TURN, waiters=(CALL,)), open_request, CAPS) == (
+    assert step(replace(TURN, waiters=((TASK_ID, CALL),)), open_request, CAPS) == (
         replace(TURN, task=task),
         effects,
     )
@@ -506,7 +506,10 @@ def test_a_blocked_steer_names_one_valid_request() -> None:
 
 @pytest.mark.parametrize("name", ["running", "unstarted", "opening", "closed", "checking"])
 def test_a_waiter_attaches_to_an_unsettled_task(name: str) -> None:
-    assert step(STATES[name], wait(), CAPS) == (replace(STATES[name], waiters=(CALL,)), ())
+    assert step(STATES[name], wait(), CAPS) == (
+        replace(STATES[name], waiters=((TASK_ID, CALL),)),
+        (),
+    )
 
 
 @pytest.mark.parametrize("name", ["idle", "ended"])
@@ -598,7 +601,7 @@ def test_cancel_of_a_settled_task_ends_the_thread_and_keeps_the_task(
 
 
 def test_cancel_notifies_attached_waiters_and_never_pushes() -> None:
-    state, effects = run(replace(TURN, waiters=(OTHER_CALL,)), CancelCmd(call=CALL))
+    state, effects = run(replace(TURN, waiters=((TASK_ID, OTHER_CALL),)), CancelCmd(call=CALL))
     assert (state.task, state.waiters) == (CANCELLED, ())
     assert effects == [
         Interrupt(),
@@ -764,7 +767,7 @@ def test_a_failed_final_push_returns_the_result_to_pending() -> None:
 
 
 def test_a_failed_notify_pushes_instead() -> None:
-    state, effects = step(replace(TURN, waiters=(CALL,)), ended(), CAPS)
+    state, effects = step(replace(TURN, waiters=((TASK_ID, CALL),)), ended(), CAPS)
     after, out = step(state, EffectFailed(effect=effects[-1], kind="crashed"), CAPS)
     task = replace(after.task, delivery="pushed")
     assert (after.task, out) == (task, (Record(task=task), Push(task=task)))
@@ -1160,7 +1163,8 @@ def fuzz_violations(seed: int) -> list[str]:
     problems += [
         f"waiter {call} never answered"
         for call in waits
-        if call not in answered and not (attached and call in state.waiters)
+        if call not in answered
+        and not (attached and any(waiter == call for _, waiter in state.waiters))
     ]
     queued = {text for entry in state.queue for text in entry}
     lost = [

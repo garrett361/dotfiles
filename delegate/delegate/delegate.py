@@ -759,7 +759,11 @@ async def cancel(
         not include_followups or not supervisor_alive(store, task.thread_id)
     ):
         return task
-    reply = await ask(store, task, CancelRequest())
+    reply = await ask(
+        store,
+        task,
+        CancelRequest(task_id=None if include_followups and task.status in TERMINAL else task.id),
+    )
     if task.status in TERMINAL:
         return reply if isinstance(reply, Refusal) else task
     if reply is None:
@@ -833,6 +837,8 @@ async def wait_one(store: Store, task_id: TaskId) -> Task | Refusal:
         reply = await ask(store, task, WaitRequest(task_id=task_id))
         if isinstance(reply, Refusal):
             return reply
+        if reply is not None and reply.refusal is not None:
+            return reply.refusal
         settled = reply.task if reply is not None else None
         if settled is not None and settled.id == task_id and ready(settled):
             return settled
@@ -842,8 +848,9 @@ async def wait_one(store: Store, task_id: TaskId) -> Task | Refusal:
 def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
     return tuple(
         task.id
-        for task in tree(store, root_owner(store, owner))
-        if task.status not in TERMINAL or task.delivery == "pending"
+        for task in store.tasks().tasks
+        if owner_key(store.thread(task.thread_id).owner) == owner_key(owner)
+        and (task.status not in TERMINAL or task.delivery == "pending")
     )
 
 

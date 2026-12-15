@@ -57,6 +57,7 @@ class CancelRequest:
     __pydantic_config__ = FORBID
 
     op: Literal["cancel"] = "cancel"
+    task_id: TaskId | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
