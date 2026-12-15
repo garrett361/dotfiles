@@ -378,3 +378,19 @@ def test_agy_inactivity_fails_unanswered_steer(
     assert any(isinstance(event, HarnessFailed) for event in events)
     assert any(isinstance(event, TurnEnded) and event.outcome == "failed" for event in events)
     assert not misses(tmp_path)
+
+
+def test_agy_network_banner_fails_turn(tmp_path: Path) -> None:
+    import asyncio
+
+    from delegate.harnesses.agy import AgyWorker
+    from delegate.types import HarnessFailed, TurnEnded
+    from tests.test_acp_replay import AGY_MODEL, TRANSLATED, launcher, misses, replay, spec_for
+
+    worker = AgyWorker(launcher(tmp_path, "agy", "network_failure"))
+    events = asyncio.run(
+        replay(tmp_path, worker, spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED), "work")
+    )
+    assert any(isinstance(event, HarnessFailed) for event in events)
+    assert isinstance(events[-1], TurnEnded) and events[-1].outcome == "failed"
+    assert not misses(tmp_path)

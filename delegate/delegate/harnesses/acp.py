@@ -562,6 +562,10 @@ class AcpSession(Session):
         turn.chunks = []
         turn.message_id = None
         if text.strip():
+            failure = self.worker.message_failure(text)
+            if failure is not None:
+                turn.failure = failure
+                turn.errored = True
             self.emit(Message(turn_id=turn.id, text=text))
 
     async def ask(self, request: Question | Approval) -> Reply | None:
@@ -841,6 +845,9 @@ class AcpWorker(WorkerRole):
 
     def env(self, spec: SessionSpec) -> dict[str, str]:
         return {**spec.env, **passed_env(spec.target.options)}
+
+    def message_failure(self, text: str) -> HarnessFailed | None:
+        return None
 
     def billing(self, route: RouteEnv) -> Billing:
         return "metered"

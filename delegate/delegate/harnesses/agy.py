@@ -275,6 +275,13 @@ class AgyWorker(AcpWorker):
         return super().disposition(spec, tool)
 
     @override
+    def message_failure(self, text: str) -> HarnessFailed | None:
+        banner = re.compile(
+            r"There was a network issue connecting to the server, please try again\."
+        )
+        return HarnessFailed(kind="protocol") if banner.search(text) else None
+
+    @override
     def stop_failure(self, stops: Sequence[str]) -> HarnessFailed | None:
         """agy stops with refusal only on an exhausted quota (T3: AntigravityTurnOutcome.ts)."""
         return HarnessFailed(kind="usage_limit") if "refusal" in stops else None
