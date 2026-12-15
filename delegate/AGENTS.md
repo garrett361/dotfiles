@@ -32,6 +32,7 @@ One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, confi
 - Depth and limits come from process ancestry plus `dg`'s records: a `dg` supervisor in the caller's ancestry with no matching record gets `lineage_mismatch`, a detached caller `owner_not_found`, and nested delegations read the root thread's recorded config. A road bump against accidental recursion, not a barrier against a same-user agent (`tests/test_lineage.py`).
 - State survives upgrades: every persisted record carries a `schema_version`, changes are additive with defaults, and a newer unknown version is refused with a clear message (`tests/test_compatibility.py`).
 - Help is the single source of truth: `dg --help` opens with the workflow guide (`prompts/help/guide.md`, also returned by MCP capabilities) and each command's help documents its flags. Features (groups, reducers, digests, scratch folders, effort, usage) are described only there: `SKILL.md` points to it, a harness's `NOTES.md` holds facts about that harness only, and this file does not restate flags (`tests/test_skills.py`).
+- `README.md` is the overview for people: a change that adds or changes something a user sees (a command, a config key, a harness, a metrics file) updates the README's high-level description in the same change. The README summarizes and points to `--help`; it never copies flags.
 
 ## Structure
 
