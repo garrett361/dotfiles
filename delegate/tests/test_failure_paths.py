@@ -56,11 +56,9 @@ def test_a_usage_limit_fails_the_task_with_its_reset_time(world: World) -> None:
 
 def test_the_owner_exiting_interrupts_the_task_and_stops_every_process(world: World) -> None:
     orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate("@child\n@sleep 60")
-    deadline = time.monotonic() + 10
-    while not world.store.procs(world.task(task_id).thread_id):
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    task_id = orchestrator.delegate("@child\n@say child=ready\n@gate")
+    world.started(task_id)
+    world.until(lambda: "child=" in world.thread_file(task_id, "events.jsonl"))
     orchestrator.kill()
     ended_cleanly(world, task_id, "interrupted")
 
@@ -427,3 +425,33 @@ def test_open_records_procs_even_when_native_id_save_fails(
 
     asyncio.run(scenario())
     assert all(exited(proc) for proc in store.procs(task.thread_id))
+
+
+def test_owner_exit_notification_waits_for_process_death(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from unittest.mock import AsyncMock
+
+    async def scenario() -> None:
+        store, deps, task = prepared
+        async with asyncio.TaskGroup() as group:
+            shell = supervisor_module.Shell(
+                store.thread(task.thread_id), deps, group, io.StringIO()
+            )
+            probes = iter((True, False))
+            observed = []
+
+            def running(proc: object) -> bool:
+                value = next(probes)
+                observed.append(value)
+                return value
+
+            monkeypatch.setattr(supervisor_module, "gone", AsyncMock())
+            monkeypatch.setattr(supervisor_module, "is_running", running)
+            await shell.watch_owner()
+            assert isinstance(shell.inputs.get_nowait(), supervisor_module.OwnerGone)
+            assert observed and observed[-1] is False
+
+    prepared = in_process(world, "@say done", lambda: 1.0)
+    asyncio.run(scenario())

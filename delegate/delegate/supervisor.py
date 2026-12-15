@@ -801,6 +801,9 @@ class Shell:
             await gone(owner.proc)
             if owner != self.thread.owner:
                 continue
+            if is_running(owner.proc):
+                await asyncio.sleep(0.01)
+                continue
             self.note("owner_gone", pid=owner.proc.pid)
             await self.inputs.put(OwnerGone())
             return
