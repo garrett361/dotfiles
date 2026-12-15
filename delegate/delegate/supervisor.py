@@ -197,6 +197,8 @@ class Shell:
         self.plan_state = ()
         self.live: Live | None = None
         self.task_id: TaskId = TaskId("")
+        self.scratch_task_id: TaskId | None = None
+        self.group_scratch = False
         self.has_schema = False
         self.turn_tasks: dict[str, TaskId] = {}
         for event in self.store.thread_events(thread.id):
@@ -370,6 +372,9 @@ class Shell:
             case Open():
                 await self.open(state.task.id)
             case Prompt(text=text):
+                if self.group_scratch and self.scratch_task_id != state.task.id:
+                    await self.close()
+                    await self.open(state.task.id)
                 await self.session().prompt(text, self.store.schema(state.task.id))
             case Steer(send=send):
                 steering = self.session().steering
@@ -439,6 +444,8 @@ class Shell:
         self.live = Live(
             session=session, stack=stack, pump=self.group.create_task(self.pump(session))
         )
+        self.scratch_task_id = task_id
+        self.group_scratch = (self.store.task_dir(task_id) / "scratch").is_symlink()
         try:
             if session.native_id != thread.native_id:
                 self.thread = replace(thread, native_id=session.native_id)

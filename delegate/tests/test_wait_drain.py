@@ -27,3 +27,48 @@ def test_wait_drains_results_despite_different_socket_latencies(
     result = asyncio.run(wait(store, (first.id, second.id), any_=True, timeout_s=1, caller="owner"))
     assert isinstance(result, WaitResult)
     assert {task.id for task in result.tasks} == {first.id, second.id}
+
+
+@pytest.mark.slow
+def test_explicit_ids_default_to_draining_ready_events(world: World) -> None:
+    owner = world.orchestrator()
+    ready = owner.delegate("@say ready")
+    world.settled(ready)
+    running = owner.delegate("@gate")
+    result = owner.dg("wait", ready, running, "--timeout", "0.2")
+    assert not result.json["timed_out"]
+    assert [task["id"] for task in result.json["tasks"]] == [ready]
+
+
+def test_drain_does_not_wait_again_for_a_seen_question(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.types import Question, RequestId
+
+    store, _, first = in_process(world, "done", lambda: 1.0)
+    first = replace(first, status="completed", delivery="pending")
+    second = replace(
+        first,
+        id=store.new_task_id(),
+        status="waiting",
+        pending=(Question(turn_id="t", request_id=RequestId("q"), text="choose", choices=()),),
+        seen_requests=(("owner", "t:q"),),
+    )
+    store.save(first)
+    store.save(second)
+
+    async def ready(store: object, task_id: str, caller: str | None = None) -> Task:
+        if task_id == second.id:
+            await asyncio.Event().wait()
+        return first
+
+    monkeypatch.setattr("delegate.delegate.wait_one", ready)
+
+    async def scenario() -> None:
+        result = await asyncio.wait_for(
+            wait(store, (first.id, second.id), any_=True, timeout_s=None, caller="owner"), 0.2
+        )
+        assert isinstance(result, WaitResult)
+        assert [task.id for task in result.tasks] == [first.id]
+
+    asyncio.run(scenario())

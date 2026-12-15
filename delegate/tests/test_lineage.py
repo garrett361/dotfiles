@@ -68,12 +68,14 @@ def test_a_worker_naming_a_deeper_thread_in_its_environment_meets_its_own_limit(
     assert refusal(world, shallow) == "depth_limit"
 
 
+@pytest.mark.slow
 def test_a_worker_raising_its_depth_limit_in_its_environment_meets_it(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(f"@shell {nested('DG_MAX_DEPTH=9 DG_DEPTH=0')}")
     assert refusal(world, task_id) == "depth_limit"
 
 
+@pytest.mark.slow
 def test_a_worker_that_unsets_its_variables_still_meets_its_depth_limit(world: World) -> None:
     orchestrator = world.orchestrator()
     unset = "env -u DG_THREAD_ID -u DG_DEPTH -u DG_MAX_DEPTH"
@@ -141,6 +143,7 @@ def test_a_worker_pointing_at_a_laxer_config_meets_the_roots_limits(world: World
     assert refusal(world, task_id) == "running_limit"
 
 
+@pytest.mark.slow
 def test_a_worker_switching_its_state_folder_is_refused(world: World) -> None:
     orchestrator = world.orchestrator()
     fresh = world.root / "fresh-state"
@@ -153,6 +156,7 @@ def test_a_worker_switching_its_state_folder_is_refused(world: World) -> None:
     assert json.loads(ran["stdout"])["error"]["kind"] == "lineage_mismatch"
 
 
+@pytest.mark.slow
 def test_a_worker_pointing_at_a_config_that_pins_mode_keeps_its_parents_mode(
     world: World,
 ) -> None:
@@ -173,6 +177,7 @@ def test_a_worker_pointing_at_a_config_that_pins_mode_keeps_its_parents_mode(
     )
 
 
+@pytest.mark.slow
 def test_a_test_orchestrator_runs_outside_the_test_process_tree(world: World) -> None:
     ancestry = "import psutil; print(' '.join(str(p.pid) for p in psutil.Process().parents()))"
     ran = world.orchestrator().request({"argv": [sys.executable, "-c", ancestry]})

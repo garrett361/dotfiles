@@ -37,7 +37,7 @@ from delegate.harnesses.base import (
     OrchestratorCapabilities,
     WorkerCapabilities,
 )
-from delegate.machine import Sent, lost, new_task
+from delegate.machine import Sent, lost, new_task, unseen
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
@@ -699,6 +699,7 @@ async def route_up(route: Route | None) -> bool:
 
 def discard(store: Store, thread_id: ThreadId, task_id: TaskId) -> None:
     shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+    remove_group_scratch(store, task_id)
     shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
 
 
@@ -1292,12 +1293,19 @@ async def wait(
                     if waiter in pending
                     and (
                         waiter.done()
-                        or (task := store.task(task_id)).status == "waiting"
-                        or task.stall_at is not None
+                        or (
+                            unseen(task := store.task(task_id), caller)
+                            and (task.pending or task.stall_at is not None)
+                        )
                         or (task.status in TERMINAL and task.delivery == "pending")
                     )
                 }
                 if ready:
+                    remaining = (
+                        None
+                        if deadline is None
+                        else max(0, deadline - asyncio.get_running_loop().time())
+                    )
                     drained, _ = await asyncio.wait(ready, timeout=remaining)
                     done.update(drained)
                     pending.difference_update(drained)
@@ -1306,7 +1314,7 @@ async def wait(
             unfinished.cancel()
     results: list[Task] = []
     for task_id, waited in zip(ids, waits, strict=True):
-        if caller is not None and waited not in done:
+        if (caller is not None or (any_ and not timed_out)) and waited not in done:
             continue
         found = waited.result() if waited in done else store.task(task_id)
         if isinstance(found, Refusal):
@@ -1361,6 +1369,8 @@ def clear_scratch(store: Store) -> list[TaskId]:
     for task in store.tasks().tasks:
         if task.status in TERMINAL:
             path = store.scratch(task.id)
+            if path.is_symlink():
+                continue
             shutil.rmtree(path, ignore_errors=True)
             path.mkdir(mode=0o700, exist_ok=True)
             cleared.append(task.id)
@@ -1383,6 +1393,7 @@ def collect(store: Store, older_than_s: float) -> list[ThreadId]:
             continue
         stop(store.procs(thread_id))
         for task in tasks:
+            remove_group_scratch(store, task.id)
             shutil.rmtree(store.task_dir(task.id), ignore_errors=True)
         shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
         deleted.append(thread_id)
@@ -1429,3 +1440,9 @@ def usage(
         usage=sum((bucket.usage for bucket in buckets), UsageTotals()),
     )
     return total, buckets
+
+
+def remove_group_scratch(store: Store, task_id: TaskId) -> None:
+    path = store.scratch(task_id)
+    if path.is_relative_to((store.root / "groups").resolve()) and path.name == task_id:
+        shutil.rmtree(path, ignore_errors=True)

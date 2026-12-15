@@ -410,7 +410,7 @@ class Tools:
                 self.services.store,
                 taskIds or outstanding(self.services.store, owner),
                 caller=caller_key(owner) if not taskIds else None,
-                any_=(not taskIds if any is None else any),
+                any_=True if any is None else any,
                 timeout_s=seconds(timeoutMs),
             )
         )

@@ -42,6 +42,29 @@ def parses(command: str) -> None:
         assert error.code == 0
 
 
+def local_cli(
+    world: World,
+    args: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[int, dict]:
+    import io
+    import json
+    import sys
+
+    from delegate.cli import main
+    from delegate.model import Owner
+    from delegate.store import proc_ref
+
+    owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
+    monkeypatch.setattr("delegate.cli.find_owner", lambda _: owner)
+    for name, value in world.env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("@say unused"))
+    code = main([*args, "--json"])
+    return code, json.loads(capsys.readouterr().out)
+
+
 CLI_GREEN = [
     ("delegate", "missing"),
     ("delegate", "--harness", "fake", "--model", "missing"),
@@ -84,14 +107,18 @@ CLI_GREEN = [
 
 
 @pytest.mark.parametrize("args", CLI_GREEN)
-def test_cli_invalid_input_is_read_only(world: World, args: tuple[str, ...]) -> None:
-    owner = world.orchestrator()
+def test_cli_invalid_input_is_read_only(
+    world: World,
+    args: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     before = snapshot(world)
-    result = owner.dg(*args, input="@say unused")
-    assert result.code in (2, 5), result
-    assert result.json["error"]["kind"] != "internal"
+    code, result = local_cli(world, args, monkeypatch, capsys)
+    assert code in (2, 5), result
+    assert result["error"]["kind"] != "internal"
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    parses(result["error"]["next"])
 
 
 CLI_BUGS = [
@@ -107,14 +134,18 @@ CLI_BUGS = [
 
 
 @pytest.mark.parametrize("args", CLI_BUGS)
-def test_cli_rejects_ignored_inputs(world: World, args: tuple[str, ...]) -> None:
-    owner = world.orchestrator()
+def test_cli_rejects_ignored_inputs(
+    world: World,
+    args: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     before = snapshot(world)
-    result = owner.dg(*args, input="@say unused")
-    assert result.code in (2, 5), result
-    assert result.json["error"]["kind"] != "internal"
+    code, result = local_cli(world, args, monkeypatch, capsys)
+    assert code in (2, 5), result
+    assert result["error"]["kind"] != "internal"
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    parses(result["error"]["next"])
 
 
 def test_refusal_does_not_initialize_state(world: World) -> None:

@@ -838,7 +838,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             ctx.store,
             ids,
             caller=owner_key(owner) if not args.task_ids and owner is not None else None,
-            any_=args.any or (not args.task_ids and not args.all),
+            any_=not args.all,
             timeout_s=args.timeout,
         )
     )

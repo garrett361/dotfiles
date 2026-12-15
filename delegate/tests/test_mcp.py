@@ -67,8 +67,10 @@ def inbox(world: World) -> list[dict]:
 
 
 def test_each_tool_is_listed_with_its_description_from_prompts(world: World) -> None:
+    connection = memory_client(world)
+
     async def scenario() -> dict[str, str]:
-        async with connected(world) as client:
+        async with connection as client:
             listed = await client.list_tools()
             return {tool.name: tool.description or "" for tool in listed.tools}
 
@@ -78,6 +80,7 @@ def test_each_tool_is_listed_with_its_description_from_prompts(world: World) -> 
     assert asyncio.run(scenario()) == expected
 
 
+@pytest.mark.slow
 def test_capabilities_names_the_parent_as_orchestrator_with_the_meta_session(world: World) -> None:
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
@@ -174,8 +177,10 @@ def test_cancel_stops_a_running_task(world: World) -> None:
 
 @pytest.mark.slow
 def test_a_refusal_comes_back_as_a_tool_error_naming_its_kind(world: World) -> None:
+    connection = memory_client(world)
+
     async def scenario() -> CallToolResult:
-        async with connected(world) as client:
+        async with connection as client:
             return await client.call_tool("task_status", {"taskId": "ffff"})
 
     result = asyncio.run(scenario())
@@ -246,7 +251,11 @@ def test_waiting_for_two_tasks_returns_when_either_needs_input(world: World, bri
             running = await call(client, "delegate_task", task="@sleep 60", target="fake")
             asking = await call(client, "delegate_task", task=brief, target="fake")
             return await call(
-                client, "wait", taskIds=[running["taskId"], asking["taskId"]], timeoutMs=500
+                client,
+                "wait",
+                taskIds=[running["taskId"], asking["taskId"]],
+                timeoutMs=500,
+                any=False,
             )
 
     result = asyncio.run(scenario())
@@ -263,7 +272,9 @@ def test_waiting_for_two_tasks_requires_both_to_finish(world: World) -> None:
             second = await call(
                 client, "delegate_task", task="@sleep 0.2\n@say second", target="fake"
             )
-            return await call(client, "wait", taskIds=[first["taskId"], second["taskId"]])
+            return await call(
+                client, "wait", taskIds=[first["taskId"], second["taskId"]], any=False
+            )
 
     result = asyncio.run(scenario())
     assert result["timedOut"] is False
@@ -271,8 +282,10 @@ def test_waiting_for_two_tasks_requires_both_to_finish(world: World) -> None:
 
 
 def test_negative_timeout_is_rejected(world: World) -> None:
+    connection = memory_client(world)
+
     async def scenario() -> CallToolResult:
-        async with connected(world) as client:
+        async with connection as client:
             return await client.call_tool(
                 "delegate_task", {"task": "work", "target": "fake", "timeoutMs": -1}
             )
@@ -280,6 +293,7 @@ def test_negative_timeout_is_rejected(world: World) -> None:
     assert asyncio.run(scenario()).is_error
 
 
+@pytest.mark.slow
 def test_status_slices_and_wait_without_ids(world: World) -> None:
     async def scenario() -> None:
         async with connected(world) as client:

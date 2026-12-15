@@ -337,7 +337,15 @@ class Store:
         self.save(task)
 
     def scratch(self, task_id: TaskId) -> Path:
-        return (self.task_dir(task_id) / "scratch").resolve()
+        path = self.task_dir(task_id) / "scratch"
+        if path.is_symlink():
+            resolved = path.resolve()
+            if (
+                resolved.is_relative_to((self.root / "groups").resolve())
+                and resolved.name == task_id
+            ):
+                return resolved
+        return path
 
     def exists(self, task_id: TaskId) -> bool:
         return (self.task_dir(task_id) / TASK_FILE).exists()

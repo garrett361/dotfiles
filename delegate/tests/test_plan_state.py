@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from conftest import World
 from test_claude import fed
 from test_codex_replay import SCENARIOS, spec
@@ -27,14 +28,20 @@ def test_claude_retains_overage_without_an_active_turn(tmp_path: Path) -> None:
     assert session.plan_state[0].window == "seven_day"
 
 
-def test_plan_state_is_visible_to_routing_callers(world: World) -> None:
+def test_plan_state_is_visible_to_routing_callers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.cli import Context, Outcome, build_parser, capabilities, context, usage_command
     from delegate.types import PlanWindow
 
     world.store.save_plan(
         "fake", (PlanWindow(window="weekly", status="exhausted", reset_at=1900000000),), 100
     )
-    owner = world.orchestrator()
-    for command in ("capabilities", "usage"):
-        result = owner.dg(command)
-        assert result.json["plans"]["fake"]["windows"][0]["status"] == "exhausted"
-        assert result.json["plans"]["fake"]["observed_at"] == 100
+    monkeypatch.setattr("delegate.cli.agent_owner", lambda _: None)
+    ctx = context(world.env)
+    assert isinstance(ctx, Context)
+    for command, handler in (("capabilities", capabilities), ("usage", usage_command)):
+        result = handler(build_parser().parse_args([command]), ctx)
+        assert isinstance(result, Outcome)
+        assert result.envelope["plans"]["fake"]["windows"][0]["status"] == "exhausted"
+        assert result.envelope["plans"]["fake"]["observed_at"] == 100

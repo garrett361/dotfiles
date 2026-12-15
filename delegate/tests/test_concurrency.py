@@ -27,6 +27,7 @@ def kinds(envelopes: list[dict]) -> Counter[str]:
     return Counter("ok" if found["ok"] else found["error"]["kind"] for found in envelopes)
 
 
+@pytest.mark.slow
 def test_parallel_delegations_respect_max_running(world: World) -> None:
     world.configure("max_running = 3")
     orchestrator = world.orchestrator()
@@ -34,6 +35,7 @@ def test_parallel_delegations_respect_max_running(world: World) -> None:
     assert kinds(envelopes) == Counter({"ok": 3, "running_limit": 3})
 
 
+@pytest.mark.slow
 def test_parallel_delegations_respect_the_spend_limit(world: World) -> None:
     world.configure("max_cost_usd = 1.0")
     orchestrator = world.orchestrator()
@@ -54,6 +56,7 @@ def test_parallel_delegations_never_collide_on_ids(world: World) -> None:
     assert {world.settled(found["task_id"]).result for found in envelopes} == {"mine"}
 
 
+@pytest.mark.slow
 def test_a_repeated_request_id_yields_one_task(world: World) -> None:
     orchestrator = world.orchestrator()
     envelopes = parallel(orchestrator, ["@say once"] * 5, "--request-id", "build-7")
