@@ -2,6 +2,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from conftest import World
 
 from delegate.harnesses.claude import parse_auth_status
@@ -87,6 +88,37 @@ def write_claude(path: Path, status: str) -> None:
     path.chmod(0o755)
 
 
+def write_codex(path: Path, status: str) -> None:
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('9.9.9')\n"
+        "elif sys.argv[1:3] == ['login', 'status']:\n"
+        f"    sys.stderr.write({status!r})\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(2)\n"
+    )
+    path.chmod(0o755)
+
+
+def write_codex_recording_env(path: Path, seen: Path) -> None:
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "import os\n"
+        "import sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('9.9.9')\n"
+        "elif sys.argv[1:3] == ['login', 'status']:\n"
+        f"    open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))\n"
+        "    sys.stderr.write('Logged in using ChatGPT\\n')\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(2)\n"
+    )
+    path.chmod(0o755)
+
+
 def test_doctor_reports_every_target_without_printing_values(world: World) -> None:
     sessions = world.root / "sessions"
     bindir = world.root / "bin"
@@ -151,6 +183,44 @@ def test_doctor_reports_every_target_without_printing_values(world: World) -> No
     assert OPENAI_KEY not in combined
     assert "DG_FAKE_API_KEY" in combined
     assert "DG_MISSING_MODEL" in combined
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(CODEX_LOGGED_IN, "logged_in"), (CODEX_LOGGED_OUT, "logged_out")],
+    ids=["logged_in", "logged_out"],
+)
+def test_doctor_reads_codex_login_status_from_stderr(
+    world: World, status: str, expected: str
+) -> None:
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_codex(bindir / "codex", status)
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    add_config(world, '[targets.astra]\nharness = "codex"\nmodel = "gpt"\n')
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == (1 if expected == "logged_out" else 0), ran
+    targets = {target["name"]: target for target in ran.json["targets"]}
+    assert targets["astra"]["login"] == expected
+
+
+def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    seen = world.root / "codex-env.json"
+    write_codex_recording_env(bindir / "codex", seen)
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    world.env["ORCHESTRATOR_ONLY"] = "dropped"
+    add_config(world, '[targets.astra]\nharness = "codex"\nmodel = "gpt"\n')
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == 0, ran
+    probe = json.loads(seen.read_text())
+    assert probe["DG_STATE_DIR"] == world.env["DG_STATE_DIR"]
+    assert "ORCHESTRATOR_ONLY" not in probe
 
 
 def test_doctor_reports_a_missing_fake_binary(world: World) -> None:

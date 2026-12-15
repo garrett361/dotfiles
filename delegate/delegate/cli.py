@@ -1462,6 +1462,7 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate import registry
     from delegate.config import NATIVE_ROUTE
     from delegate.delegate import config_issues
+    from delegate.env import probe_env
     from delegate.prompts.render import render, render_issue
     from delegate.routes.base import RouteDown, RouteEnv
 
@@ -1528,9 +1529,12 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     ) -> str:
         if worker is None:
             return "unknown"
+        env = probe_env(worker, route_env, ctx.environ)
+        if route_key is not None and (key := ctx.environ.get(route_key)) is not None:
+            env[route_key] = key
         try:
             return await asyncio.wait_for(
-                asyncio.to_thread(worker.login_status, route_env, ctx.environ, route_key),
+                asyncio.to_thread(worker.login_status, route_env, env, route_key),
                 DOCTOR_PROBE_TIMEOUT_S,
             )
         except Exception:

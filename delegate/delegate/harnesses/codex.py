@@ -974,7 +974,7 @@ class CodexWorker(WorkerRole):
             )
         except (OSError, subprocess.SubprocessError):
             return "unknown"
-        return parse_login_status(run.stdout)
+        return parse_login_status(run.stdout + "\n" + run.stderr)
 
     @override
     def sandbox_requirements(self, platform: str) -> tuple[str, ...]:
