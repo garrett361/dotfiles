@@ -93,6 +93,8 @@ class Task:
     timeout_s: float | None = None
     after: tuple[TaskId, ...] = ()
     seen_requests: tuple[tuple[str, str], ...] = ()
+    last_event_at: float | None = None
+    stall_at: float | None = None
     dropped_sends: int = 0
     thread_phase: Literal["closed", "ended"] = "closed"
 

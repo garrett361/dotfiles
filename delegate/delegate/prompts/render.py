@@ -245,6 +245,19 @@ def render_delivery(
     prompts_dir: Path | None,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
+    stalls = [
+        fill(
+            PromptKey.STALL,
+            {
+                "task_id": task.id,
+                "minutes": str(int(max(0, time.time() - task.last_event_at) // 60)),
+            },
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
+        for task in tasks
+        if task.stall_at is not None and task.last_event_at is not None and task.status == "running"
+    ]
     finished = [task for task in tasks if task.status in TERMINAL]
     parts = (
         [
@@ -263,4 +276,4 @@ def render_delivery(
         for task in tasks
         for request in task.pending
     ]
-    return SEPARATOR.join(parts)
+    return SEPARATOR.join([*parts, *stalls])

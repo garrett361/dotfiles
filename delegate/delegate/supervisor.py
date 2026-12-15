@@ -225,6 +225,9 @@ class Shell:
             can_push=self.can_push,
             has_schema=self.has_schema,
             idle_close_s=self.thread.limits.idle_close_s,
+            stall_s=self.thread.target.stall_s
+            if self.thread.target.stall_s is not None
+            else self.thread.limits.stall_s,
             prices=self.prices,
             now=self.deps.clock(),
         )
@@ -572,7 +575,12 @@ class Shell:
     async def tick(self) -> None:
         limits = self.thread.limits
         low, high = TICK_RANGE_S
-        interval = self.deps.tick_s or min(max(limits.idle_close_s / TICKS_PER_CLOSE, low), high)
+        stall_s = (
+            self.thread.target.stall_s if self.thread.target.stall_s is not None else limits.stall_s
+        )
+        interval = self.deps.tick_s or min(
+            max(min(limits.idle_close_s / TICKS_PER_CLOSE, stall_s), low), high
+        )
         while True:
             await asyncio.sleep(interval)
             children = (
@@ -581,7 +589,9 @@ class Shell:
                 if task.status not in TERMINAL
                 and self.store.thread(task.thread_id).owner.parent_thread == self.thread.id
             )
-            if not any(children):
+            if not any(children) or (
+                self.task_id and self.store.task(self.task_id).status == "running"
+            ):
                 await self.inputs.put(IdleTick(now=self.deps.clock()))
 
     async def watch_owner(self) -> None:

@@ -68,6 +68,7 @@ class Caps:
     idle_close_s: int
     prices: PriceTable
     now: float | None = None
+    stall_s: float = 600
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -312,7 +313,44 @@ Step = tuple[ThreadState, tuple[Effect, ...]]
 
 
 def step(state: ThreadState, item: Input, caps: Caps) -> Step:
+    original = state.task
+    if (
+        caps.now is not None
+        and state.phase == "running"
+        and isinstance(item, Event)
+        and (
+            not hasattr(item, "turn_id")
+            or item.turn_id == state.turn_id
+            or isinstance(item, TurnStarted)
+        )
+    ):
+        state = replace(state, task=replace(state.task, last_event_at=caps.now, stall_at=None))
     after, effects = transition(state, item, caps)
+    if caps.now is not None:
+        resumes = state.task.status == "waiting" and after.task.status == "running"
+        if resumes or any(isinstance(effect, Prompt) for effect in effects):
+            task = replace(after.task, last_event_at=caps.now, stall_at=None)
+            effects = tuple(
+                replace(effect, task=task)
+                if isinstance(effect, Record) and effect.task.id == task.id
+                else effect
+                for effect in effects
+            )
+            after = replace(after, task=task)
+        persist_activity = (
+            not isinstance(item, (Message, ToolCall))
+            or original.stall_at is not None
+            or original.last_event_at is None
+            or int(after.task.last_event_at or 0) != int(original.last_event_at)
+        )
+        if (
+            after.task != original
+            and persist_activity
+            and not any(
+                isinstance(effect, Record) and effect.task.id == after.task.id for effect in effects
+            )
+        ):
+            effects = (Record(task=after.task), *effects)
     if caps.now is not None:
         after = replace(after, task=finished_time(after.task, caps.now))
         effects = tuple(timed_effect(effect, caps.now) for effect in effects)
@@ -454,6 +492,15 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return stop(state, "interrupted", None, caps)
         case "idle", IdleTick() as tick if idle_for(state, tick.now) >= caps.idle_close_s:
             return replace(state, phase="ended"), (Close(),)
+        case "running", IdleTick() as tick if (
+            state.task.status == "running"
+            and state.task.last_event_at is not None
+            and tick.now
+            - max(state.task.last_event_at, state.task.stall_at or state.task.last_event_at)
+            >= caps.stall_s
+        ):
+            task = replace(state.task, stall_at=tick.now)
+            return announce(replace(state, task=task), caps, push=True)
         case _, IdleTick():
             return state, ()
         case _:
@@ -480,7 +527,11 @@ def idle_for(state: ThreadState, now: float) -> float:
 
 def wakes(task: Task) -> bool:
     """A settled task or an open question wakes the orchestrator; an approval is for the user."""
-    return task.status in TERMINAL or any(isinstance(known, Question) for known in task.pending)
+    return (
+        task.status in TERMINAL
+        or task.stall_at is not None
+        or any(isinstance(known, Question) for known in task.pending)
+    )
 
 
 def follow_up(task: Task, send: SendCmd) -> Task | None:
@@ -506,9 +557,16 @@ def counted(state: ThreadState, usage: Usage | None, caps: Caps) -> Step:
 
 
 def unseen(task: Task, caller: str | None) -> bool:
-    return caller is None or any(
-        (caller, f"{request.turn_id}:{request.request_id}") not in task.seen_requests
-        for request in task.pending
+    return (
+        caller is None
+        or (
+            task.stall_at is not None
+            and (caller, f"stall:{task.stall_at}") not in task.seen_requests
+        )
+        or any(
+            (caller, f"{request.turn_id}:{request.request_id}") not in task.seen_requests
+            for request in task.pending
+        )
     )
 
 
@@ -518,6 +576,8 @@ def seen(task: Task, caller: str | None) -> Task:
     receipts = tuple(
         (caller, f"{request.turn_id}:{request.request_id}") for request in task.pending
     )
+    if task.stall_at is not None:
+        receipts = (*receipts, (caller, f"stall:{task.stall_at}"))
     return replace(task, seen_requests=tuple(dict.fromkeys((*task.seen_requests, *receipts))))
 
 
@@ -838,9 +898,10 @@ def attach(state: ThreadState, wait: WaitCmd) -> Step:
     if task is None:
         refusal = Refusal(kind="task_settled", fields={"task_id": wait.task_id})
         return state, answer(wait.call, refusal)
-    if task.status in ("starting", "running") or (
-        task.status == "waiting" and not unseen(task, wait.caller)
-    ):
+    if (
+        task.status in ("starting", "running")
+        and (task.stall_at is None or not unseen(task, wait.caller))
+    ) or (task.status == "waiting" and not unseen(task, wait.caller)):
         return replace(state, waiters=(*state.waiters, (wait.task_id, wait.call, wait.caller))), ()
     if task.status in TERMINAL and task.delivery == "pending":
         task = replace(task, delivery="read")

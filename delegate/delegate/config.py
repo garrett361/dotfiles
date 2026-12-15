@@ -58,6 +58,7 @@ class Target:
     mode_limit: RuntimeMode = "full-access"
     ignore_mode_ceiling: bool = False
     note: str = ""
+    stall_s: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -80,6 +81,7 @@ class Limits:
     max_depth: int = 1
     max_running: int = 8
     idle_close_s: int = 120
+    stall_s: float = 600
     result_budget_bytes: int = 16_000
     max_cost_usd: float | None = None
 
@@ -201,10 +203,17 @@ def check_config(
             ) and not valid_endpoint(route.upstream):
                 issues.append(ConfigIssue(kind="invalid_value", where=f"routes.{name}.upstream"))
 
+        for name, target in config.targets.items():
+            if target.stall_s is not None and (
+                not math.isfinite(target.stall_s) or target.stall_s <= 0
+            ):
+                issues.append(ConfigIssue(kind="invalid_value", where=f"targets.{name}.stall_s"))
+
         for name, minimum in (
             ("max_depth", 1),
             ("max_running", 1),
             ("idle_close_s", 0),
+            ("stall_s", 0.001),
             ("result_budget_bytes", 1),
             ("max_cost_usd", 0),
         ):

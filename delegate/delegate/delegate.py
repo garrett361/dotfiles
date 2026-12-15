@@ -1149,7 +1149,9 @@ async def wait(
                 timed_out = True
                 break
             needs_input = any(
-                isinstance(result := finished.result(), Refusal) or result.status == "waiting"
+                isinstance(result := finished.result(), Refusal)
+                or result.status == "waiting"
+                or result.stall_at is not None
                 for finished in settled
             )
             if any_ or needs_input:

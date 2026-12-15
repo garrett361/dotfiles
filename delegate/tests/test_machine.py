@@ -1125,6 +1125,7 @@ def fuzz_violations(seed: int) -> list[str]:
     dropped: dict[TaskId, int] = {}
     for serial in range(45):
         clock += rng.choice([0.0, 1.0, 20.0])
+        caps = replace(caps, now=clock, stall_s=10)
         item = fuzz_input(rng, state, serial, clock)
         if isinstance(item, SendCmd | ReplyCmd | CancelCmd) and item.call is not None:
             calls.add(item.call)

@@ -8,6 +8,8 @@ from delegate.types import CONFIG_ISSUE_KINDS, ERROR_FIELDS, ConfigIssueKind, Er
 
 
 class PromptKey(StrEnum):
+    STALL = "stall"
+    SILENT = "silent"
     ACTIVITY = "activity"
     SENT_BY = "sent_by"
     ROLE = "role"
@@ -93,6 +95,8 @@ USAGE_FIELDS = frozenset(
 )
 
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
+    PromptKey.STALL: frozenset({"task_id", "minutes"}),
+    PromptKey.SILENT: frozenset({"minutes"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
