@@ -1,11 +1,13 @@
 """Structure rules for the package, checked by parsing its source, plus the generic-only scan."""
 
 import ast
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tokenize
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
@@ -49,6 +51,19 @@ RANK = {
 }
 
 EXTENSION_PACKAGES = ("harnesses", "routes")
+EXTENSION_IMPORTS = frozenset(
+    {"types", "config", "usage", "model", "harnesses.base", "routes.base"}
+)
+MCP_SERVER_FORBIDDEN = frozenset({"machine", "store", "control", "supervisor"})
+MACHINE_IMPORTS = frozenset({"types", "config", "model", "usage", "modes"})
+MACHINE_STDLIB = frozenset(
+    {"dataclasses", "typing", "typing_extensions", "collections.abc", "enum"}
+)
+STATUS_OWNERS = frozenset({"Task", "ThreadState", "replace"})
+STATUS_FIELDS = frozenset({"status", "phase"})
+UNSCOPED_TASKS = frozenset({"create_task", "ensure_future"})
+MUTABLE = frozenset({"list", "dict", "set"})
+NOT_EXHAUSTIVE = "match does not end in case _: assert_never(subject)"
 HEAVY = frozenset({"acp", "claude_agent_sdk", "jsonschema", "mcp", "psutil", "pydantic"})
 
 HARNESS_NAME = re.compile(
@@ -57,28 +72,22 @@ HARNESS_NAME = re.compile(
 WORD = re.compile(r"[A-Za-z][a-z]*[,.;:!?]?")
 PROSE_MIN_WORDS = 3
 
-URL_HOST = re.compile(r"https?://(\[[^\]\s]*\]|[^/\s:\"'<>)\]]+)")
-EXAMPLE_HOST = re.compile(
-    r"localhost|127\.0\.0\.1|\[::1\]|([\w-]+\.)*example\.(com|org|net)"
-    r"|([\w-]+\.)+(example|test|invalid|localhost)",
-    re.IGNORECASE,
-)
-GENERIC_PATTERNS = (
-    ("internal model id", re.compile(r"\binternal/[A-Za-z0-9]")),
-    (
-        "credential-looking value",
-        re.compile(
-            r"\bsk-[A-Za-z0-9_-]{20,}"
-            r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"
-            r"|\bxox[abprs]-[A-Za-z0-9-]{10,}"
-            r"|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}|\bhf_[A-Za-z0-9]{30,}"
-            r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-            r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."
-            r"|\b(?i:api[_-]?key|secret|token|password)\b[\"']?\s*[:=]\s*[\"']"
-            r"(?![A-Z][A-Z0-9_]*[\"'])(?!\$)[^\"'\s]{8,}[\"']"
-        ),
+GENERIC: dict[str, re.Pattern[str]] = {
+    "URL to a non-example host": re.compile(
+        r"https?://(?!(localhost|127\.0\.0\.1|([\w-]+\.)*example\.com)(?![\w.-]))"
     ),
-)
+    "internal model id": re.compile(r"\binternal/[A-Za-z0-9]"),
+    "credential-looking value": re.compile(
+        r"\bsk-[A-Za-z0-9_-]{20,}"
+        r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"
+        r"|\bxox[abprs]-[A-Za-z0-9-]{10,}"
+        r"|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}|\bhf_[A-Za-z0-9]{30,}"
+        r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+        r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."
+        r"|\b(?i:api[_-]?key|secret|token|password)\b[\"']?\s*[:=]\s*[\"']"
+        r"(?![A-Z][A-Z0-9_]*[\"'])(?!\$)[^\"'\s]{8,}[\"']"
+    ),
+}
 GENERIC_SKIP = frozenset({"uv.lock", "tests/test_structure.py"})
 SKIP_DIRS = frozenset({"__pycache__", "build", "dist"})
 
@@ -157,16 +166,106 @@ def wiring_violations(root: Path) -> list[str]:
             and not own_package
         ):
             out.append(f"{src} imports {dst}; only registry and {package}/ may")
+        src_package = src.partition(".")[0]
+        if (
+            src_package in EXTENSION_PACKAGES
+            and dst not in EXTENSION_IMPORTS
+            and package != src_package
+        ):
+            out.append(f"{src} imports {dst}; {src_package}/ may not")
+        if src == "mcp_server" and dst in MCP_SERVER_FORBIDDEN:
+            out.append(f"mcp_server imports {dst}; it stays a thin layer")
     return out
+
+
+def external_imports(tree: ast.Module) -> Iterator[tuple[int, str]]:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            yield from ((node.lineno, alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            yield node.lineno, node.module
+
+
+def machine_violations(root: Path) -> list[str]:
+    path = root / "machine.py"
+    if not path.exists():
+        return []
+    tree = ast.parse(path.read_text())
+    out = [
+        f"machine.py imports {dst}; it may import only {sorted(MACHINE_IMPORTS)}"
+        for dst in sorted(imports("machine", tree, set(modules(root))) - MACHINE_IMPORTS)
+    ]
+    out += [
+        f"machine.py:{line}: imports {name}"
+        for line, name in external_imports(tree)
+        if name.partition(".")[0] != TOP and name not in MACHINE_STDLIB
+    ]
+    out += [
+        f"machine.py:{node.lineno}: async code"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef | ast.Await | ast.AsyncFor | ast.AsyncWith)
+    ]
+    return out
+
+
+def call_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else None
+
+
+def is_asyncio_spawn(node: ast.AST) -> bool:
+    if isinstance(node, ast.Attribute):
+        return (
+            isinstance(node.value, ast.Name)
+            and node.value.id == "asyncio"
+            and node.attr in UNSCOPED_TASKS
+        )
+    return (
+        isinstance(node, ast.ImportFrom)
+        and node.module == "asyncio"
+        and any(alias.name in UNSCOPED_TASKS for alias in node.names)
+    )
+
+
+def call_violations(root: Path) -> list[str]:
+    out = []
+    for rel, tree in sources(root):
+        for node in ast.walk(tree):
+            if (
+                rel != "machine.py"
+                and isinstance(node, ast.Call)
+                and call_name(node) in STATUS_OWNERS
+                and any(k.arg in STATUS_FIELDS for k in node.keywords)
+            ):
+                out.append(f"{rel}:{node.lineno}: status or phase set outside machine.py")
+            if is_asyncio_spawn(node):
+                out.append(f"{rel}:{getattr(node, 'lineno', 0)}: unscoped task; use TaskGroup")
+        if rel != "registry.py":
+            out += [
+                f"{rel}:{line}: imports importlib; only registry may"
+                for line, name in external_imports(tree)
+                if name.partition(".")[0] == "importlib"
+            ]
+    return out
+
+
+def comment_violations(root: Path) -> list[str]:
+    return [
+        f"{path.relative_to(root).as_posix()}:{token.start[0]}: comment"
+        for path in sorted(root.rglob("*.py"))
+        for token in tokenize.generate_tokens(io.StringIO(path.read_text()).readline)
+        if token.type == tokenize.COMMENT
+    ]
 
 
 def init_violations(root: Path) -> list[str]:
-    out = []
-    for rel, tree in sources(root):
-        body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
-        if rel.endswith("__init__.py") and body:
-            out.append(f"{rel}: holds code")
-    return out
+    return [
+        f"{path.relative_to(root).as_posix()}: not empty"
+        for path in sorted(root.rglob("__init__.py"))
+        if path.read_text().strip()
+    ]
 
 
 def docstrings(tree: ast.Module) -> set[int]:
@@ -226,6 +325,45 @@ def is_strict_dataclass(decorator: ast.expr) -> bool:
     )
 
 
+def mutable_fields(node: ast.ClassDef) -> list[str]:
+    return [
+        field.target.id
+        for field in node.body
+        if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
+        if any(
+            isinstance(part, ast.Name) and part.id in MUTABLE for part in ast.walk(field.annotation)
+        )
+    ]
+
+
+def is_strict_model(node: ast.ClassDef) -> bool:
+    for statement in node.body:
+        if not (
+            isinstance(statement, ast.Assign)
+            and any(is_named(target, "model_config") for target in statement.targets)
+        ):
+            continue
+        value = statement.value
+        if isinstance(value, ast.Call):
+            settings = {k.arg: k.value for k in value.keywords}
+        elif isinstance(value, ast.Dict):
+            settings = {
+                key.value: item
+                for key, item in zip(value.keys, value.values, strict=True)
+                if isinstance(key, ast.Constant)
+            }
+        else:
+            return False
+        frozen, extra = settings.get("frozen"), settings.get("extra")
+        return (
+            isinstance(frozen, ast.Constant)
+            and frozen.value is True
+            and isinstance(extra, ast.Constant)
+            and extra.value == "forbid"
+        )
+    return False
+
+
 def dataclass_violations(root: Path) -> list[str]:
     out = []
     for rel, tree in sources(root):
@@ -236,6 +374,19 @@ def dataclass_violations(root: Path) -> list[str]:
                 target = decorator.func if isinstance(decorator, ast.Call) else decorator
                 if is_named(target, "dataclass") and not is_strict_dataclass(decorator):
                     out.append(f"{rel}:{node.lineno}: {node.name} is not frozen, kw_only, slots")
+            is_record = any(
+                is_named(d.func if isinstance(d, ast.Call) else d, "dataclass")
+                for d in node.decorator_list
+            )
+            if is_record:
+                out += [
+                    f"{rel}:{node.lineno}: {node.name}.{name} is mutable"
+                    for name in mutable_fields(node)
+                ]
+            if any(is_named(base, "BaseModel") for base in node.bases) and not is_strict_model(
+                node
+            ):
+                out.append(f"{rel}:{node.lineno}: {node.name} is not frozen with extra forbid")
     return out
 
 
@@ -245,16 +396,19 @@ def ends_in_assert_never(match: ast.Match) -> bool:
     if not isinstance(pattern, ast.MatchAs) or pattern.pattern or pattern.name or last.guard:
         return False
     only = last.body[0] if len(last.body) == 1 else None
+    if not (isinstance(only, ast.Expr) and isinstance(only.value, ast.Call)):
+        return False
+    call = only.value
     return (
-        isinstance(only, ast.Expr)
-        and isinstance(only.value, ast.Call)
-        and is_named(only.value.func, "assert_never")
+        is_named(call.func, "assert_never")
+        and len(call.args) == 1
+        and ast.dump(call.args[0]) == ast.dump(match.subject)
     )
 
 
 def match_violations(root: Path) -> list[str]:
     return [
-        f"{rel}:{node.lineno}: match does not end in case _: assert_never(...)"
+        f"{rel}:{node.lineno}: {NOT_EXHAUSTIVE}"
         for rel, tree in sources(root)
         for node in ast.walk(tree)
         if isinstance(node, ast.Match) and not ends_in_assert_never(node)
@@ -286,39 +440,25 @@ def project_files(root: Path) -> Iterator[tuple[str, str]]:
             yield path.relative_to(root).as_posix(), text
 
 
-def generic_hits(line: str) -> list[str]:
-    hits = [label for label, pattern in GENERIC_PATTERNS if pattern.search(line)]
-    if any(not EXAMPLE_HOST.fullmatch(host) for host in URL_HOST.findall(line)):
-        hits.append("URL to a non-example host")
-    return hits
-
-
-def generic_violations(root: Path) -> list[str]:
+def leaks(
+    root: Path, patterns: Mapping[str, re.Pattern[str]], skip: frozenset[str] = frozenset()
+) -> list[str]:
     return [
         f"{rel}:{number}: {label}"
         for rel, text in project_files(root)
-        if rel not in GENERIC_SKIP
+        if rel not in skip
         for number, line in enumerate(text.splitlines(), 1)
-        for label in generic_hits(line)
-    ]
-
-
-def load_patterns(path: Path) -> list[tuple[int, re.Pattern[str]]]:
-    return [
-        (number, re.compile(line))
-        for number, line in enumerate(path.read_text().splitlines(), 1)
-        if line.strip() and not line.startswith("#")
-    ]
-
-
-def private_violations(root: Path, patterns: list[tuple[int, re.Pattern[str]]]) -> list[str]:
-    return [
-        f"{rel}:{number}: private pattern on line {pattern_line}"
-        for rel, text in project_files(root)
-        for number, line in enumerate(text.splitlines(), 1)
-        for pattern_line, pattern in patterns
+        for label, pattern in patterns.items()
         if pattern.search(line)
     ]
+
+
+def load_patterns(path: Path) -> dict[str, re.Pattern[str]]:
+    return {
+        f"private pattern on line {number}": re.compile(line)
+        for number, line in enumerate(path.read_text().splitlines(), 1)
+        if line.strip() and not line.startswith("#")
+    }
 
 
 def write_tree(root: Path, files: Mapping[str, str]) -> Path:
@@ -336,6 +476,9 @@ PACKAGE_CHECKS: dict[str, Checker] = {
     "strings": string_violations,
     "dataclasses": dataclass_violations,
     "matches": match_violations,
+    "machine": machine_violations,
+    "calls": call_violations,
+    "comments": comment_violations,
 }
 
 
@@ -408,8 +551,8 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
     "code in an init": (
         init_violations,
         {"harnesses/__init__.py": "from .base import Harness\n"},
-        {"harnesses/__init__.py": '"""Harness classes."""\n'},
-        ["harnesses/__init__.py: holds code"],
+        {"harnesses/__init__.py": ""},
+        ["harnesses/__init__.py: not empty"],
     ),
     "harness name in core": (
         string_violations,
@@ -448,13 +591,92 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
         match_violations,
         {"machine.py": "match x:\n    case 1:\n        pass\n    case _:\n        pass\n"},
         {"machine.py": EXHAUSTIVE},
-        ["machine.py:1: match does not end in case _: assert_never(...)"],
+        [f"machine.py:1: {NOT_EXHAUSTIVE}"],
     ),
     "guarded wildcard": (
         match_violations,
         {"machine.py": "match x:\n    case _ if y:\n        assert_never(x)\n"},
         {"machine.py": EXHAUSTIVE},
-        ["machine.py:1: match does not end in case _: assert_never(...)"],
+        [f"machine.py:1: {NOT_EXHAUSTIVE}"],
+    ),
+    "assert_never on part of the subject": (
+        match_violations,
+        {"machine.py": "match a, b:\n    case _:\n        assert_never(b)\n"},
+        {"machine.py": "match a, b:\n    case _:\n        assert_never((a, b))\n"},
+        [f"machine.py:1: {NOT_EXHAUSTIVE}"],
+    ),
+    "impure machine": (
+        machine_violations,
+        {
+            "store.py": "",
+            "machine.py": "import time\nfrom delegate import store\nasync def f():\n    pass\n",
+        },
+        {"machine.py": "from dataclasses import replace\nfrom delegate import model\n"},
+        [
+            "machine.py imports store; it may import only "
+            "['config', 'model', 'modes', 'types', 'usage']",
+            "machine.py:1: imports time",
+            "machine.py:3: async code",
+        ],
+    ),
+    "status set outside machine": (
+        call_violations,
+        {"store.py": 'def f(task):\n    return replace(task, status="failed")\n'},
+        {
+            "store.py": 'def f():\n    return Usage(status="complete")\n',
+            "machine.py": 'def f(task):\n    return replace(task, status="failed")\n',
+        },
+        ["store.py:2: status or phase set outside machine.py"],
+    ),
+    "unscoped asyncio task": (
+        call_violations,
+        {"supervisor.py": "async def f(c):\n    asyncio.create_task(c)\n"},
+        {"supervisor.py": "async def f(c, tg):\n    tg.create_task(c)\n"},
+        ["supervisor.py:2: unscoped task; use TaskGroup"],
+    ),
+    "importlib outside registry": (
+        call_violations,
+        {"delegate.py": "import importlib\n"},
+        {"registry.py": "import importlib\n"},
+        ["delegate.py:1: imports importlib; only registry may"],
+    ),
+    "comment in the package": (
+        comment_violations,
+        {"store.py": "x = 1  # noqa: E501\n"},
+        {"store.py": 'x = "# not a comment"\n'},
+        ["store.py:1: comment"],
+    ),
+    "harness module imports the store": (
+        wiring_violations,
+        {"store.py": "", "harnesses/codex.py": "from delegate import store\n"},
+        {
+            "harnesses/base.py": "",
+            "routes/base.py": "",
+            "harnesses/codex.py": "from delegate import types\nfrom . import base\n",
+            "routes/native.py": "from delegate.harnesses import base\n",
+        },
+        ["harnesses.codex imports store; harnesses/ may not"],
+    ),
+    "mcp server imports the machine": (
+        wiring_violations,
+        {"machine.py": "", "mcp_server.py": "from delegate.machine import step\n"},
+        {"delegate.py": "", "mcp_server.py": "from delegate import delegate\n"},
+        ["mcp_server imports machine; it stays a thin layer"],
+    ),
+    "mutable record field": (
+        dataclass_violations,
+        {"model.py": STRICT.replace("x: int", "x: tuple[list[str], ...]")},
+        {"model.py": STRICT.replace("x: int", "x: Mapping[str, tuple[str, ...]]")},
+        ["model.py:2: A.x is mutable"],
+    ),
+    "loose pydantic model": (
+        dataclass_violations,
+        {"config.py": 'class M(BaseModel):\n    model_config = ConfigDict(extra="forbid")\n'},
+        {
+            "config.py": "class M(BaseModel):\n"
+            '    model_config = ConfigDict(frozen=True, extra="forbid")\n'
+        },
+        ["config.py:1: M is not frozen with extra forbid"],
     ),
 }
 
@@ -492,14 +714,14 @@ def test_help_loads_no_runtime_dependency() -> None:
 
 
 def test_project_has_no_generic_leaks() -> None:
-    assert generic_violations(PROJECT) == []
+    assert leaks(PROJECT, GENERIC, GENERIC_SKIP) == []
 
 
 def test_project_has_no_private_leaks() -> None:
     patterns_file = os.environ.get("DG_PRIVATE_PATTERNS")
     if not patterns_file:
         pytest.skip("DG_PRIVATE_PATTERNS is not set")
-    assert private_violations(PROJECT, load_patterns(Path(patterns_file))) == []
+    assert leaks(PROJECT, load_patterns(Path(patterns_file))) == []
 
 
 def test_generic_scan_reports_planted_leaks_without_their_values(tmp_path: Path) -> None:
@@ -517,21 +739,21 @@ def test_generic_scan_reports_planted_leaks_without_their_values(tmp_path: Path)
         "README.md": 'token: "EXAMPLE_TOKEN"\n',
         "uv.lock": 'source = { registry = "https://pypi.org/simple" }\n',
     }
-    assert generic_violations(write_tree(tmp_path / "bad", bad)) == [
+    assert leaks(write_tree(tmp_path / "bad", bad), GENERIC, GENERIC_SKIP) == [
         "README.md:1: credential-looking value",
         "delegate/routes/x.py:1: credential-looking value",
         "examples/config.toml:1: URL to a non-example host",
         "tests/fixtures/x/run.jsonl:1: internal model id",
     ]
-    assert generic_violations(write_tree(tmp_path / "fixed", fixed)) == []
+    assert leaks(write_tree(tmp_path / "fixed", fixed), GENERIC, GENERIC_SKIP) == []
 
 
 def test_private_scan_reports_planted_leaks(tmp_path: Path) -> None:
     patterns = write_tree(tmp_path, {"patterns.txt": "# hosts\n\nacme-secret-host\n"})
     root = tmp_path / "project"
     write_tree(root, {"uv.lock": "url = acme-secret-host\n", "README.md": "generic\n"})
-    assert private_violations(root, load_patterns(patterns / "patterns.txt")) == [
+    assert leaks(root, load_patterns(patterns / "patterns.txt")) == [
         "uv.lock:1: private pattern on line 3"
     ]
     (root / "uv.lock").write_text("url = example.com\n")
-    assert private_violations(root, load_patterns(patterns / "patterns.txt")) == []
+    assert leaks(root, load_patterns(patterns / "patterns.txt")) == []
