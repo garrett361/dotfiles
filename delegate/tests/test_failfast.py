@@ -203,3 +203,202 @@ def test_invalid_config_limits_are_refused(world: World, setting: str) -> None:
     result = owner.dg("config", "check")
     assert result.code == 5, result
     assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Validate all requests before route price discovery writes its cache"
+)
+@pytest.mark.parametrize("batch", [False, True])
+def test_invalid_request_never_discovers_prices(
+    world: World, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.delegate import DelegateRequest, Services, delegate, delegate_many
+    from delegate.types import Refusal
+
+    store, deps, task = in_process(world, "unused", lambda: 1.0)
+    owner = store.thread(task.thread_id).owner
+    route = deps.routes["native"]
+    seen = []
+    monkeypatch.setattr(route, "prices", lambda: seen.append("prices") or {})
+    services = Services(
+        config=deps.config,
+        store=store,
+        harnesses=deps.harnesses,
+        routes=deps.routes,
+        spawn=lambda _: False,
+        environ=world.env,
+    )
+    valid = DelegateRequest(brief="unused", title="unused", cwd=world.root, target="fake")
+    invalid = replace(valid, skills=("missing",))
+    before = snapshot(world)
+    result = asyncio.run(
+        delegate_many((valid, invalid), owner=owner, services=services)
+        if batch
+        else delegate(invalid, owner=owner, services=services)
+    )
+    assert isinstance(result, Refusal)
+    assert seen == []
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Validate reply arguments before status can mutate a lost task"
+)
+@pytest.mark.parametrize(
+    "command,args",
+    [
+        ("answer", ("--option", "purple")),
+        ("answer", ("--request", "missing")),
+        ("approve", ("--request", "missing")),
+        ("deny", ("--request", "missing")),
+    ],
+)
+def test_invalid_reply_does_not_change_task(
+    world: World, command: str, args: tuple[str, ...]
+) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.types import Question, RequestId
+
+    store, _, task = in_process(world, "unused", lambda: 1.0)
+    store.save(
+        replace(
+            task,
+            status="waiting",
+            supervisor=replace(task.supervisor, pid=99999999),
+            pending=(Question(request_id=RequestId("q"), text="Pick", choices=("red", "blue")),),
+        )
+    )
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg(command, task.id, *args, input="unused")
+    assert result.code in (2, 5)
+    assert snapshot(world) == before
+    assert args[-1] in result.json["error"]["message"]
+    parses(result.json["error"]["next"])
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Validate route names and endpoints while loading configuration"
+)
+@pytest.mark.parametrize(
+    "entry",
+    [
+        '[routes."../escape"]\nkind = "direct"',
+        '[routes.bad]\nkind = "direct"\nupstream = "invalid"',
+        '[routes.bad]\nkind = "direct"\nupstream = "https://example.com:invalid"',
+        '[routes.native]\nkind = "direct"',
+        '[routes.bad]\nkind = "gemini-translator"',
+    ],
+)
+def test_invalid_route_configuration_is_refused(world: World, entry: str) -> None:
+    path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    path.write_text(path.read_text() + "\n" + entry + "\n")
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("config", "check")
+    assert result.code == 5, result
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Refuse nonfinite and negative local price rates before creating tasks"
+)
+@pytest.mark.parametrize("price", ["-1", "nan", "inf"])
+def test_invalid_price_rates_are_refused(world: World, price: str) -> None:
+    path = world.root / "prices.toml"
+    path.write_text(f"[scripted]\ninput = {price}\noutput = 1\n")
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(
+        config.read_text().replace('model = "scripted"', 'model = "scripted"\nroute = "priced"')
+        + f'\n[routes.priced]\nkind = "direct"\nprices = "{path}"\n'
+    )
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("delegate", "fake", input="unused")
+    assert result.code in (2, 5), result
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Validate MCP message slices before status mutates task records"
+)
+def test_mcp_invalid_messages_do_not_change_task(world: World) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+    from test_mcp import connected, text
+
+    store, _, task = in_process(world, "unused", lambda: 1.0)
+    store.save(replace(task, supervisor=replace(task.supervisor, pid=99999999)))
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            before = snapshot(world)
+            result = await client.call_tool("task_status", {"taskId": task.id, "messages": "::0"})
+            assert result.is_error, text(result)
+            assert snapshot(world) == before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "flag,content",
+    [
+        ("--brief-file", " "),
+        ("--output-schema", "not-json"),
+        ("--output-schema", "[]"),
+        ("--output-schema", '{"type":"bad"}'),
+    ],
+)
+def test_invalid_file_contents_are_read_only(world: World, flag: str, content: str) -> None:
+    path = world.root / "input"
+    path.write_text(content)
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("delegate", "fake", flag, str(path), input="unused")
+    assert result.code == 2, result
+    assert snapshot(world) == before
+    parses(result.json["error"]["next"])
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Reject explicit empty titles instead of replacing them with defaults"
+)
+def test_empty_title_is_refused(world: World) -> None:
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("delegate", "fake", "--title", "", input="unused")
+    assert result.code == 2
+    assert snapshot(world) == before
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Reject unknown MCP arguments and explicitly empty directory and title values",
+)
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("capabilities", {"typo": True}),
+        ("delegate_task", {"task": "unused", "target": "fake", "cwd": ""}),
+        ("delegate_task", {"task": "unused", "target": "fake", "title": ""}),
+    ],
+)
+def test_mcp_rejects_ignored_arguments(world: World, tool: str, args: dict) -> None:
+    from test_mcp import connected, text
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            before = snapshot(world)
+            result = await client.call_tool(tool, args)
+            assert result.is_error, text(result)
+            assert snapshot(world) == before
+
+    asyncio.run(scenario())
