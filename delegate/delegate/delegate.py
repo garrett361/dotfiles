@@ -169,6 +169,24 @@ def config_issues(config: Config, harnesses: Harnesses) -> tuple[ConfigIssue, ..
             for name, target in config.targets.items()
             if target.harness not in harnesses
         ),
+        *(
+            issue
+            for target in config.targets.values()
+            for issue in target_option_issues(target, harnesses)
+        ),
+    )
+
+
+def target_option_issues(target: Target, harnesses: Harnesses) -> tuple[ConfigIssue, ...]:
+    harness = harnesses.get(target.harness)
+    if harness is None:
+        return ()
+    return tuple(
+        ConfigIssue(
+            kind="invalid_value", where=f"targets.{target.name}.options.{name}", detail=name
+        )
+        for name in target.options
+        if not harness.worker.accepts_option(name)
     )
 
 
@@ -505,13 +523,13 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         except (OSError, ValueError):
             return Refusal(kind="bad_arguments", fields={"detail": f"routes.{target.route}.prices"})
     harness = harnesses[target.harness]
-    unknown_options = set(target.options) - harness.worker.option_names
-    if unknown_options:
-        supplied = ", ".join(sorted(unknown_options))
-        accepted = ", ".join(sorted(harness.worker.option_names))
+    option_issues = target_option_issues(target, harnesses)
+    if option_issues:
+        problem = render_issue(
+            option_issues[0], audience_harness=None, prompts_dir=config.prompts_dir
+        )
         return Refusal(
-            kind="bad_arguments",
-            fields={"detail": f"{supplied}: {accepted}"},
+            kind="config_invalid", fields={"path": str(config_path(environ)), "problem": problem}
         )
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None

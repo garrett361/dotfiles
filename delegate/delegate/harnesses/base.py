@@ -116,6 +116,9 @@ class WorkerRole(ABC):
     option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
 
+    def accepts_option(self, name: str) -> bool:
+        return name in self.option_names
+
     @abstractmethod
     def capabilities(self, version: str) -> WorkerCapabilities: ...
 

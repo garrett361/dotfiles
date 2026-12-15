@@ -1095,8 +1095,8 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
-    from delegate.config import ConfigIssue, check_config, config_path
-    from delegate.delegate import target_effort_issues
+    from delegate.config import check_config, config_path
+    from delegate.delegate import config_issues, target_effort_issues
     from delegate.prompts.render import override_issues, render_issue
 
     config, issues = check_config(environ=environ)
@@ -1105,13 +1105,11 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
         routes = registry.routes(config, environ)
         issues = (
             *issues,
-            *(
-                ConfigIssue(kind="unknown_harness", where=f"targets.{name}", detail=target.harness)
-                for name, target in config.targets.items()
-                if target.harness not in harnesses
-            ),
+            *config_issues(config, harnesses),
             *target_effort_issues(config, harnesses, routes),
         )
+    if any(issue.kind == "invalid_value" for issue in issues):
+        config = None
     if config is not None:
         template_problems = override_issues(config.prompts_dir)
         if template_problems:

@@ -783,6 +783,10 @@ class MethodSteering(Steering):
 class AcpWorker(WorkerRole):
     """An ACP harness's worker role; subclasses name the command and the harness's own rules."""
 
+    @override
+    def accepts_option(self, name: str) -> bool:
+        return name.endswith(PASS_SUFFIX) or super().accepts_option(name)
+
     harness: str
     failed_stops: frozenset[str] = frozenset({"refusal"})
 
