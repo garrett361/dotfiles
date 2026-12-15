@@ -1,1 +1,1 @@
-"""Per-turn usage records, pricing and totals."""
+"""Pricing and usage totals over the per-turn Usage records defined in types."""

@@ -74,7 +74,8 @@ PROSE_MIN_WORDS = 3
 
 GENERIC: dict[str, re.Pattern[str]] = {
     "URL to a non-example host": re.compile(
-        r"https?://(?!(localhost|127\.0\.0\.1|([\w-]+\.)*example\.com)(?![\w.-]))"
+        r"(?i)\b[a-z][a-z0-9+.-]*://(?!(localhost|127\.0\.0\.1|([\w-]+\.)*example\.com"
+        r"|pypi\.org|files\.pythonhosted\.org)(?![\w.-]))"
     ),
     "internal model id": re.compile(r"\binternal/[A-Za-z0-9]"),
     "credential-looking value": re.compile(
@@ -84,12 +85,12 @@ GENERIC: dict[str, re.Pattern[str]] = {
         r"|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}|\bhf_[A-Za-z0-9]{30,}"
         r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
         r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."
-        r"|\b(?i:api[_-]?key|secret|token|password)\b[\"']?\s*[:=]\s*[\"']"
+        r"|(?<![A-Za-z0-9])(?i:api[_-]?key|secret|token|password)\b[\"']?\s*[:=]\s*[\"']"
         r"(?![A-Z][A-Z0-9_]*[\"'])(?!\$)[^\"'\s]{8,}[\"']"
     ),
 }
-GENERIC_SKIP = frozenset({"uv.lock", "tests/test_structure.py"})
-SKIP_DIRS = frozenset({"__pycache__", "build", "dist"})
+GENERIC_SKIP = frozenset({"tests/test_structure.py"})
+MODEL_DECORATORS = frozenset({"tool", "prompt", "resource"})
 
 Checker = Callable[[Path], list[str]]
 
@@ -242,6 +243,12 @@ def call_violations(root: Path) -> list[str]:
                 out.append(f"{rel}:{node.lineno}: status or phase set outside machine.py")
             if is_asyncio_spawn(node):
                 out.append(f"{rel}:{getattr(node, 'lineno', 0)}: unscoped task; use TaskGroup")
+            if (
+                rel != "registry.py"
+                and isinstance(node, ast.Call)
+                and is_named(node.func, "__import__")
+            ):
+                out.append(f"{rel}:{node.lineno}: imports by name; only registry may")
         if rel != "registry.py":
             out += [
                 f"{rel}:{line}: imports importlib; only registry may"
@@ -278,13 +285,25 @@ def docstrings(tree: ast.Module) -> set[int]:
     return found
 
 
+def regex_sources(tree: ast.Module) -> set[int]:
+    return {
+        id(node.args[0])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and is_named(node.func.value, "re")
+        and node.func.attr == "compile"
+        and node.args
+    }
+
+
 def string_literals(tree: ast.Module) -> Iterator[tuple[int, str]]:
-    skip = docstrings(tree)
+    skip = docstrings(tree) | regex_sources(tree)
     for node in ast.walk(tree):
         if id(node) in skip:
             continue
         if isinstance(node, ast.JoinedStr):
-            skip.update(id(child) for child in ast.walk(node))
+            skip.update(id(part) for part in node.values if isinstance(part, ast.Constant))
             parts = [v.value if isinstance(v, ast.Constant) else " {} " for v in node.values]
             yield node.lineno, "".join(str(part) for part in parts)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -293,6 +312,28 @@ def string_literals(tree: ast.Module) -> Iterator[tuple[int, str]]:
 
 def is_prose(text: str) -> bool:
     return sum(bool(WORD.fullmatch(token)) for token in text.split()) >= PROSE_MIN_WORDS
+
+
+def is_model_decorator(decorator: ast.expr) -> bool:
+    return (
+        isinstance(decorator, ast.Call)
+        and isinstance(decorator.func, ast.Attribute)
+        and decorator.func.attr in MODEL_DECORATORS
+    )
+
+
+def docstring_violations(tree: ast.Module) -> Iterator[tuple[int, str]]:
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Name) and node.id == "__doc__") or (
+            isinstance(node, ast.Attribute) and node.attr == "__doc__"
+        ):
+            yield node.lineno, "__doc__ reaches a model"
+        if (
+            isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and ast.get_docstring(node) is not None
+            and any(is_model_decorator(d) for d in node.decorator_list)
+        ):
+            yield node.lineno, f"docstring of {node.name} becomes a model-facing description"
 
 
 def string_violations(root: Path) -> list[str]:
@@ -306,6 +347,7 @@ def string_violations(root: Path) -> list[str]:
                 out.append(f"{rel}:{line}: harness name in {text[:60]!r}")
             if is_prose(text):
                 out.append(f"{rel}:{line}: prose-like literal {text[:60]!r}")
+        out += [f"{rel}:{line}: {problem}" for line, problem in docstring_violations(tree)]
     return out
 
 
@@ -364,20 +406,32 @@ def is_strict_model(node: ast.ClassDef) -> bool:
     return False
 
 
+def dataclass_names(tree: ast.Module) -> set[str]:
+    return {"dataclass"} | {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "dataclasses"
+        for alias in node.names
+        if alias.name == "dataclass" and alias.asname
+    }
+
+
 def dataclass_violations(root: Path) -> list[str]:
     out = []
     for rel, tree in sources(root):
+        names = dataclass_names(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
                 continue
+            is_record = False
             for decorator in node.decorator_list:
                 target = decorator.func if isinstance(decorator, ast.Call) else decorator
-                if is_named(target, "dataclass") and not is_strict_dataclass(decorator):
-                    out.append(f"{rel}:{node.lineno}: {node.name} is not frozen, kw_only, slots")
-            is_record = any(
-                is_named(d.func if isinstance(d, ast.Call) else d, "dataclass")
-                for d in node.decorator_list
-            )
+                if any(is_named(target, name) for name in names):
+                    is_record = True
+                    if not is_strict_dataclass(decorator):
+                        out.append(
+                            f"{rel}:{node.lineno}: {node.name} is not frozen, kw_only, slots"
+                        )
             if is_record:
                 out += [
                     f"{rel}:{node.lineno}: {node.name}.{name} is mutable"
@@ -429,15 +483,22 @@ def heavy_loaded(code: str) -> set[str]:
 
 
 def project_files(root: Path) -> Iterator[tuple[str, str]]:
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS)
-        for filename in sorted(filenames):
-            path = Path(dirpath, filename)
-            try:
-                text = path.read_text()
-            except UnicodeDecodeError:
-                continue
-            yield path.relative_to(root).as_posix(), text
+    listed = subprocess.run(
+        ["git", "ls-files", "-co", "--exclude-standard", "-z"],
+        capture_output=True,
+        text=True,
+        cwd=root,
+    )
+    if listed.returncode == 0:
+        rels = sorted(rel for rel in listed.stdout.split("\0") if rel)
+    else:
+        rels = sorted(
+            path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()
+        )
+    for rel in rels:
+        path = root / rel
+        if path.is_file():
+            yield rel, path.read_text(errors="replace")
 
 
 def leaks(
@@ -447,10 +508,14 @@ def leaks(
         f"{rel}:{number}: {label}"
         for rel, text in project_files(root)
         if rel not in skip
-        for number, line in enumerate(text.splitlines(), 1)
+        for number, line in enumerate([rel, *text.splitlines()])
         for label, pattern in patterns.items()
         if pattern.search(line)
     ]
+
+
+def generic_patterns() -> dict[str, re.Pattern[str]]:
+    return {**GENERIC, "home path": re.compile(re.escape(str(Path.home())))}
 
 
 def load_patterns(path: Path) -> dict[str, re.Pattern[str]]:
@@ -575,6 +640,33 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
         {"harnesses/claude.py": 'FLAGS = ("--print", "--output-format", "stream-json")\n'},
         ["harnesses/claude.py:1: prose-like literal 'You are a careful worker'"],
     ),
+    "prose inside an f-string field": (
+        string_violations,
+        {"store.py": "def f(t):\n    return f\"{t or 'no result was found'}\"\n"},
+        {"store.py": "def f(t):\n    return f\"{t or 'none'}\"\n"},
+        ["store.py:2: prose-like literal 'no result was found'"],
+    ),
+    "prose kept out of a regex": (
+        string_violations,
+        {"harnesses/codex.py": 'TEXT = "turn was interrupted"\nPATTERN = re.compile(TEXT)\n'},
+        {"harnesses/codex.py": 'PATTERN = re.compile("turn was interrupted")\n'},
+        ["harnesses/codex.py:1: prose-like literal 'turn was interrupted'"],
+    ),
+    "help text from a docstring": (
+        string_violations,
+        {"cli.py": "def build():\n    return ArgumentParser(description=__doc__)\n"},
+        {"cli.py": "def build(help_text):\n    return ArgumentParser(description=help_text)\n"},
+        ["cli.py:2: __doc__ reaches a model"],
+    ),
+    "tool description from a docstring": (
+        string_violations,
+        {"mcp_server.py": '@server.tool()\ndef delegate_task():\n    """Start a worker."""\n'},
+        {
+            "mcp_server.py": "@server.tool(description=text)\ndef delegate_task():\n    pass\n",
+            "store.py": 'def save():\n    """Write a record."""\n',
+        },
+        ["mcp_server.py:2: docstring of delegate_task becomes a model-facing description"],
+    ),
     "plain dataclass": (
         dataclass_violations,
         {"types.py": "@dataclass\nclass A:\n    x: int\n"},
@@ -663,6 +755,21 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
         {"delegate.py": "", "mcp_server.py": "from delegate import delegate\n"},
         ["mcp_server imports machine; it stays a thin layer"],
     ),
+    "aliased dataclass": (
+        dataclass_violations,
+        {"types.py": "from dataclasses import dataclass as dc\n@dc\nclass A:\n    x: int\n"},
+        {
+            "types.py": "from dataclasses import dataclass as dc\n"
+            + STRICT.replace("@dataclass", "@dc")
+        },
+        ["types.py:3: A is not frozen, kw_only, slots"],
+    ),
+    "import by name outside registry": (
+        call_violations,
+        {"supervisor.py": "def f(n):\n    return __import__(n)\n"},
+        {"registry.py": "def f(n):\n    return __import__(n)\n"},
+        ["supervisor.py:2: imports by name; only registry may"],
+    ),
     "mutable record field": (
         dataclass_violations,
         {"model.py": STRICT.replace("x: int", "x: tuple[list[str], ...]")},
@@ -714,7 +821,7 @@ def test_help_loads_no_runtime_dependency() -> None:
 
 
 def test_project_has_no_generic_leaks() -> None:
-    assert leaks(PROJECT, GENERIC, GENERIC_SKIP) == []
+    assert leaks(PROJECT, generic_patterns(), GENERIC_SKIP) == []
 
 
 def test_project_has_no_private_leaks() -> None:
@@ -730,22 +837,31 @@ def test_generic_scan_reports_planted_leaks_without_their_values(tmp_path: Path)
         "examples/config.toml": 'upstream = "https://llm.acme-corp.dev/v1"\n',
         "tests/fixtures/x/run.jsonl": f'{{"model": "{internal_id}"}}\n',
         "delegate/routes/x.py": 'api_key = "sk-abcdefghijklmnopqrstuvwx"\n',
-        "README.md": 'token: "q8Zr2LmP0vXy7"\n',
+        "README.md": 'token: "q8Zr2LmP0vXy7"\nMY_API_KEY = "q8Zr2LmP0vXy7"\n',
+        "tests/test_x.py": f'CWD = "{Path.home()}/work"\nURL = "WSS://relay.acme-corp.dev"\n',
+        "uv.lock": 'source = { registry = "https://pypi.acme-corp.dev/simple" }\n',
+        f".hidden/{internal_id}.txt": "plain\n",
     }
     fixed = {
         "examples/config.toml": 'upstream = "https://llm.example.com/v1"\n',
         "tests/fixtures/x/run.jsonl": '{"base_url": "http://localhost:8080", "model": "opus"}\n',
         "delegate/routes/x.py": 'key_env = "EXAMPLE_API_KEY"\napi_key = "$EXAMPLE_API_KEY"\n',
         "README.md": 'token: "EXAMPLE_TOKEN"\n',
+        "tests/test_x.py": 'CWD = "~/work"\nURL = "wss://relay.example.com"\n',
         "uv.lock": 'source = { registry = "https://pypi.org/simple" }\n',
     }
-    assert leaks(write_tree(tmp_path / "bad", bad), GENERIC, GENERIC_SKIP) == [
+    assert leaks(write_tree(tmp_path / "bad", bad), generic_patterns(), GENERIC_SKIP) == [
+        f".hidden/{internal_id}.txt:0: internal model id",
         "README.md:1: credential-looking value",
+        "README.md:2: credential-looking value",
         "delegate/routes/x.py:1: credential-looking value",
         "examples/config.toml:1: URL to a non-example host",
         "tests/fixtures/x/run.jsonl:1: internal model id",
+        "tests/test_x.py:1: home path",
+        "tests/test_x.py:2: URL to a non-example host",
+        "uv.lock:1: URL to a non-example host",
     ]
-    assert leaks(write_tree(tmp_path / "fixed", fixed), GENERIC, GENERIC_SKIP) == []
+    assert leaks(write_tree(tmp_path / "fixed", fixed), generic_patterns(), GENERIC_SKIP) == []
 
 
 def test_private_scan_reports_planted_leaks(tmp_path: Path) -> None:

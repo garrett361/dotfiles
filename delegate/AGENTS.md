@@ -19,9 +19,9 @@ To also scan for your own private strings, set `DG_PRIVATE_PATTERNS` to a file o
 - A module imports only from a strictly lower rank in that file's `RANK` table, counting imports inside functions and under `if TYPE_CHECKING:`. A new module needs a rank there.
 - Only `cli` imports `registry`, the composition root. Only `registry` and modules in the same subpackage import a specific harness (`harnesses/<name>.py`) or route (`routes/<name>.py`); everything else uses `harnesses/base.py` and `routes/base.py`.
 - `__init__.py` files are empty.
-- No harness name in a string literal outside `harnesses/` and `prompts/`, and no prose-like literal (three or more words) outside `prompts/`. Docstrings are exempt; log lines use `key=value` fields.
+- No harness name in a string literal outside `harnesses/` and `prompts/`, and no prose-like literal (three or more words) outside `prompts/`. Docstrings are exempt unless they reach a model (`__doc__`, or a function decorated with an MCP `tool`, `prompt` or `resource`), and so is a literal passed directly to `re.compile`, for recognizing harness output; log lines use `key=value` fields.
 - Every dataclass is `@dataclass(frozen=True, kw_only=True, slots=True)`.
-- Every `match` ends in `case _: assert_never(subject)`, passing exactly the match subject; for a tuple subject, pass the whole tuple: `assert_never((state.phase, item))`.
+- Every `match` ends in `case _: assert_never(subject)`, passing exactly the match subject; for a tuple subject, pass the whole tuple: `assert_never((state.phase, item))`. Since `assert_never` needs a closed set, parse open protocol input into closed types (pydantic) before any `match`.
 - `dg --help` loads no runtime dependency: import them inside the function that needs them.
 
 ty treats warnings as errors and requires `@override`; on Python 3.11 import it from `typing_extensions`.
@@ -32,7 +32,7 @@ Everything a model or agent reads (the line that introduces a brief, delivered r
 
 ## Generic only, no secrets
 
-The repo is public. No endpoint hosts, key variable names, team headers, internal model ids or prices: those live in `~/.config/delegate/config.toml`, and live tests read them from there or the environment and skip when absent. Examples use `example.com` hosts and `EXAMPLE_` variable names. Configs name environment variables, never values; never print, log, record or put on a command line the value of a key or token.
+The repo is public. No endpoint hosts, key variable names, team headers, internal model ids or prices: those come from the user's environment. The user's `~/.config/delegate/config.toml` may itself be checked in and symlinked, so it holds no private values either; any value in it may be a `$NAME` reference to an environment variable, expanded only in memory. Live tests read private values from the environment and skip when absent. Examples use `example.com` hosts and `EXAMPLE_` variable names. Configs name environment variables, never values; never print, log, record or put on a command line the value of a key or token.
 
 ## Tests
 

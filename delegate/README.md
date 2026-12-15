@@ -14,6 +14,6 @@ UV_TOOL_DIR=~/.local/share/uv-tools-$arch UV_TOOL_BIN_DIR=~/.local/bin/$arch \
 
 ## Configure
 
-Your targets, routes and limits live in `~/.config/delegate/config.toml`, outside this repo. Start from [examples/config.toml](examples/config.toml). The config names environment variables and never holds a secret's value.
+Your targets, routes and limits live in `~/.config/delegate/config.toml`. Start from [examples/config.toml](examples/config.toml). The file may be checked in and symlinked, so keep private values out of it: keys appear only as `key_env` variable names, and any other value may be a `$NAME` or `${NAME}` reference to an environment variable, expanded only in memory.
 
 Working on the package: see [AGENTS.md](AGENTS.md).
