@@ -663,7 +663,11 @@ def attach(state: ThreadState, wait: WaitCmd) -> Step:
 def undelivered(state: ThreadState, delivery: Push | Notify, caps: Caps) -> Step:
     """A failed push leaves the result pending; a failed notify falls back to a push."""
     if delivery.task.id != state.task.id:
-        return state, ()
+        task = replace(delivery.task, delivery="pending")
+        if isinstance(delivery, Notify) and caps.can_push:
+            task = replace(task, delivery="pushed")
+            return state, (Record(task=task), Push(task=task))
+        return state, recorded(delivery.task, task)
     task = state.task
     if task.status in TERMINAL:
         task = replace(task, delivery="pending")

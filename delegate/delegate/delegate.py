@@ -617,6 +617,10 @@ def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent 
 async def adopt(store: Store, thread: Thread, owner: Owner | None) -> Thread | Refusal:
     if owner is None or owner_key(owner) == owner_key(thread.owner):
         return thread
+    return await asyncio.to_thread(adopt_locked, store, thread, owner)
+
+
+def adopt_locked(store: Store, thread: Thread, owner: Owner) -> Thread | Refusal:
     while True:
         with store.lock(thread.owner):
             current = store.thread(thread.id)
@@ -627,7 +631,7 @@ async def adopt(store: Store, thread: Thread, owner: Owner | None) -> Thread | R
                 return current
             if not provably_dead(current.owner.proc):
                 return Refusal(kind="owner_alive", fields={"thread_id": thread.id})
-            await end_thread(store, thread.id)
+            asyncio.run(end_thread(store, thread.id))
             adopted = replace(store.thread(thread.id), owner=owner)
             store.save(adopted)
             return adopted

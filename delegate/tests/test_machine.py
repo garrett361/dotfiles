@@ -1184,3 +1184,12 @@ def test_random_sequences_under_the_batch_contract_keep_every_promise() -> None:
 @pytest.mark.perf
 def test_many_random_sequences_under_the_batch_contract_keep_every_promise() -> None:
     assert broken_sequences(range(20_000)) == {}
+
+
+def test_a_failed_delivery_after_starting_the_next_task_stays_recoverable() -> None:
+    state, _ = step(TURN, send("queue"), CAPS)
+    after, effects = step(state, ended(), CAPS)
+    pushed = next(effect for effect in effects if isinstance(effect, Push))
+    recovered, effects = step(after, EffectFailed(effect=pushed, kind="crashed"), CAPS)
+    assert recovered.task.id == NEXT_ID
+    assert effects == (Record(task=replace(pushed.task, delivery="pending")),)

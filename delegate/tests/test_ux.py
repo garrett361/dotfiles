@@ -16,7 +16,7 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first\n@say second\n@say third")
     world.settled(task_id)
-    result = orchestrator.dg("status", task_id, f"--messages={selection}")
+    result = orchestrator.dg("status", task_id, "--messages", selection)
     assert result.code == 0, result
     assert result.json["messages"] == expected
     assert result.json["task"]["result"] == "third"
@@ -75,6 +75,14 @@ def test_status_shows_recent_activity_while_running(world: World) -> None:
     text = orchestrator.dg("status", task_id, json_output=False)
     assert "inspecting files" in text.stdout
     assert "ago" in text.stdout
+
+    from delegate.types import ToolCall
+
+    task = world.task(task_id)
+    world.store.append_event(
+        task.thread_id, ToolCall(turn_id="test", name="read", summary="source.py"), task.id
+    )
+    assert orchestrator.dg("status", task_id).json["activity"]["text"] == "read: source.py"
 
 
 def test_send_adopts_only_after_owner_exits(world: World) -> None:
@@ -174,3 +182,38 @@ def test_schema_correction_succeeds_end_to_end(world: World) -> None:
     assert task.result_json == {"x": 3}
     assert task.usage.turns == 2
     assert world.store.rejected(task.id)["output"] == '{"x": "bad"}'
+
+
+def test_concurrent_adoptions_share_the_new_owner(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import importlib
+
+    operations = importlib.import_module("delegate.delegate")
+    first = world.orchestrator()
+    second = world.orchestrator()
+    task_id = first.delegate("@say original")
+    world.settled(task_id)
+    other = second.delegate("@say other")
+    world.settled(other)
+    thread = world.store.thread(world.task(task_id).thread_id)
+    owner = world.store.thread(world.task(other).thread_id).owner
+    first.kill()
+    world.until(lambda: not operations.supervisor_alive(world.store, thread.id))
+    original = operations.end_thread
+
+    async def delayed(*args: object, **kwargs: object) -> None:
+        await asyncio.sleep(0.05)
+        await original(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "end_thread", delayed)
+    store = world.store
+
+    async def scenario() -> list:
+        return await asyncio.gather(
+            operations.adopt(store, thread, owner), operations.adopt(store, thread, owner)
+        )
+
+    adopted = asyncio.run(scenario())
+    assert all(result.owner == owner for result in adopted)
