@@ -1192,8 +1192,10 @@ class ClaudeOrchestrator(OrchestratorRole):
         return self.records / f"{session}.json" if SESSION_ID.fullmatch(session) else None
 
     @override
-    def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
-        path = self.record(os.environ.get(SESSION_ENV, ""))
+    def modes(
+        self, proc: ProcInfo, session: str | None
+    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
+        path = self.record(session or "")
         found = read_record(path) if path is not None else {}
         value = found.get("runtime")
         runtime = cast("RuntimeMode", value) if value in RUNTIME_MODES else None

@@ -243,7 +243,9 @@ class PrimeAgentOrchestrator(OrchestratorRole):
         return option_value(proc.argv, "--mode") != DAEMON_MODE
 
     @override
-    def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(
+        self, proc: ProcInfo, session: str | None
+    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
         return "full-access", None
 
     @override

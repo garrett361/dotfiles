@@ -521,19 +521,20 @@ def test_the_hook_records_live_modes_by_session_and_plan_keeps_the_last_runtime(
 ) -> None:
     role = ClaudeOrchestrator(tmp_path / "claude")
     session = "e1683299-0000-4000-8000-000000000000"
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "e1683299-0000-4000-8000-00000000ffff")
     me = proc(1, "claude")
-    assert role.modes(me) == (None, None)
+    assert role.modes(me, session) == (None, None)
     hook = "pre-tool-use"
     role.on_hook(hook, {"session_id": session, "permission_mode": "acceptEdits"})
-    assert role.modes(me) == ("auto-accept-edits", "default")
+    assert role.modes(me, session) == ("auto-accept-edits", "default")
+    assert role.modes(me, None) == (None, None)
     role.on_hook(hook, {"session_id": session, "permission_mode": "plan"})
-    assert role.modes(me) == ("auto-accept-edits", "plan")
+    assert role.modes(me, session) == ("auto-accept-edits", "plan")
     role.on_hook(hook, {"session_id": session, "permission_mode": "bypassPermissions"})
-    assert role.modes(me) == ("full-access", "default")
+    assert role.modes(me, session) == ("full-access", "default")
     role.on_hook(hook, {"session_id": "../escape", "permission_mode": "default"})
     role.on_hook("post-tool-use", {"session_id": session, "permission_mode": "default"})
-    assert role.modes(me) == ("full-access", "default")
+    assert role.modes(me, session) == ("full-access", "default")
     assert sorted(path.name for path in (tmp_path / "claude").iterdir()) == [f"{session}.json"]
     assert role.session_env == "CLAUDE_CODE_SESSION_ID"
 

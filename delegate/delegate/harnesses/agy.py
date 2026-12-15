@@ -242,7 +242,9 @@ class AgyOrchestrator(OrchestratorRole):
         return bool(proc.argv) and Path(proc.argv[0]).name == BINARY
 
     @override
-    def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(
+        self, proc: ProcInfo, session: str | None
+    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
         """Only startup flags show agy's mode; default mode asks before acting, as T3 maps it."""
         if SKIP_PERMISSIONS in proc.argv:
             return "full-access", "default"

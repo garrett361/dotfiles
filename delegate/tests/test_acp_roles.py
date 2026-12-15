@@ -97,12 +97,15 @@ def test_orchestrators_know_their_own_processes() -> None:
 
 
 def test_agy_orchestrator_mode_comes_from_its_startup_flags() -> None:
-    modes = AGY.orchestrator.modes
+    def modes(found: ProcInfo) -> tuple[str | None, str | None]:
+        return AGY.orchestrator.modes(found, "conversation")
+
     assert modes(proc("agy")) == ("approval-required", "default")
     assert modes(proc("agy", "--mode", "accept-edits")) == ("auto-accept-edits", "default")
     assert modes(proc("agy", "--mode", "plan")) == ("approval-required", "plan")
     assert modes(proc("agy", "--dangerously-skip-permissions")) == ("full-access", "default")
-    assert PRIME_AGENT.orchestrator.modes(proc("prime-agent", "worker")) == ("full-access", None)
+    worker = proc("prime-agent", "worker")
+    assert PRIME_AGENT.orchestrator.modes(worker, "session") == ("full-access", None)
 
 
 def fake_binary(folder: Path, name: str, record: Path) -> None:
@@ -196,7 +199,7 @@ def test_prime_agent_authentication_errors_fail_as_auth() -> None:
 
 
 def test_orchestrator_modes_accept_equals_flags() -> None:
-    assert AGY.orchestrator.modes(proc("agy", "--mode=accept-edits")) == (
+    assert AGY.orchestrator.modes(proc("agy", "--mode=accept-edits"), None) == (
         "auto-accept-edits",
         "default",
     )
