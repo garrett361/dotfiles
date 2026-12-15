@@ -24,7 +24,7 @@ kernel (e.g. grad clipping's `_foreach_norm`), so it only works when none run mi
 cut 4 real steps into 70 windows. Check with `--per-rank`, which prints each rank's window count and mean
 window; both should match the traced steps. Boundary kernels less than `--cluster-gap-ms` (default 20) apart merge
 into one cluster, so for steps shorter than that, lower it. `--whole-trace` instead takes one window per rank, from its
-first GPU activity's start to its last one's end, for a capture of exactly one step (e.g. a `<kernel profile option>` trace of
+first GPU activity's start to its last one's end, for a capture of exactly one step (e.g. a per-step kernel trace of
 a single step, which holds one optimizer cluster and so no boundary-to-boundary window).
 
 `--step-annotation NAME` (torch traces only) replaces `--step-boundary`: each window is the GPU-side projection

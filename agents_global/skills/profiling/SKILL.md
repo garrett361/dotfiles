@@ -127,8 +127,8 @@ Runs, host and compiler:
   project edit and no host sync? `scripts/arg_log/` on PYTHONPATH (a custom op too, e.g. one called from compiled
   code; tensor strides, offsets, bases and storage aliasing: `ARG_LOG_TENSOR_LAYOUT=1`). When did each rank first reach it, and how long did the earliest rank of each group wait (startup skew at a
   collective)? `scripts/arg_log_arrivals.py` over those logs.
-- Did two prime-pt runs (e.g. a resumed arm against an unbroken one) train on exactly the same micro-batches, step by
-  step? `scripts/fingerprint_diff.py` over their `<fingerprint dir>/` (`<fingerprint option>` on).
+- Did two runs (e.g. a resumed arm against an unbroken one) train on exactly the same micro-batches, step by
+  step? `scripts/fingerprint_diff.py` over their per-rank fingerprint directories.
 - What keeps `torch.compile` recompiling, at which step? `scripts/recompile_reasons.py`.
 - Where does a Slurm job's time go before the application starts (job start to the batch script's first line, each srun
   setup step, the gaps between them, the process start from the app's log)? `scripts/slurm_steps.py` (`--match` picks
@@ -270,7 +270,7 @@ An op-level win that disappears end to end is a finding, not noise: go to layer 
   thermal slowdown (`0x20`) in the steady window is a confound to rule out: rerun without its node, or report the
   slowest GPU's clock next to the result. In collective-heavy runs every rank waits for the slowest GPU: one GPU at
   1,450-1,560 MHz against a 1,650-1,700 MHz median made context-parallel attention overhead read 2 to 4 times its real size.
-- Compare memory between runs on the allocator's allocated peak (`max_memory_allocated()`, prime-pt's `<allocated peak metric>`), not on reserved-based peaks (`max_memory_reserved()`, `perf/peak_memory`): those carry the reserved high-water mark and memory outside the allocator, which vary run to run. A 3.4 GiB gap between two L12 runs was a one-step transient that raised the reserved high-water mark plus 0.8 GiB of outside-allocator memory; their allocated peaks differed by 11 MiB. NCCL communicators hold outside-allocator memory too: `scripts/nccl_comms.py` counts each rank's communicators and their sizes from `NCCL_DEBUG=INFO` logs, so arms or ranks that create different ones show up.
+- Compare memory between runs on the allocator's allocated peak (`max_memory_allocated()`), not on reserved-based peaks (`max_memory_reserved()`, `perf/peak_memory`): those carry the reserved high-water mark and memory outside the allocator, which vary run to run. A 3.4 GiB gap between two L12 runs was a one-step transient that raised the reserved high-water mark plus 0.8 GiB of outside-allocator memory; their allocated peaks differed by 11 MiB. NCCL communicators hold outside-allocator memory too: `scripts/nccl_comms.py` counts each rank's communicators and their sizes from `NCCL_DEBUG=INFO` logs, so arms or ranks that create different ones show up.
 - Host CPU clocks bias arms with different host waits. Under the `powersave` cpufreq governor
   (`/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`), a thread that sleeps in a blocking wait wakes on a slow or
   sleeping core, and a host-bound forward then launches late. A host sync on the autograd thread (e.g. `torch.tensor(list,

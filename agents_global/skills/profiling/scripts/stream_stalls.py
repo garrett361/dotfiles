@@ -44,7 +44,7 @@ Window: the whole trace, or from the `--annotation-index`th CPU-side `user_annot
 or `<name>#<any suffix>`) to the start of the next one matching `--end-annotation`, selected by launch time;
 `--tail-ms T` keeps only the last T ms (for a capture without annotations). `--steps N` divides the totals by N.
 
-Several traces (e.g. one capture per step of the same process, as prime-pt's `<kernel profile option>` writes them): pass them
+Several traces (e.g. one capture per step of the same process, as a per-step kernel profiler writes them): pass them
 all, and the totals add up over them, per step when `--steps` is the number of traces (its default with several traces).
 Each trace is shifted onto the first one's clock by its `baseTimeNanoseconds`, its launch ids are kept apart from the
 other traces', the window (`--annotation`, `--tail-ms`) is applied to each trace on its own, and no main-stream gap spans
@@ -98,7 +98,7 @@ Usage:
     [--end-annotation '^Optimizer\\.step'] [--steps 1] [--comm '^nccl'] [--op REGEX] [--segment REGEX]
     [--recompute-op REGEX] [--side REGEX] [--min-gap-us 2] [--match-us 30] [--per-segment] [--ops-total REGEX]
     [--during REGEX] [--inflight ag:AllGather --inflight rs:ReduceScatter] [--timeline 'model\\.layers\\.12$' --timeline-index -1 --timeline-pass backward] [--csv PREFIX] [--json out.json]
-  prime-pt copy-engine MoE: --recompute-op 'moe_ep::(dispatch|dispatch_routes|gate_up|down|combine)$|all_to_all_single_equal|host_copy'
+  copy-engine MoE: --recompute-op 'moe_ep::(dispatch|dispatch_routes|gate_up|down|combine)$|all_to_all_single_equal|host_copy'
 """
 
 import argparse

@@ -18,7 +18,7 @@ graph and AOTAutograd cache hits and misses, and the structured-logging overhead
 (the log's `chromium_event` begin/end pairs, summed per compile; e.g. `bytecode_tracing,build_guards`, or
 `AOTAutogradCache.inductor_load`), and `--phase-totals N` lists the N event names with the most seconds on the rank, to
 find which to pass. `--reasons` lists the recompile reason of every compile that has one. `--window START END` keeps
-the compiles that start between those unix times (e.g. one startup phase of a prime-pt `phases_rank<R>.jsonl`).
+the compiles that start between those unix times (e.g. one startup phase of a `phases_rank<R>.jsonl`).
 
 Usage: uv run --script compile_metrics.py TRACE_DIR_OR_FILES... [--rank 0] [--top 30] [--csv out.csv] [--detail]
        [--phases bytecode_tracing,build_guards] [--phase-totals 25] [--reasons] [--window START END]

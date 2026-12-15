@@ -1,15 +1,15 @@
 # /// script
 # requires-python = ">=3.10"
 # ///
-"""Compare two prime-pt runs' micro-batch fingerprints (`<run>/<fingerprint dir>/rank_<R>.jsonl`, `<fingerprint option>`
-on): did both runs train on exactly the same data, micro-batch by micro-batch, on the steps both logged?
+"""Compare two runs' micro-batch fingerprints (`<dir>/rank_<R>.jsonl`, one directory per run): did both runs train on
+exactly the same data, micro-batch by micro-batch, on the steps both logged?
 
 Matches lines by (rank file, step, micro-batch index) and compares the fingerprint hash and the rows; `start_step`
 (the attempt's first step) is ignored, so a resumed run compares against an unbroken one. `--steps FIRST LAST` limits
 the comparison to a step window. Prints per rank the compared, equal and differing micro-batches and the first
 differences; exits 1 if anything differs or no step overlaps, 0 otherwise.
 
-Usage: uv run --script fingerprint_diff.py RUN_A RUN_B [--steps 11 30] [--show 5]
+Usage: uv run --script fingerprint_diff.py DIR_A DIR_B [--steps 11 30] [--show 5]
 """
 
 import argparse
@@ -21,7 +21,7 @@ import sys
 
 def load(run, steps):
     found = {}
-    for path in sorted(glob.glob(os.path.join(run, "<fingerprint dir>", "rank_*.jsonl"))):
+    for path in sorted(glob.glob(os.path.join(run, "rank_*.jsonl"))):
         entries = {}
         with open(path) as f:
             for line in f:

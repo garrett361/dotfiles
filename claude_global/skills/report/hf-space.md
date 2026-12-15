@@ -1,12 +1,12 @@
 # Publishing a report as a Hugging Face Space
 
-The team reads shared reports as private static Spaces under the PrimeIntellect organization, for example https://huggingface.co/spaces/<org>/<space>. Use this when the user asks for a Space or the report is for the team; the content and checks in SKILL.md apply unchanged.
+The team reads shared reports as private static Spaces under the team's organization. Use this when the user asks for a Space or the report is for the team; the content and checks in SKILL.md apply unchanged.
 
 ## What a Space holds
 
 - A private static Space: `README.md` with front matter, an `index.html` that is a complete document (doctype, `<html>`, `<head>` with charset and viewport, `<body>`), and any local CSS, JS or JSON files it references by relative path. Nothing runs server side.
 - `README.md` front matter: `title`, `emoji`, `colorFrom`, `colorTo`, `sdk: static`, `pinned: false`, `short_description` (at most 60 characters). Below it, one short paragraph on what the report shows.
-- Name the Space by project, model and topic in lowercase with hyphens, plus the issue or PR number when there is one (`proj-8b-mfu-123`, `proj-8b-topic`).
+- Name the Space by project, model and topic in lowercase with hyphens, plus the issue or PR number when there is one (`<project>-<model>-<topic>-<pr>`, e.g. `proj-8b-mfu-123`).
 
 ## From an artifact page
 

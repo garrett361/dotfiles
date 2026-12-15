@@ -2,7 +2,7 @@
 directory on PYTHONPATH.
 
 The torch profiler names a collective's group by the name it had at creation (`Process Group Name`), so after an
-application renames its groups (e.g. prime-pt's `<mesh>/<dim>` names) a trace shows the old names. Enabled only when
+application renames its groups (e.g. names derived from a device mesh) a trace shows the old names. Enabled only when
 PG_NAMES_OUT is set and the process command line contains PG_NAMES_MATCH (default "prime_rl.trainer"). Each rename
 appends one JSON line to $PG_NAMES_OUT/renames_rank<RANK>.jsonl (old name, new name, the group's description and its
 global ranks) and rewrites $PG_NAMES_OUT/labels_rank<RANK>.json, the old-name-to-new-name map that
