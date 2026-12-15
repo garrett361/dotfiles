@@ -406,6 +406,12 @@ class CodexSession(Session):
         self.turn: str | None = None
         self.ended: str | None = None
         self.turns: dict[str, CodexTurn] = {}
+        self.commands: dict[tuple[str, str], wire.CommandItem] = {}
+        self.held: wire.Turn | None = None
+        self.background_results: list[wire.CommandItem] = []
+        self.background_ready = asyncio.Event()
+        self.output_schema: Mapping[str, object] | None = None
+        self.interrupted = False
         self.limits: wire.RateLimits | None = None
         self.billing: Billing = "unknown"
         self.exited = False
@@ -500,6 +506,8 @@ class CodexSession(Session):
     @override
     async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
         spec = self.spec
+        self.interrupted = False
+        self.output_schema = output_schema
         if self.native_id is None:
             raise HarnessError("protocol")
         permissions = PERMISSIONS[spec.runtime_mode]
@@ -526,8 +534,17 @@ class CodexSession(Session):
 
     @override
     async def interrupt(self) -> None:
+        self.interrupted = True
+        self.background_ready.clear()
+        held = self.held
+        self.held = None
+        self.commands.clear()
+        self.background_results.clear()
+        if held is not None:
+            self.finish_turn(wire.Turn(id=held.id, status="interrupted", error=held.error))
         turn = self.turn
         if turn is None or self.native_id is None:
+            await self.clean_terminals()
             return
         params = wire.TurnInterruptParams(threadId=self.native_id, turnId=turn)
         with contextlib.suppress(RpcError):
@@ -645,12 +662,30 @@ class CodexSession(Session):
         self.turn = started.turn.id
         self.turn_state(self.turn)
         self.put(TurnStarted(turn_id=started.turn.id))
+        if self.held is not None and self.held.id != started.turn.id:
+            held = self.held
+            self.held = None
+            self.finish_turn(held)
 
     def turn_completed(self, params: object) -> None:
         completed = wire.parse(wire.TurnNotification, params)
         if not self.ours(completed.threadId):
             return
         turn = completed.turn
+        if self.held is not None and self.held.id == turn.id:
+            return
+        if (
+            turn.status == "completed"
+            and not self.interrupted
+            and any(turn_id == turn.id for turn_id, _ in self.commands)
+        ):
+            self.held = turn
+            self.ended = turn.id
+            self.turn = None
+            return
+        self.finish_turn(turn)
+
+    def finish_turn(self, turn: wire.Turn) -> None:
         error = turn.error or self.turn_state(turn.id).error
         if turn.status == "failed" and is_usage_limit(error):
             self.put(HarnessFailed(kind="usage_limit", reset_at=reset_time(self.limits)))
@@ -662,11 +697,48 @@ class CodexSession(Session):
         if self.turn == turn.id:
             self.turn = None
         self.turns.pop(turn.id, None)
+        self.commands = {key: item for key, item in self.commands.items() if key[0] != turn.id}
+
+    async def continue_background(self) -> None:
+        while True:
+            await self.background_ready.wait()
+            self.background_ready.clear()
+            if self.held is None or self.interrupted or self.closed is not None:
+                continue
+            results = self.background_results
+            self.background_results = []
+            texts = []
+            for item in results:
+                command = item.command[:200] + ("..." if len(item.command) > 200 else "")
+                output = (item.aggregatedOutput or "").rstrip()
+                output = ("..." + output[-1000:]) if len(output) > 1000 else output
+                texts.append(
+                    self.spec.background_completed.format(
+                        exit="" if item.exitCode is None else f" (exit {item.exitCode})",
+                        command=command,
+                        output=("\n\n" + self.spec.background_output.format(output=output))
+                        if output
+                        else "",
+                    ).rstrip()
+                )
+            try:
+                async with asyncio.timeout(OPEN_TIMEOUT_S):
+                    await self.prompt("\n\n".join(texts), self.output_schema)
+                    if self.interrupted:
+                        await self.interrupt()
+            except (HarnessError, RpcError, TimeoutError) as error:
+                self.put(
+                    HarnessFailed(
+                        kind=error.kind if isinstance(error, HarnessError) else "protocol"
+                    )
+                )
 
     def item_started(self, params: object) -> None:
         started = wire.parse(wire.ItemNotification, params)
         found = wire.item(started.item) if self.ours(started.threadId) else None
         if isinstance(found, wire.CommandItem):
+            if found.status == "inProgress" and found.processId is not None:
+                self.commands[(started.turnId, found.id)] = found
             self.put(item_event(started.turnId, found))
         if isinstance(found, wire.FileChangeItem):
             state = self.turn_state(started.turnId)
@@ -678,6 +750,12 @@ class CodexSession(Session):
         found = wire.item(completed.item) if self.ours(completed.threadId) else None
         if found is not None:
             self.put(item_event(completed.turnId, found))
+        if isinstance(found, wire.CommandItem):
+            tracked = self.commands.pop((completed.turnId, found.id), None)
+            if tracked is not None and self.held is not None and self.held.id == completed.turnId:
+                self.background_results.append(found)
+                if not any(turn_id == completed.turnId for turn_id, _ in self.commands):
+                    self.background_ready.set()
 
     def token_usage(self, params: object) -> None:
         update = wire.parse(wire.TokenUsageNotification, params)
@@ -821,6 +899,7 @@ async def open_session(
         try:
             async with asyncio.TaskGroup() as group:
                 reader = group.create_task(session.read())
+                continuation = group.create_task(session.continue_background())
                 try:
                     try:
                         await asyncio.wait_for(session.start(command), OPEN_TIMEOUT_S)
@@ -828,6 +907,9 @@ async def open_session(
                         raise HarnessError("protocol", "open") from error
                     yield session
                 finally:
+                    continuation.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await continuation
                     with contextlib.suppress(HarnessError, TimeoutError):
                         await asyncio.wait_for(session.clean_terminals(), 2.0)
                     reader.cancel()

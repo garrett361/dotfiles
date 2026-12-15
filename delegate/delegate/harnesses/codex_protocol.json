@@ -1013,11 +1013,32 @@
      "type": [
       "string"
      ]
+    },
+    "processId": {
+     "type": [
+      "string"
+     ]
+    },
+    "status": {
+     "type": [
+      "string"
+     ]
+    },
+    "exitCode": {
+     "type": [
+      "integer"
+     ]
+    },
+    "aggregatedOutput": {
+     "type": [
+      "string"
+     ]
     }
    },
    "required": [
     "command",
     "id",
+    "status",
     "type"
    ]
   },

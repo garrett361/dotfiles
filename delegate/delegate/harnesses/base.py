@@ -84,6 +84,8 @@ class SessionSpec:
     interaction_mode: InteractionMode
     resume: NativeSessionId | None = None
     plan_captured: str = ""
+    background_completed: str = ""
+    background_output: str = ""
     scratch_group: Path | None = None
 
 

@@ -10,6 +10,8 @@ SETTINGS_OPTION = "--claude-settings"
 
 
 class PromptKey(StrEnum):
+    BACKGROUND_OUTPUT = "background_output"
+    BACKGROUND_COMPLETED = "background_completed"
     SKILLS = "skills"
     SETUP = "setup"
     STALL = "stall"
@@ -112,6 +114,8 @@ USAGE_FIELDS = frozenset(
 )
 
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
+    PromptKey.BACKGROUND_OUTPUT: frozenset({"output"}),
+    PromptKey.BACKGROUND_COMPLETED: frozenset({"exit", "command", "output"}),
     PromptKey.SKILLS: frozenset({"source", "destinations", "settings", "action"}),
     PromptKey.SETUP: frozenset(),
     PromptKey.STALL: frozenset({"task_id", "duration"}),

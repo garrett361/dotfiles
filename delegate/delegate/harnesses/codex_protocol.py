@@ -312,6 +312,10 @@ class CommandItem:
     type: Literal["commandExecution"]
     id: str
     command: str
+    processId: str | None = None
+    status: str = ""
+    exitCode: int | None = None
+    aggregatedOutput: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

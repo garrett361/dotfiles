@@ -447,6 +447,20 @@ class Shell:
             interaction_mode=thread.interaction_mode,
             resume=thread.native_id,
             scratch_group=scratch_group,
+            background_output=render(
+                PromptKey.BACKGROUND_OUTPUT,
+                audience_harness=thread.target.harness,
+                prompts_dir=self.deps.config.prompts_dir,
+                output="{output}",
+            ),
+            background_completed=render(
+                PromptKey.BACKGROUND_COMPLETED,
+                audience_harness=thread.target.harness,
+                prompts_dir=self.deps.config.prompts_dir,
+                exit="{exit}",
+                command="{command}",
+                output="{output}",
+            ),
             plan_captured=render(
                 PromptKey.PLAN_CAPTURED,
                 audience_harness=thread.target.harness,
