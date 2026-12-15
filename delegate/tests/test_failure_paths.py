@@ -1,6 +1,7 @@
 import asyncio
 import os
 import signal
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -80,7 +81,10 @@ def test_a_killed_supervisor_is_found_lost_and_its_hung_worker_stopped(world: Wo
     while is_running(supervisor):
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    assert is_running(worker)
+    if sys.platform == "linux":
+        world.until(lambda: not is_running(worker))
+    else:
+        assert is_running(worker)
     ran = orchestrator.dg("status", task_id)
     assert ran.code == 1
     lost = ran.json["task"]
