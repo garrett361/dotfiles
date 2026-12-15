@@ -606,3 +606,19 @@ def test_invalid_supervisor_arguments_are_read_only(world: World, args: tuple[st
     assert result.json["error"]["kind"] == "bad_arguments"
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
+
+
+@pytest.mark.xfail(
+    strict=True, reason="List the registered route kinds when a configured kind is invalid"
+)
+def test_invalid_route_kind_lists_choices(world: World) -> None:
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(config.read_text() + '\n[routes.bad]\nkind = "unknown"\n')
+    owner = world.orchestrator()
+    before = snapshot(world)
+    result = owner.dg("config", "check")
+    assert result.code == 5
+    message = result.json["error"]["message"]
+    assert all(value in message for value in ("unknown", "direct", "gemini-translator"))
+    assert snapshot(world) == before
+    parses(result.json["error"]["next"])
