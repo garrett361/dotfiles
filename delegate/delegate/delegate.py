@@ -32,11 +32,11 @@ from delegate.usage import UsageTotals, over_budget
 READY_TIMEOUT_S = 15.0
 CONNECT_TRIES = 50
 RETRY_S = 0.1
+RESUMES = 3
 SHELL_MARGIN_S = 10
 CANDIDATES = 5
 PROMPT_FILE = "prompt.md"
 SCHEMA_FILE = "schema.json"
-RESULT_JSON_FILE = "result.json"
 SEPARATOR = "\n\n"
 
 Spawner = Callable[[ThreadId], bool]
@@ -416,11 +416,6 @@ def status(store: Store, task_id: str) -> Task | Refusal:
     return task if isinstance(task, Refusal) else settle_lost(store, task)
 
 
-def result_json(store: Store, task_id: TaskId) -> object | None:
-    path = store.task_dir(task_id) / RESULT_JSON_FILE
-    return json.loads(path.read_text()) if path.exists() else None
-
-
 def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
     supervisor = store.latest(thread_id).supervisor
     return supervisor is not None and is_running(supervisor)
@@ -439,18 +434,27 @@ async def ask(
     if supervisor is not None and supervisor.host != hostname():
         return Refusal(kind="remote_host", fields={"task_id": task.id, "host": supervisor.host})
     path = socket_path(store.root, task.thread_id)
-    resumed = False
+    resumes = 0
     for _ in range(CONNECT_TRIES):
         with contextlib.suppress(Unreachable):
-            return await call(path, message, timeout_s)
+            reply = await call(path, message, timeout_s)
+            if resume is None or not ending(reply):
+                return reply
+            await asyncio.sleep(RETRY_S)
+            continue
         if not supervisor_alive(store, task.thread_id):
-            if resume is None or resumed:
+            if resume is None or resumes >= RESUMES:
                 return None
-            resumed = True
+            resumes += 1
             await asyncio.to_thread(resume, task.thread_id)
             continue
         await asyncio.sleep(RETRY_S)
     return None
+
+
+def ending(reply: Response) -> bool:
+    """A supervisor answering from its last moments; a fresh one can resume the thread."""
+    return reply.refusal is not None and reply.refusal.kind == "thread_ended"
 
 
 def ready(task: Task) -> bool:
