@@ -127,6 +127,10 @@ class WorkerRole(ABC):
     def accepts_option(self, name: str) -> bool:
         return name in self.option_names
 
+    def passed_env_names(self, target: Target) -> tuple[str, ...]:
+        """Variables this worker copies from dg's environment because target options name them."""
+        return ()
+
     @abstractmethod
     def capabilities(self, version: str) -> WorkerCapabilities: ...
 

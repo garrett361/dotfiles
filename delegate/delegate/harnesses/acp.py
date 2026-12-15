@@ -20,6 +20,7 @@ from typing import IO, TYPE_CHECKING, Any, Literal
 
 from typing_extensions import override
 
+from delegate.config import Target
 from delegate.harnesses.base import (
     EffortDiscoveryError,
     ModelInfo,
@@ -384,10 +385,14 @@ class Recorder:
         self.file.close()
 
 
+def option_env_names(options: Mapping[str, str]) -> tuple[str, ...]:
+    """The variables a target's *_env options name."""
+    return tuple(name for key, name in options.items() if key.endswith(PASS_SUFFIX))
+
+
 def passed_env(options: Mapping[str, str]) -> dict[str, str]:
     """The variables a target's *_env options name, copied from dg's own environment."""
-    names = [name for key, name in options.items() if key.endswith(PASS_SUFFIX)]
-    return {name: os.environ[name] for name in names if name in os.environ}
+    return {name: os.environ[name] for name in option_env_names(options) if name in os.environ}
 
 
 async def run_command(argv: Sequence[str], env: Mapping[str, str] | None = None) -> tuple[int, str]:
@@ -934,6 +939,10 @@ class AcpWorker(WorkerRole):
     @override
     def accepts_option(self, name: str) -> bool:
         return name.endswith(PASS_SUFFIX) or super().accepts_option(name)
+
+    @override
+    def passed_env_names(self, target: Target) -> tuple[str, ...]:
+        return option_env_names(target.options)
 
     harness: str
     inactivity_timeout_s: float | None = None

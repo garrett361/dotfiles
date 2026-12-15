@@ -206,6 +206,44 @@ def test_doctor_reads_codex_login_status_from_stderr(
     assert targets["astra"]["login"] == expected
 
 
+def test_doctor_reports_target_option_variables_as_passed(world: World) -> None:
+    from delegate.harnesses.prime_agent import NAME as PRIME_AGENT
+    from delegate.harnesses.prime_agent import PRIME_KEY_ENV
+
+    team_env = "EXAMPLE_TEAM_ID"
+    key_value = "doctor-option-key-value"
+    team_value = "doctor-option-team-value"
+    world.env[PRIME_KEY_ENV] = key_value
+    world.env[team_env] = team_value
+    world.env["DG_FAKE"] = PRIME_AGENT
+    add_config(
+        world,
+        f'[targets.metered]\nharness = "{PRIME_AGENT}"\nmodel = "m"\n'
+        f'options = {{ provider = "example", key_env = "{PRIME_KEY_ENV}", '
+        f'team_env = "{team_env}" }}\n',
+    )
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    targets = {target["name"]: target for target in ran.json["targets"]}
+    credentials = {row["name"]: row for row in targets["metered"]["credentials"]}
+    assert credentials[PRIME_KEY_ENV] == {
+        "name": PRIME_KEY_ENV,
+        "passed": True,
+        "via": "target_option",
+    }
+    assert credentials[team_env] == {
+        "name": team_env,
+        "passed": True,
+        "via": "target_option",
+    }
+    text = orchestrator.dg("doctor", json_output=False)
+    combined = ran.stdout + ran.stderr + text.stdout + text.stderr
+    assert key_value not in combined
+    assert team_value not in combined
+    assert f"{PRIME_KEY_ENV}=passed:via=target_option" in combined
+    assert f"{team_env}=passed:via=target_option" in combined
+
+
 def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
     bindir = world.root / "bin"
     bindir.mkdir()

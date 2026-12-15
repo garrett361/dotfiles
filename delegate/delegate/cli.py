@@ -1594,17 +1594,23 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
 
     def credential_rows(
-        worker: WorkerRole | None, configured: RouteConfig | None, route_env: RouteEnv
+        worker: WorkerRole | None,
+        target: Target | None,
+        configured: RouteConfig | None,
+        route_env: RouteEnv,
     ) -> tuple[tuple[DoctorCredential, ...], str]:
         rows: list[DoctorCredential] = []
         parts: list[str] = []
         if worker is None:
             return (), "-"
-        for variable in worker.credential_names:
+        named = worker.passed_env_names(target) if target is not None else ()
+        for variable in dict.fromkeys((*worker.credential_names, *named)):
             if variable not in ctx.environ:
                 continue
             if variable in worker.credential_env:
                 via: str | None = "credential_env"
+            elif variable in named:
+                via = "target_option"
             elif (configured is not None and configured.key_env == variable) or (
                 variable in route_env.env
             ):
@@ -1725,7 +1731,7 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         login = login_task.result()
         route_result = route_task.result()
         sandbox = sandbox_task.result()
-        credentials, credentials_text = credential_rows(worker, configured, route_env)
+        credentials, credentials_text = credential_rows(worker, target, configured, route_env)
         return target_row(
             name,
             target,
