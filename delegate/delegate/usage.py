@@ -1,5 +1,6 @@
 """Pricing and usage totals over the per-turn Usage records defined in types."""
 
+import math
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
@@ -133,7 +134,13 @@ def parse_prices(table: Mapping[str, Mapping[str, float]]) -> dict[str, Price]:
     """Prices keyed by model id, from a mapping of model id to rates."""
     from pydantic import TypeAdapter
 
-    return TypeAdapter(dict[str, Price]).validate_python(table)
+    prices = TypeAdapter(dict[str, Price]).validate_python(table)
+    for model, price in prices.items():
+        for field in fields(price):
+            value = getattr(price, field.name)
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise ValueError(f"{model}.{field.name}: {value}")
+    return prices
 
 
 def load_prices(path: Path) -> dict[str, Price]:

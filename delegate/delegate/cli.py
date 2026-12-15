@@ -562,7 +562,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(brief, Refusal):
         return brief
     schema = load_schema(args.output_schema) if args.output_schema is not None else None
-    title = args.title or title_of(brief)
+    title = title_of(brief) if args.title is None else args.title
     request = DelegateRequest(
         brief=brief,
         title=title,

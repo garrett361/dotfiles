@@ -181,6 +181,20 @@ def check_config(
     if config is not None:
         config = replace(config, unavailable=unavailable)
         issues += unknown_routes(config)
+        for name, route in config.routes.items():
+            if (
+                name == NATIVE_ROUTE
+                or not re.fullmatch(r"[A-Za-z0-9._-]+", name)
+                or name in (".", "..")
+            ):
+                issues.append(
+                    ConfigIssue(kind="invalid_value", where=f"routes.{name}", detail=name)
+                )
+            if (
+                route.upstream is not None or route.kind == "gemini-translator"
+            ) and not valid_endpoint(route.upstream):
+                issues.append(ConfigIssue(kind="invalid_value", where=f"routes.{name}.upstream"))
+
         for name, minimum in (
             ("max_depth", 1),
             ("max_running", 1),
@@ -216,7 +230,11 @@ def valid_endpoint(endpoint: str | None) -> bool:
         return False
     try:
         parsed = urlsplit(endpoint)
-        return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+        return (
+            parsed.scheme in ("http", "https")
+            and bool(parsed.hostname)
+            and (parsed.port is None or parsed.port > 0)
+        )
     except ValueError:
         return False
 

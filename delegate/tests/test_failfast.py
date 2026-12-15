@@ -205,9 +205,6 @@ def test_invalid_config_limits_are_refused(world: World, setting: str) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Validate all requests before route price discovery writes its cache"
-)
 @pytest.mark.parametrize("batch", [False, True])
 def test_invalid_request_never_discovers_prices(
     world: World, monkeypatch: pytest.MonkeyPatch, batch: bool
@@ -245,9 +242,6 @@ def test_invalid_request_never_discovers_prices(
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Validate reply arguments before status can mutate a lost task"
-)
 @pytest.mark.parametrize(
     "command,args",
     [
@@ -272,7 +266,11 @@ def test_invalid_reply_does_not_change_task(
             task,
             status="waiting",
             supervisor=replace(task.supervisor, pid=99999999),
-            pending=(Question(request_id=RequestId("q"), text="Pick", choices=("red", "blue")),),
+            pending=(
+                Question(
+                    request_id=RequestId("q"), turn_id="turn", text="Pick", choices=("red", "blue")
+                ),
+            ),
         )
     )
     owner = world.orchestrator()
@@ -284,9 +282,6 @@ def test_invalid_reply_does_not_change_task(
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Validate route names and endpoints while loading configuration"
-)
 @pytest.mark.parametrize(
     "entry",
     [
@@ -307,9 +302,6 @@ def test_invalid_route_configuration_is_refused(world: World, entry: str) -> Non
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Refuse nonfinite and negative local price rates before creating tasks"
-)
 @pytest.mark.parametrize("price", ["-1", "nan", "inf"])
 def test_invalid_price_rates_are_refused(world: World, price: str) -> None:
     path = world.root / "prices.toml"
@@ -326,9 +318,6 @@ def test_invalid_price_rates_are_refused(world: World, price: str) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Validate MCP message slices before status mutates task records"
-)
 def test_mcp_invalid_messages_do_not_change_task(world: World) -> None:
     from dataclasses import replace
 
@@ -368,9 +357,6 @@ def test_invalid_file_contents_are_read_only(world: World, flag: str, content: s
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Reject explicit empty titles instead of replacing them with defaults"
-)
 def test_empty_title_is_refused(world: World) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
@@ -379,10 +365,6 @@ def test_empty_title_is_refused(world: World) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Reject unknown MCP arguments and explicitly empty directory and title values",
-)
 @pytest.mark.parametrize(
     "tool,args",
     [

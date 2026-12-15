@@ -5,13 +5,13 @@ import signal
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
 from pydantic import Field
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, override
 
 from delegate.config import config_dir
 from delegate.delegate import (
@@ -243,13 +243,13 @@ class Tools:
         target: str | None = None,
         harness: str | None = None,
         model: str | None = None,
-        title: str | None = None,
+        title: Text | None = None,
         role: Role = "general",
         mode: Literal["async", "wait"] = "async",
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
         runtimeMode: RuntimeMode | Literal["inherit"] | None = None,
         interactionMode: InteractionMode | Literal["inherit"] | None = None,
-        cwd: str | None = None,
+        cwd: Text | None = None,
         maxDepth: Annotated[int, Field(ge=1)] | None = None,
         skills: tuple[str, ...] = (),
         outputSchema: Mapping[str, object] | None = None,
@@ -289,6 +289,8 @@ class Tools:
     async def task_status(
         self, ctx: Context, taskId: str, messages: str | None = None
     ) -> TaskResult:
+        if messages is not None:
+            self.ok(task_messages((), messages))
         task = self.ok(status(self.services.store, taskId))
         result = self.task_result(self.caller(ctx), task, timed_out=False)
         if messages is not None:
@@ -414,10 +416,31 @@ class Tools:
         )
 
 
+class Server(MCPServer):
+    @override
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import ValidationError
+
+        registered = next((tool for tool in await self.list_tools() if tool.name == name), None)
+        if registered is not None:
+            schema = {**registered.input_schema, "additionalProperties": False}
+            try:
+                Draft202012Validator(schema).validate(arguments)
+            except ValidationError as error:
+                refusal = Refusal(kind="bad_arguments", fields={"detail": error.message})
+                raise ToolError(
+                    render_tool_error(refusal, audience_harness=None, prompts_dir=None)
+                ) from error
+        return await super().call_tool(name, arguments, context)
+
+
 def build(services: Services, owner: Owner) -> MCPServer:
     """The server with every tool, each described by its template in prompts/."""
     tools = Tools(services, owner)
-    server = MCPServer(NAME, log_level=LOG_LEVEL)
+    server = Server(NAME, log_level=LOG_LEVEL)
     registered: tuple[tuple[Tool, Callable[..., object], ToolAnnotations], ...] = (
         ("delegate_task", tools.delegate_task, OPEN_WORLD),
         ("task_status", tools.task_status, READ),

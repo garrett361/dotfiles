@@ -63,7 +63,7 @@ from delegate.types import (
     TaskId,
     ThreadId,
 )
-from delegate.usage import UsageTotals, over_budget
+from delegate.usage import UsageTotals, load_prices, over_budget
 
 READY_TIMEOUT_S = 15.0
 CONNECT_TRIES = 50
@@ -382,6 +382,8 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
             fields={"detail": f"{req.target}: --harness={req.harness}, --model={req.model}"},
         )
     routes, environ = services.routes, services.environ
+    if not req.title.strip():
+        return Refusal(kind="bad_arguments", fields={"detail": f"--title={req.title!r}"})
     if not req.cwd.is_dir():
         return Refusal(kind="bad_arguments", fields={"detail": str(req.cwd)})
     if req.max_depth is not None and req.max_depth <= 0:
@@ -401,10 +403,13 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         return target
     if not await route_up(routes.get(target.route)):
         return Refusal(kind="route_down", fields={"route": target.route})
-    try:
-        await asyncio.to_thread(routes[target.route].prices)
-    except (OSError, ValueError):
-        return Refusal(kind="bad_arguments", fields={"detail": f"routes.{target.route}.prices"})
+    route_config = config.routes.get(target.route)
+    if route_config is not None and route_config.prices not in (None, "upstream"):
+        price_path = Path(route_config.prices)
+        try:
+            await asyncio.to_thread(lambda: load_prices(price_path.expanduser()))
+        except (OSError, ValueError):
+            return Refusal(kind="bad_arguments", fields={"detail": f"routes.{target.route}.prices"})
     harness = harnesses[target.harness]
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
@@ -908,7 +913,7 @@ async def answer(
     store: Store, task_id: str, request_id: str | None, text: str | None, choice: str | None
 ) -> Sent | Task | Refusal:
     """Answer a worker's question; a choice must be one the question offers."""
-    task = status(store, task_id)
+    task = find_task(store, task_id)
     if isinstance(task, Refusal):
         return task
     request = pick_request(task, request_id)
@@ -934,7 +939,7 @@ async def decide(
     store: Store, task_id: str, request_id: str | None, verdict: Verdict
 ) -> Sent | Task | Refusal:
     """The user's decision on a permission request; the supervisor checks it came from them."""
-    task = status(store, task_id)
+    task = find_task(store, task_id)
     if isinstance(task, Refusal):
         return task
     request = pick_request(task, request_id)
