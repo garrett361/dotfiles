@@ -2,6 +2,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -12,7 +13,7 @@ from test_store import created
 from delegate import delegate as operations
 from delegate.config import load_config
 from delegate.control import socket_path
-from delegate.delegate import DelegateRequest, end_thread, teardown
+from delegate.delegate import DelegateRequest, Services, end_thread, teardown
 from delegate.harnesses.fake import FakeHarness
 from delegate.model import Owner, Task, Thread
 from delegate.routes.native import NativeRoute
@@ -79,11 +80,14 @@ def test_failed_spawn_clears_the_callers_supervisor_stamp(tmp_path: Path) -> Non
                 brief="work", title="t", cwd=tmp_path, harness="fake", model="scripted"
             ),
             owner=owner,
-            config=load_config(environ={}),
-            store=store,
-            harnesses={"fake": FakeHarness()},
-            routes={"native": NativeRoute()},
-            spawn=lambda _: False,
+            services=Services(
+                config=load_config(environ={}),
+                store=store,
+                harnesses={"fake": FakeHarness()},
+                routes={"native": NativeRoute()},
+                spawn=lambda _: False,
+                environ=os.environ,
+            ),
         )
     )
     assert isinstance(result, Task)
@@ -111,3 +115,27 @@ def test_teardown_continues_past_unreadable_records(
     monkeypatch.setattr(operations, "end_thread", ended)
     asyncio.run(teardown(store, owner))
     assert [args.args[1] for args in ended.call_args_list] == [second.thread_id]
+
+
+def test_ready_supervisors_are_reaped_while_the_caller_stays_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    processes = []
+    popen = subprocess.Popen
+
+    def start(argv: list[str], **kwargs: object) -> subprocess.Popen:
+        script = "import os, sys; os.write(int(sys.argv[1]), b'ready')"
+        process = popen([sys.executable, "-c", script, argv[-1]], **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    try:
+        assert operations.start_supervisor(ThreadId("abcd"), environ={})
+        deadline = time.monotonic() + 1
+        while processes[0].returncode is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert processes[0].returncode == 0
+    finally:
+        for process in processes:
+            process.wait()

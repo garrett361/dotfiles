@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
     from delegate.config import Config
-    from delegate.delegate import Bucket
+    from delegate.delegate import Bucket, Services
     from delegate.harnesses.base import Harnesses
     from delegate.machine import Sent
     from delegate.model import Owner, Task
@@ -35,7 +35,6 @@ SUPERVISE = "supervise"
 ROLES = ("implementation", "research", "review", "design", "test", "general")
 VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once", "deny": "deny"}
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-TITLE_CHARS = 60
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = range(6)
 USAGE_KINDS = ("bad_arguments", "input_required", "invalid_choice")
 UNSETTLED = ("starting", "running")
@@ -386,8 +385,8 @@ def tasks_outcome(
 
 
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.config import ConfigIssue, config_dir
-    from delegate.delegate import orchestrator_caps
+    from delegate.config import config_dir
+    from delegate.delegate import available_targets, config_issues, orchestrator_caps
     from delegate.prompts.render import render_issue
 
     owner = agent_owner(ctx)
@@ -408,15 +407,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "push": bool(caps and caps.can_receive_push),
             "wait_command": wait_for(ctx, owner, ["ID"]),
         }
-    issues = [
-        ConfigIssue(kind="unavailable", where=entry, detail=variable)
-        for entry, variable in ctx.config.unavailable.items()
-    ]
-    issues += [
-        ConfigIssue(kind="unknown_harness", where=f"targets.{name}", detail=target.harness)
-        for name, target in ctx.config.targets.items()
-        if target.harness not in ctx.harnesses
-    ]
+    issues = config_issues(ctx.config, ctx.harnesses)
     unavailable = {
         issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
         for issue in issues
@@ -431,8 +422,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "ignore_mode_ceiling": target.ignore_mode_ceiling,
             "note": target.note,
         }
-        for target in ctx.config.targets.values()
-        if target.harness in ctx.harnesses
+        for target in available_targets(ctx.config, ctx.harnesses)
     ]
     after = say(ctx, PromptKey.NEXT_DELEGATE)
     envelope = {
@@ -503,9 +493,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate import registry
-    from delegate.config import config_dir
-    from delegate.delegate import DelegateRequest, advice, delegate, wait
+    from delegate.delegate import DelegateRequest, advice, delegate, title_of, wait
     from delegate.types import RequestId
 
     owner = find_owner(ctx)
@@ -521,7 +509,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(brief, Refusal):
         return brief
     schema = load_schema(args.output_schema) if args.output_schema is not None else None
-    title = args.title or brief.strip().splitlines()[0][:TITLE_CHARS]
+    title = args.title or title_of(brief)
     request = DelegateRequest(
         brief=brief,
         title=title,
@@ -531,25 +519,13 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         model=args.model,
         role=args.role,
         mode=args.mode,
-        plan=args.plan,
+        interaction_mode="plan" if args.plan else None,
         max_depth=args.max_depth,
         skills=tuple(args.skill),
         output_schema=schema,
         request_id=RequestId(args.request_id) if args.request_id else None,
     )
-    task = run(
-        delegate(
-            request,
-            owner=owner,
-            config=ctx.config,
-            store=ctx.store,
-            harnesses=ctx.harnesses,
-            routes=registry.routes(ctx.config),
-            spawn=registry.spawner(ctx.environ),
-            environ=ctx.environ,
-            config_dir=config_dir(ctx.environ),
-        )
-    )
+    task = run(delegate(request, owner=owner, services=services_for(ctx)))
     if isinstance(task, Refusal):
         return task
     if args.wait:
@@ -634,25 +610,13 @@ def answered(ctx: Context, owner: Owner | None, reply: Sent | Task | Refusal) ->
 
 
 def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate import registry
     from delegate.delegate import send
 
     text = read_text("send", None)
     if isinstance(text, Refusal):
         return text
     owner = agent_owner(ctx)
-    reply = run(
-        send(
-            ctx.store,
-            args.task_id,
-            text,
-            args.mode,
-            owner=owner,
-            harnesses=ctx.harnesses,
-            config=ctx.config,
-            spawn=registry.spawner(ctx.environ),
-        )
-    )
+    reply = run(send(args.task_id, text, args.mode, owner=owner, services=services_for(ctx)))
     return answered(ctx, owner, reply)
 
 
@@ -824,27 +788,33 @@ def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return Outcome(envelope={"ok": True}, text="")
 
 
-def mcp_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+def services_for(ctx: Context) -> Services:
     from delegate import registry
     from delegate.config import config_dir
     from delegate.delegate import Services
+
+    return Services(
+        config=ctx.config,
+        store=ctx.store,
+        harnesses=ctx.harnesses,
+        routes=registry.routes(ctx.config),
+        spawn=registry.spawner(ctx.environ),
+        environ=ctx.environ,
+        config_dir=config_dir(ctx.environ),
+    )
+
+
+def mcp_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.mcp_server import serve
     from delegate.owner import server_owner
 
     owner = server_owner(ctx.harnesses, ctx.store, ctx.environ)
-    found = rooted(ctx, None if isinstance(owner, Refusal) else owner)
+    if isinstance(owner, Refusal):
+        return owner
+    found = rooted(ctx, owner)
     if isinstance(found, Refusal):
         return found
-    services = Services(
-        config=found.config,
-        store=found.store,
-        harnesses=found.harnesses,
-        routes=registry.routes(found.config),
-        spawn=registry.spawner(found.environ),
-        environ=found.environ,
-        config_dir=config_dir(found.environ),
-    )
-    run(serve(services, owner))
+    run(serve(services_for(found), owner))
     return Outcome(envelope={"ok": True}, text="")
 
 
