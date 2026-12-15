@@ -253,6 +253,9 @@ class Origin:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SystemFrame:
+    task_id: str = ""
+    task_type: str = ""
+    is_backgrounded: bool = False
     type: Literal["system"]
     subtype: str
     session_id: str = ""
@@ -640,6 +643,7 @@ class Turn:
         self.id = turn_id
         self.owed = {turn_id}
         self.steers: dict[str, str] = {}
+        self.background: set[str] = set()
         self.held: ResultFrame | None = None
         self.stop: Stop | None = None
         self.plan: str | None = None
@@ -967,7 +971,7 @@ class ClaudeSession(Session):
             case None:
                 return
             case SystemFrame():
-                self.on_system(frame)
+                await self.on_system(frame)
             case AssistantFrame():
                 await self.on_assistant(frame)
             case LifecycleFrame():
@@ -979,7 +983,21 @@ class ClaudeSession(Session):
             case _:
                 assert_never(frame)
 
-    def on_system(self, frame: SystemFrame) -> None:
+    async def on_system(self, frame: SystemFrame) -> None:
+        if (
+            frame.subtype == "task_started"
+            and frame.task_type == "local_bash"
+            and frame.is_backgrounded
+        ):
+            turn = self.current()
+            if turn is not None and frame.task_id:
+                turn.background.add(frame.task_id)
+        elif frame.subtype == "task_notification":
+            for turn in tuple(self.turns.values()):
+                if frame.task_id in turn.background:
+                    turn.background.remove(frame.task_id)
+                    if not turn.background and not turn.owed and turn.held is not None:
+                        await self.finish(turn, turn.held)
         if frame.permissionMode is not None:
             self.mode = frame.permissionMode
             self.opened = self.opened or frame.permissionMode
@@ -1076,6 +1094,9 @@ class ClaudeSession(Session):
             await self.finish(turn, result)
 
     async def finish(self, turn: Turn, result: ResultFrame | None) -> None:
+        if turn.background and turn_outcome(turn, result) == "completed":
+            turn.held = result
+            return
         self.turns.pop(turn.id, None)
         usage, self.spent = self.spent, None
         if turn.stop == "auth":

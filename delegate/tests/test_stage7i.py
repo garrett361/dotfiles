@@ -250,3 +250,71 @@ def test_send_reads_dev_stdin(world: World) -> None:
     result = owner.dg("send", task, "--brief-file", "/dev/stdin", input="@say followup")
     assert result.code == 0, result
     assert world.settled(result.json["task_id"]).result == "followup"
+
+
+def test_claude_waits_for_background_shell(tmp_path: Path) -> None:
+    import asyncio
+
+    from delegate.types import TurnEnded
+    from tests.test_claude import fed, result
+
+    async def scenario() -> None:
+        session, _ = fed(tmp_path)
+        await session.prompt("run background work", None)
+        turn = session.current()
+        assert turn is not None
+        await session.observe(
+            {
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": "job",
+                "task_type": "local_bash",
+                "is_backgrounded": True,
+            }
+        )
+        await session.observe(result(turn.id))
+        events = []
+        while not session.queue.empty():
+            events.append(session.queue.get_nowait())
+        assert not any(isinstance(event, TurnEnded) for event in events)
+        await session.observe(
+            {
+                "type": "system",
+                "subtype": "task_notification",
+                "task_id": "job",
+                "status": "completed",
+            }
+        )
+        event = session.queue.get_nowait()
+        assert isinstance(event, TurnEnded) and event.outcome == "completed"
+
+    asyncio.run(scenario())
+
+
+def test_mcp_notes_points_to_installed_harness_notes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import time
+    from dataclasses import replace
+
+    from delegate.delegate import Services
+    from delegate.mcp_server import Tools
+    from tests.test_failure_paths import in_process
+
+    store, deps, task = in_process(world, "@say unused", time.time)
+    owner = replace(store.thread(task.thread_id).owner, harness="claude")
+    services = Services(
+        config=deps.config,
+        store=store,
+        harnesses=deps.harnesses,
+        routes=deps.routes,
+        spawn=lambda _: True,
+        environ=world.env,
+    )
+    tools = Tools(services, owner)
+    monkeypatch.setattr(tools, "caller", lambda _: owner)
+    result = asyncio.run(tools.capabilities(None))
+    assert result["orchestrator"]["notes"] == str(
+        Path(__file__).resolve().parents[1] / "skills" / "delegate" / "claude" / "NOTES.md"
+    )

@@ -59,6 +59,7 @@ from delegate.types import (
 )
 
 NAME = "dg"
+NOTES_ROOT = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 LOG_LEVEL = "WARNING"
 WAIT_DEFAULT_MS = 30_000.0
 WAIT_MAX_MS = 45_000.0
@@ -418,9 +419,7 @@ class Tools:
             session=owner.session,
             push=caps is not None and caps.can_receive_push,
             notes=str(notes)
-            if (
-                notes := Path(__file__).parent / "prompts" / (owner.harness or "") / "NOTES.md"
-            ).is_file()
+            if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()
             else None,
         )
         issues = list(config_issues(config, services.harnesses))

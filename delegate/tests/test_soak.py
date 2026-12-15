@@ -13,7 +13,8 @@ def soak(world: World, turns: int) -> tuple[int, int]:
     world.settled(first)
     supervisor = world.task(first).supervisor
     assert supervisor is not None
-    last = asyncio.run(drive_turns(world, first, turns))
+    warmed = asyncio.run(drive_turns(world, first, 500))
+    last = asyncio.run(drive_turns(world, warmed, turns))
     middle = rss(supervisor)
     asyncio.run(drive_turns(world, last, turns))
     return middle, rss(supervisor)

@@ -1,3 +1,4 @@
+import asyncio
 import os
 import signal
 
@@ -32,7 +33,7 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
     from delegate.cli import build_parser
 
     help_text = build_parser().format_help()
-    assert help_text.index("Before your first delegation") < help_text.index("usage:")
+    assert help_text.index("Delegation workflow.") < help_text.index("usage:")
     assert "dg send ID" in help_text
 
 
@@ -151,7 +152,9 @@ def test_only_native_signins_are_subscription_billing(world: World) -> None:
             interaction_mode="default",
         )
         session = ClaudeSession(spec, NativeSessionId("example"))
-        session.on_system(SystemFrame(type="system", subtype="init", apiKeySource="none"))
+        asyncio.run(
+            session.on_system(SystemFrame(type="system", subtype="init", apiKeySource="none"))
+        )
         assert session.billing == "metered"
 
 
@@ -230,7 +233,7 @@ def test_claude_billing_respects_route_and_native_login(world: World, authentica
         interaction_mode="default",
     )
     session = ClaudeSession(spec, NativeSessionId("example"))
-    session.on_system(SystemFrame(type="system", subtype="init", apiKeySource="none"))
+    asyncio.run(session.on_system(SystemFrame(type="system", subtype="init", apiKeySource="none")))
     assert session.billing == ("subscription" if authentication == "native" else "metered")
 
 
