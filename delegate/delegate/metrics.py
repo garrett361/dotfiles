@@ -30,6 +30,7 @@ def timestamp(value: float) -> str:
 
 
 def append(root: Path, kind: Literal["tasks", "turns"], record: Mapping[str, object]) -> None:
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = root / kind
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     host = re.sub(r"[^A-Za-z0-9._-]", "_", hostname())
@@ -144,7 +145,7 @@ class Recorder:
             return
         if not closing and any(owner == task.id for owner, *_ in self.active.values()):
             return
-        turns = self.tasks.pop(task.id, [])
+        turns = self.tasks.get(task.id, [])
         row = self.common(task, task.created, task.finished_at or now) | {
             "turns": len(turns),
             "tool_calls": sum(turn["tool_calls"] for turn in turns),
@@ -168,3 +169,4 @@ class Recorder:
         append(self.root, "tasks", row)
         write_atomic(marker, json.dumps(row))
         self.written.add(task.id)
+        self.tasks.pop(task.id, None)

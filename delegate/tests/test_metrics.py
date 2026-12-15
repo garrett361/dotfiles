@@ -3,6 +3,8 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from delegate.config import Config, load_config
 from delegate.metrics import Recorder, append, metrics_dir
 from delegate.store import Store
@@ -90,3 +92,45 @@ def test_reopened_recorder_does_not_duplicate_settled_task(tmp_path: Path) -> No
         Recorder(tmp_path / "metrics", store, thread, "1", None).settled(task, 9)
     path = next((tmp_path / "metrics" / "tasks").glob("*.jsonl"))
     assert len(path.read_text().splitlines()) == 1
+
+
+def test_new_metrics_root_is_private(tmp_path: Path) -> None:
+    root = tmp_path / "metrics"
+    append(root, "tasks", {"task_id": "a"})
+    assert root.stat().st_mode & 0o777 == 0o700
+
+
+def test_failed_task_append_keeps_measurements_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate import metrics
+
+    store = Store(tmp_path / "state")
+    task = replace(created(store), status="completed")
+    store.save(task)
+    recorder = Recorder(tmp_path / "metrics", store, store.thread(task.thread_id), "1", None)
+    usage = Usage(
+        harness="fake",
+        model="model",
+        billing="metered",
+        status="complete",
+        input_tokens=1,
+        cache_read_tokens=0,
+        cache_write_tokens=0,
+        output_tokens=2,
+        reasoning_tokens=1,
+        reported_cost_usd=0.1,
+    )
+    recorder.event(TurnEnded(turn_id="t", outcome="completed", usage=usage), task.id, 5, {})
+    real_append = metrics.append
+
+    def broken(*args: object) -> None:
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(metrics, "append", broken)
+    with pytest.raises(OSError):
+        recorder.settled(task, 6)
+    monkeypatch.setattr(metrics, "append", real_append)
+    recorder.settled(task, 7)
+    row = json.loads(next((tmp_path / "metrics" / "tasks").glob("*.jsonl")).read_text())
+    assert row["output_tokens"] == 2
