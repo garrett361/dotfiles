@@ -264,3 +264,14 @@ def test_status_never_points_at_itself_for_a_task_with_no_result() -> None:
     assert "[failed]" in text and "dg status" not in text
     pointed = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
     assert "Use dg status 9cf6 to read the result." in pointed
+
+
+def test_a_result_with_an_earlier_report_carries_the_notice_and_its_next() -> None:
+    task = replace(finished("a004", "ok"), earlier_report=True)
+    text = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    assert text.endswith("dg status a004 --messages=-3:")
+    assert "may be there" in text
+    plain = render_results(
+        [finished("a005", "ok")], budget_bytes=1000, audience_harness=None, prompts_dir=None
+    )
+    assert "messages=-3" not in plain

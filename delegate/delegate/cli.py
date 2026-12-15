@@ -378,6 +378,9 @@ def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
     rejected = [task.id for task in tasks if task.failure == "output_invalid"]
     if rejected:
         return say(ctx, PromptKey.NEXT_SEND, task_id=rejected[0])
+    earlier = [task.id for task in tasks if task.earlier_report]
+    if earlier:
+        return say(ctx, PromptKey.NEXT_EARLIER, task_id=earlier[0])
     return ""
 
 

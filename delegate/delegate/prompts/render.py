@@ -227,6 +227,18 @@ def render_results(
             "cost_usd": cost_text(task.usage.cost_usd, task.usage.unpriced_turns > 0),
             "wall_s": f"{max(0, finished - task.created):.1f}",
         }
+        notice = (
+            [
+                fill(
+                    PromptKey.EARLIER_REPORT,
+                    {"task_id": task.id},
+                    audience_harness=audience_harness,
+                    prompts_dir=prompts_dir,
+                )
+            ]
+            if task.earlier_report
+            else []
+        )
         if task.result is not None:
             whole = fill(
                 PromptKey.RESULT,
@@ -237,16 +249,15 @@ def render_results(
             size = len(whole.encode())
             if size <= remaining:
                 remaining -= size
-                parts.append(whole)
+                parts.append("\n".join([whole, *notice]))
                 continue
-        parts.append(
-            fill(
-                PromptKey.RESULT_POINTER if refer else PromptKey.RESULT_HEADER,
-                label,
-                audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
-            )
+        pointer = fill(
+            PromptKey.RESULT_POINTER if refer else PromptKey.RESULT_HEADER,
+            label,
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
         )
+        parts.append("\n".join([pointer, *notice]))
     return SEPARATOR.join(parts)
 
 

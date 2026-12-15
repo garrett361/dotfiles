@@ -197,17 +197,6 @@ def test_recorded_report_survives_background_acknowledgement(tmp_path: Path) -> 
         session.turn = turn
         state, _ = step(UNSTARTED, TurnStarted(turn_id="t"), CAPS)
         for index, text in enumerate(messages):
-            if index == 1:
-                for status in ("in_progress", "completed"):
-                    session.update(
-                        {
-                            "sessionUpdate": "tool_call",
-                            "toolCallId": "cell",
-                            "kind": "execute",
-                            "title": "Python cell",
-                            "status": status,
-                        }
-                    )
             if index == 2:
                 turn.open = 0
                 turn.background_pending = True

@@ -33,6 +33,8 @@ Phase = Literal["dependencies", "opening", "running", "checking", "idle", "close
 QUEUE_CAP = 8
 PENDING_CAP = 16
 CORRECTION_CAP = 2
+EARLIER_RATIO = 4
+EARLIER_MIN_CHARS = 200
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -56,9 +58,8 @@ class ThreadState:
     observers: tuple[tuple[TaskId, CallId], ...] = ()
     idle_since: float | None = None
     last_message: str | None = None
-    reply_head: str | None = None
-    tool_after: bool = False
     report: str | None = None
+    longest_earlier: int = 0
     continuing: bool = False
     corrections: int = 0
 
@@ -485,22 +486,25 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return check(state, ended, caps)
         case _, TurnEnded() as ended:
             return settle(state, ended, caps)
-        case "running", TurnStarted() as started if started.continuation:
+        case "running", TurnStarted() as started:
             return replace(
                 state,
                 turn_id=started.turn_id,
-                report=result_text(state),
-                last_message=None,
-                reply_head=None,
-                tool_after=False,
-                continuing=True,
+                report=result_text(state) if started.continuation else state.report,
+                last_message=None if started.continuation else state.last_message,
+                longest_earlier=0 if started.continuation else state.longest_earlier,
+                continuing=started.continuation,
             ), ()
-        case "running", TurnStarted() as started:
-            return replace(state, turn_id=started.turn_id, continuing=False), ()
         case "running", Message() as message if message.turn_id == state.turn_id:
-            return replied(state, message), ()
-        case "running", ToolCall() as tool if tool.turn_id == state.turn_id:
-            return replace(state, reply_head=None, tool_after=True), ()
+            return replace(
+                state,
+                last_message=message.text,
+                longest_earlier=max(state.longest_earlier, len(state.last_message or "")),
+                report=state.last_message
+                if message.continuation and not state.continuing
+                else state.report,
+                continuing=state.continuing or message.continuation,
+            ), ()
         case "running", Question() | Approval() as request if request.turn_id == state.turn_id:
             return ask(state, request, caps)
         case _, TurnStarted() | Message() | ToolCall() | Question() | Approval() | UsageUpdated():
@@ -704,9 +708,8 @@ def prompt_next(state: ThreadState) -> Step:
         queue=state.queue[1:],
         turn_id=None,
         last_message=None,
-        reply_head=None,
-        tool_after=False,
         report=None,
+        longest_earlier=0,
         continuing=False,
         corrections=0,
     )
@@ -720,9 +723,8 @@ def finish(state: ThreadState, task: Task, caps: Caps) -> Step:
         task=task,
         turn_id=None,
         last_message=None,
-        reply_head=None,
-        tool_after=False,
         report=None,
+        longest_earlier=0,
         continuing=False,
     )
     after, effects = announce(after, caps, push=True)
@@ -732,32 +734,16 @@ def finish(state: ThreadState, task: Task, caps: Caps) -> Step:
     return after, effects
 
 
-def joined(*parts: str | None) -> str | None:
-    return "\n\n".join(part for part in parts if part) or None
-
-
-def replied(state: ThreadState, message: Message) -> ThreadState:
-    """Collect the worker's final reply: its messages since the last tool call, after any report."""
-    if message.continuation and not state.continuing:
-        return replace(
-            state,
-            report=result_text(state),
-            last_message=message.text,
-            reply_head=None,
-            tool_after=False,
-            continuing=True,
-        )
-    if state.tool_after:
-        head = None
-    elif message.text == state.last_message:
-        head = state.reply_head
-    else:
-        head = joined(state.reply_head, state.last_message)
-    return replace(state, last_message=message.text, reply_head=head, tool_after=False)
+def earlier_report(state: ThreadState) -> bool:
+    """Whether an earlier message of the turn is much longer than the final one."""
+    last = len(state.last_message or "")
+    return (
+        state.longest_earlier >= EARLIER_MIN_CHARS and state.longest_earlier >= EARLIER_RATIO * last
+    )
 
 
 def result_text(state: ThreadState) -> str | None:
-    return joined(state.report, state.reply_head, state.last_message)
+    return "\n\n".join(part for part in (state.report, state.last_message) if part) or None
 
 
 def settle(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
@@ -765,6 +751,7 @@ def settle(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
         with_usage(state.task, ended.usage, caps),
         status=ended.outcome,
         result=result_text(state),
+        earlier_report=earlier_report(state),
         pending=(),
     )
     return finish(state, task, caps)
@@ -780,7 +767,11 @@ def check(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
 def checked_output(state: ThreadState, checked: OutputChecked, caps: Caps) -> Step:
     if checked.correction is None:
         task = replace(
-            state.task, status="completed", result=result_text(state), result_json=checked.value
+            state.task,
+            status="completed",
+            result=result_text(state),
+            result_json=checked.value,
+            earlier_report=earlier_report(state),
         )
         return finish(state, task, caps)
     if state.corrections >= CORRECTION_CAP:
@@ -816,9 +807,8 @@ def end(
         turn_id=None,
         queue=(),
         last_message=None,
-        reply_head=None,
-        tool_after=False,
         report=None,
+        longest_earlier=0,
         continuing=False,
     )
     if state.task.status in TERMINAL:
@@ -916,9 +906,8 @@ def start(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
         turn_id=None,
         idle_since=None,
         last_message=None,
-        reply_head=None,
-        tool_after=False,
         report=None,
+        longest_earlier=0,
         continuing=False,
         corrections=0,
     )
@@ -940,9 +929,8 @@ def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
         queue=(Queued(task=None, text=send.text), *state.queue),
         idle_since=None,
         last_message=None,
-        reply_head=None,
-        tool_after=False,
         report=None,
+        longest_earlier=0,
         continuing=False,
         corrections=0,
     )
@@ -1012,9 +1000,8 @@ def restart(state: ThreadState, send: SendCmd) -> Step:
         task=task,
         turn_id=None,
         last_message=None,
-        reply_head=None,
-        tool_after=False,
         report=None,
+        longest_earlier=0,
         continuing=False,
     )
     sent = Sent(delivery="restarted", task_id=task.id)

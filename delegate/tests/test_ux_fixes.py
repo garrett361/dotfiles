@@ -462,3 +462,16 @@ def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> Non
     assert owner.dg("capabilities").json["orchestrator_scratch"]
     task_id = owner.delegate("@say stored brief")
     assert (world.store.task_dir(task_id) / "brief.md").read_text().strip() == "@say stored brief"
+
+
+def test_status_and_mcp_name_the_earlier_message_when_the_last_is_short(world: World) -> None:
+    from dataclasses import replace
+
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say " + "report " * 60 + "\n@shell true\n@say ok")
+    done = world.settled(task_id)
+    world.store.save(replace(done, earlier_report=True))
+    shown = owner.dg("status", task_id)
+    assert shown.json["next"] == f"dg status {task_id} --messages=-3:"
+    text = owner.dg("status", task_id, json_output=False).stdout
+    assert "may be there" in text

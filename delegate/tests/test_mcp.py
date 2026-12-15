@@ -319,3 +319,19 @@ def test_status_slices_and_wait_without_ids(world: World) -> None:
             assert result["tasks"][0]["status"] == "completed"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.slow
+def test_task_status_returns_the_earlier_report_notice_as_data(world: World) -> None:
+    from dataclasses import replace
+
+    async def scenario() -> tuple[dict, dict]:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            plain = await call(client, "task_status", taskId=first["taskId"])
+            world.store.save(replace(world.task(first["taskId"]), earlier_report=True))
+            return plain, await call(client, "task_status", taskId=first["taskId"])
+
+    plain, flagged = asyncio.run(scenario())
+    assert plain["notice"] is None
+    assert "may be there" in flagged["notice"] and "-3:" in flagged["notice"]

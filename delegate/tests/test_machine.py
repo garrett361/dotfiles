@@ -1310,7 +1310,7 @@ def test_silent_continuation_keeps_report_once() -> None:
 
 
 @pytest.mark.parametrize("name", ["afterthought-notice", "afterthought-emoji"])
-def test_a_recorded_afterthought_keeps_the_report_it_follows(name: str) -> None:
+def test_a_recorded_afterthought_is_the_result_with_a_notice(name: str) -> None:
     import json
     from pathlib import Path
 
@@ -1326,50 +1326,25 @@ def test_a_recorded_afterthought_keeps_the_report_it_follows(name: str) -> None:
     state, _ = run(UNSTARTED, *events)
     messages = [row["text"] for row in rows if row["type"] == "Message"]
     assert state.task.status == "completed"
-    assert state.task.result == messages[-2] + "\n\n" + messages[-1]
-
-
-def test_a_message_before_the_last_tool_call_stays_out_of_the_result() -> None:
-    state, _ = run(
-        UNSTARTED,
-        TurnStarted(turn_id="t"),
-        Message(turn_id="t", text="I will look"),
-        ToolCall(turn_id="t", name="execute", summary="cell"),
-        ended("t"),
-    )
-    assert state.task.result == "I will look"
-    state, _ = run(
-        UNSTARTED,
-        TurnStarted(turn_id="t"),
-        Message(turn_id="t", text="I will look"),
-        ToolCall(turn_id="t", name="execute", summary="cell"),
-        Message(turn_id="t", text="report"),
-        Message(turn_id="t", text="done"),
-        ended("t"),
-    )
-    assert state.task.result == "report\n\ndone"
+    assert state.task.result == messages[-1]
+    assert state.task.earlier_report is True
 
 
 @pytest.mark.parametrize(
-    ("state", "mode", "reopens"),
+    ("earlier", "last", "flagged"),
     [
-        (ThreadState(phase="closed", task=settled("completed")), "auto", False),
-        (ThreadState(phase="idle", task=settled("completed")), "auto", True),
-        (TURN, "queue", True),
+        (800, 200, True),
+        (800, 201, False),
+        (199, 1, False),
+        (200, 50, True),
+        (200, 51, False),
+        (0, 5, False),
     ],
 )
-def test_a_follow_up_that_needs_an_unresumable_session_is_refused(
-    state: ThreadState, mode: SendMode, reopens: bool
+def test_the_earlier_report_notice_needs_a_much_longer_earlier_message(
+    earlier: int, last: int, flagged: bool
 ) -> None:
-    caps = replace(CAPS, resumable=False, reopens_per_task=reopens)
-    refusal = refused("unresumable", thread_id=THREAD_ID, task_id=TASK_ID)
-    assert step(state, send(mode), caps) == (state, (refusal,))
-    assert step(state, send(mode), replace(caps, resumable=True))[1] != (refusal,)
-
-
-def test_an_idle_thread_whose_session_stays_open_takes_a_follow_up_without_resume() -> None:
-    state = ThreadState(phase="idle", task=settled("completed"))
-    caps = replace(CAPS, resumable=False)
-    after, effects = step(state, send("auto"), caps)
-    assert after.task.id == NEXT_ID
-    assert effects[-1] == Prompt(text="more")
+    messages = [Message(turn_id="t", text="x" * size) for size in (earlier, last) if size]
+    state, _ = run(UNSTARTED, TurnStarted(turn_id="t"), *messages, ended("t"))
+    assert state.task.result == "x" * last
+    assert state.task.earlier_report is flagged

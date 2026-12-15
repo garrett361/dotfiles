@@ -44,7 +44,13 @@ from delegate.delegate import wait as wait_tasks
 from delegate.harnesses.base import EffortDiscoveryError
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
-from delegate.prompts.render import render_guide, render_issue, render_tool, render_tool_error
+from delegate.prompts.render import (
+    render,
+    render_guide,
+    render_issue,
+    render_tool,
+    render_tool_error,
+)
 from delegate.routes.base import RouteDown, RouteEnv
 from delegate.state_version import UnsupportedVersion
 from delegate.types import (
@@ -109,6 +115,7 @@ class TaskResult(TypedDict):
     questions: tuple[QuestionResult, ...]
     pendingApproval: ApprovalResult | None
     waitTimedOut: bool
+    notice: str | None
     next: str | None
 
 
@@ -290,6 +297,14 @@ class Tools:
             questions=questions,
             pendingApproval=next(approvals, None),
             waitTimedOut=timed_out,
+            notice=render(
+                PromptKey.EARLIER_REPORT_TOOL,
+                audience_harness=owner.harness,
+                prompts_dir=self.prompts_dir,
+                task_id=task.id,
+            )
+            if task.earlier_report
+            else None,
             next=self.advice(owner, [task.id] if task.status in UNSETTLED else []),
         )
 

@@ -50,6 +50,9 @@ class PromptKey(StrEnum):
     TOOL_ERROR = "tool_error"
     TOOL_WAIT_ADVICE = "tool_wait_advice"
     MODELS_UNLISTED = "models_unlisted"
+    EARLIER_REPORT = "earlier_report"
+    EARLIER_REPORT_TOOL = "earlier_report_tool"
+    NEXT_EARLIER = "next_earlier"
 
 
 Command = Literal[
@@ -161,6 +164,9 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
     PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
+    PromptKey.EARLIER_REPORT: frozenset({"task_id"}),
+    PromptKey.EARLIER_REPORT_TOOL: frozenset({"task_id"}),
+    PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})
