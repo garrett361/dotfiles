@@ -1,0 +1,113 @@
+import asyncio
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from test_store import created
+
+from delegate import delegate as operations
+from delegate.config import load_config
+from delegate.control import socket_path
+from delegate.delegate import DelegateRequest, end_thread, teardown
+from delegate.harnesses.fake import FakeHarness
+from delegate.model import Owner, Task, Thread
+from delegate.routes.native import NativeRoute
+from delegate.store import Corrupt, NotFound, Store, is_running, proc_ref
+from delegate.types import ThreadId
+
+
+def test_acknowledged_cancel_stops_a_worker_whose_close_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "state")
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    try:
+        worker = proc_ref(child.pid)
+        task = created(store, supervisor=worker)
+        monkeypatch.setattr(Store, "procs", lambda self, thread_id: [worker])
+        acknowledged = AsyncMock()
+        monkeypatch.setattr(operations, "call", acknowledged)
+        monkeypatch.setattr(operations, "TEARDOWN_TIMEOUT_S", 0.02)
+        asyncio.run(end_thread(store, task.thread_id))
+        acknowledged.assert_awaited_once()
+        child.wait(timeout=1)
+        assert not is_running(worker)
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_teardown_never_stops_the_current_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "state")
+    task = created(store, supervisor=proc_ref())
+    monkeypatch.setattr(operations, "call", AsyncMock(side_effect=TimeoutError))
+    stopped = Mock()
+    monkeypatch.setattr(operations, "stop", stopped)
+    asyncio.run(end_thread(store, task.thread_id))
+    assert all(proc.pid != os.getpid() for args in stopped.call_args_list for proc in args.args[0])
+
+
+def test_teardown_passes_the_runtime_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "state")
+    task = created(store, supervisor=replace(proc_ref(), pid=os.getppid()))
+    environ = {"DG_RUNTIME_DIR": str(tmp_path / "run")}
+    called = AsyncMock()
+    monkeypatch.setattr(operations, "call", called)
+    monkeypatch.setattr(operations, "is_running", lambda proc: True)
+    monkeypatch.setattr(operations, "stop", Mock())
+    monkeypatch.setattr(operations, "TEARDOWN_TIMEOUT_S", 0.01)
+    asyncio.run(end_thread(store, task.thread_id, environ=environ))
+    assert called.call_args.args[0] == socket_path(store.root, task.thread_id, environ)
+
+
+def test_failed_spawn_clears_the_callers_supervisor_stamp(tmp_path: Path) -> None:
+    store = Store(tmp_path / "state")
+    owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
+    result = asyncio.run(
+        operations.delegate(
+            DelegateRequest(
+                brief="work", title="t", cwd=tmp_path, harness="fake", model="scripted"
+            ),
+            owner=owner,
+            config=load_config(environ={}),
+            store=store,
+            harnesses={"fake": FakeHarness()},
+            routes={"native": NativeRoute()},
+            spawn=lambda _: False,
+        )
+    )
+    assert isinstance(result, Task)
+    assert result.failure == "supervisor_lost"
+    assert result.supervisor is None
+
+
+@pytest.mark.parametrize("error", [NotFound, Corrupt])
+def test_teardown_continues_past_unreadable_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    store = Store(tmp_path / "state")
+    first = created(store)
+    second = created(store)
+    owner = store.thread(first.thread_id).owner
+    original = Store.thread
+
+    def read(self: Store, thread_id: ThreadId) -> Thread:
+        if thread_id == first.thread_id:
+            raise error(thread_id)
+        return original(self, thread_id)
+
+    monkeypatch.setattr(Store, "thread", read)
+    ended = AsyncMock()
+    monkeypatch.setattr(operations, "end_thread", ended)
+    asyncio.run(teardown(store, owner))
+    assert [args.args[1] for args in ended.call_args_list] == [second.thread_id]

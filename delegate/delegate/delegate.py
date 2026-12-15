@@ -32,11 +32,12 @@ from delegate.machine import Sent, lost, new_task
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
-from delegate.procs import stop
+from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_brief, render_issue
 from delegate.routes.base import Route
 from delegate.store import (
+    Corrupt,
     NotFound,
     Store,
     hostname,
@@ -395,7 +396,7 @@ async def delegate(
         started = False
     if not started:
         stop(store.procs(thread.id))
-        settled = lost(store.task(task.id))
+        settled = replace(lost(store.task(task.id)), supervisor=None)
         store.save(settled)
         return settled
     return store.task(task.id)
@@ -626,26 +627,44 @@ async def cancel(store: Store, task_id: str) -> Sent | Task | Refusal:
     return outcome(store, task, reply)
 
 
-async def end_thread(store: Store, thread_id: ThreadId) -> None:
-    """Cancel the thread, running or idle; stop its processes if its supervisor does not answer."""
-    supervisor = store.latest(thread_id).supervisor
-    if supervisor is not None and is_running(supervisor):
-        path = socket_path(store.root, thread_id)
-        with contextlib.suppress(Unreachable, TimeoutError):
-            await call(path, CancelRequest(), TEARDOWN_TIMEOUT_S)
-            return
-    procs = [*store.procs(thread_id), *([supervisor] if supervisor is not None else [])]
+async def end_thread(
+    store: Store, thread_id: ThreadId, environ: Mapping[str, str] | None = None
+) -> None:
+    """Cancel the thread and wait briefly for cleanup before stopping surviving processes."""
+    supervisor = None
+    with contextlib.suppress(NotFound, Corrupt):
+        supervisor = store.latest(thread_id).supervisor
+    if supervisor is not None and (supervisor.pid == os.getpid() or supervisor.host != hostname()):
+        supervisor = None
+    procs = [
+        proc
+        for proc in store.procs(thread_id)
+        if proc.pid != os.getpid() and proc.host == hostname()
+    ]
+    if supervisor is not None:
+        procs.append(supervisor)
+        if is_running(supervisor):
+            path = socket_path(store.root, thread_id, environ)
+            with contextlib.suppress(Unreachable, TimeoutError):
+                await call(path, CancelRequest(), TEARDOWN_TIMEOUT_S)
+                await asyncio.to_thread(wait_gone, procs, TEARDOWN_TIMEOUT_S)
     await asyncio.to_thread(stop, procs)
 
 
-async def teardown(store: Store, owner: Owner) -> list[ThreadId]:
-    """Cancel every thread owner started, running or idle; nested threads follow their owners."""
+async def teardown(
+    store: Store, owner: Owner, environ: Mapping[str, str] | None = None
+) -> list[ThreadId]:
+    """Cancel every readable thread owner started; nested threads follow their owners."""
     key = owner_key(owner)
     threads = sorted({task.thread_id for task in store.tasks().tasks})
-    mine = [thread_id for thread_id in threads if owner_key(store.thread(thread_id).owner) == key]
+    mine = []
+    for thread_id in threads:
+        with contextlib.suppress(NotFound, Corrupt):
+            if owner_key(store.thread(thread_id).owner) == key:
+                mine.append(thread_id)
     async with asyncio.TaskGroup() as group:
         for thread_id in mine:
-            group.create_task(end_thread(store, thread_id))
+            group.create_task(end_thread(store, thread_id, environ))
     return mine
 
 
