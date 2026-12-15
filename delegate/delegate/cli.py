@@ -133,6 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
         decide.add_argument("task_id")
         decide.add_argument("--request")
     add("cancel").add_argument("task_id")
+    add("close").add_argument("task_id")
     route = add("route")
     route.add_argument("action", choices=("start", "stop"))
     route.add_argument("name")
@@ -648,6 +649,12 @@ def cancel_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return answered(ctx, agent_owner(ctx), run(cancel(ctx.store, args.task_id)))
 
 
+def close_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.delegate import close_thread
+
+    return answered(ctx, agent_owner(ctx), run(close_thread(ctx.store, args.task_id)))
+
+
 def age(seconds: float) -> str:
     for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
         if seconds >= size:
@@ -854,6 +861,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "approve": decide_command,
     "deny": decide_command,
     "cancel": cancel_command,
+    "close": close_command,
     "ls": ls_command,
     "usage": usage_command,
     "gc": gc_command,

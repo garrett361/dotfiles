@@ -48,6 +48,7 @@ Command = Literal[
     "approve",
     "deny",
     "cancel",
+    "close",
     "ls",
     "gc",
     "usage",

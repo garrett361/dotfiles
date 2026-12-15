@@ -76,7 +76,7 @@ class Limits:
     default_runtime_mode: RuntimeMode = "auto"
     max_depth: int = 1
     max_running: int = 8
-    idle_close_s: int = 1800
+    idle_close_s: int = 120
     result_budget_bytes: int = 16_000
     max_cost_usd: float | None = None
 

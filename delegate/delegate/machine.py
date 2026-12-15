@@ -316,9 +316,7 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
             return replace(state, idle_since=tick.now), ()
         case "closed", IdleTick() as tick if idle_for(state, tick.now) >= caps.idle_close_s:
             return stop(state, "interrupted", None, caps)
-        case "idle", IdleTick() as tick if (
-            caps.can_resume and idle_for(state, tick.now) >= caps.idle_close_s
-        ):
+        case "idle", IdleTick() as tick if idle_for(state, tick.now) >= caps.idle_close_s:
             return replace(state, phase="ended"), (Close(),)
         case _, IdleTick():
             return state, ()

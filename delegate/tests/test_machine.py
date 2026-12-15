@@ -636,7 +636,12 @@ CLOSED_SINCE = replace(CLOSED_SETTLED, idle_since=5.0)
             IDLE_SINCE, 105.0, CAPS, replace(IDLE_SINCE, phase="ended"), (Close(),), id="timeout"
         ),
         pytest.param(
-            IDLE_SINCE, 500.0, replace(CAPS, can_resume=False), IDLE_SINCE, (), id="no_resume"
+            IDLE_SINCE,
+            500.0,
+            replace(CAPS, can_resume=False),
+            replace(IDLE_SINCE, phase="ended"),
+            (Close(),),
+            id="no_resume",
         ),
         pytest.param(
             CLOSED_SINCE, 105.0, CAPS, replace(CLOSED_SINCE, phase="ended"), (), id="closed_timeout"

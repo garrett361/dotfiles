@@ -593,6 +593,8 @@ async def send(
     if isinstance(task, Refusal):
         return task
     thread = store.thread(task.thread_id)
+    if thread.ended:
+        return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
     if owner is not None:
         text = render_brief(
             "general",
@@ -683,6 +685,15 @@ async def cancel(
         if isinstance(current, Refusal) or current.status in TERMINAL:
             return current
     return outcome(store, task, reply)
+
+
+async def close_thread(store: Store, task_id: str) -> Task | Refusal:
+    task = status(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    await end_thread(store, task.thread_id)
+    store.save(replace(store.thread(task.thread_id), ended=True))
+    return store.task(task.id)
 
 
 async def end_thread(
