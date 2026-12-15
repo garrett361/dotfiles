@@ -84,6 +84,7 @@ class SessionSpec:
     interaction_mode: InteractionMode
     resume: NativeSessionId | None = None
     plan_captured: str = ""
+    scratch_group: Path | None = None
 
 
 class Steering(ABC):
@@ -115,6 +116,7 @@ class Session(ABC):
 
 
 class WorkerRole(ABC):
+    scratch_roots_at_open: bool = False
     option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
 
@@ -216,4 +218,6 @@ def writable_roots(spec: SessionSpec) -> tuple[str, ...]:
     if scratch is None:
         return ()
     folder = Path(scratch).resolve()
-    return (str(folder), str(folder.parent))
+    return (str(folder),) + (
+        (str(spec.scratch_group.resolve()),) if spec.scratch_group is not None else ()
+    )

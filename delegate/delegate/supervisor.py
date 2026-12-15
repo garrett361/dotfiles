@@ -372,7 +372,9 @@ class Shell:
             case Open():
                 await self.open(state.task.id)
             case Prompt(text=text):
-                if self.group_scratch and self.scratch_task_id != state.task.id:
+                if (self.group_scratch or self.worker.scratch_roots_at_open) and (
+                    self.scratch_task_id != state.task.id
+                ):
                     await self.close()
                     await self.open(state.task.id)
                 await self.session().prompt(text, self.store.schema(state.task.id))
@@ -410,6 +412,13 @@ class Shell:
             raise HarnessError("protocol")
         await route.health()
         route_env = route.env(thread.target)
+        task_scratch = self.store.scratch(task_id)
+        scratch_group = (
+            task_scratch.parent
+            if task_scratch.is_relative_to((self.store.root / "groups").resolve())
+            and task_scratch.name == task_id
+            else None
+        )
         spec = SessionSpec(
             target=thread.target,
             cwd=thread.cwd,
@@ -420,8 +429,8 @@ class Shell:
                 task_id,
                 self.deps.environ,
                 scratch=(
-                    self.store.scratch(task_id)
-                    if (self.store.task_dir(task_id) / "scratch").is_symlink()
+                    task_scratch
+                    if scratch_group is not None
                     else (self.store.thread_dir(thread.id) / "scratch").absolute()
                 ),
             ),
@@ -429,6 +438,7 @@ class Shell:
             runtime_mode=thread.runtime_mode,
             interaction_mode=thread.interaction_mode,
             resume=thread.native_id,
+            scratch_group=scratch_group,
             plan_captured=render(
                 PromptKey.PLAN_CAPTURED,
                 audience_harness=thread.target.harness,
@@ -445,7 +455,7 @@ class Shell:
             session=session, stack=stack, pump=self.group.create_task(self.pump(session))
         )
         self.scratch_task_id = task_id
-        self.group_scratch = (self.store.task_dir(task_id) / "scratch").is_symlink()
+        self.group_scratch = scratch_group is not None
         try:
             if session.native_id != thread.native_id:
                 self.thread = replace(thread, native_id=session.native_id)

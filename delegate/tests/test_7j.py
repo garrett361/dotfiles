@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,10 @@ from delegate.harnesses.codex import thread_config
 def test_scratch_is_a_workspace_root(tmp_path: Path) -> None:
     scratch = tmp_path / "group" / "task"
     scratch.mkdir(parents=True)
-    session = spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)})
+    session = replace(
+        spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)}),
+        scratch_group=scratch.parent,
+    )
     roots = thread_config(session).get("sandbox_workspace_write.writable_roots", [])
     assert str(scratch) in roots
     assert str(scratch.parent) in roots
@@ -20,7 +24,10 @@ def test_scratch_is_a_workspace_root(tmp_path: Path) -> None:
 def test_agy_adds_scratch_workspace(tmp_path: Path) -> None:
     scratch = tmp_path / "group" / "task"
     scratch.mkdir(parents=True)
-    session = spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)})
+    session = replace(
+        spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)}),
+        scratch_group=scratch.parent,
+    )
     argv = AgyWorker().argv(session)
     assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"] == [
         str(scratch),
@@ -99,3 +106,57 @@ def test_scratch_gc_does_not_follow_external_symlinks(tmp_path: Path) -> None:
     scratch.symlink_to(outside, target_is_directory=True)
     clear_scratch(store)
     assert (outside / "keep").read_text() == "keep"
+
+
+def test_ungrouped_scratch_does_not_grant_task_record_access(tmp_path: Path) -> None:
+    scratch = tmp_path / "tasks" / "abcd" / "scratch"
+    scratch.mkdir(parents=True)
+    session = spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)})
+    roots = thread_config(session)["sandbox_workspace_write.writable_roots"]
+    assert tuple(roots) == (str(scratch),)
+
+
+@pytest.mark.slow
+def test_startup_sandbox_roots_refresh_on_follow_up(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import contextlib
+    import io
+    from collections.abc import AsyncIterator
+
+    from test_failure_paths import in_process
+
+    from delegate.harnesses.base import Session, SessionSpec, writable_roots
+    from delegate.machine import IdleTick, Prompt, initial_state
+    from delegate.supervisor import Shell
+
+    store, deps, task = in_process(world, "unused", lambda: 1.0)
+    worker = deps.harnesses["fake"].worker
+    original = worker.open
+    roots = []
+
+    @contextlib.asynccontextmanager
+    async def opened(session_spec: SessionSpec) -> AsyncIterator[Session]:
+        roots.append(writable_roots(session_spec))
+        async with original(session_spec) as session:
+            yield session
+
+    monkeypatch.setattr(worker, "open", opened)
+    monkeypatch.setattr(worker, "scratch_roots_at_open", True)
+    following = replace(task, id=store.unused_task_id())
+    store.follow_up(following, "next")
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            try:
+                await shell.open(task.id)
+                await shell.carry_out(
+                    Prompt(text="@say done"), initial_state(following), IdleTick(now=2)
+                )
+            finally:
+                await shell.close()
+
+    asyncio.run(scenario())
+    assert roots == [(str(store.scratch(task.id)),), (str(store.scratch(following.id)),)]
