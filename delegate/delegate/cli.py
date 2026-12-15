@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sys
@@ -11,7 +10,7 @@ import time
 import traceback
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NoReturn, get_args
+from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, get_args
 
 from typing_extensions import override
 
@@ -20,7 +19,7 @@ from delegate.prompts.render import render, render_error, render_help
 from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Mapping, Sequence
 
     from delegate.config import Config
     from delegate.delegate import Bucket
@@ -44,6 +43,7 @@ SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 NOTES = "NOTES.md"
 README = "README.md"
 TOTAL = "total"
+Result = TypeVar("Result")
 COLUMNS = ("ID", "TITLE", "TARGET", "STATUS", "AGE", "USAGE", "HOST", "ASKS")
 
 
@@ -66,6 +66,13 @@ class Outcome:
     envelope: Mapping[str, object]
     text: str
     code: int = EXIT_OK
+
+
+def run(awaitable: Coroutine[object, object, Result]) -> Result:
+    """Run one operation to completion; dg --help never loads asyncio."""
+    import asyncio
+
+    return asyncio.run(awaitable)
 
 
 def help_text(command: Command) -> str:
@@ -529,7 +536,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         output_schema=schema,
         request_id=RequestId(args.request_id) if args.request_id else None,
     )
-    task = asyncio.run(
+    task = run(
         delegate(
             request,
             owner=owner,
@@ -545,7 +552,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(task, Refusal):
         return task
     if args.wait:
-        result = asyncio.run(wait(ctx.store, [task.id], any_=False, timeout_s=args.timeout))
+        result = run(wait(ctx.store, [task.id], any_=False, timeout_s=args.timeout))
         if isinstance(result, Refusal):
             return result
         return tasks_outcome(ctx, owner, result.tasks, result.timed_out)
@@ -600,7 +607,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import wait
 
-    result = asyncio.run(wait(ctx.store, args.task_ids, any_=args.any, timeout_s=args.timeout))
+    result = run(wait(ctx.store, args.task_ids, any_=args.any, timeout_s=args.timeout))
     if isinstance(result, Refusal):
         return result
     return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out)
@@ -633,7 +640,7 @@ def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if isinstance(text, Refusal):
         return text
     owner = agent_owner(ctx)
-    reply = asyncio.run(
+    reply = run(
         send(
             ctx.store,
             args.task_id,
@@ -656,21 +663,21 @@ def answer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         text = read_text("answer", None)
         if isinstance(text, Refusal):
             return text
-    reply = asyncio.run(answer(ctx.store, args.task_id, args.request, text, args.option))
+    reply = run(answer(ctx.store, args.task_id, args.request, text, args.option))
     return answered(ctx, agent_owner(ctx), reply)
 
 
 def decide_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import decide
 
-    reply = asyncio.run(decide(ctx.store, args.task_id, args.request, VERDICTS[args.command]))
+    reply = run(decide(ctx.store, args.task_id, args.request, VERDICTS[args.command]))
     return answered(ctx, agent_owner(ctx), reply)
 
 
 def cancel_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import cancel
 
-    return answered(ctx, agent_owner(ctx), asyncio.run(cancel(ctx.store, args.task_id)))
+    return answered(ctx, agent_owner(ctx), run(cancel(ctx.store, args.task_id)))
 
 
 def age(seconds: float) -> str:

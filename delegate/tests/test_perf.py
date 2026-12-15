@@ -59,7 +59,13 @@ def test_import_time_of_help(world: World) -> None:
     cumulative = [(int(row[1]), row[2].strip()) for row in rows[1:]]
     top = sorted(cumulative, reverse=True)[:5]
     report("importtime_help", top=";".join(f"{name}:{us}us" for us, name in top))
-    assert not {name for _, name in cumulative} & {"pydantic", "psutil", "jsonschema", "mcp"}
+    assert not {name for _, name in cumulative} & {
+        "pydantic",
+        "psutil",
+        "jsonschema",
+        "mcp",
+        "asyncio",
+    }
 
 
 def test_supervisor_memory_idle_and_after_a_thousand_turns(world: World) -> None:
