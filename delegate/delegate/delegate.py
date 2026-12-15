@@ -1176,6 +1176,7 @@ def collect(store: Store, older_than_s: float) -> list[ThreadId]:
             shutil.rmtree(store.task_dir(task.id), ignore_errors=True)
         shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
         deleted.append(thread_id)
+    store.prune_groups()
     return deleted
 
 

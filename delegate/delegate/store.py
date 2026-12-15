@@ -208,6 +208,23 @@ class Store:
             group_adapter().dump_json(replace(group, members=(*group.members, task_id))).decode(),
         )
 
+    def prune_groups(self) -> None:
+        for path in (self.root / "groups").glob("*.json"):
+            try:
+                group = group_adapter().validate_json(path.read_bytes())
+                with self.lock(group.owner):
+                    group = group_adapter().validate_json(path.read_bytes())
+                    members = tuple(task_id for task_id in group.members if self.exists(task_id))
+                    if not members:
+                        path.unlink()
+                    elif members != group.members:
+                        write_atomic(
+                            path,
+                            group_adapter().dump_json(replace(group, members=members)).decode(),
+                        )
+            except (FileNotFoundError, ValueError):
+                continue
+
     def thread_dir(self, thread_id: ThreadId) -> Path:
         return self.folder(self.threads_dir, thread_id)
 

@@ -333,3 +333,23 @@ def test_gc_scratch_refuses_older_than(world: World) -> None:
     assert result.code != 0
     assert result.json["error"]["kind"] == "bad_arguments"
     assert note.read_text() == "keep"
+
+
+def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
+    from delegate.store import is_running
+
+    owner = world.orchestrator()
+    empty = owner.delegate("@say done", "--group", "empty")
+    removed = owner.delegate("@say done", "--group", "mixed")
+    active = owner.delegate("@gate", "--group", "mixed")
+    for task_id in (empty, removed):
+        world.settled(task_id)
+        owner.dg("close", task_id)
+        world.until(lambda task_id=task_id: not is_running(world.task(task_id).supervisor))
+    group_owner = world.store.thread(world.task(active).thread_id).owner
+    path = world.store.group_path(group_owner, "empty")
+    assert path.exists()
+    assert owner.dg("gc", "--older-than", "0s").code == 0
+    assert not path.exists()
+    assert world.store.group(group_owner, "mixed").members == (active,)
+    assert world.task(active).status == "running"
