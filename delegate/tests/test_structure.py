@@ -36,6 +36,7 @@ RANK = {
     "prompts.render": 3,
     "machine": 3,
     "store": 3,
+    "skills": 4,
     "control": 4,
     "env": 4,
     "owner": 4,

@@ -338,6 +338,8 @@ class PrimeAgentWorker(AcpWorker):
 
 
 class PrimeAgentOrchestrator(OrchestratorRole):
+    skill_directories = (".agents/skills",)
+    setup_advice = True
     session_env = SESSION_ENV
 
     @override

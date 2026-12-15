@@ -140,7 +140,18 @@ class WorkerRole(ABC):
         return None
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SetupHook:
+    settings: str
+    event: str
+    matcher: str
+    argv: tuple[str, ...]
+
+
 class OrchestratorRole(ABC):
+    skill_directories: tuple[str, ...] = ()
+    setup_hooks: tuple[SetupHook, ...] = ()
+    setup_advice: bool = False
     session_env: str | None = None
     batch_completions: bool = False
 

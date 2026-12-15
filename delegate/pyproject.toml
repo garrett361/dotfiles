@@ -68,3 +68,6 @@ missing-override-decorator = "error"
 
 [tool.ty.terminal]
 error-on-warning = true
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "delegate/skills"

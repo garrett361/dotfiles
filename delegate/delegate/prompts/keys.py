@@ -6,8 +6,12 @@ from typing import Literal, get_args
 
 from delegate.types import CONFIG_ISSUE_KINDS, ERROR_FIELDS, ConfigIssueKind, ErrorKind
 
+SETTINGS_OPTION = "--claude-settings"
+
 
 class PromptKey(StrEnum):
+    SKILLS = "skills"
+    SETUP = "setup"
     STALL = "stall"
     SILENT = "silent"
     ACTIVITY = "activity"
@@ -108,6 +112,8 @@ USAGE_FIELDS = frozenset(
 )
 
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
+    PromptKey.SKILLS: frozenset({"source", "destinations", "settings", "action"}),
+    PromptKey.SETUP: frozenset(),
     PromptKey.STALL: frozenset({"task_id", "duration"}),
     PromptKey.SILENT: frozenset({"duration"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),

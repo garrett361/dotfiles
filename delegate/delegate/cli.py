@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, get_args
 
 from typing_extensions import override
 
-from delegate.prompts.keys import Command, PromptKey
+from delegate.prompts.keys import SETTINGS_OPTION, Command, PromptKey
 from delegate.prompts.render import render, render_error, render_guide, render_help
 from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
 
@@ -39,6 +39,8 @@ EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = ran
 USAGE_KINDS = ("bad_arguments", "input_required", "invalid_choice")
 UNSETTLED = ("starting", "running")
 SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
+if not SKILLS.is_dir():
+    SKILLS = Path(__file__).parent / "skills" / "delegate"
 NOTES = "NOTES.md"
 README = "README.md"
 TOTAL = "total"
@@ -113,6 +115,10 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--json", action="store_true")
         return sub
 
+    skills = add("skills")
+    skills.add_argument("--install", action="store_true")
+    skills.add_argument("--dir", type=Path)
+    skills.add_argument(SETTINGS_OPTION, dest="settings", type=Path)
     add("capabilities")
     models = add("models")
     models.add_argument("--harness")
@@ -1417,6 +1423,21 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.command == "config":
             return emit(config_command(args, environment(args.config_dir)), as_json)
+        if args.command == "skills":
+            from delegate import registry
+            from delegate.skills import install
+
+            try:
+                text = install(
+                    registry.harnesses({}),
+                    home=Path.home(),
+                    destination=args.dir,
+                    settings=args.settings,
+                    write=args.install,
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                raise BadArguments(str(error)) from error
+            return emit(Outcome(envelope={"ok": True, "text": text}, text=text), as_json)
         ctx = context(environment(args.config_dir))
         if isinstance(ctx, Refusal):
             return emit(error_outcome(ctx, None, None), as_json)

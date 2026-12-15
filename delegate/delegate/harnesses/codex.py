@@ -942,6 +942,8 @@ def latest_context(path: Path) -> TurnContext | None:
 
 
 class CodexOrchestrator(OrchestratorRole):
+    skill_directories = (".agents/skills",)
+    setup_advice = True
     session_env = THREAD_ENV
     batch_completions = True
 

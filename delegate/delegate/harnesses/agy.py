@@ -293,6 +293,8 @@ class AgyWorker(AcpWorker):
 
 
 class AgyOrchestrator(OrchestratorRole):
+    skill_directories = (".agents/skills",)
+    setup_advice = True
     session_env = CONVERSATION_ENV
 
     @override

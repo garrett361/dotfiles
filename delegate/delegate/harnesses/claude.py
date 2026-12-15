@@ -37,6 +37,7 @@ from delegate.harnesses.base import (
     ProcInfo,
     Session,
     SessionSpec,
+    SetupHook,
     Steering,
     WorkerCapabilities,
     WorkerRole,
@@ -1245,6 +1246,17 @@ def read_record(path: Path) -> Mapping[str, object]:
 
 class ClaudeOrchestrator(OrchestratorRole):
     """The owner by argv[0] or CLAUDE_PID; live modes from the PreToolUse hook's records."""
+
+    setup_hooks = (
+        SetupHook(
+            settings=".claude/settings.json",
+            event="PreToolUse",
+            matcher="*",
+            argv=("dg", "hook", "claude", "pre-tool-use"),
+        ),
+    )
+    skill_directories = (".claude/skills",)
+    setup_advice = True
 
     session_env = SESSION_ENV
 
