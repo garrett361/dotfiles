@@ -584,7 +584,8 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         if len(running) >= limits.max_running:
             limit = str(limits.max_running)
             refusal = Refusal(
-                kind="running_limit", fields={"running": str(len(running)), "limit": limit}
+                kind="running_limit",
+                fields={"running": str(len(running)), "requested": "1", "limit": limit},
             )
         if refusal is not None:
             discard(store, thread_id, task_id)
@@ -673,7 +674,11 @@ async def delegate_many(
         if running + len(requests) > limits.max_running:
             return Refusal(
                 kind="running_limit",
-                fields={"running": str(running), "limit": str(limits.max_running)},
+                fields={
+                    "running": str(running),
+                    "requested": str(len(requests)),
+                    "limit": str(limits.max_running),
+                },
             )
         if refusal is not None:
             return refusal
@@ -745,7 +750,9 @@ def advice(
         {"task_ids": ", ".join(task_ids)}
         if key == PromptKey.TOOL_WAIT_ADVICE
         else {
-            "wait_command": command if command is not None else wait_command(task_ids, caps, config)
+            "wait_command": command
+            if command is not None
+            else wait_command((), caps, config).strip()
         }
     )
     return render(
@@ -925,7 +932,11 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
             if running >= inherited.max_running:
                 return Refusal(
                     kind="running_limit",
-                    fields={"running": str(running), "limit": str(inherited.max_running)},
+                    fields={
+                        "running": str(running),
+                        "requested": "1",
+                        "limit": str(inherited.max_running),
+                    },
                 )
             ceiling = runtime_ceiling(
                 parent.runtime_mode if parent is not None else None,
@@ -1398,6 +1409,7 @@ def collect(store: Store, older_than_s: float) -> list[ThreadId]:
         shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
         deleted.append(thread_id)
     store.prune_groups()
+    store.prune_orchestrator_scratch(cutoff)
     return deleted
 
 

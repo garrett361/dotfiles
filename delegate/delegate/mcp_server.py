@@ -93,6 +93,8 @@ class ApprovalResult(TypedDict):
 
 
 class TaskResult(TypedDict):
+    depth: int
+    maxDepth: int
     taskId: str
     childThreadId: str
     title: str
@@ -136,6 +138,7 @@ class OrchestratorResult(TypedDict):
 
 
 class TargetResult(TypedDict):
+    canResume: bool
     name: str
     harness: str
     model: str
@@ -151,6 +154,8 @@ class TargetResult(TypedDict):
 
 
 class CapabilitiesResult(TypedDict):
+    orchestratorScratch: str
+    maxRunning: int
     plans: dict[str, Any]
     guide: str
     orchestrator: OrchestratorResult
@@ -260,7 +265,10 @@ class Tools:
             for request in task.pending
             if isinstance(request, Approval)
         )
+        thread = self.services.store.thread(task.thread_id)
         return TaskResult(
+            depth=thread.depth,
+            maxDepth=thread.max_depth,
             taskId=task.id,
             childThreadId=task.thread_id,
             title=task.title,
@@ -484,6 +492,9 @@ class Tools:
                         if owner.parent_thread
                         else None,
                     ),
+                    canResume=services.harnesses[target.harness]
+                    .worker.capabilities(services.harnesses[target.harness].version())
+                    .can_resume,
                     asksQuestions=services.harnesses[target.harness]
                     .worker.capabilities(services.harnesses[target.harness].version())
                     .can_ask_questions,
@@ -503,6 +514,8 @@ class Tools:
                 )
             )
         return CapabilitiesResult(
+            maxRunning=config.limits.max_running,
+            orchestratorScratch=str(services.store.orchestrator_scratch(owner)),
             plans=services.store.plans(),
             guide=render_guide(),
             orchestrator=orchestrator,
@@ -519,13 +532,35 @@ class Tools:
         )
 
     @version_errors
-    async def group_digest(self, ctx: Context, group: Text) -> DigestResult:
+    async def group_digest(
+        self, ctx: Context, group: Text, fields: tuple[Text, ...] | None = None
+    ) -> DigestResult:
+        from delegate.prompts.render import bounded_field
+
         owner = self.caller(ctx)
         members = self.ok(group_members(self.services.store, owner, group))
         entries, _ = listed(self.services.store, owner, members)
-        return DigestResult(
-            tasks=tuple(self.task_result(owner, task, False) for task, _ in entries)
-        )
+        if fields is not None:
+            accepted = set()
+            for task, _ in entries:
+                accepted.update(task.result_json or {})
+                properties = (self.services.store.schema(task.id) or {}).get("properties", {})
+                if isinstance(properties, dict):
+                    accepted.update(properties)
+            if not fields or set(fields) - accepted:
+                raise self.refused(
+                    Refusal(kind="bad_arguments", fields={"detail": ", ".join(fields)})
+                )
+        results = []
+        for task, _ in entries:
+            result = self.task_result(owner, task, False)
+            if fields is not None:
+                result["output"] = {
+                    key: bounded_field((task.result_json or {}).get(key)) for key in fields
+                }
+                result["summary"] = None
+            results.append(result)
+        return DigestResult(tasks=tuple(results))
 
     @version_errors
     async def usage(self, ctx: Context, group: Text | None = None) -> UsageResult:

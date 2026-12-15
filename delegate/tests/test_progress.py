@@ -71,7 +71,7 @@ def test_stall_reaches_push_wait_status_and_group(world: World) -> None:
         assert "silent" in result.json["text"]
     for args in [("status", task_id), ("ls",), ("ls", "--group", "workers")]:
         result = owner.dg(*args, json_output=False)
-        assert "silent 0m" in result.stdout
+        assert "silent " in result.stdout and "silent 0m" not in result.stdout
     world.gate(task_id)
     world.settled(task_id)
     assert world.task(task_id).stall_at is None
@@ -86,7 +86,7 @@ def test_stall_receipts_do_not_accumulate_in_question_history() -> None:
             state, WaitCmd(call=CallId("wait"), task_id=state.task.id, caller="owner"), CAPS
         )
     assert state.task.seen_requests == ()
-    assert state.task.seen_stalls == (("owner", 12001),)
+    assert dict(state.task.seen_stalls) == {"owner": 12001, "push": 12001}
 
 
 def test_target_stall_interval_overrides_global_limit(world: World) -> None:
@@ -101,3 +101,40 @@ def test_target_stall_interval_overrides_global_limit(world: World) -> None:
     task_id = owner.delegate("@gate")
     world.started(task_id)
     world.until(lambda: world.task(task_id).stall_at is not None, timeout_s=2)
+
+
+def test_stall_push_waits_for_ready_and_is_delivered_once() -> None:
+    caps = replace(CAPS, now=1, completion_ready=False, batch_push=True)
+    state, _ = step(TURN, TurnStarted(turn_id="t1"), caps)
+    stalled, effects = step(state, IdleTick(now=601), replace(caps, now=601))
+    assert not any(isinstance(effect, Push) for effect in effects)
+    ready = replace(caps, now=602, completion_ready=True)
+    delivered, effects = step(stalled, IdleTick(now=602), ready)
+    assert len([effect for effect in effects if isinstance(effect, Push)]) == 1
+    _, effects = step(delivered, IdleTick(now=603), replace(ready, now=603))
+    assert not any(isinstance(effect, Push) for effect in effects)
+    resumed, _ = step(stalled, Message(turn_id="t1", text="back"), ready)
+    _, effects = step(resumed, IdleTick(now=603), replace(ready, now=603))
+    assert not any(isinstance(effect, Push) for effect in effects)
+
+
+def test_stall_text_uses_seconds_below_a_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.prompts.render import render_delivery
+
+    monkeypatch.setattr("delegate.prompts.render.time.time", lambda: 46)
+    task = replace(TURN.task, status="running", last_event_at=1, stall_at=46)
+    text = render_delivery([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    assert "silent 45s" in text
+
+
+def test_unchanged_usage_heartbeat_does_not_reset_silence() -> None:
+    from test_live_usage import report
+
+    from delegate.types import UsageUpdated
+
+    event = UsageUpdated(turn_id="t1", usage=report(100))
+    state, _ = step(TURN, event, replace(CAPS, now=1))
+    repeated, _ = step(state, event, replace(CAPS, now=30))
+    assert repeated.task.last_event_at == 1
+    advanced, _ = step(repeated, replace(event, usage=report(101)), replace(CAPS, now=31))
+    assert advanced.task.last_event_at == 31

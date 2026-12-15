@@ -268,3 +268,151 @@ def test_agy_advertised_native_modes_never_auto_answer_permissions(
         assert result == {"outcome": {"outcome": "selected", "optionId": "no"}}
 
     asyncio.run(run())
+
+
+def test_prime_background_turn_keeps_the_completion_answer(tmp_path: Path) -> None:
+    from delegate.harnesses.prime_agent import PrimeAgentWorker
+
+    async def run() -> None:
+        session = session_for(tmp_path)
+        session.worker = PrimeAgentWorker()
+        session.conn = SimpleNamespace(
+            send_request=AsyncMock(return_value={"stopReason": "end_turn"})
+        )
+        turn = acp.Turn("t", None)
+        turn.open = 1
+        session.turn = turn
+        session.update(
+            {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "shell",
+                "status": "completed",
+                "content": [
+                    {
+                        "type": "content",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                "The command continues running in the background: "
+                                "do not await it again this turn; end the turn and wait "
+                                "for the harness completion notice."
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+        session.update(
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "first",
+                "content": {"type": "text", "text": "I will report once it finishes."},
+            }
+        )
+        await session.run_prompt(turn, "run")
+        assert not turn.done.is_set()
+        session.update(
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "second",
+                "content": {"type": "text", "text": "The command finished: result 42."},
+            }
+        )
+        session.update({"sessionUpdate": "usage_update"})
+        events = []
+        while not session.queue.empty():
+            events.append(session.queue.get_nowait())
+        assert turn.done.is_set()
+        assert [e.text for e in events if isinstance(e, Message)][
+            -1
+        ] == "The command finished: result 42."
+        assert len([e for e in events if isinstance(e, TurnEnded)]) == 1
+
+    asyncio.run(run())
+
+
+def test_prime_shell_heartbeat_does_not_advance_activity(tmp_path: Path) -> None:
+    from delegate.harnesses.prime_agent import PrimeAgentWorker
+
+    session = session_for(tmp_path)
+    session.worker = PrimeAgentWorker()
+    session.turn = acp.Turn("t", None)
+    session.turn.activity_at = 1.0
+    session.update(
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "shell",
+            "status": "in_progress",
+            "content": [
+                {
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": "bash: still running after 30s (pid 123); wait for completion",
+                    },
+                }
+            ],
+        }
+    )
+    assert session.turn.activity_at == 1.0
+    session.update(
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "shell",
+            "status": "in_progress",
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "processed 10 records"}}
+            ],
+        }
+    )
+    assert session.turn.activity_at > 1.0
+
+
+def test_agy_running_command_survives_prompt_response(tmp_path: Path) -> None:
+    async def run() -> None:
+        session = session_for(tmp_path)
+        session.conn = SimpleNamespace(
+            send_request=AsyncMock(return_value={"stopReason": "end_turn"})
+        )
+        turn = acp.Turn("t", None)
+        turn.open = 1
+        session.turn = turn
+        session.update(
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "shell",
+                "kind": "execute",
+                "status": "in_progress",
+            }
+        )
+        await session.run_prompt(turn, "run")
+        assert not turn.done.is_set()
+        session.update(
+            {"sessionUpdate": "tool_call_update", "toolCallId": "shell", "status": "completed"}
+        )
+        session.update(
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "finished"},
+            }
+        )
+        session.update({"sessionUpdate": "usage_update"})
+        assert turn.done.is_set()
+
+    asyncio.run(run())
+
+
+def test_interrupt_settles_a_held_background_turn(tmp_path: Path) -> None:
+    async def run() -> None:
+        session = session_for(tmp_path)
+        session.conn = SimpleNamespace(send_notification=AsyncMock())
+        turn = acp.Turn("t", None)
+        session.turn = turn
+        turn.background_pending = True
+        await session.interrupt()
+        assert turn.done.is_set()
+        assert await session.queue.get() == TurnEnded(
+            turn_id="t", outcome="interrupted", usage=None
+        )
+
+    asyncio.run(run())

@@ -317,10 +317,13 @@ Step = tuple[ThreadState, tuple[Effect, ...]]
 
 def step(state: ThreadState, item: Input, caps: Caps) -> Step:
     original = state.task
+    if isinstance(item, (UsageUpdated, TurnEnded)):
+        state, item = usage_event(state, item, caps)
     if (
         caps.now is not None
         and state.phase == "running"
         and isinstance(item, Event)
+        and (not isinstance(item, UsageUpdated) or state.task.usage != original.usage)
         and (
             not hasattr(item, "turn_id")
             or item.turn_id == state.turn_id
@@ -328,8 +331,6 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
         )
     ):
         state = replace(state, task=replace(state.task, last_event_at=caps.now, stall_at=None))
-    if isinstance(item, (UsageUpdated, TurnEnded)):
-        state, item = usage_event(state, item, caps)
     after, effects = transition(state, item, caps)
     if caps.now is not None:
         resumes = state.task.status == "waiting" and after.task.status == "running"
@@ -556,6 +557,13 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
         ):
             task = replace(state.task, stall_at=tick.now)
             return announce(replace(state, task=task), caps, push=True)
+        case "running", IdleTick() if (
+            state.task.stall_at is not None
+            and caps.can_push
+            and caps.completion_ready
+            and dict(state.task.seen_stalls).get("push") != state.task.stall_at
+        ):
+            return announce(state, caps, push=True)
         case _, IdleTick():
             return state, ()
         case _:
@@ -655,7 +663,10 @@ def announce(state: ThreadState, caps: Caps, *, push: bool) -> Step:
     after = replace(state, task=task, waiters=tuple(remaining))
     if notices:
         return after, (Record(task=task), *notices)
-    if push and caps.can_push and (not settled or caps.completion_ready):
+    stalled = task.status == "running" and task.stall_at is not None
+    if push and caps.can_push and (not (settled or stalled) or caps.completion_ready):
+        if stalled:
+            task = seen(task, "push")
         task = replace(task, delivery="pushed") if settled and task.failure != "deadline" else task
         return replace(after, task=task), (Record(task=task), Push(task=task))
     return after, (Record(task=task),)

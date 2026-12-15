@@ -1,1 +1,1 @@
-silent {minutes}m
+silent {duration}

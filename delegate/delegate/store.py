@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sys
 import tempfile
@@ -186,6 +187,27 @@ class Store:
         self.held: dict[str, int] = {}
         if initialize:
             self.initialize()
+
+    def orchestrator_scratch(self, owner: Owner) -> Path:
+        key = hashlib.sha256((owner_key(owner) + ":" + (owner.session or "")).encode()).hexdigest()
+        folder = self.root / "orchestrators" / key
+        scratch = folder / "scratch"
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder.chmod(0o700)
+        scratch.chmod(0o700)
+        write_atomic(folder / "owner.json", proc_adapter().dump_json(owner.proc).decode())
+        return scratch
+
+    def prune_orchestrator_scratch(self, cutoff: float) -> None:
+        for folder in (self.root / "orchestrators").glob("*"):
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            try:
+                proc = proc_adapter().validate_json((folder / "owner.json").read_bytes())
+                if provably_dead(proc) and folder.stat().st_mtime <= cutoff:
+                    shutil.rmtree(folder)
+            except (OSError, ValueError):
+                continue
 
     def initialize(self) -> None:
         for folder in (
@@ -377,6 +399,25 @@ class Store:
             if record.result is not None:
                 write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
         write_atomic(path, versioned(data))
+        if isinstance(record, Task):
+            for dependency in record.after:
+                folder = self.task_dir(dependency) / "reducers"
+                with contextlib.suppress(FileNotFoundError):
+                    folder.mkdir(mode=0o700, exist_ok=True)
+                    receipt = folder / record.id
+                    if not receipt.exists():
+                        write_atomic(receipt, record.id)
+
+    def reducers(self, task_id: TaskId) -> tuple[Task, ...]:
+        found = []
+        for receipt in (self.task_dir(task_id) / "reducers").glob("*"):
+            try:
+                candidate = self.task(TaskId(receipt.name))
+            except NotFound:
+                continue
+            if task_id in candidate.after:
+                found.append(candidate)
+        return tuple(found)
 
     def thread(self, thread_id: ThreadId) -> Thread:
         return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)

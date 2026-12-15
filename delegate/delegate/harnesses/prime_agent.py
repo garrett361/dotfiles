@@ -62,6 +62,8 @@ INJECTED = "injected"
 STEERING_META = "steering"
 DAEMON_MODE = "daemon"
 ACTIVE_STATES = frozenset({"active", "hidden"})
+SHELL_HEARTBEAT = re.compile(r"^bash: still running after [0-9.]+s \(pid [0-9]+\);[^\n]*$")
+BACKGROUND_COMMAND = re.compile(r"The command continues running in the background:")
 AUTHENTICATION = re.compile(r"\"category\": \"authentication\"")
 
 
@@ -183,6 +185,30 @@ class PrimeAgentWorker(AcpWorker):
         if options.get(SOCKET_OPTION):
             argv += ["--daemon-socket", options[SOCKET_OPTION]]
         return argv
+
+    @override
+    def heartbeat(self, update: Json) -> bool:
+        if (
+            update.get("sessionUpdate") != "tool_call_update"
+            or update.get("status") != "in_progress"
+        ):
+            return False
+        contents = as_list(update.get("content"))
+        return bool(contents) and all(
+            SHELL_HEARTBEAT.fullmatch(
+                text_of(as_dict(as_dict(item).get("content")).get("text")).strip()
+            )
+            for item in contents
+        )
+
+    @override
+    def backgrounded(self, update: Json) -> bool:
+        if update.get("sessionUpdate") != "tool_call_update":
+            return False
+        return any(
+            BACKGROUND_COMMAND.search(text_of(as_dict(as_dict(item).get("content")).get("text")))
+            for item in as_list(update.get("content"))
+        )
 
     @override
     def env(self, spec: SessionSpec) -> dict[str, str]:

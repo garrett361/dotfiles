@@ -335,7 +335,7 @@ def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
             return say(ctx, PromptKey.NEXT_STATUS, task_id=task.id)
     unsettled = [task.id for task in tasks if task.status in UNSETTLED]
     if unsettled:
-        return wait_for(ctx, owner, unsettled)
+        return "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip()
     rejected = [task.id for task in tasks if task.failure == "output_invalid"]
     if rejected:
         return say(ctx, PromptKey.NEXT_SEND, task_id=rejected[0])
@@ -350,12 +350,17 @@ def compact(count: int) -> str:
 
 
 def usage_field(ctx: Context, usage: UsageTotals) -> str:
+    from delegate.prompts.render import cost_text
+
     tokens = compact(usage.input_tokens + usage.output_tokens)
-    cost, notional = f"{usage.cost_usd:.2f}", f"{usage.notional_usd:.2f}"
+    cost = cost_text(usage.cost_usd, usage.unpriced_turns > 0, 2)
+    notional = cost_text(usage.notional_usd, usage.unpriced_turns > 0, 2)
     return say(ctx, PromptKey.TASK_USAGE, tokens=tokens, cost_usd=cost, notional_usd=notional)
 
 
 def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
+    from delegate.prompts.render import cost_text
+
     usage = bucket.usage
     flags = ""
     if usage.unpriced_turns or usage.incomplete_turns:
@@ -376,8 +381,8 @@ def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
         cache_write_tokens=usage.cache_write_tokens,
         output_tokens=usage.output_tokens,
         reasoning_tokens=usage.reasoning_tokens,
-        cost_usd=f"{usage.cost_usd:.4f}",
-        notional_usd=f"{usage.notional_usd:.4f}",
+        cost_usd=cost_text(usage.cost_usd, usage.unpriced_turns > 0),
+        notional_usd=cost_text(usage.notional_usd, usage.unpriced_turns > 0),
         flags=flags,
     )
 
@@ -471,6 +476,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return found
     ctx = found
     caps = orchestrator_caps(owner, ctx.harnesses)
+    scratch = ctx.store.orchestrator_scratch(owner) if owner is not None else None
     folder = config_dir(ctx.environ)
     readme = folder / README
     orchestrator = None
@@ -481,8 +487,12 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "session": owner.session,
             "notes": str(notes) if notes.exists() else None,
             "push": bool(caps and caps.can_receive_push),
-            "wait_command": wait_for(ctx, owner, []).strip(),
-            "wait_advice": say(ctx, PromptKey.BACKGROUND_WAIT),
+            "wait_command": ""
+            if caps and caps.can_receive_push
+            else wait_for(ctx, owner, []).strip(),
+            "wait_advice": say(ctx, PromptKey.WAKE_ADVICE, wait_command="")
+            if caps and caps.can_receive_push
+            else say(ctx, PromptKey.BACKGROUND_WAIT),
         }
     issues = list(config_issues(ctx.config, ctx.harnesses))
     route_map = registry.routes(ctx.config, ctx.environ)
@@ -529,6 +539,9 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "mode": target.mode,
                 "mode_limit": target.mode_limit,
                 "effective_mode": resolved_mode,
+                "can_resume": ctx.harnesses[target.harness]
+                .worker.capabilities(ctx.harnesses[target.harness].version())
+                .can_resume,
                 "asks_questions": ctx.harnesses[target.harness]
                 .worker.capabilities(ctx.harnesses[target.harness].version())
                 .can_ask_questions,
@@ -551,6 +564,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         parts.append(f"mode={resolved_mode}")
         parts.append(f"approvals={targets[-1]['may_request_approval']}")
         parts.append(f"questions={targets[-1]['asks_questions']}")
+        parts.append(f"can_resume={targets[-1]['can_resume']}")
         if target.effort is not None:
             parts.append(f"effort={target.effort}")
         if accepted:
@@ -570,14 +584,18 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "orchestrator": orchestrator,
         "targets": targets,
         "plans": ctx.store.plans(),
+        "max_running": ctx.config.limits.max_running,
         "harnesses": sorted(ctx.harnesses),
         "unavailable": unavailable,
         "config_dir": str(folder),
         "config_readme": str(readme) if readme.is_file() else None,
+        "orchestrator_scratch": str(scratch) if scratch is not None else None,
         "next": after,
     }
     lines = [
         f"config: {folder}",
+        f"max_running: {ctx.config.limits.max_running}",
+        f"orchestrator_scratch: {scratch}",
         *[f"{key}: {json.dumps(value)}" for key, value in ctx.store.plans().items()],
     ]
     if readme.is_file():
@@ -718,17 +736,34 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
                 for target, task in zip(args.target, result.tasks, strict=True)
             ]
             return replace(outcome, envelope={**outcome.envelope, "tasks": named})
+        threads = [ctx.store.thread(task.thread_id) for task in tasks]
+        line = advice(owner, ctx.harnesses, ids, ctx.config)
         return Outcome(
             envelope={
                 "ok": True,
                 "task_ids": ids,
+                "advice": line,
+                "next": "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip(),
                 "group": group,
                 "tasks": [
-                    {"target": target, "task_id": task.id}
-                    for target, task in zip(args.target, tasks, strict=True)
+                    {
+                        "target": target,
+                        "task_id": task.id,
+                        "depth": thread.depth,
+                        "max_depth": thread.max_depth,
+                    }
+                    for target, task, thread in zip(args.target, tasks, threads, strict=True)
                 ],
             },
-            text="\n".join(ids),
+            text="\n".join(
+                [
+                    *(
+                        f"{task.id} depth={thread.depth} max_depth={thread.max_depth}"
+                        for task, thread in zip(tasks, threads, strict=True)
+                    ),
+                    line,
+                ]
+            ),
         )
     task = run(delegate(request, owner=owner, services=services_for(ctx)))
     if isinstance(task, Refusal):
@@ -741,16 +776,22 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if task.status == "failed":
         return tasks_outcome(ctx, owner, [task], False)
     line = advice(owner, ctx.harnesses, [task.id], ctx.config)
-    after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [task.id])
+    after = "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip()
+    thread = ctx.store.thread(task.thread_id)
     envelope = {
         "ok": True,
+        "depth": thread.depth,
+        "max_depth": thread.max_depth,
         "task_id": task.id,
         "thread_id": task.thread_id,
         "status": task.status,
         "advice": line,
         "next": after,
     }
-    return Outcome(envelope=envelope, text=f"{task.id}\n{line}")
+    return Outcome(
+        envelope=envelope,
+        text=f"{task.id} depth={thread.depth} max_depth={thread.max_depth}\n{line}",
+    )
 
 
 def request_json(request: Question | Approval) -> dict[str, object]:
@@ -760,7 +801,9 @@ def request_json(request: Question | Approval) -> dict[str, object]:
 def silence(ctx: Context, task: Task) -> str:
     if task.status != "running" or task.stall_at is None or task.last_event_at is None:
         return ""
-    return say(ctx, PromptKey.SILENT, minutes=int(max(0, time.time() - task.last_event_at) // 60))
+    from delegate.prompts.render import duration_text
+
+    return say(ctx, PromptKey.SILENT, duration=duration_text(time.time() - task.last_event_at))
 
 
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -943,6 +986,7 @@ def request_text(request: Question | Approval) -> str:
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import activity, listed, usage
     from delegate.model import TERMINAL
+    from delegate.prompts.render import bounded_field
     from delegate.store import hostname, owner_key, provably_dead
 
     if args.fields is not None and (
@@ -1018,9 +1062,9 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         folder = str(ctx.store.group_folder(args.group))
         lines = [folder]
         for row, (task, _thread) in zip(rows, entries, strict=True):
-            selected = {key: (task.result_json or {}).get(key) for key in keys}
+            selected = {key: bounded_field((task.result_json or {}).get(key)) for key in keys}
             row["fields"] = selected
-            row["result"] = (task.result or "").split("\n", 1)[0]
+            row["result"] = None if keys else (task.result or "").split("\n", 1)[0]
             result = (
                 " ".join(
                     f"{key}={json.dumps(value, ensure_ascii=False)}"

@@ -10,6 +10,7 @@ import os
 import signal
 import time
 import traceback
+import tracemalloc
 from collections import deque
 from collections.abc import Callable, Generator, Mapping
 from contextlib import AsyncExitStack
@@ -303,6 +304,13 @@ class Shell:
                 self.finished_turns += 1
                 if self.finished_turns % COLLECTION_TURNS == 0:
                     gc.collect()
+                if tracemalloc.is_tracing() and (self.finished_turns - 1) % 100 == 0:
+                    gc.collect()
+                    self.note(
+                        "memory",
+                        turns=self.finished_turns,
+                        python_live_bytes=tracemalloc.get_traced_memory()[0],
+                    )
                 previous_id = self.turn_tasks.pop(item.turn_id, state.task.id)
                 if previous_id != state.task.id:
                     previous = self.store.task(previous_id)
@@ -508,7 +516,17 @@ class Shell:
         else:
             raise FileExistsError(task.id)
 
+    def consumed_by_reducer(self, task: Task) -> bool:
+        return any(
+            candidate.status not in ("failed", "cancelled", "lost")
+            and owner_key(self.store.thread(candidate.thread_id).owner)
+            == owner_key(self.thread.owner)
+            for candidate in self.store.reducers(task.id)
+        )
+
     async def push(self, task: Task) -> None:
+        if task.status in TERMINAL and self.consumed_by_reducer(task):
+            return
         owner = self.thread.owner
         harness = self.deps.harnesses.get(owner.harness or "")
         if harness is None:
@@ -539,6 +557,7 @@ class Shell:
                 candidate
                 for candidate in self.store.tasks().tasks
                 if candidate.status in TERMINAL
+                and not self.consumed_by_reducer(candidate)
                 and candidate.delivery in ("pending", "pushed")
                 and owner_key(self.store.thread(candidate.thread_id).owner) == owner_key(owner)
                 and not (self.store.task_dir(candidate.id) / "push-receipt").exists()

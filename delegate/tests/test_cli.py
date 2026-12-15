@@ -106,13 +106,13 @@ def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, stat
 
 
 @pytest.mark.slow
-def test_a_wait_timeout_exits_four_and_names_the_wait_command(world: World) -> None:
+def test_push_wait_timeout_exits_four_without_pull_advice(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@sleep 30")
     ran = orchestrator.dg("wait", task_id, "--timeout", "0.01")
     assert ran.code == 4
     assert ran.json["timed_out"] is True
-    assert ran.json["next"] == f"dg wait {task_id}"
+    assert ran.json["next"] == ""
 
 
 @pytest.mark.slow

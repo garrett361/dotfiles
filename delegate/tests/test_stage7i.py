@@ -135,7 +135,7 @@ def test_mcp_read_tools_and_refusal_hints(world: World, feature: str) -> None:
 
 def test_capabilities_waits_for_next_event(world: World) -> None:
     owner = world.orchestrator()
-    assert owner.dg("capabilities").json["orchestrator"]["wait_command"].strip() == "dg wait"
+    assert owner.dg("capabilities").json["orchestrator"]["wait_command"] == ""
 
 
 def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -211,7 +211,7 @@ def test_small_cli_fixes(world: World, check: str) -> None:
     elif check == "pairs":
         result = owner.dg("delegate", "fake", "rigid", input="@say done")
         assert result.json["tasks"] == [
-            {"target": target, "task_id": task}
+            {"target": target, "task_id": task, "depth": 1, "max_depth": 1}
             for target, task in zip(("fake", "rigid"), result.json["task_ids"], strict=True)
         ]
     elif check == "config":
@@ -394,7 +394,7 @@ def test_agy_inactivity_fails_unanswered_steer(
             replay(
                 tmp_path, worker, spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED), "work", steer
             ),
-            1,
+            5,
         )
 
     events = asyncio.run(scenario())

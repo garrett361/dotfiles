@@ -1,1 +1,1 @@
-{running} delegated tasks are already running, the limit set by limits.max_running. Wait for one to finish, then delegate again.
+{running} running plus {requested} requested exceeds limits.max_running ({limit}). No tasks were started; wait for capacity, then delegate again.

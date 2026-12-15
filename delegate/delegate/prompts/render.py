@@ -1,5 +1,6 @@
 """render(): the only path from typed values to text a model reads."""
 
+import json
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -141,7 +142,15 @@ def render_tool_error(
     kind = refusal.kind
     name = tool_error_template(kind) if kind in TOOL_ERROR_KINDS else error_template(kind)
     message = fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
-    fields = {"kind": kind, "message": message}
+    fields = {
+        "kind": kind,
+        "message": message,
+        "next": "wait"
+        if kind == "running_limit"
+        else "delegate_task"
+        if kind == "thread_ended"
+        else "capabilities",
+    }
     return fill(
         PromptKey.TOOL_ERROR, fields, audience_harness=audience_harness, prompts_dir=prompts_dir
     )
@@ -190,7 +199,7 @@ def render_results(
             "thread_id": task.thread_id,
             "status": task.status,
             "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
-            "cost_usd": f"{task.usage.cost_usd:.4f}",
+            "cost_usd": cost_text(task.usage.cost_usd, task.usage.unpriced_turns > 0),
             "wall_s": f"{max(0, finished - task.created):.1f}",
         }
         if task.result is not None:
@@ -237,6 +246,11 @@ def render_request(
     return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
 
 
+def duration_text(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m"
+
+
 def render_delivery(
     tasks: Sequence[Task],
     *,
@@ -250,7 +264,7 @@ def render_delivery(
             PromptKey.STALL,
             {
                 "task_id": task.id,
-                "minutes": str(int(max(0, time.time() - task.last_event_at) // 60)),
+                "duration": duration_text(time.time() - task.last_event_at),
             },
             audience_harness=audience_harness,
             prompts_dir=prompts_dir,
@@ -277,3 +291,12 @@ def render_delivery(
         for request in task.pending
     ]
     return SEPARATOR.join([*parts, *stalls])
+
+
+def bounded_field(value: object, limit: int = 400) -> object:
+    text = json.dumps(value, ensure_ascii=False)
+    return value if len(text) <= limit else text[:limit] + " [truncated]"
+
+
+def cost_text(value: float, unpriced: bool, digits: int = 4) -> str:
+    return "unpriced" if unpriced else f"${value:.{digits}f}"

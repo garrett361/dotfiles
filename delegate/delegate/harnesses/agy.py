@@ -126,6 +126,7 @@ class AgyWorker(AcpWorker):
     option_names = frozenset({DATA_OPTION})
     inactivity_timeout_s = 15 * 60.0
     final_usage_covers_turn = True
+    tools_outlive_prompt = True
 
     harness = NAME
 

@@ -108,8 +108,8 @@ USAGE_FIELDS = frozenset(
 )
 
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
-    PromptKey.STALL: frozenset({"task_id", "minutes"}),
-    PromptKey.SILENT: frozenset({"minutes"}),
+    PromptKey.STALL: frozenset({"task_id", "duration"}),
+    PromptKey.SILENT: frozenset({"duration"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
@@ -138,7 +138,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
     PromptKey.PLAN_CAPTURED: frozenset(),
-    PromptKey.TOOL_ERROR: frozenset({"kind", "message"}),
+    PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
 }
 

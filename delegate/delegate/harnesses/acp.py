@@ -338,6 +338,8 @@ class Turn:
         self.message_id: object = None
         self.activity_at = time.monotonic()
         self.tools: set[str] = set()
+        self.background_pending = False
+        self.continuation_started = False
 
 
 class Recorder:
@@ -502,6 +504,11 @@ class AcpSession(Session):
 
     def update(self, update: Json) -> None:
         kind = update.get("sessionUpdate")
+        if self.worker.heartbeat(update):
+            return
+        if self.turn is not None and self.worker.backgrounded(update):
+            self.turn.background_pending = True
+            self.turn.continuation_started = False
         if self.turn is not None and kind in (
             "agent_message",
             "agent_message_chunk",
@@ -538,11 +545,16 @@ class AcpSession(Session):
                 usage = self.usage(turn, live=True)
                 if usage is not None:
                     self.emit(UsageUpdated(turn_id=turn.id, usage=usage))
+                if turn.open == 0 and turn.continuation_started and not turn.tools:
+                    turn.background_pending = False
+                    self.finish(turn)
             return
         turn = self.turn
         if turn is None:
             return
         if kind == "agent_message_chunk":
+            if turn.open == 0 and turn.background_pending:
+                turn.continuation_started = True
             content = as_dict(update.get("content"))
             if content.get("type") != "text":
                 return
@@ -703,7 +715,12 @@ class AcpSession(Session):
         finally:
             turn.open -= 1
             if turn.open == 0:
-                self.finish(turn)
+                if self.worker.tools_outlive_prompt and turn.tools:
+                    turn.background_pending = True
+                if turn.background_pending and self.outcome(turn) == "completed":
+                    self.flush(turn)
+                else:
+                    self.finish(turn)
 
     def finish(self, turn: Turn) -> None:
         if turn.done.is_set():
@@ -771,6 +788,8 @@ class AcpSession(Session):
             if not future.done():
                 future.set_result(None)
         await self.notify("session/cancel", {"sessionId": self.native_id})
+        if turn.open == 0:
+            self.finish(turn)
 
     @override
     async def respond(self, reply: Reply) -> None:
@@ -845,6 +864,7 @@ class AcpWorker(WorkerRole):
     harness: str
     inactivity_timeout_s: float | None = None
     final_usage_covers_turn: bool = False
+    tools_outlive_prompt: bool = False
     failed_stops: frozenset[str] = frozenset({"refusal"})
 
     def __init__(self, binary: str) -> None:
@@ -855,6 +875,12 @@ class AcpWorker(WorkerRole):
 
     def env(self, spec: SessionSpec) -> dict[str, str]:
         return {**spec.env, **passed_env(spec.target.options)}
+
+    def heartbeat(self, update: Json) -> bool:
+        return False
+
+    def backgrounded(self, update: Json) -> bool:
+        return False
 
     def message_failure(self, text: str) -> HarnessFailed | None:
         return None
