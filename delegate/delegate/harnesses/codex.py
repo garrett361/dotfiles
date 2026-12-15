@@ -8,10 +8,8 @@ import os
 import re
 import subprocess
 import time
-import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import IO, Any, Literal, TypeVar, assert_never
@@ -76,7 +74,6 @@ METHOD_NOT_FOUND = -32601
 HTTP_TOO_MANY = 429
 VERSION = re.compile(r"(\d+\.\d+\.\d+\S*)")
 USER_AGENT = re.compile(r"^[^/\s]+/(\S+)")
-ROLLOUT_DAYS = (-1, 0, 1)
 QUIET = (
     "item/agentMessage/delta",
     "item/plan/delta",
@@ -312,6 +309,10 @@ def outcome(status: wire.TurnStatus) -> Literal["completed", "failed", "interrup
             assert_never(status)
 
 
+def change_paths(found: wire.FileChangeItem) -> str:
+    return ", ".join(change.path for change in found.changes)
+
+
 def item_event(turn_id: str, found: wire.Item) -> Message | ToolCall:
     match found:
         case wire.AgentMessageItem() | wire.PlanItem():
@@ -319,8 +320,7 @@ def item_event(turn_id: str, found: wire.Item) -> Message | ToolCall:
         case wire.CommandItem():
             return ToolCall(turn_id=turn_id, name=found.type, summary=found.command)
         case wire.FileChangeItem():
-            paths = ", ".join(change.path for change in found.changes)
-            return ToolCall(turn_id=turn_id, name=found.type, summary=paths)
+            return ToolCall(turn_id=turn_id, name=found.type, summary=change_paths(found))
         case wire.McpToolItem():
             summary = f"{found.server}.{found.tool}"
             return ToolCall(turn_id=turn_id, name=found.type, summary=summary)
@@ -627,7 +627,7 @@ class CodexSession(Session):
         found = wire.item(started.item) if self.ours(started.threadId) else None
         if isinstance(found, wire.FileChangeItem):
             state = self.turn_state(started.turnId)
-            paths = ", ".join(change.path for change in found.changes)
+            paths = change_paths(found)
             self.turns[started.turnId] = replace(state, files={**state.files, found.id: paths})
 
     def item_completed(self, params: object) -> None:
@@ -859,29 +859,8 @@ def runtime_mode(context: TurnContext) -> RuntimeMode | None:
     return "auto-accept-edits"
 
 
-def thread_day(thread_id: str) -> datetime | None:
-    """The local time a UUIDv7 thread id was minted, which names its session log's folder."""
-    try:
-        minted = uuid.UUID(thread_id)
-    except ValueError:
-        return None
-    if minted.version != 7:
-        return None
-    return datetime.fromtimestamp((minted.int >> 80) / 1000)
-
-
 def rollout(thread_id: str, home: Path) -> Path | None:
-    """The thread's session log, looked for first in the folders of the days around its id."""
-    sessions = home / "sessions"
-    pattern = f"rollout-*-{thread_id}.jsonl"
-    day = thread_day(thread_id)
-    if day is not None:
-        for offset in ROLLOUT_DAYS:
-            folder = sessions / (day + timedelta(days=offset)).strftime("%Y/%m/%d")
-            found = next(folder.glob(pattern), None)
-            if found is not None:
-                return found
-    return next(sessions.glob(f"*/*/*/{pattern}"), None)
+    return next((home / "sessions").glob(f"*/*/*/rollout-*-{thread_id}.jsonl"), None)
 
 
 def latest_context(path: Path) -> TurnContext | None:

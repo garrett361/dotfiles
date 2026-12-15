@@ -654,13 +654,13 @@ def drift(command: tuple[str, ...]) -> tuple[str, ...]:
     return changed(surface(bundle), stored()["surface"])
 
 
-def write(command: Sequence[str], version: str, path: Path = STORED) -> dict[str, object]:
+def write(command: Sequence[str], version: str) -> dict[str, object]:
     """Store the surface of the codex at command, refusing one that lacks a part dg uses."""
     found = surface(generate(command))
     missing = sorted(name for name, value in found.items() if absent(value))
     if missing:
         raise ValueError(missing)
-    path.write_text(json.dumps({"codex_version": version, "surface": found}, indent=1) + "\n")
+    STORED.write_text(json.dumps({"codex_version": version, "surface": found}, indent=1) + "\n")
     return found
 
 

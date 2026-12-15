@@ -592,15 +592,12 @@ def test_a_question_is_answered_with_its_choice(tmp_path: Path) -> None:
 
 def test_resume_continues_the_recorded_thread(tmp_path: Path) -> None:
     outcome = replayed("resume", tmp_path).outcome
+    assert outcome.counted_turns == 0
     assert outcome.native_id == fixture("resume")["metadata"]["resume"]
     assert messages(outcome)[-1] == "ZEBRA"
     usage = ended(outcome).usage
     assert usage is not None
     assert (usage.input_tokens, usage.output_tokens) == (15552, 7)
-
-
-def test_the_restored_thread_totals_leave_no_count_behind(tmp_path: Path) -> None:
-    assert replayed("resume", tmp_path).outcome.counted_turns == 0
 
 
 def test_a_crashed_app_server_fails_the_session(tmp_path: Path) -> None:
