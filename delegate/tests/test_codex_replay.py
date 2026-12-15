@@ -67,6 +67,7 @@ SCRUBBED: Mapping[str, object] = {
     "installationId": None,
     "serverName": None,
     "email": None,
+    "planType": None,
 }
 KEPT_ITEMS = frozenset({*wire.ITEMS, "userMessage"})
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -209,7 +210,7 @@ async def run(worker: CodexWorker, scenario: Scenario, session_spec: SessionSpec
         for step in scenario.acts:
             found.events += await act(session, step)
         if isinstance(session, CodexSession):
-            found.counted_turns = len(session.counts)
+            found.counted_turns = len(session.turns)
     return found
 
 

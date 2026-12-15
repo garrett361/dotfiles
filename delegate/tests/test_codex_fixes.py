@@ -225,3 +225,72 @@ def test_caller_timeout_is_not_an_open_failure(
 
     with pytest.raises(TimeoutError, match="caller"):
         asyncio.run(check())
+
+
+def test_completed_turn_discards_unanswered_questions(tmp_path: Path) -> None:
+    from delegate.harnesses import codex_protocol as wire
+
+    session = CodexSession(Mock(), session_spec(RouteEnv(), tmp_path))
+    session.native_id = NativeSessionId("thread")
+    session.questions(
+        1,
+        wire.parse(
+            wire.UserInputParams,
+            {
+                "threadId": "thread",
+                "turnId": "old",
+                "itemId": "item",
+                "questions": [{"id": "q", "header": "h", "question": "q"}],
+            },
+        ),
+    )
+    session.turn_completed({"threadId": "thread", "turn": {"id": "old", "status": "completed"}})
+    assert not session.turns
+
+
+def test_old_completion_keeps_next_turn_file_approval_details(tmp_path: Path) -> None:
+    from delegate.types import Approval
+
+    async def check() -> None:
+        session = CodexSession(Mock(), session_spec(RouteEnv(), tmp_path))
+        session.native_id = NativeSessionId("thread")
+        session.item_started(
+            {
+                "threadId": "thread",
+                "turnId": "new",
+                "item": {"type": "fileChange", "id": "file", "changes": [{"path": "next.txt"}]},
+            }
+        )
+        session.turn_completed({"threadId": "thread", "turn": {"id": "old", "status": "completed"}})
+        await session.serve(
+            2,
+            "item/fileChange/requestApproval",
+            {"threadId": "thread", "turnId": "new", "itemId": "file"},
+        )
+        session.queue.get_nowait()
+        approval = session.queue.get_nowait()
+        assert isinstance(approval, Approval)
+        assert approval.detail == "next.txt"
+
+    asyncio.run(check())
+
+
+def test_fixture_scrubber_removes_account_plan() -> None:
+    from test_codex_replay import scrub
+
+    assert scrub({"planType": "example-plan"}) == {"planType": None}
+
+
+def test_reader_handles_record_failure_at_eof(tmp_path: Path) -> None:
+    async def check() -> None:
+        process = Mock()
+        process.stdout.readline = AsyncMock(return_value=b"")
+        process.wait = AsyncMock(return_value=0)
+        tee = Mock()
+        tee.write.side_effect = OSError("record")
+        session = CodexSession(process, session_spec(RouteEnv(), tmp_path), tee)
+        await session.read()
+        assert await session.queue.get() == HarnessFailed(kind="protocol")
+        assert session.closed == HarnessFailed(kind="protocol")
+
+    asyncio.run(check())

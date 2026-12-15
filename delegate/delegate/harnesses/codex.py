@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -136,6 +136,16 @@ class PendingQuestion:
 
 
 Pending = PendingApproval | PendingQuestion
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class CodexTurn:
+    requests: Mapping[RequestId, Pending] = field(default_factory=dict)
+    answers: Mapping[wire.RpcId, Mapping[str, str | None]] = field(default_factory=dict)
+    counts: tuple[wire.TokenBreakdown, wire.TokenBreakdown] | None = None
+    error: wire.TurnError | None = None
+    files: Mapping[str, str] = field(default_factory=dict)
+    partial: bool = False
 
 
 class RpcError(Exception):
@@ -361,12 +371,7 @@ class CodexSession(Session):
         self.queue: asyncio.Queue[Event | None] = asyncio.Queue()
         self.turn: str | None = None
         self.ended: str | None = None
-        self.requests: dict[RequestId, Pending] = {}
-        self.answers: dict[wire.RpcId, dict[str, str | None]] = {}
-        self.counts: dict[str, tuple[wire.TokenBreakdown, wire.TokenBreakdown]] = {}
-        self.errors: dict[str, wire.TurnError] = {}
-        self.partial: set[str] = set()
-        self.files: dict[str, str] = {}
+        self.turns: dict[str, CodexTurn] = {}
         self.limits: wire.RateLimits | None = None
         self.billing: Billing = "unknown"
         self.exited = False
@@ -380,6 +385,9 @@ class CodexSession(Session):
             "error": self.error,
             "account/rateLimits/updated": self.rate_limits,
         }
+
+    def turn_state(self, turn_id: str) -> CodexTurn:
+        return self.turns.setdefault(turn_id, CodexTurn())
 
     def record(self, entry: Mapping[str, object]) -> None:
         if self.tee is not None:
@@ -496,19 +504,35 @@ class CodexSession(Session):
 
     @override
     async def respond(self, reply: Reply) -> None:
-        pending = self.requests.pop(reply.request_id, None)
+        pending = next(
+            (
+                state.requests[reply.request_id]
+                for state in self.turns.values()
+                if reply.request_id in state.requests
+            ),
+            None,
+        )
         if pending is None:
             return
+        state = self.turn_state(pending.turn_id)
+        requests = dict(state.requests)
+        requests.pop(reply.request_id)
+        state = replace(state, requests=requests)
+        self.turns[pending.turn_id] = state
         result: wire.ApprovalResponse | wire.UserInputResponse
         match pending, reply:
             case PendingApproval(), Decision(verdict=verdict):
                 result = wire.ApprovalResponse(decision=DECISIONS[verdict])
             case PendingQuestion(), Answer():
-                group = self.answers.get(pending.rpc_id, {})
+                group = dict(state.answers.get(pending.rpc_id, {}))
                 group[pending.question_id] = reply.choice or reply.text or ""
+                answers_by_request = dict(state.answers)
+                answers_by_request[pending.rpc_id] = group
                 if any(value is None for value in group.values()):
+                    self.turns[pending.turn_id] = replace(state, answers=answers_by_request)
                     return
-                self.answers.pop(pending.rpc_id, None)
+                answers_by_request.pop(pending.rpc_id, None)
+                self.turns[pending.turn_id] = replace(state, answers=answers_by_request)
                 answers = {
                     key: wire.UserInputAnswer(answers=(value or "",))
                     for key, value in group.items()
@@ -535,14 +559,13 @@ class CodexSession(Session):
                 frame = json.loads(line)
                 self.record({"dir": "in", "frame": frame})
                 await self.dispatch(frame)
+            code = await self.process.wait()
+            self.exited = True
+            self.record({"exit": code})
         except Exception as error:
             failure = HarnessFailed(
                 kind=error.kind if isinstance(error, HarnessError) else "protocol"
             )
-        else:
-            code = await self.process.wait()
-            self.exited = True
-            self.record({"exit": code})
         self.closed = failure
         for answer in self.calls.values():
             if not answer.done():
@@ -579,7 +602,7 @@ class CodexSession(Session):
         if not self.ours(started.threadId):
             return
         self.turn = started.turn.id
-        self.counts = {key: value for key, value in self.counts.items() if key == self.turn}
+        self.turn_state(self.turn)
         self.put(TurnStarted(turn_id=started.turn.id))
 
     def turn_completed(self, params: object) -> None:
@@ -587,7 +610,7 @@ class CodexSession(Session):
         if not self.ours(completed.threadId):
             return
         turn = completed.turn
-        error = turn.error or self.errors.pop(turn.id, None)
+        error = turn.error or self.turn_state(turn.id).error
         if turn.status == "failed" and is_usage_limit(error):
             self.put(HarnessFailed(kind="usage_limit", reset_at=reset_time(self.limits)))
         elif turn.status == "failed" and error_code(error) == UNAUTHORIZED:
@@ -597,16 +620,15 @@ class CodexSession(Session):
         self.ended = turn.id
         if self.turn == turn.id:
             self.turn = None
-        self.requests = {
-            key: value for key, value in self.requests.items() if value.turn_id != turn.id
-        }
-        self.files.clear()
+        self.turns.pop(turn.id, None)
 
     def item_started(self, params: object) -> None:
         started = wire.parse(wire.ItemNotification, params)
         found = wire.item(started.item) if self.ours(started.threadId) else None
         if isinstance(found, wire.FileChangeItem):
-            self.files[found.id] = ", ".join(change.path for change in found.changes)
+            state = self.turn_state(started.turnId)
+            paths = ", ".join(change.path for change in found.changes)
+            self.turns[started.turnId] = replace(state, files={**state.files, found.id: paths})
 
     def item_completed(self, params: object) -> None:
         completed = wire.parse(wire.ItemNotification, params)
@@ -618,17 +640,20 @@ class CodexSession(Session):
         update = wire.parse(wire.TokenUsageNotification, params)
         if not self.ours(update.threadId):
             if self.turn is not None:
-                self.partial.add(self.turn)
+                self.turns[self.turn] = replace(self.turn_state(self.turn), partial=True)
+            return
+        if self.turn is None and self.spec.resume is not None and self.ended is None:
             return
         counts = update.tokenUsage
-        first = self.counts.get(update.turnId, (before(counts.total, counts.last), counts.total))
-        self.counts[update.turnId] = (first[0], counts.total)
+        state = self.turn_state(update.turnId)
+        first = state.counts or (before(counts.total, counts.last), counts.total)
+        self.turns[update.turnId] = replace(state, counts=(first[0], counts.total))
 
     def usage(self, turn_id: str) -> Usage | None:
         """The turn's usage: the thread's totals at its last update less those before it began."""
-        partial = turn_id in self.partial
-        self.partial.discard(turn_id)
-        counts = self.counts.pop(turn_id, None)
+        state = self.turn_state(turn_id)
+        partial = state.partial
+        counts = state.counts
         if counts is None:
             return None
         model, billed = self.spec.target.model, self.billing
@@ -639,7 +664,7 @@ class CodexSession(Session):
     def error(self, params: object) -> None:
         failed = wire.parse(wire.ErrorNotification, params)
         if self.ours(failed.threadId) and not failed.willRetry:
-            self.errors[failed.turnId] = failed.error
+            self.turns[failed.turnId] = replace(self.turn_state(failed.turnId), error=failed.error)
 
     def rate_limits(self, params: object) -> None:
         update = wire.parse(wire.RateLimitsNotification, params).rateLimits
@@ -661,7 +686,9 @@ class CodexSession(Session):
         elif method == "item/fileChange/requestApproval":
             change = wire.parse(wire.FileApprovalParams, params)
             if self.ours(change.threadId):
-                detail = self.files.get(change.itemId) or change.reason or ""
+                detail = (
+                    self.turn_state(change.turnId).files.get(change.itemId) or change.reason or ""
+                )
                 events.append(self.approval(rpc_id, change.turnId, "file_change", detail))
         elif method == "item/tool/requestUserInput":
             asked = wire.parse(wire.UserInputParams, params)
@@ -674,16 +701,20 @@ class CodexSession(Session):
 
     def approval(self, rpc_id: wire.RpcId, turn_id: str, action: str, detail: str) -> Approval:
         request_id = RequestId(f"a{rpc_id}")
-        self.requests[request_id] = PendingApproval(rpc_id=rpc_id, turn_id=turn_id)
+        state = self.turn_state(turn_id)
+        pending = PendingApproval(rpc_id=rpc_id, turn_id=turn_id)
+        self.turns[turn_id] = replace(state, requests={**state.requests, request_id: pending})
         return Approval(request_id=request_id, turn_id=turn_id, action=action, detail=detail)
 
     def questions(self, rpc_id: wire.RpcId, asked: wire.UserInputParams) -> list[Question]:
         found = []
-        self.answers[rpc_id] = {question.id: None for question in asked.questions}
+        state = self.turn_state(asked.turnId)
+        answers = {**state.answers, rpc_id: {question.id: None for question in asked.questions}}
+        requests = dict(state.requests)
         single = len(asked.questions) == 1
         for index, question in enumerate(asked.questions, 1):
             request_id = RequestId(f"q{rpc_id}" if single else f"q{rpc_id}.{index}")
-            self.requests[request_id] = PendingQuestion(
+            requests[request_id] = PendingQuestion(
                 rpc_id=rpc_id, turn_id=asked.turnId, question_id=question.id
             )
             choices = tuple(option.label for option in question.options or ())
@@ -695,6 +726,7 @@ class CodexSession(Session):
                     choices=choices,
                 )
             )
+        self.turns[asked.turnId] = replace(state, requests=requests, answers=answers)
         return found
 
 

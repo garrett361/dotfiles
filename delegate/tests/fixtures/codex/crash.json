@@ -70,7 +70,7 @@
      "account": {
       "type": "chatgpt",
       "email": null,
-      "planType": "team"
+      "planType": null
      },
      "requiresOpenaiAuth": true
     }

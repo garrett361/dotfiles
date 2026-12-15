@@ -70,7 +70,7 @@
      "account": {
       "type": "chatgpt",
       "email": null,
-      "planType": "team"
+      "planType": null
      },
      "requiresOpenaiAuth": true
     }
@@ -375,7 +375,7 @@
       },
       "individualLimit": null,
       "spendControlReached": null,
-      "planType": "team",
+      "planType": null,
       "rateLimitReachedType": null
      }
     },
