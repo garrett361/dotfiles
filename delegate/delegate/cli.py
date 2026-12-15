@@ -474,7 +474,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "session": owner.session,
             "notes": str(notes) if notes.exists() else None,
             "push": bool(caps and caps.can_receive_push),
-            "wait_command": wait_for(ctx, owner, ["ID"]),
+            "wait_command": wait_for(ctx, owner, []).strip(),
+            "wait_advice": say(ctx, PromptKey.BACKGROUND_WAIT),
         }
     issues = list(config_issues(ctx.config, ctx.harnesses))
     route_map = registry.routes(ctx.config, ctx.environ)
@@ -575,6 +576,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         lines.append(f"notes: {orchestrator['notes'] or '-'}")
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")
+        lines.append(str(orchestrator["wait_advice"]))
     lines.append("targets:")
     lines += target_lines
     lines += [f"unavailable: {message}" for message in unavailable.values()]

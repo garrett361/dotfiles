@@ -19,6 +19,7 @@ class PromptKey(StrEnum):
     APPROVAL = "approval"
     WAKE_ADVICE = "wake_advice"
     WAIT_ADVICE = "wait_advice"
+    BACKGROUND_WAIT = "background_wait"
     SKILL_REFERENCE = "skill_reference"
     OUTPUT_SCHEMA = "output_schema"
     OUTPUT_REJECTED = "output_rejected"
@@ -115,6 +116,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
     PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
+    PromptKey.BACKGROUND_WAIT: frozenset(),
     PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),
     PromptKey.SKILL_REFERENCE: frozenset({"skill"}),
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),

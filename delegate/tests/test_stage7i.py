@@ -114,3 +114,8 @@ def test_mcp_read_tools_and_refusal_hints(world: World) -> None:
             assert "dg " not in text(refused)
 
     asyncio.run(scenario())
+
+
+def test_capabilities_waits_for_next_event(world: World) -> None:
+    owner = world.orchestrator()
+    assert owner.dg("capabilities").json["orchestrator"]["wait_command"].strip() == "dg wait"
