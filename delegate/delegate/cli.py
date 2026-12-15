@@ -864,7 +864,7 @@ def mcp_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         config=found.config,
         store=found.store,
         harnesses=found.harnesses,
-        routes=registry.routes(found.config),
+        routes=registry.routes(found.config, found.environ),
         spawn=registry.spawner(found.environ),
         environ=found.environ,
         config_dir=config_dir(found.environ),
