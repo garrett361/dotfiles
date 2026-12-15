@@ -103,6 +103,7 @@ dg close [task_id]               # end a thread and stop its workers
 
 dg ls                            # thread tree and group digests
 dg usage                         # tokens and real versus notional cost
+dg stats                         # aggregate settled task metrics on this machine
 dg gc                            # remove settled records or scratch files
 
 dg config check                  # validate configuration
@@ -170,6 +171,14 @@ dg approve a1b2
 # Check priced spend; unavailable prices are flagged without hiding priced totals.
 dg usage
 ```
+
+## Metrics
+
+`dg` records task and turn measurements as per-host JSONL files under the state folder's `metrics/tasks/` and `metrics/turns/` directories. They survive task cleanup and contain identifiers, timings, outcomes, counts and usage, without prompts, results or tool arguments. Keep the metrics directory private because identifiers and model names can reveal configuration. Set `metrics_dir` in configuration or `DG_METRICS_DIR` in the environment to store it elsewhere.
+
+`dg stats` summarizes settled tasks on this machine, including success rate, wall time, tokens and cost, without starting workers or contacting providers. It supports grouping and date filtering; see `dg stats --help` for options, file schemas and aggregation rules. Missing measurements remain unknown. Abrupt shutdown can leave missing records, and a crash between writing a task record and its receipt can produce duplicates.
+
+Usage totals also show reasoning cost when token counts and pricing are available. Reasoning tokens are included in output tokens, and reasoning cost is already included in the corresponding real or notional total; do not add it again.
 
 ## How it works
 

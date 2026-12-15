@@ -100,6 +100,27 @@ def summary(command: Command) -> str:
     return help_text(command).split("\n", 1)[0]
 
 
+def stats_by(value: str) -> tuple[str, ...]:
+    from delegate.stats import GROUP_KEYS
+
+    keys = tuple(value.split(","))
+    if len(set(keys)) != len(keys) or any(key not in GROUP_KEYS for key in keys):
+        raise BadArguments(f"--by={value}; accepted={','.join(GROUP_KEYS)}; next=dg stats --help")
+    return keys
+
+
+def stats_since(value: str) -> object:
+    import re
+    from datetime import UTC, datetime
+
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError(value)
+        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError as error:
+        raise BadArguments(f"--since={value}; accepted=YYYY-MM-DD; next=dg stats --help") from error
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = Parser(prog=PROG)
     parser.add_argument("--config-dir", type=Path)
@@ -119,6 +140,9 @@ def build_parser() -> argparse.ArgumentParser:
     skills.add_argument("--install", action="store_true")
     skills.add_argument("--dir", type=Path)
     skills.add_argument(SETTINGS_OPTION, dest="settings", type=Path)
+    stats = add("stats")
+    stats.add_argument("--by", type=stats_by, default=())
+    stats.add_argument("--since", type=stats_since)
     add("capabilities")
     models = add("models")
     models.add_argument("--harness")
@@ -366,8 +390,10 @@ def usage_field(ctx: Context, usage: UsageTotals) -> str:
 
 def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
     from delegate.prompts.render import cost_text
+    from delegate.usage import reasoning_details
 
     usage = bucket.usage
+    reasoning = reasoning_details(usage)
     flags = ""
     if usage.unpriced_turns or usage.incomplete_turns:
         flags = say(
@@ -386,7 +412,17 @@ def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
         cache_read_tokens=usage.cache_read_tokens,
         cache_write_tokens=usage.cache_write_tokens,
         output_tokens=usage.output_tokens,
-        reasoning_tokens=usage.reasoning_tokens,
+        reasoning_tokens=reasoning["reasoning_tokens"]
+        if reasoning["reasoning_tokens"] is not None
+        else "unknown",
+        reasoning_cost_usd=cost_text(
+            usage.reasoning_cost_usd, bool(usage.unpriced_reasoning_turns)
+        ),
+        reasoning_output_share=(
+            f"{reasoning['reasoning_output_share']:.1%}"
+            if reasoning["reasoning_output_share"] is not None
+            else "unknown"
+        ),
         cost_usd=cost_text(usage.cost_usd, usage.unpriced_turns > 0),
         notional_usd=cost_text(usage.notional_usd, usage.unpriced_turns > 0),
         flags=flags,
@@ -394,11 +430,14 @@ def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
 
 
 def bucket_json(bucket: Bucket) -> dict[str, object]:
+    from delegate.usage import reasoning_details
+
     return {
         "harness": bucket.harness,
         "model": bucket.model,
         "tasks": bucket.tasks,
         **asdict(bucket.usage),
+        **reasoning_details(bucket.usage),
     }
 
 
@@ -1126,6 +1165,52 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
+def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
+    from delegate.metrics import metrics_dir
+    from delegate.stats import InvalidMetrics, aggregate, read
+
+    root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
+    try:
+        rows = aggregate(read(root, args.since), args.by)
+    except (InvalidMetrics, OSError) as error:
+        raise BadArguments(f"{error}; next=dg stats --help") from error
+    columns = (
+        *args.by,
+        "count",
+        "success_rate",
+        "median_wall_s",
+        "p90_wall_s",
+        "turns",
+        "input_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "reasoning_cost_usd",
+        "reasoning_output_share",
+        "cost_usd",
+        "notional_usd",
+    )
+    table = [columns]
+    for row in rows:
+        table.append(
+            tuple(
+                "unknown"
+                if row[key] is None
+                else format(row[key], ".6g")
+                if isinstance(row[key], float)
+                else str(row[key])
+                for key in columns
+            )
+        )
+    widths = [max(len(row[index]) for row in table) for index in range(len(columns))]
+    text = "\n".join(
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in table
+    )
+    return Outcome(envelope={"ok": True, "metrics_dir": str(root), "rows": rows}, text=text)
+
+
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import readable_tasks, root_owner, usage
 
@@ -1354,6 +1439,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "close": close_command,
     "ls": ls_command,
     "usage": usage_command,
+    "stats": stats_command,
     "gc": gc_command,
     "route": route_command,
     "hook": hook_command,

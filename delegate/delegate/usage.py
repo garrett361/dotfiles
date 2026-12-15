@@ -38,6 +38,9 @@ class UsageTotals:
     cache_write_tokens: int = 0
     output_tokens: int = 0
     reasoning_tokens: int = 0
+    unknown_reasoning_turns: int = 0
+    reasoning_cost_usd: float = 0.0
+    unpriced_reasoning_turns: int = 0
     cost_usd: float = 0.0
     notional_usd: float = 0.0
     unpriced_turns: int = 0
@@ -76,6 +79,7 @@ def turn_totals(usage: Usage, prices: PriceTable) -> UsageTotals:
         turn_cost = usage.reported_cost_usd
     real = usage.billing != "subscription"
     unpriced = real and turn_cost is None
+    price = prices.get(usage.model)
     return UsageTotals(
         turns=1,
         input_tokens=usage.input_tokens,
@@ -83,6 +87,11 @@ def turn_totals(usage: Usage, prices: PriceTable) -> UsageTotals:
         cache_write_tokens=usage.cache_write_tokens,
         output_tokens=usage.output_tokens,
         reasoning_tokens=usage.reasoning_tokens or 0,
+        unknown_reasoning_turns=int(usage.reasoning_tokens is None),
+        reasoning_cost_usd=(usage.reasoning_tokens or 0) * price.output / PER_TOKENS
+        if price
+        else 0.0,
+        unpriced_reasoning_turns=int(usage.reasoning_tokens is None or price is None),
         cost_usd=(turn_cost or 0.0) if real else 0.0,
         notional_usd=0.0 if real else (turn_cost or 0.0),
         unpriced_turns=int(unpriced),
@@ -161,3 +170,16 @@ def replace_snapshot(
         )
     combined = UsageTotals(**values)
     return replace(combined, unpriced_model="") if not combined.unpriced_turns else combined
+
+
+def reasoning_details(total: UsageTotals) -> dict[str, int | float | None]:
+    known = not total.unknown_reasoning_turns
+    return {
+        "reasoning_tokens": total.reasoning_tokens if known else None,
+        "reasoning_cost_usd": total.reasoning_cost_usd
+        if not total.unpriced_reasoning_turns
+        else None,
+        "reasoning_output_share": (
+            total.reasoning_tokens / total.output_tokens if known and total.output_tokens else None
+        ),
+    }

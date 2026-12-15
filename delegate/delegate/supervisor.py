@@ -76,6 +76,7 @@ from delegate.machine import (
     step,
     usage_event,
 )
+from delegate.metrics import Recorder, metrics_dir
 from delegate.model import TERMINAL, Task, Thread
 from delegate.owner import gone, may_decide
 from delegate.procs import stop
@@ -210,6 +211,13 @@ class Shell:
         self.can_push = self.owner_can_push()
         self.prices: dict[str, Price] = {}
         self.pricing = group.create_task(self.load_prices())
+        self.metrics = Recorder(
+            metrics_dir(deps.config, self.store.root, deps.environ),
+            self.store,
+            thread,
+            self.harness_version(),
+            deps.environ.get("DG_TASK_ID"),
+        )
 
     def harness_version(self) -> str:
         return self.deps.harnesses[self.thread.target.harness].version()
@@ -300,6 +308,7 @@ class Shell:
                 self.store.append_event(
                     self.thread.id, item, self.turn_tasks.get(turn_id, state.task.id)
                 )
+            self.measure(item, state.task.id)
             if isinstance(item, TurnEnded):
                 self.finished_turns += 1
                 if self.finished_turns % COLLECTION_TURNS == 0:
@@ -317,6 +326,7 @@ class Shell:
                     reconciled, _ = usage_event(initial_state(previous), item, self.caps())
                     if reconciled.task != previous:
                         self.store.save(reconciled.task)
+                    self.measure_settled(reconciled.task)
                     continue
             state, effects = step(state, item, self.caps())
             self.follow(state.task.id)
@@ -339,7 +349,25 @@ class Shell:
                     if not isinstance(effect, BEST_EFFORT):
                         break
             self.backlog.extendleft(reversed(failures))
+            self.measure_settled(state.task)
         return state
+
+    def measure(self, item: Input, task_id: TaskId) -> None:
+        try:
+            self.metrics.event(
+                item,
+                self.turn_tasks.get(getattr(item, "turn_id", None), task_id),
+                self.deps.clock(),
+                self.prices,
+            )
+        except Exception as error:
+            self.failure(error)
+
+    def measure_settled(self, task: Task, *, closing: bool = False) -> None:
+        try:
+            self.metrics.settled(task, self.deps.clock(), closing=closing)
+        except Exception as error:
+            self.failure(error)
 
     def follow(self, task_id: TaskId) -> None:
         if task_id != self.task_id:
@@ -529,6 +557,7 @@ class Shell:
             self.store.save(task)
         else:
             raise FileExistsError(task.id)
+        self.measure_settled(task)
 
     def consumed_by_reducer(self, task: Task) -> bool:
         return any(
@@ -649,6 +678,7 @@ class Shell:
         """Answer the inputs still queued once the thread has ended, as step() decides."""
         while not self.inputs.empty():
             item = self.inputs.get_nowait()
+            self.measure(item, state.task.id)
             if isinstance(item, TurnEnded):
                 previous_id = self.turn_tasks.pop(item.turn_id, state.task.id)
                 if previous_id != state.task.id:
@@ -656,6 +686,7 @@ class Shell:
                     reconciled, _ = usage_event(initial_state(previous), item, self.caps())
                     if reconciled.task != previous:
                         self.store.save(reconciled.task)
+                    self.measure_settled(reconciled.task)
                     continue
             state, effects = step(state, item, self.caps())
             for effect in effects:
@@ -861,6 +892,7 @@ async def shell_up(thread_id: ThreadId, deps: Deps, ready: Callable[[], None]) -
                 final = lost(final)
                 store.save(final)
             if shell is not None:
+                shell.measure_settled(final, closing=True)
                 shell.note("exit", status=final.status)
     return final
 

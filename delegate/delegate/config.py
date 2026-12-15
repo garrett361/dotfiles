@@ -110,6 +110,7 @@ class Config:
     targets: Mapping[str, Target] = field(default_factory=dict)
     harnesses: Mapping[str, HarnessDefaults] = field(default_factory=dict)
     routes: Mapping[str, RouteConfig] = field(default_factory=dict)
+    metrics_dir: Path | None = None
     prompts_dir: Path | None = None
     unavailable: Mapping[str, str] = field(default_factory=dict)
 

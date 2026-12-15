@@ -1083,6 +1083,8 @@ class ClaudeSession(Session):
         else:
             totals = usage_of(result.modelUsage.values(), self.model, self.billing)
             part, self.totals = delta(totals, self.totals), totals
+        models = since if since is not None else result.modelUsage
+        part = replace(part, model_reported=next(iter(models)) if len(models) == 1 else None)
         self.spent = plus(self.spent, part)
 
     async def on_result(self, result: ResultFrame) -> None:

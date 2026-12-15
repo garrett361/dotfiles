@@ -14,6 +14,7 @@ OWN = (
     "DG_CONFIG_DIR",
     "DG_FAKE",
     "DG_STATE_DIR",
+    "DG_METRICS_DIR",
     "DG_RUNTIME_DIR",
     "DG_RECORD_DIR",
 )

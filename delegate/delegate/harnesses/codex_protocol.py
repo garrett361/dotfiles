@@ -100,6 +100,7 @@ class ThreadRef:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ThreadResult:
     thread: ThreadRef
+    model: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -197,7 +198,7 @@ class TokenBreakdown:
     inputTokens: int
     cachedInputTokens: int
     outputTokens: int
-    reasoningOutputTokens: int
+    reasoningOutputTokens: int | None = None
     cacheWriteInputTokens: int = 0
 
 

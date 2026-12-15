@@ -810,7 +810,9 @@ class AcpSession(Session):
             cache_read_tokens=reads,
             cache_write_tokens=writes,
             output_tokens=sum(usage_tokens(report, "outputTokens") for report in reports),
-            reasoning_tokens=sum(thoughts) if any("thoughtTokens" in r for r in reports) else None,
+            reasoning_tokens=sum(thoughts)
+            if reports and all(type(r.get("thoughtTokens")) is int for r in reports)
+            else None,
             reported_cost_usd=cost,
         )
 

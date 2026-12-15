@@ -4,11 +4,14 @@ import json
 from typing import Any
 
 SCHEMA_VERSION = 1
+METRICS_VERSION = 1
 
 
 class UnsupportedVersion(RuntimeError):
-    def __init__(self, version: object) -> None:
-        super().__init__(f"schema_version={version}; supported={SCHEMA_VERSION}")
+    def __init__(
+        self, version: object, *, field: str = "schema_version", supported: int = SCHEMA_VERSION
+    ) -> None:
+        super().__init__(f"{field}={version}; supported={supported}")
 
 
 def versioned(data: str | bytes) -> str:
