@@ -154,6 +154,7 @@ class Usage:
     output_tokens: int
     reasoning_tokens: int | None
     reported_cost_usd: float | None
+    model_reported: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

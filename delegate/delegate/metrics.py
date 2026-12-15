@@ -1,0 +1,171 @@
+"""Append-only task and turn measurements without conversation content."""
+
+import json
+import os
+import re
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import unquote
+
+from delegate.config import Config
+from delegate.model import TERMINAL, Task, Thread
+from delegate.store import Store, hostname, write_atomic
+from delegate.types import Message, TaskId, ToolCall, TurnEnded, TurnStarted
+from delegate.usage import PriceTable, cost
+
+VERSION = 1
+
+
+def metrics_dir(config: Config, state: Path, environ: Mapping[str, str]) -> Path:
+    return Path(
+        environ.get("DG_METRICS_DIR") or config.metrics_dir or state / "metrics"
+    ).expanduser()
+
+
+def timestamp(value: float) -> str:
+    return (
+        datetime.fromtimestamp(value, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )
+
+
+def append(root: Path, kind: Literal["tasks", "turns"], record: Mapping[str, object]) -> None:
+    folder = root / kind
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    host = re.sub(r"[^A-Za-z0-9._-]", "_", hostname())
+    data = (json.dumps({"v": VERSION, **record}, allow_nan=False) + "\n").encode()
+    fd = os.open(folder / f"{host}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError("metrics_short_write")
+    finally:
+        os.close(fd)
+
+
+class Recorder:
+    def __init__(
+        self, root: Path, store: Store, thread: Thread, version: str, parent: str | None
+    ) -> None:
+        self.root = root
+        self.store = store
+        self.thread = thread
+        self.version = version
+        self.parent = parent
+        self.active: dict[str, tuple[TaskId, float, int, int]] = {}
+        self.tasks: dict[TaskId, list[dict[str, Any]]] = {}
+        self.written: set[TaskId] = set()
+
+    def common(self, task: Task, started: float, ended: float) -> dict[str, Any]:
+        thread = self.thread
+        scratch = self.store.scratch(task.id)
+        group = (
+            unquote(scratch.parent.name)
+            if scratch.parent.parent == (self.store.root / "groups").resolve()
+            else None
+        )
+        return {
+            "task_id": task.id,
+            "thread_id": thread.id,
+            "group": group,
+            "parent_task_id": self.parent,
+            "target": thread.target.name,
+            "harness": thread.target.harness,
+            "harness_version": self.version,
+            "model": thread.usage_model or thread.target.model,
+            "model_reported": None,
+            "effort": thread.target.effort,
+            "mode": thread.runtime_mode,
+            "started_at": timestamp(started),
+            "ended_at": timestamp(ended),
+            "wall_s": max(0.0, ended - started),
+            "outcome": task.status,
+            "failure_kind": task.failure,
+        }
+
+    def event(
+        self,
+        item: object,
+        task_id: TaskId,
+        now: float,
+        prices: PriceTable,
+    ) -> None:
+        if isinstance(item, TurnStarted):
+            self.active.setdefault(item.turn_id, (task_id, now, 0, 0))
+        elif isinstance(item, (ToolCall, Message)):
+            if item.turn_id in self.active:
+                owner, started, calls, size = self.active[item.turn_id]
+                self.active[item.turn_id] = (
+                    owner,
+                    started,
+                    calls + int(isinstance(item, ToolCall)),
+                    size + (len(item.text.encode()) if isinstance(item, Message) else 0),
+                )
+        elif isinstance(item, TurnEnded):
+            task = self.store.task(task_id)
+            owner, started, calls, size = self.active.pop(
+                item.turn_id, (task_id, task.created, 0, 0)
+            )
+            usage = item.usage
+            price = prices.get(usage.model) if usage else None
+            turn_cost = cost(usage, prices) if usage else None
+            if turn_cost is None and usage is not None:
+                turn_cost = usage.reported_cost_usd
+            row = self.common(task, started, now) | {
+                "turn_id": item.turn_id,
+                "outcome": item.outcome,
+                "turns": 1,
+                "tool_calls": calls,
+                "result_bytes": size,
+                "billing": usage.billing if usage else "unknown",
+                "cost_usd": turn_cost,
+                "reasoning_cost_usd": (
+                    usage.reasoning_tokens * price.output / 1_000_000
+                    if usage and usage.reasoning_tokens is not None and price
+                    else None
+                ),
+            }
+            for key in (
+                "input_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "output_tokens",
+                "reasoning_tokens",
+            ):
+                row[key] = getattr(usage, key) if usage else None
+            if usage:
+                row["model"] = usage.model
+                row["model_reported"] = usage.model_reported
+            append(self.root, "turns", row)
+            self.tasks.setdefault(owner, []).append(row)
+
+    def settled(self, task: Task, now: float, *, closing: bool = False) -> None:
+        marker = self.store.task_dir(task.id) / "metrics.json"
+        if task.status not in TERMINAL or task.id in self.written or marker.exists():
+            return
+        if not closing and any(owner == task.id for owner, *_ in self.active.values()):
+            return
+        turns = self.tasks.pop(task.id, [])
+        row = self.common(task, task.created, task.finished_at or now) | {
+            "turns": len(turns),
+            "tool_calls": sum(turn["tool_calls"] for turn in turns),
+            "result_bytes": len((task.result or "").encode()),
+            "billing": turns[-1]["billing"] if turns else "unknown",
+            "model_reported": turns[-1]["model_reported"] if turns else None,
+        }
+        if turns:
+            row["model"] = turns[-1]["model"]
+        for key in (
+            "input_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "output_tokens",
+            "reasoning_tokens",
+            "cost_usd",
+            "reasoning_cost_usd",
+        ):
+            values = [turn[key] for turn in turns]
+            row[key] = sum(values) if values and all(v is not None for v in values) else None
+        append(self.root, "tasks", row)
+        write_atomic(marker, json.dumps(row))
+        self.written.add(task.id)
