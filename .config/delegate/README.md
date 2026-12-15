@@ -23,7 +23,3 @@ Read this before your first delegation. Target names refer to `config.toml`.
 - If the user will be away, use targets or modes that run unattended (full access); a worker waiting for an approval only the user can give just stalls.
 - A pattern worth considering for multi-part implementation (not a template): one integration branch with its own worktree and a single integrating agent; each implementer works on a sibling branch in its own worktree (`git tree branch` where available) and reports its commits; the integrator merges only reported commits and runs the full gate in the integration worktree; reviewers read a pinned snapshot (`git archive <commit>`), never a live worktree; one writer per branch at any time.
 - Implementation tasks: pass a small `--output-schema` asking for the commits (sha and subject), the gate command and its result, and any deviations, so every worker reports the same fields and the digest can show them.
-
-## Local environment
-
-Set `DG_PI_URL`, `DG_PI_TEAM_HEADER`, `DG_GLM_MODEL`, `DG_FLASH_MODEL`, `PRIME_API_KEY` and `PRIME_TEAM_ID` in the local environment; keep their values outside this repository. Missing variables make the affected targets unavailable. Run `dg config check` and `dg capabilities` after setting them. The translator route reads upstream prices. `neon`, `glm` and `flash` pin full access, and `glm` and `flash` default to `max` effort; individual delegations may override effort.

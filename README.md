@@ -23,6 +23,8 @@ Set `export NVIM_APPNAME=nvim_min` to use the minimal nvim config.
 <https://github.com/garrett361/git_tree>. `get_deps.sh` clones it as a sibling of this repo and
 `install.sh` installs it as an editable `uv` tool (auto-discovered by git as `git tree`).
 
+`.config/delegate` holds the config for `dg` (the `delegate/` package) and a README that orchestrating agents read before delegating. Private values stay in the environment: set `DG_PI_URL`, `DG_PI_TEAM_HEADER`, `DG_GLM_MODEL`, `DG_FLASH_MODEL`, `PRIME_API_KEY` and `PRIME_TEAM_ID` before running `dg`; a missing variable makes the targets that use it unavailable. `dg config check` and `dg capabilities` show what is usable.
+
 `.config/nvim/local_plugins/agent-comments` is a vendored, modified fork of the Lua half of
 herdr-nvim, <https://github.com/ChmaraX/herdr-nvim>, MIT, (c) 2026 Adam Chmara. See that
 directory's `LICENSE` and `README.md`.
