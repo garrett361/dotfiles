@@ -1,6 +1,7 @@
 """agy's and prime-agent's declared capabilities, orchestrator roles, and the ACP client's rules."""
 
 import asyncio
+import json
 import os
 import stat
 from pathlib import Path
@@ -183,3 +184,12 @@ def test_error_replies_map_to_failures_with_their_reset_time() -> None:
     assert error_failure(-32603, "provider exploded", NOW) is None
     stamp = 'quotaResetTimeStamp: "2026-12-15T07:00:00Z"'
     assert reset_at(stamp, NOW) == 1797318000.0
+
+
+def test_prime_agent_authentication_errors_fail_as_auth() -> None:
+    data = {"details": "403 You do not have access to model 'm'", "category": "authentication"}
+    text = f"Internal error {json.dumps(data)}"
+    worker = PRIME_AGENT.worker
+    assert worker.failure(-32603, text, NOW) == HarnessFailed(kind="auth")
+    other = json.dumps({"details": "boom", "category": "other"})
+    assert worker.failure(-32603, f"Internal error {other}", NOW) is None

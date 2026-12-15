@@ -328,3 +328,16 @@ def test_events_start_with_the_turn(tmp_path: Path) -> None:
     )
     assert isinstance(events[0], TurnStarted)
     assert {event.turn_id for event in events if hasattr(event, "turn_id")} == {events[0].turn_id}
+
+
+def test_prime_agent_stops_its_session_when_the_model_is_not_offered(tmp_path: Path) -> None:
+    spec = spec_for(tmp_path, "prime-agent", "not-offered", RouteEnv())
+
+    async def run() -> None:
+        async with prime_agent(tmp_path, "start").open(spec):
+            pytest.fail("opened a session on a model the agent does not offer")
+
+    with pytest.raises(HarnessError) as error:
+        asyncio.run(run())
+    assert error.value.kind == "protocol"
+    assert "stop agent-1" in (tmp_path / "replay.log").read_text().splitlines()

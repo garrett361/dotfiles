@@ -300,13 +300,16 @@ def passed_env(options: Mapping[str, str]) -> dict[str, str]:
 
 async def run_command(argv: Sequence[str], env: Mapping[str, str] | None = None) -> tuple[int, str]:
     """Run a harness's own command line within an effect's time, killing it if it overstays."""
-    process = await asyncio.create_subprocess_exec(
-        *argv,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=None if env is None else dict(env),
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=None if env is None else dict(env),
+        )
+    except OSError:
+        return -1, ""
     try:
         stdout, _ = await asyncio.wait_for(process.communicate(), COMMAND_TIMEOUT_S)
     except TimeoutError:
@@ -560,7 +563,7 @@ class AcpSession(Session):
             result = await self.request("session/prompt", params)
         except RequestError as error:
             detail = f"{error} {json.dumps(error.data)}"
-            turn.failure = error_failure(error.code, detail, time.time())
+            turn.failure = self.worker.failure(error.code, detail, time.time())
             turn.errored = True
         except HarnessError:
             turn.lost = True
@@ -731,6 +734,10 @@ class AcpWorker(WorkerRole):
 
     def disposition(self, spec: SessionSpec, tool: Json) -> Disposition:
         return disposition(spec.runtime_mode, tool, spec.cwd)
+
+    def failure(self, code: int, text: str, now: float) -> HarnessFailed | None:
+        """What an error reply to a prompt means for the thread."""
+        return error_failure(code, text, now)
 
     def stop_failure(self, stops: Sequence[str]) -> HarnessFailed | None:
         return None

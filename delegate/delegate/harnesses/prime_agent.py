@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import re
 import subprocess
 from collections.abc import Mapping
 from functools import cache
@@ -29,7 +30,7 @@ from delegate.harnesses.base import (
     WorkerCapabilities,
 )
 from delegate.model import Owner
-from delegate.types import HarnessError, InteractionMode, RuntimeMode
+from delegate.types import HarnessError, HarnessFailed, InteractionMode, RuntimeMode
 
 NAME = "prime-agent"
 BINARY = "prime-agent"
@@ -45,6 +46,7 @@ INJECTED = "injected"
 STEERING_META = "steering"
 DAEMON_MODE = "daemon"
 ACTIVE_STATES = frozenset({"active", "hidden"})
+AUTHENTICATION = re.compile(r"\"category\": \"authentication\"")
 QUERY_TIMEOUT_S = 30.0
 
 
@@ -131,8 +133,14 @@ class PrimeAgentWorker(AcpWorker):
 
     @override
     async def configure(self, session: AcpSession) -> None:
-        """Pick the model through session/set_config_option, then find the session's own ids."""
+        """Find the daemon's ids for the new session first, so a failure still stops it."""
         spec = session.spec
+        listed = await self.listed(spec, session.native_id or "")
+        if listed is not None:
+            session.agent_id = text_of(listed.get("id"))
+            worker = listed.get("workerPid")
+            if isinstance(worker, int):
+                session.pids = (*session.pids, worker)
         options = [as_dict(o) for o in as_list(session.started.get("configOptions"))]
         option = next((o for o in options if o.get("id") == MODEL_CONFIG), None)
         current = model_pair(text_of(option.get("currentValue"))) if option else None
@@ -142,12 +150,6 @@ class PrimeAgentWorker(AcpWorker):
                 raise HarnessError("protocol", spec.target.model)
             params = {"sessionId": session.native_id, "configId": MODEL_CONFIG, "value": value}
             await session.request("session/set_config_option", params)
-        listed = await self.listed(spec, session.native_id or "")
-        if listed is not None:
-            session.agent_id = text_of(listed.get("id"))
-            worker = listed.get("workerPid")
-            if isinstance(worker, int):
-                session.pids = (*session.pids, worker)
 
     async def listed(self, spec: SessionSpec, native_id: str) -> Json | None:
         """This session's entry in prime-agent list --json, matched by its long session id."""
@@ -159,6 +161,13 @@ class PrimeAgentWorker(AcpWorker):
                 if entry.get("sessionId") == native_id:
                     return entry
         return None
+
+    @override
+    def failure(self, code: int, text: str, now: float) -> HarnessFailed | None:
+        """prime-agent names a refused key or model in its error data's category."""
+        if AUTHENTICATION.search(text):
+            return HarnessFailed(kind="auth")
+        return super().failure(code, text, now)
 
     @override
     def steering(self, session: AcpSession) -> Steering | None:
