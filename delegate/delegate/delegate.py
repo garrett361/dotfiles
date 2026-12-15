@@ -862,7 +862,9 @@ def upgrade_spawn(services: Services | None, thread: Thread) -> Spawner | None:
     return services.spawn if caps.can_resume else None
 
 
-def retirable(records: list[Task], own: str, *, same_protocol: bool = True) -> ProcRef | None:
+def retirable(
+    store: Store, records: list[Task], own: str, *, same_protocol: bool = True
+) -> ProcRef | None:
     """The supervisor a settled thread should have replaced, or None when it should not."""
     if not records or not all(record.status in TERMINAL for record in records):
         return None
@@ -873,7 +875,11 @@ def retirable(records: list[Task], own: str, *, same_protocol: bool = True) -> P
         or supervisor is None
         or supervisor.host != hostname()
         or supervisor.pid == os.getpid()
-        or not stale(same_protocol=same_protocol, recorded=supervisor.build_id, own=own)
+        or not stale(
+            same_protocol=same_protocol,
+            recorded=store.build_of(latest.thread_id, supervisor),
+            own=own,
+        )
     ):
         return None
     return supervisor
@@ -890,7 +896,7 @@ def upgrade_supervisor(
         return False
     with store.lock(owner):
         records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
-        supervisor = retirable(records, own, same_protocol=observed is None)
+        supervisor = retirable(store, records, own, same_protocol=observed is None)
         if supervisor is None:
             return False
         if observed is not None and (supervisor.pid, supervisor.start_key) != (
@@ -934,7 +940,7 @@ async def ask(
     if supervisor is not None and supervisor.host != hostname():
         return Refusal(kind="remote_host", fields={"task_id": task.id, "host": supervisor.host})
     own = own_build_id()
-    stale_one = retirable(records, own)
+    stale_one = retirable(store, records, own)
     if stale_one is not None and not isinstance(message, ReownRequest):
         spawn = await resolve_upgrade(upgrade)
         if spawn is not None:
@@ -959,7 +965,7 @@ async def ask(
                 if (
                     supervisor is not None
                     and spawn is not None
-                    and retirable(current, own, same_protocol=False) is not None
+                    and retirable(store, current, own, same_protocol=False) is not None
                     and await asyncio.to_thread(
                         upgrade_supervisor, store, task.thread_id, spawn, own, observed=supervisor
                     )
@@ -970,7 +976,7 @@ async def ask(
             current = [
                 record for record in store.tasks().tasks if record.thread_id == task.thread_id
             ]
-            if retirable(current, own) is not None:
+            if retirable(store, current, own) is not None:
                 spawn = await resolve_upgrade(upgrade)
                 if spawn is not None:
                     await asyncio.to_thread(upgrade_supervisor, store, task.thread_id, spawn, own)

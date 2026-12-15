@@ -1,6 +1,9 @@
+import io
 import re
 import shutil
+import subprocess
 import sys
+import tarfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,6 +94,33 @@ class Builds:
             assert source.count("can_resume=True,") == 1
             fake.write_text(source.replace("can_resume=True,", f"can_resume={can_resume},"))
         return Build(project=project, marker=marker)
+
+
+PREVIOUS_COMMIT = "b4424aa817aa52e2c5a21ad192daf10b0c452dfa"
+
+
+def previous_project(root: Path) -> Path | None:
+    """The previous build's package extracted from git history, or None without that commit."""
+    try:
+        top = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=PROJECT,
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout.strip()
+        archived = subprocess.run(
+            ["git", "archive", PREVIOUS_COMMIT, "delegate/delegate"],
+            cwd=top,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    folder = root / "previous"
+    with tarfile.open(fileobj=io.BytesIO(archived.stdout)) as archive:
+        archive.extractall(folder, filter="data")
+    return folder / "delegate"
 
 
 def argv(project: Path, work: Path, *args: str) -> list[str]:
@@ -369,3 +399,130 @@ def test_running_thread_stays_on_the_old_build_when_only_it_differs(world: World
     assert world.task(task_id).supervisor is not None
     assert world.task(task_id).supervisor.pid == previous.pid
     assert is_running(previous)
+
+
+@pytest.mark.slow
+def test_a_previous_cli_reads_records_the_new_build_wrote(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    if previous is None:
+        pytest.skip("git history for the previous build is unavailable")
+    owner = world.orchestrator()
+    fresh = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    )
+    assert fresh.code == 0, fresh
+    task_id = fresh.json["task_id"]
+    assert world.settled(task_id).result == "fresh"
+
+    listed = run(owner, previous, builds.work, "ls", "--all")
+    assert listed.code == 0, listed
+    assert task_id in {row["task_id"] for row in listed.json["tasks"]}
+    assert not listed.json["unreadable"]
+
+    shown = run(owner, previous, builds.work, "status", task_id)
+    assert shown.code == 0, shown
+    assert shown.json["task"]["status"] == "completed"
+
+    mine = run(
+        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say mine"
+    )
+    assert mine.code == 0, mine
+    assert world.settled(mine.json["task_id"]).result == "mine"
+
+
+@pytest.mark.slow
+def test_a_previous_supervisor_finishes_beside_new_records(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    if previous is None:
+        pytest.skip("git history for the previous build is unavailable")
+    owner = world.orchestrator()
+    first = run(
+        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@gate\n@say done"
+    )
+    assert first.code == 0, first
+    old_id = first.json["task_id"]
+    world.started(old_id)
+    running = supervisor(world, old_id)
+
+    fresh = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    )
+    assert fresh.code == 0, fresh
+    assert world.settled(fresh.json["task_id"]).result == "fresh"
+
+    world.gate(old_id)
+    delivered = owner.wait_inbox(2)
+    assert any("done" in row["text"] for row in delivered)
+    waited = run(owner, previous, builds.work, "wait", old_id)
+    assert waited.code == 0, waited
+    assert waited.json["tasks"][0]["status"] == "completed"
+    assert "error type=" not in world.thread_file(old_id, "supervisor.log")
+    assert is_running(running)
+
+
+@pytest.mark.slow
+def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    if previous is None:
+        pytest.skip("git history for the previous build is unavailable")
+    owner = world.orchestrator()
+    source = run(
+        owner,
+        previous,
+        builds.work,
+        "delegate",
+        "fake",
+        "--title",
+        "old",
+        input="@gate\n@say done",
+    )
+    assert source.code == 0, source
+    source_id = source.json["task_id"]
+    world.started(source_id)
+    running = supervisor(world, source_id)
+
+    after = run(
+        owner,
+        PROJECT,
+        builds.work,
+        "delegate",
+        "fake",
+        "--title",
+        "new",
+        "--after",
+        source_id,
+        input="@say built",
+    )
+    assert after.code == 0, after
+    reducer_id = after.json["task_id"]
+
+    world.gate(source_id)
+    assert world.settled(source_id).status == "completed"
+    assert "type=Corrupt" not in world.thread_file(source_id, "supervisor.log")
+    assert is_running(running)
+    reduced = world.settled(reducer_id)
+    assert reduced.status == "completed"
+    assert reduced.result == "built"
+
+
+@pytest.mark.slow
+def test_a_previous_client_gets_a_clean_refusal_from_a_new_supervisor(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    if previous is None:
+        pytest.skip("git history for the previous build is unavailable")
+    owner = world.orchestrator()
+    fresh = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    )
+    assert fresh.code == 0, fresh
+    task_id = fresh.json["task_id"]
+    assert world.settled(task_id).result == "fresh"
+
+    waited = run(owner, previous, builds.work, "wait", task_id)
+    error = refusal(waited)
+    assert error["kind"] == "control_version", error
+    assert "Traceback" not in waited.stderr

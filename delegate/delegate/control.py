@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 FORBID = {"extra": "forbid", "cache_strings": False}
-CONTROL_VERSION = 2
+CONTROL_VERSION = 3
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0

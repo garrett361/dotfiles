@@ -28,7 +28,7 @@ from delegate.delegate import (
     wait_one,
 )
 from delegate.model import Task
-from delegate.store import Store, is_running, proc_adapter, proc_ref
+from delegate.store import Store, is_running, proc_ref
 from delegate.types import ProcRef, Question, Refusal, RequestId, TaskId
 
 OLD_BUILD = "0" * 12
@@ -56,11 +56,11 @@ def world_upgrader(world: World) -> Upgrader:
 
 
 def stale_supervisor(world: World, task_id: str) -> ProcRef:
-    """Mark the task's live supervisor as coming from another build, in its record."""
+    """Mark the task's live supervisor as coming from another build, in its sidecar."""
     task = world.task(task_id)
     old = task.supervisor
     assert old is not None
-    world.store.save(replace(task, supervisor=replace(old, build_id=OLD_BUILD)))
+    world.store.record_build(task.thread_id, old, OLD_BUILD)
     return old
 
 
@@ -76,7 +76,7 @@ def old_protocol_supervisor(world: World, task_id: str) -> subprocess.Popen:
         [sys.executable, "-c", OLD_SUPERVISOR, str(path)], start_new_session=True
     )
     world.until(lambda: path.exists())
-    world.store.save(replace(task, supervisor=replace(proc_ref(server.pid), build_id=OLD_BUILD)))
+    world.store.save(replace(task, supervisor=proc_ref(server.pid)))
     return server
 
 
@@ -87,10 +87,51 @@ def test_stale_on_protocol_build_or_unknown() -> None:
     assert stale(same_protocol=False, recorded="af2b86b93e27", own="af2b86b93e27")
 
 
-def test_a_supervisor_started_before_build_ids_counts_as_stale() -> None:
-    record = json.dumps({"pid": 7, "start_key": "boot:7", "host": "login1", "started": 2.5})
-    proc = proc_adapter().validate_json(record)
-    assert stale(same_protocol=True, recorded=proc.build_id, own=build_id())
+def test_the_sidecar_names_the_only_supervisor_whose_build_it_records(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    settled = world.settled(task_id)
+    supervisor = settled.supervisor
+    assert supervisor is not None
+    assert world.store.build_of(settled.thread_id, supervisor) == build_id()
+    assert (
+        world.store.build_of(settled.thread_id, replace(supervisor, pid=supervisor.pid + 1)) is None
+    )
+    assert world.store.build_of(settled.thread_id, replace(supervisor, start_key="other")) is None
+    sidecar = world.store.thread_dir(settled.thread_id) / "build.json"
+    sidecar.unlink()
+    assert world.store.build_of(settled.thread_id, supervisor) is None
+    sidecar.write_text("not json")
+    assert world.store.build_of(settled.thread_id, supervisor) is None
+    sidecar.write_text(
+        json.dumps(
+            {
+                "pid": supervisor.pid,
+                "start_key": supervisor.start_key,
+                "build_id": OLD_BUILD,
+                "schema_version": 99,
+            }
+        )
+    )
+    assert world.store.build_of(settled.thread_id, supervisor) is None
+    sidecar.write_text(
+        json.dumps(
+            {"pid": supervisor.pid, "start_key": supervisor.start_key, "build_id": OLD_BUILD}
+        )
+    )
+    assert world.store.build_of(settled.thread_id, supervisor) == OLD_BUILD
+
+
+def test_records_carry_no_build_field_for_older_readers(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    settled = world.settled(task_id)
+    task_folder = world.store.task_dir(settled.id)
+    thread_folder = world.store.thread_dir(settled.thread_id)
+    assert "build_id" not in (task_folder / "task.json").read_text()
+    assert "build_id" not in (thread_folder / "thread.json").read_text()
+    assert "build_id" not in (thread_folder / "procs.jsonl").read_text()
+    assert "build_id" in (thread_folder / "build.json").read_text()
 
 
 def test_build_id_tracks_source_and_template_files(tmp_path: Path) -> None:
@@ -118,18 +159,13 @@ def test_build_id_ignores_bytecode_and_stray_files(tmp_path: Path) -> None:
     assert build_id(package) == first
 
 
-def test_proc_ref_equality_ignores_the_build_id() -> None:
-    proc = ProcRef(pid=7, start_key="boot:7", host="login1", started=2.5)
-    assert replace(proc, build_id="e3b0c44298fc") == proc
-
-
 def test_a_new_supervisor_records_its_build_id(world: World) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@say done")
     settled = world.settled(task_id)
     supervisor = settled.supervisor
     assert supervisor is not None
-    assert supervisor.build_id == build_id()
+    assert world.store.build_of(settled.thread_id, supervisor) == build_id()
 
 
 def test_an_idle_thread_moves_to_the_installed_build(
@@ -155,7 +191,7 @@ def test_an_idle_thread_moves_to_the_installed_build(
     followup = world.task(reply.sent.task_id)
     assert followup.supervisor is not None
     assert followup.supervisor.pid != old.pid
-    assert followup.supervisor.build_id == build_id()
+    assert world.store.build_of(followup.thread_id, followup.supervisor) == build_id()
     assert not is_running(old)
     world.settled(reply.sent.task_id)
 
@@ -192,7 +228,8 @@ def test_two_callers_upgrading_one_thread_start_one_supervisor(
     assert after - before == 1
     replacements = {world.task(reply.sent.task_id).supervisor for reply in replies}
     assert len(replacements) == 1
-    assert next(iter(replacements)).build_id == build_id()
+    found = next(iter(replacements))
+    assert world.store.build_of(world.task(task_id).thread_id, found) == build_id()
     for reply in replies:
         world.settled(reply.sent.task_id)
 
@@ -224,7 +261,7 @@ def test_wait_polls_an_old_protocol_task_and_collects_after_settle(
     world.until(lambda: server.poll() is not None)
     latest = world.store.latest(world.task(task_id).thread_id)
     assert latest.supervisor is not None
-    assert latest.supervisor.build_id == build_id()
+    assert world.store.build_of(latest.thread_id, latest.supervisor) == build_id()
     assert latest.supervisor.pid != server.pid
 
 
@@ -383,7 +420,7 @@ def test_wait_replaces_a_supervisor_that_answers_another_protocol(
     server = old_protocol_supervisor(world, task_id)
     task = world.task(task_id)
     assert task.supervisor is not None
-    world.store.save(replace(task, supervisor=replace(task.supervisor, build_id=build_id())))
+    world.store.record_build(task.thread_id, task.supervisor, build_id())
 
     async def scenario() -> Task:
         return await asyncio.wait_for(
@@ -396,7 +433,7 @@ def test_wait_replaces_a_supervisor_that_answers_another_protocol(
     world.until(lambda: server.poll() is not None)
     latest = world.store.latest(world.task(task_id).thread_id)
     assert latest.supervisor is not None
-    assert latest.supervisor.build_id == build_id()
+    assert world.store.build_of(latest.thread_id, latest.supervisor) == build_id()
     assert latest.supervisor.pid != server.pid
 
 

@@ -34,6 +34,7 @@ REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 BRIEF_FILE = "brief.md"
 TASK_FILE = "task.json"
+BUILD_FILE = "build.json"
 RESULT_FILE = "result.md"
 PROMPT_FILE = "prompt.md"
 SCHEMA_FILE = "schema.json"
@@ -538,6 +539,22 @@ class Store:
             proc_adapter().validate_python(unversioned(line))
             for line in path.read_text().splitlines()
         ]
+
+    def record_build(self, thread_id: ThreadId, supervisor: ProcRef, build: str) -> None:
+        """Remember which build the thread's supervisor runs, in a file older builds never read."""
+        record = {"pid": supervisor.pid, "start_key": supervisor.start_key, "build_id": build}
+        write_atomic(self.thread_dir(thread_id) / BUILD_FILE, versioned(json.dumps(record)))
+
+    def build_of(self, thread_id: ThreadId, supervisor: ProcRef) -> str | None:
+        """The build the thread's supervisor recorded, or None when none or another process did."""
+        try:
+            record = unversioned((self.thread_dir(thread_id) / BUILD_FILE).read_text())
+        except (OSError, ValueError, UnsupportedVersion):
+            return None
+        if record.get("pid") != supervisor.pid or record.get("start_key") != supervisor.start_key:
+            return None
+        build = record.get("build_id")
+        return build if isinstance(build, str) else None
 
     @contextlib.contextmanager
     def lock(self, owner: Owner, *, admission: bool = False) -> Generator[None, None, None]:
