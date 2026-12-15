@@ -71,6 +71,7 @@ THREAD_ENV = "CODEX_THREAD_ID"
 META_THREAD = "threadId"
 RECORD_ENV = "DG_RECORD_DIR"
 ROUTE_KEY_ENV = "CODEX_ROUTE_API_KEY"
+KEY_ENV = "OPENAI_API_KEY"
 PROVIDER = "dg"
 OPEN_TIMEOUT_S = 30.0
 PUSH_TIMEOUT_S = 20.0
@@ -194,6 +195,8 @@ def launch(spec: SessionSpec, command: Sequence[str]) -> tuple[list[str], dict[s
         if route.api_key:
             env[ROUTE_KEY_ENV] = route.api_key
             argv += ["-c", f"{prefix}.env_key={json.dumps(ROUTE_KEY_ENV)}"]
+    elif route.api_key:
+        env[KEY_ENV] = route.api_key
     return argv, env
 
 
@@ -489,7 +492,7 @@ class CodexSession(Session):
         if account.account is None and account.requiresOpenaiAuth:
             raise HarnessError("auth")
         self.billing = (
-            "metered" if self.spec.env.get("OPENAI_API_KEY") else billing(account, self.spec.route)
+            "metered" if self.spec.env.get(KEY_ENV) else billing(account, self.spec.route)
         )
         spec = self.spec
         if spec.resume is None:
@@ -932,7 +935,7 @@ async def open_session(
 
 
 class CodexWorker(WorkerRole):
-    credential_env = (HOME_ENV, "OPENAI_API_KEY")
+    credential_env = (HOME_ENV,)
 
     def __init__(self, command: Sequence[str] = COMMAND) -> None:
         self.command = tuple(command)

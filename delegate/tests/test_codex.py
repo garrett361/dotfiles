@@ -18,6 +18,7 @@ from delegate.env import worker_env
 from delegate.harnesses import codex_protocol as wire
 from delegate.harnesses.base import ProcInfo, SessionSpec
 from delegate.harnesses.codex import (
+    KEY_ENV,
     PERMISSIONS,
     ROUTE_KEY_ENV,
     CodexHarness,
@@ -360,6 +361,38 @@ def test_nested_worker_does_not_inherit_route_key(tmp_path: Path) -> None:
     )
     child = worker_env(CodexHarness().worker, RouteEnv(), thread, TaskId("task"), env)
     assert ROUTE_KEY_ENV not in child
+
+
+def native_thread(tmp_path: Path) -> Thread:
+    target = Target(name="codex", harness="codex", model="m")
+    return Thread(
+        id=ThreadId("native"),
+        target=target,
+        cwd=tmp_path,
+        owner=owner("parent"),
+        runtime_mode="auto",
+        interaction_mode="default",
+        depth=1,
+        max_depth=2,
+        created=0,
+    )
+
+
+def test_a_native_worker_does_not_inherit_the_orchestrators_openai_key(tmp_path: Path) -> None:
+    canary = "synthetic"
+    shell = {"PATH": "/bin", "HOME": "/home/x", KEY_ENV: canary}
+    env = worker_env(
+        CodexHarness().worker, RouteEnv(), native_thread(tmp_path), TaskId("task"), shell
+    )
+    assert KEY_ENV not in env
+    _, launched = launch(session_spec(RouteEnv(), tmp_path), ("codex",))
+    assert KEY_ENV not in launched
+
+
+def test_a_route_key_env_opts_a_native_codex_worker_into_a_key(tmp_path: Path) -> None:
+    canary = "synthetic"
+    _, env = launch(session_spec(RouteEnv(api_key=canary), tmp_path), ("codex",))
+    assert env[KEY_ENV] == canary
 
 
 @needs_codex
