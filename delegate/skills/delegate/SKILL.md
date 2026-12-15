@@ -4,7 +4,7 @@ description: Hand part of a task to another harness or model (codex, agy, claude
 ---
 
 1. Run `dg capabilities --json`. It lists the targets with their notes, names your harness and its NOTES.md, and prints the config folder: before your first delegation, read that NOTES.md and the folder's README.md if it has one.
-2. Map the user's words to a target, or to a harness and model with `dg models --search TEXT`. If the harness or the model id is not unambiguous, ask the user with the candidates; never guess.
+2. Map the user's words to target, count and effort ("two neon xhigh subagents" means two `dg delegate neon --effort xhigh` calls), or to a harness and model with `dg models --search TEXT`. Check `accepted_efforts` from `dg capabilities`: if the exact effort is not offered, pick the closest accepted value and tell the user. If the harness or model id is not unambiguous, ask the user with the candidates; never guess.
 3. Write a self-contained brief: goal, relevant paths, constraints, what "done" means, and what to report back. The worker has none of your context. No secrets.
 4. `dg delegate TARGET --title SHORT --brief-file FILE` (or the brief on stdin) prints a task id and how you will get the result. Add `--max-depth 2` only when the user asked for deeper delegation. Every command takes `--json`; on an error, run the command in its `next`.
 5. Keep working. If results wake you, do not wait or poll; otherwise run the wait command `dg capabilities` gave you when you need results.
