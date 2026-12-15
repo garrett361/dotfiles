@@ -759,6 +759,8 @@ async def wait_one(store: Store, task_id: TaskId) -> Task | Refusal:
     while True:
         task = settle_lost(store, store.task(task_id))
         if ready(task):
+            if task.status in TERMINAL and task.delivery == "pending":
+                store.save(replace(task, delivery="read"))
             return task
         reply = await ask(store, task, WaitRequest(task_id=task_id))
         if isinstance(reply, Refusal):
@@ -767,6 +769,14 @@ async def wait_one(store: Store, task_id: TaskId) -> Task | Refusal:
         if settled is not None and settled.id == task_id and ready(settled):
             return settled
         await asyncio.sleep(RETRY_S)
+
+
+def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
+    return tuple(
+        task.id
+        for task in tree(store, root_owner(store, owner))
+        if task.status not in TERMINAL or task.delivery == "pending"
+    )
 
 
 async def wait(

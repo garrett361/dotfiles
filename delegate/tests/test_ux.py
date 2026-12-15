@@ -36,3 +36,30 @@ def test_status_rejects_invalid_slice(world: World) -> None:
     task_id = orchestrator.delegate("@say done")
     result = orchestrator.dg("status", task_id, "--messages=::0")
     assert result.json["error"]["kind"] == "bad_arguments"
+
+
+def test_wait_without_ids_returns_next_owned_event(world: World) -> None:
+    orchestrator = world.orchestrator()
+    other = world.orchestrator()
+    other.delegate("@say unrelated")
+    first = orchestrator.delegate("@gate")
+    second = orchestrator.delegate("@ask ready?")
+    result = orchestrator.dg("wait", "--timeout", "3")
+    assert result.code == 3, result
+    assert any(
+        task["id"] == second and task["status"] == "waiting" for task in result.json["tasks"]
+    )
+    assert world.task(first).status == "running"
+
+
+def test_wait_all_returns_early_on_approval(world: World) -> None:
+    orchestrator = world.orchestrator()
+    first = orchestrator.delegate("@gate")
+    second = orchestrator.delegate("@gate\n@approve deploy")
+    waiting = orchestrator.background("wait", first, second, "--all", "--timeout", "10")
+    world.until(lambda: world.logged(second, "input=WaitCmd"))
+    world.gate(second)
+    world.until(
+        lambda: any(entry.get("background") == waiting for entry in orchestrator.inbox()),
+        timeout_s=3,
+    )

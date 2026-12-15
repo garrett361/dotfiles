@@ -24,6 +24,7 @@ from delegate.delegate import (
     delegate,
     delivered,
     orchestrator_caps,
+    outstanding,
     send,
     status,
     teardown,
@@ -313,13 +314,18 @@ class Tools:
     async def wait(
         self,
         ctx: Context,
-        taskIds: Annotated[tuple[str, ...], Field(min_length=1)],
-        any: bool = False,
+        taskIds: tuple[str, ...] = (),
+        any: bool | None = None,
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
     ) -> WaitResult:
         owner = self.caller(ctx)
         waited = self.ok(
-            await wait_tasks(self.services.store, taskIds, any_=any, timeout_s=seconds(timeoutMs))
+            await wait_tasks(
+                self.services.store,
+                taskIds or outstanding(self.services.store, owner),
+                any_=(not taskIds if any is None else any),
+                timeout_s=seconds(timeoutMs),
+            )
         )
         tasks = tuple(
             self.task_result(owner, delivered(task), timed_out=False) for task in waited.tasks

@@ -123,8 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("task_id")
     status.add_argument("--messages")
     wait = add("wait")
-    wait.add_argument("task_ids", nargs="+")
-    wait.add_argument("--any", action="store_true")
+    wait.add_argument("task_ids", nargs="*")
+    waiting = wait.add_mutually_exclusive_group()
+    waiting.add_argument("--any", action="store_true")
+    waiting.add_argument("--all", action="store_true")
     wait.add_argument("--timeout", type=float)
     send = add("send")
     send.add_argument("task_id")
@@ -596,9 +598,22 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import wait
+    from delegate.delegate import outstanding, wait
 
-    result = run(wait(ctx.store, args.task_ids, any_=args.any, timeout_s=args.timeout))
+    owner = agent_owner(ctx)
+    ids = args.task_ids
+    if not ids:
+        if owner is None:
+            return Refusal(kind="owner_not_found", fields={})
+        ids = outstanding(ctx.store, owner)
+    result = run(
+        wait(
+            ctx.store,
+            ids,
+            any_=args.any or (not args.task_ids and not args.all),
+            timeout_s=args.timeout,
+        )
+    )
     if isinstance(result, Refusal):
         return result
     return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out)

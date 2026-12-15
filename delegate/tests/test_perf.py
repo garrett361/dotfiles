@@ -132,3 +132,15 @@ def test_memory_of_concurrent_supervisors(world: World) -> None:
         per_supervisor_mb=f"{total / SUPERVISORS / MB:.1f}",
         fake_workers_mb=f"{workers / MB:.1f}",
     )
+
+
+def test_delegate_returns_within_one_second_at_p80(world: World) -> None:
+    orchestrator = world.orchestrator()
+    samples = []
+    for _ in range(REPEATS):
+        started = time.perf_counter()
+        task_id = orchestrator.delegate("@gate")
+        samples.append(time.perf_counter() - started)
+        assert orchestrator.dg("close", task_id).code == 0
+    report("delegate", **quantiles(samples))
+    assert statistics.quantiles(samples, n=10)[7] < 1.0
