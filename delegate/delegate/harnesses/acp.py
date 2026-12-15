@@ -331,6 +331,7 @@ class AcpSession(Session):
         self.chunks: list[str] = []
         self.message_id: object = None
         self.cost: float | None = None
+        self.fresh = False
         self.closing = False
         self.info: Json = {}
         self.started: Json = {}
@@ -380,7 +381,7 @@ class AcpSession(Session):
             else:
                 self.started = await self.request("session/new", {"cwd": cwd, "mcpServers": []})
                 self.native_id = NativeSessionId(text_of(self.started.get("sessionId")))
-                self.cost = 0.0
+                self.fresh = True
             await self.worker.configure(self)
         except RequestError as error:
             kind = "auth" if error.code == AUTH_REQUIRED else "protocol"
@@ -518,7 +519,8 @@ class AcpSession(Session):
             raise HarnessError("protocol")
         if self.native_id is None or self.process.returncode is not None:
             raise HarnessError("crashed")
-        turn = Turn(f"{self.native_id}:{next(self.turn_numbers)}", self.cost)
+        start = 0.0 if self.cost is None and self.fresh else self.cost
+        turn = Turn(f"{self.native_id}:{next(self.turn_numbers)}", start)
         self.turn = turn
         self.chunks = []
         self.message_id = None

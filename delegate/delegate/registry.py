@@ -15,9 +15,13 @@ FAKE_ENV = "DG_FAKE"
 
 def harnesses(environ: Mapping[str, str]) -> dict[str, Harness]:
     """Every harness this build can drive; the scripted one only when DG_FAKE is set."""
+    from delegate.harnesses.agy import AgyHarness
     from delegate.harnesses.prime_agent import PrimeAgentHarness
 
-    found: dict[str, Harness] = {PrimeAgentHarness.name: PrimeAgentHarness()}
+    found: dict[str, Harness] = {
+        AgyHarness.name: AgyHarness(),
+        PrimeAgentHarness.name: PrimeAgentHarness(),
+    }
     if environ.get(FAKE_ENV):
         from delegate.harnesses.fake import FakeHarness
 
@@ -25,10 +29,18 @@ def harnesses(environ: Mapping[str, str]) -> dict[str, Harness]:
     return found
 
 
-def routes(config: Config) -> dict[str, Route]:
-    from delegate.routes.native import NativeRoute
+def routes(config: Config, environ: Mapping[str, str]) -> dict[str, Route]:
+    """The native route and one per configured route of a kind this build knows."""
+    from delegate.routes.gemini_translator import GeminiTranslatorRoute
+    from delegate.routes.native import DirectRoute, NativeRoute
 
-    return {NATIVE_ROUTE: NativeRoute()}
+    found: dict[str, Route] = {NATIVE_ROUTE: NativeRoute()}
+    for name, entry in config.routes.items():
+        if entry.kind == GeminiTranslatorRoute.kind:
+            found[name] = GeminiTranslatorRoute(entry, state_dir(environ))
+        elif entry.kind == DirectRoute.kind:
+            found[name] = DirectRoute(entry, environ)
+    return found
 
 
 def store(environ: Mapping[str, str]) -> Store:
@@ -44,6 +56,6 @@ def deps(environ: Mapping[str, str], config: Config) -> Deps:
         store=store(environ),
         config=config,
         harnesses=harnesses(environ),
-        routes=routes(config),
+        routes=routes(config, environ),
         environ=environ,
     )
