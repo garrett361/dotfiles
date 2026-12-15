@@ -64,3 +64,17 @@ def test_invalid_group_creates_no_tasks(world: World) -> None:
     result = owner.dg("delegate", "fake", "--group", " ", input="@say no")
     assert result.code != 0
     assert world.store.tasks().tasks == ()
+
+
+def test_multi_target_validates_all_then_starts_group(world: World) -> None:
+    owner = world.orchestrator()
+    refused = owner.dg("delegate", "fake", "missing", input="@say no")
+    assert refused.code != 0
+    assert world.store.tasks().tasks == ()
+    assert list(world.store.tasks_dir.iterdir()) == []
+    result = owner.dg("delegate", "fake", "rigid", "--title", "fanout", input="@say yes")
+    assert result.code == 0, result
+    assert len(result.json["task_ids"]) == 2
+    assert result.json["group"] == "fanout"
+    rows = owner.dg("ls", "--group", "fanout").json["tasks"]
+    assert {row["target"] for row in rows} == {"fake", "rigid"}

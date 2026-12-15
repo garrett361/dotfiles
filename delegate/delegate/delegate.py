@@ -359,11 +359,20 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
     )
 
 
-async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) -> Task | Refusal:
-    """Check, record and start one task on a new thread; its supervisor reports ready first."""
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Prepared:
+    target: Target
+    parent: Thread | None
+    limits: Limits
+    modes: tuple[RuntimeMode, InteractionMode]
+    depth: int
+    max_depth: int
+
+
+async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> Prepared | Refusal:
+    """Validate every option before allocating task or thread records."""
     config, store, harnesses = services.config, services.store, services.harnesses
-    routes, spawn, environ = services.routes, services.spawn, services.environ
-    config_dir = services.config_dir
+    routes, environ = services.routes, services.environ
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):
         return Refusal(kind="bad_arguments", fields={"detail": req.group})
     target = resolve_target(req, config, harnesses, routes, environ)
@@ -387,6 +396,23 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         return Refusal(
             kind="skill_unavailable", fields={"skill": missing[0], "harness": harness.name}
         )
+    return Prepared(
+        target=target, parent=parent, limits=limits, modes=modes, depth=depth, max_depth=max_depth
+    )
+
+
+async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) -> Task | Refusal:
+    checked = await prepare(req, owner=owner, services=services)
+    if isinstance(checked, Refusal):
+        return checked
+    target, parent, limits = checked.target, checked.parent, checked.limits
+    modes, depth, max_depth = checked.modes, checked.depth, checked.max_depth
+    config, store, spawn, config_dir = (
+        services.config,
+        services.store,
+        services.spawn,
+        services.config_dir,
+    )
     root = root_owner(store, owner)
     with store.lock(root, admission=True), tree_locks(store, root, owner):
         thread_id, task_id = store.new_thread_id(), store.new_task_id()
@@ -439,6 +465,22 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         store.save(settled)
         return settled
     return store.task(task.id)
+
+
+async def delegate_many(
+    requests: Sequence[DelegateRequest], *, owner: Owner, services: Services
+) -> tuple[Task, ...] | Refusal:
+    for request in requests:
+        checked = await prepare(request, owner=owner, services=services)
+        if isinstance(checked, Refusal):
+            return checked
+    results = await asyncio.gather(
+        *(delegate(request, owner=owner, services=services) for request in requests)
+    )
+    for result in results:
+        if isinstance(result, Refusal):
+            return result
+    return tuple(result for result in results if isinstance(result, Task))
 
 
 async def route_up(route: Route | None) -> bool:

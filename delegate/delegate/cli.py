@@ -102,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_argument("--harness")
     models.add_argument("--search")
     delegate = add("delegate")
-    delegate.add_argument("target", nargs="?")
+    delegate.add_argument("target", nargs="*")
     delegate.add_argument("--title")
     delegate.add_argument("--group")
     delegate.add_argument("--role", choices=ROLES, default="general")
@@ -528,7 +528,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import DelegateRequest, advice, delegate, title_of, wait
+    from delegate.delegate import DelegateRequest, advice, delegate, delegate_many, title_of, wait
     from delegate.types import RequestId
 
     owner = find_owner(ctx)
@@ -538,7 +538,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(found, Refusal):
         return found
     ctx = found
-    if args.target is None and args.harness is None:
+    if not args.target and args.harness is None:
         raise BadArguments(PROG)
     brief = read_text("delegate", args.brief_file)
     if isinstance(brief, Refusal):
@@ -550,7 +550,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         title=title,
         group=args.group,
         cwd=args.cwd.resolve(),
-        target=args.target,
+        target=args.target[0] if args.target else None,
         harness=args.harness,
         model=args.model,
         role=args.role,
@@ -561,6 +561,21 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         output_schema=schema,
         request_id=RequestId(args.request_id) if args.request_id else None,
     )
+    if len(args.target) > 1:
+        if args.request_id:
+            raise BadArguments(args.request_id)
+        group = args.group or title
+        requests = tuple(replace(request, target=target, group=group) for target in args.target)
+        tasks = run(delegate_many(requests, owner=owner, services=services_for(ctx)))
+        if isinstance(tasks, Refusal):
+            return tasks
+        ids = [task.id for task in tasks]
+        if args.wait:
+            result = run(wait(ctx.store, ids, any_=False, timeout_s=args.timeout))
+            if isinstance(result, Refusal):
+                return result
+            return tasks_outcome(ctx, owner, result.tasks, result.timed_out)
+        return Outcome(envelope={"ok": True, "task_ids": ids, "group": group}, text="\n".join(ids))
     task = run(delegate(request, owner=owner, services=services_for(ctx)))
     if isinstance(task, Refusal):
         return task

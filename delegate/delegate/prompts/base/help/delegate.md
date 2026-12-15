@@ -7,3 +7,5 @@ TARGET is a name from dg capabilities; or give --harness H --model M, picking th
 --wait blocks until it settles or asks, and prints the result; --timeout S bounds that wait.
 
 Use --group NAME to join an owner-scoped group.
+
+Name several targets to validate them all before starting a task per target. They join --group NAME, or a group named after --title.
