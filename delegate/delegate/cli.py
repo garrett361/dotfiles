@@ -149,6 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
     route.add_argument("name")
     for verb in ("ls", "usage"):
         command = add(verb)
+        if verb == "ls":
+            command.add_argument("--fields")
         command.add_argument("--all", action="store_true")
         command.add_argument("--group")
     gc = add("gc")
@@ -787,6 +789,10 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if isinstance(members, Refusal):
         return members
     entries, unreadable = listed(ctx.store, owner, members)
+    if args.fields is not None and (
+        args.group is None or any(not key for key in args.fields.split(","))
+    ):
+        raise BadArguments(args.fields)
     now = time.time()
     rows = [
         {
@@ -810,6 +816,33 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         }
         for task, thread in entries
     ]
+    if members is not None:
+        keys = args.fields.split(",") if args.fields is not None else []
+        lines = []
+        for task, _thread in entries:
+            selected = {key: (task.result_json or {}).get(key) for key in keys}
+            result = (
+                " ".join(
+                    f"{key}={json.dumps(value, ensure_ascii=False)}"
+                    for key, value in selected.items()
+                )
+                if keys
+                else (task.result or "").split("\n", 1)[0]
+            )
+            lines.append(
+                f"{task.id} {task.status} {age(now - task.created)} "
+                f"{usage_field(ctx, task.usage)} {result}"
+            )
+        total, _ = usage(ctx.store, owner, members)
+        return Outcome(
+            envelope={
+                "ok": True,
+                "tasks": rows,
+                "total": bucket_json(total),
+                "unreadable": list(unreadable),
+            },
+            text="\n".join(lines),
+        )
     cells = [
         (
             "  " * (thread.depth - 1) + task.id,

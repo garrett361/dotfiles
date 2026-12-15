@@ -132,3 +132,29 @@ def test_unknown_reducer_input_creates_nothing(world: World) -> None:
     assert result.code != 0
     assert world.store.tasks().tasks == ()
     assert list(world.store.tasks_dir.iterdir()) == []
+
+
+def test_group_digest_selects_structured_fields(world: World) -> None:
+    owner = world.orchestrator()
+    schema = world.root / "schema.json"
+    schema.write_text(
+        '{"type":"object","properties":{"score":{"type":"integer"}},"required":["score"]}'
+    )
+    result = owner.dg(
+        "delegate",
+        "fake",
+        "--group",
+        "digest",
+        "--output-schema",
+        str(schema),
+        input='@say {"score": 3}',
+    )
+    task_id = result.json["task_id"]
+    world.settled(task_id)
+    digest = owner.dg("ls", "--group", "digest", "--fields", "score", json_output=False)
+    assert digest.code == 0, digest
+    assert len(digest.stdout.strip().splitlines()) == 1
+    assert "score=3" in digest.stdout
+    assert "completed" in digest.stdout
+    plain = owner.dg("ls", "--group", "digest", json_output=False)
+    assert '{"score": 3}' in plain.stdout
