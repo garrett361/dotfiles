@@ -270,9 +270,13 @@ def say(ctx: Context, key: PromptKey, **fields: object) -> str:
 
 
 def task_json(task: Task) -> dict[str, object]:
-    from delegate.store import task_adapter
+    from delegate.store import hostname, task_adapter
 
-    return task_adapter().dump_python(task, mode="json", exclude={"thread_phase"})
+    data = task_adapter().dump_python(task, mode="json", exclude={"thread_phase"})
+    supervisor = data.get("supervisor")
+    if isinstance(supervisor, dict) and supervisor.get("host") == hostname():
+        supervisor.pop("host")
+    return data
 
 
 def read_text(command: str, path: list[Path] | None) -> str | Refusal:
@@ -704,7 +708,12 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             result = run(wait(ctx.store, ids, any_=False, timeout_s=None))
             if isinstance(result, Refusal):
                 return result
-            return tasks_outcome(ctx, owner, result.tasks, result.timed_out)
+            outcome = tasks_outcome(ctx, owner, result.tasks, result.timed_out)
+            named = [
+                {**task_json(task), "target": target, "task_id": task.id}
+                for target, task in zip(args.target, result.tasks, strict=True)
+            ]
+            return replace(outcome, envelope={**outcome.envelope, "tasks": named})
         return Outcome(
             envelope={
                 "ok": True,

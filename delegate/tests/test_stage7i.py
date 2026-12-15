@@ -64,7 +64,8 @@ def test_mcp_capabilities_reports_questions(world: World) -> None:
     asyncio.run(scenario())
 
 
-def test_mcp_reloads_config_and_reports_paths(world: World) -> None:
+@pytest.mark.parametrize("feature", ["readme", "notes", "reload"])
+def test_mcp_reloads_config_and_reports_paths(world: World, feature: str) -> None:
     import asyncio
 
     from tests.test_mcp import call, connected
@@ -76,8 +77,12 @@ def test_mcp_reloads_config_and_reports_paths(world: World) -> None:
     async def scenario() -> None:
         async with connected(world) as client:
             before = await call(client, "capabilities")
-            assert before["configReadme"] == str(readme)
-            assert "notes" in before["orchestrator"]
+            if feature == "readme":
+                assert before["configReadme"] == str(readme)
+                return
+            if feature == "notes":
+                assert "notes" in before["orchestrator"]
+                return
             path.write_text(
                 path.read_text() + '\n[targets.new]\nharness = "fake"\nmodel = "scripted"\n'
             )
@@ -87,17 +92,24 @@ def test_mcp_reloads_config_and_reports_paths(world: World) -> None:
     asyncio.run(scenario())
 
 
-def test_mcp_read_tools_and_refusal_hints(world: World) -> None:
+@pytest.mark.parametrize("feature", ["annotations", "models", "usage", "digest", "refusal"])
+def test_mcp_read_tools_and_refusal_hints(world: World, feature: str) -> None:
     import asyncio
 
     from tests.test_mcp import call, connected, text
 
     async def scenario() -> None:
         async with connected(world) as client:
-            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            assert tools["task_status"].annotations.read_only_hint is True
-            assert (await call(client, "models"))["models"]
-            assert (await call(client, "usage"))["total"]["tasks"] == 0
+            if feature == "annotations":
+                tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                assert tools["task_status"].annotations.read_only_hint is True
+                return
+            if feature == "models":
+                assert (await call(client, "models"))["models"]
+                return
+            if feature == "usage":
+                assert (await call(client, "usage"))["total"]["tasks"] == 0
+                return
             task = await call(
                 client,
                 "delegate_task",
@@ -106,9 +118,11 @@ def test_mcp_read_tools_and_refusal_hints(world: World) -> None:
                 group="example",
                 mode="wait",
             )
-            digest = await call(client, "group_digest", group="example")
-            assert digest["tasks"][0]["taskId"] == task["taskId"]
-            assert digest["tasks"][0]["summary"] == "done"
+            if feature == "digest":
+                digest = await call(client, "group_digest", group="example")
+                assert digest["tasks"][0]["taskId"] == task["taskId"]
+                assert digest["tasks"][0]["summary"] == "done"
+                return
             refused = await client.call_tool("answer", {"taskId": task["taskId"], "option": "x"})
             assert refused.is_error
             assert "thread_send" in text(refused)
@@ -134,7 +148,9 @@ def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.Monk
     store, deps, first = in_process(world, "@say first", time.time)
     _, _, second = in_process(world, "@say second", time.time)
     first = replace(first, status="completed", result="first", delivery="pushed")
-    second = replace(second, status="completed", result="second", delivery="pushed")
+    second = replace(
+        second, status="completed", result="second", delivery="pending", supervisor=None
+    )
     store.save(first)
     store.save(second)
     role = deps.harnesses["fake"].orchestrator
@@ -157,6 +173,7 @@ def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.Monk
     assert len(sent) == 1
     assert first.id in sent[0] and second.id in sent[0]
     assert len(sent[0].encode()) <= 16384
+    assert store.task(second.id).delivery == "read"
 
 
 def test_codex_defers_completion_until_idle(
@@ -454,3 +471,21 @@ def test_reducer_consumes_source_delivery(world: World, closed: bool) -> None:
     assert source not in {row["task_id"] for row in owner.dg("ls", "--pending").json["tasks"]}
     result = owner.dg("wait", "--timeout", "0.1")
     assert {task["id"] for task in result.json["tasks"]} == {reducer}
+
+
+def test_waited_fanout_keeps_target_pairs(world: World) -> None:
+    owner = world.orchestrator()
+    result = owner.dg("delegate", "fake", "rigid", "--wait", input="@say done")
+    assert [(task["target"], task["task_id"]) for task in result.json["tasks"]] == [
+        (target, task["id"])
+        for target, task in zip(("fake", "rigid"), result.json["tasks"], strict=True)
+    ]
+
+
+def test_local_task_status_omits_hostname(world: World) -> None:
+    from delegate.store import hostname
+
+    owner = world.orchestrator()
+    task = owner.delegate("@say done")
+    world.settled(task)
+    assert hostname() not in owner.dg("status", task).stdout

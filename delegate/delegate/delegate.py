@@ -870,7 +870,7 @@ def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent 
         current = settle_lost(store, store.task(task.id))
         if current.status in TERMINAL:
             return Refusal(kind="thread_ended", fields={"thread_id": task.thread_id})
-        return Refusal(kind="supervisor_lost", fields={"task_id": task.id, "host": hostname()})
+        return Refusal(kind="supervisor_lost", fields={"task_id": task.id})
     if isinstance(reply, Refusal):
         return reply
     return reply.refusal or reply.sent or reply.task or task

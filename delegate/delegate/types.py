@@ -94,7 +94,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "thread_ended": frozenset({"thread_id"}),
     "route_down": frozenset({"route"}),
     "route_busy": frozenset({"route", "threads"}),
-    "supervisor_lost": frozenset({"task_id", "host"}),
+    "supervisor_lost": frozenset({"task_id"}),
     "config_invalid": frozenset({"path", "problem"}),
     "unknown_task": frozenset({"task_id"}),
     "input_required": frozenset({"command"}),

@@ -511,6 +511,9 @@ class Shell:
                 write_atomic(self.store.task_dir(candidate.id) / "push-receipt", candidate.id)
         finally:
             os.close(fd)
+        await asyncio.gather(
+            *(self.consume(candidate) for candidate in tasks if candidate.id != task.id)
+        )
 
     def answer(self, call: CallId, reply: Response) -> bool:
         future = self.calls.pop(call, None)
