@@ -2,6 +2,7 @@ import json
 import time
 from collections import Counter
 
+import pytest
 from conftest import Orchestrator, World
 
 
@@ -42,6 +43,7 @@ def test_parallel_delegations_respect_the_spend_limit(world: World) -> None:
     assert kinds(envelopes) == Counter({"budget_exceeded": 4})
 
 
+@pytest.mark.slow
 def test_parallel_delegations_never_collide_on_ids(world: World) -> None:
     world.configure("max_running = 32")
     orchestrator = world.orchestrator()

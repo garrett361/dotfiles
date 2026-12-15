@@ -3,6 +3,7 @@ from conftest import World
 
 
 @pytest.mark.parametrize("brief,kind", [("@burst 1\n@gate", "message"), ("@gate", "tool")])
+@pytest.mark.slow
 def test_ls_and_digest_show_latest_activity(world: World, brief: str, kind: str) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate(brief, "--group", "workers")

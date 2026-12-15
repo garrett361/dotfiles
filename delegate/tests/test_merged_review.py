@@ -200,41 +200,51 @@ def test_price_fetch_does_not_block_shell_input(
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
-def test_usage_skips_unreadable_threads(world: World, corrupt: bool) -> None:
-    owner = world.orchestrator()
-    good = owner.delegate("@usage 100 50")
-    broken = owner.delegate("@usage 200 50")
-    for task_id in (good, broken):
-        world.settled(task_id)
-        owner.dg("close", task_id)
-    thread_id = world.task(broken).thread_id
-    path = world.store.thread_dir(thread_id) / "thread.json"
-    saved = path.read_text()
+def test_usage_skips_unreadable_threads(
+    world: World, corrupt: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
+    from delegate.cli import Context, Outcome, build_parser, context, ls_command, usage_command
+    from delegate.usage import UsageTotals
+
+    store, _, good = in_process(world, "done", lambda: 1.0)
+    thread = store.thread(good.thread_id)
+    owner = replace(thread.owner, session="session")
+    store.save(replace(thread, owner=owner))
+    store.save(replace(good, status="completed", usage=UsageTotals(input_tokens=100)))
+    broken = replace(good, id=store.new_task_id(), thread_id=store.new_thread_id())
+    store.save(replace(thread, id=broken.thread_id, owner=owner))
+    store.save(replace(broken, status="completed", usage=UsageTotals(input_tokens=200)))
+    path = store.thread_dir(broken.thread_id) / "thread.json"
     if corrupt:
         path.write_text("{")
     else:
         path.unlink()
-    try:
-        for command in (("usage", "--session"), ("usage",), ("ls",)):
-            result = owner.dg(*command)
-            assert result.code == 0, result.stderr
-            assert broken in result.json["unreadable"]
-            if command[0] == "usage":
-                assert result.json["total"]["input_tokens"] == 100
-    finally:
-        path.write_text(saved)
+    monkeypatch.setattr("delegate.cli.agent_owner", lambda _: owner)
+    ctx = context(world.env)
+    assert isinstance(ctx, Context)
+    for command in (("usage", "--session"), ("usage",), ("ls",)):
+        args = build_parser().parse_args(command)
+        result = (usage_command if command[0] == "usage" else ls_command)(args, ctx)
+        assert isinstance(result, Outcome)
+        assert broken.id in result.envelope["unreadable"]
+        if command[0] == "usage":
+            assert result.envelope["total"]["input_tokens"] == 100
 
 
 def test_ls_skips_terminal_event_history(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+
     from delegate.cli import Context, Outcome, build_parser, context, ls_command
     from delegate.store import Store
 
-    owner = world.orchestrator()
-    task_id = owner.delegate("@say done")
-    task = world.settled(task_id)
-    owner.dg("close", task_id)
-    events = world.store.thread_dir(task.thread_id) / "events.jsonl"
-    events.write_text(events.read_text() * 10000)
+    store, _, task = in_process(world, "done", lambda: 1.0)
+    store.save(replace(task, status="completed"))
 
     def unexpected(*args: object, **kwargs: object) -> list:
         pytest.fail("terminal history was read")

@@ -12,6 +12,7 @@ from conftest import World
         ("::2", ["first", "third"]),
     ],
 )
+@pytest.mark.slow
 def test_status_message_slice(world: World, selection: str, expected: list[str]) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first\n@say second\n@say third")
@@ -38,6 +39,7 @@ def test_status_rejects_invalid_slice(world: World) -> None:
     assert result.json["error"]["kind"] == "bad_arguments"
 
 
+@pytest.mark.slow
 def test_wait_without_ids_returns_next_owned_event(world: World) -> None:
     orchestrator = world.orchestrator()
     other = world.orchestrator()
@@ -52,6 +54,7 @@ def test_wait_without_ids_returns_next_owned_event(world: World) -> None:
     assert world.task(first).status == "running"
 
 
+@pytest.mark.slow
 def test_wait_all_returns_early_on_approval(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate("@gate")
@@ -65,6 +68,7 @@ def test_wait_all_returns_early_on_approval(world: World) -> None:
     )
 
 
+@pytest.mark.slow
 def test_status_shows_recent_activity_while_running(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say inspecting files\n@gate")
@@ -85,6 +89,7 @@ def test_status_shows_recent_activity_while_running(world: World) -> None:
     assert orchestrator.dg("status", task_id).json["activity"]["text"] == "read: source.py"
 
 
+@pytest.mark.slow
 def test_send_adopts_only_after_owner_exits(world: World) -> None:
     first = world.orchestrator()
     second = world.orchestrator()
@@ -116,6 +121,7 @@ def test_send_reads_a_brief_file(world: World) -> None:
     assert world.settled(sent.json["task_id"]).result == "from file"
 
 
+@pytest.mark.slow
 def test_answer_option_is_case_insensitive(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@ask choose|Yes|No")
@@ -151,6 +157,7 @@ def test_reply_rendering_is_shared() -> None:
     assert text == "queued abcd\nnext: dg wait abcd"
 
 
+@pytest.mark.slow
 def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say done")
@@ -184,6 +191,7 @@ def test_schema_correction_succeeds_end_to_end(world: World) -> None:
     assert world.store.rejected(task.id)["output"] == '{"x": "bad"}'
 
 
+@pytest.mark.slow
 def test_concurrent_adoptions_share_the_new_owner(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

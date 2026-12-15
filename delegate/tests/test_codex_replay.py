@@ -562,12 +562,14 @@ def test_structured_output_sends_the_schema_and_returns_matching_json(tmp_path: 
     assert json.loads(messages(outcome)[-1]) == {"verdict": "yes"}
 
 
+@pytest.mark.slow
 def test_steer_joins_the_running_turn(tmp_path: Path) -> None:
     outcome = replayed("steer", tmp_path).outcome
     assert ended(outcome).outcome == "completed"
     assert messages(outcome)[-1] == "STEERED"
 
 
+@pytest.mark.slow
 def test_interrupt_ends_the_turn_as_interrupted(tmp_path: Path) -> None:
     outcome = replayed("interrupt", tmp_path).outcome
     assert ended(outcome).outcome == "interrupted"
@@ -706,6 +708,7 @@ def test_error_notifications_classify_failed_turns(tmp_path: Path, code: object,
     assert failures[0].kind == kind
 
 
+@pytest.mark.slow
 def test_rejected_steer_reports_steer_rejected(tmp_path: Path) -> None:
     transcript = fixture("steer")
     request = next(

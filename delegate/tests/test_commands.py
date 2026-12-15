@@ -28,6 +28,7 @@ def waiting(world: World, task_id: str) -> None:
         time.sleep(0.02)
 
 
+@pytest.mark.slow
 def test_a_question_shows_its_text_and_choices_in_text_mode(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(QUESTION)
@@ -40,6 +41,7 @@ def test_a_question_shows_its_text_and_choices_in_text_mode(world: World) -> Non
     assert "which branch?" in pushed and "main, dev" in pushed
 
 
+@pytest.mark.slow
 def test_cancel_acts_on_the_named_task_not_the_threads_newer_one(world: World) -> None:
     orchestrator = world.orchestrator()
     old = orchestrator.delegate("@say first")
@@ -132,6 +134,7 @@ def test_capabilities_text_names_the_config_folder_and_its_readme(world: World) 
     assert "{" not in ran.stdout
 
 
+@pytest.mark.slow
 def test_pinned_mode_appears_in_capabilities_status_and_ls(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
@@ -307,6 +310,7 @@ def test_cancel_with_a_live_supervisor_that_does_not_answer_is_refused(
     assert (code, envelope["ok"], envelope["error"]["kind"]) == (5, False, "supervisor_lost")
 
 
+@pytest.mark.slow
 def test_a_second_sigterm_does_not_interrupt_teardown(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@hang")
@@ -329,6 +333,7 @@ def test_a_second_sigterm_does_not_interrupt_teardown(world: World) -> None:
     assert world.task(task_id).status == "failed"
 
 
+@pytest.mark.slow
 def test_usage_sums_each_harness_and_model_and_flags_unpriced_turns(world: World) -> None:
     sessions = world.root / "sessions"
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"

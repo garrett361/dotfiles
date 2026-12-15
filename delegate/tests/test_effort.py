@@ -45,6 +45,7 @@ def test_target_effort_accepts_string_or_integer_and_rejects_bool_or_empty(tmp_p
         )
 
 
+@pytest.mark.slow
 def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
@@ -101,6 +102,7 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     assert refused_empty.json["error"]["kind"] == "effort_unsupported"
 
 
+@pytest.mark.slow
 def test_mcp_capabilities_and_delegate_task_effort(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(

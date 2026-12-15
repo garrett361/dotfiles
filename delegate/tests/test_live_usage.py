@@ -74,6 +74,7 @@ def test_live_snapshots_replace_and_settle_without_double_counting() -> None:
     assert state.task.usage.turns == 1
 
 
+@pytest.mark.slow
 def test_running_usage_visible_in_cli_and_mcp(world: World) -> None:
     from test_mcp import call, connected
 

@@ -57,6 +57,7 @@ def test_wait_receives_stall_once_per_interval() -> None:
     assert waiting.waiters
 
 
+@pytest.mark.slow
 def test_stall_reaches_push_wait_status_and_group(world: World) -> None:
     world.configure("stall_s = 0.1")
     owner = world.orchestrator()

@@ -282,6 +282,7 @@ def turn_started(store: Store, thread_id: str) -> bool:
     return path.exists() and '"TurnStarted"' in path.read_text()
 
 
+@pytest.mark.slow
 def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     from delegate.control import CancelRequest
 
@@ -303,6 +304,7 @@ def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.M
     assert all(exited(proc) for proc in store.procs(thread_id))
 
 
+@pytest.mark.slow
 def test_a_steer_is_acknowledged_during_an_event_burst(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@burst 5000\n@sleep 8\n@say done")
@@ -337,6 +339,7 @@ def test_a_new_delegation_stops_the_hung_worker_of_a_dead_supervisor(world: Worl
     assert not is_running(worker)
 
 
+@pytest.mark.slow
 def test_a_send_after_a_supervisor_died_settles_the_old_task_as_lost(world: World) -> None:
     orchestrator = world.orchestrator()
     old = orchestrator.delegate("@sleep 30")

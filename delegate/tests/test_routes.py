@@ -163,6 +163,7 @@ def dg(env: dict[str, str], *args: str) -> dict:
 
 
 @pytest.mark.parametrize("explicit_config", [False, True])
+@pytest.mark.slow
 def test_dg_route_starts_one_translator_that_maps_names_and_stops_it(
     world: World, explicit_config: bool
 ) -> None:
@@ -374,6 +375,7 @@ def test_concurrent_starts_return_one_translator(world: World) -> None:
 @pytest.mark.parametrize(
     "stream, reply", [(False, b"{"), (False, b'{"choices": []}'), (True, b"data: {\n\n")]
 )
+@pytest.mark.slow
 def test_malformed_upstream_is_a_gemini_502(world: World, stream: bool, reply: bytes) -> None:
     class BrokenUpstream(BaseHTTPRequestHandler):
         def do_POST(self) -> None:

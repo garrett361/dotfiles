@@ -20,6 +20,7 @@ def soak(world: World, turns: int) -> tuple[int, int]:
     return middle, rss(supervisor)
 
 
+@pytest.mark.slow
 def test_supervisor_memory_stays_flat_over_a_short_soak(world: World) -> None:
     middle, end = soak(world, 100)
     assert end - middle < GROWTH_BOUND

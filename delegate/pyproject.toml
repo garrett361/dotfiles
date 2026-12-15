@@ -57,6 +57,7 @@ xfail_strict = true
 markers = [
     "live: drives a real harness; needs its binary, login and network",
     "perf: timing and memory measurements, run at stage gates",
+    "slow: subprocess lifecycle and soak checks, run at stage gates",
 ]
 
 [tool.ty.environment]

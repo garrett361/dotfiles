@@ -2,6 +2,7 @@ import subprocess
 import sys
 import time
 
+import pytest
 from conftest import World
 
 from delegate.control import socket_path
@@ -35,6 +36,7 @@ def idle_closed(world: World, task_id: str) -> None:
         time.sleep(0.05)
 
 
+@pytest.mark.slow
 def test_a_send_after_an_idle_close_resumes_the_session(world: World) -> None:
     world.configure("idle_close_s = 0")
     orchestrator = world.orchestrator()
@@ -46,6 +48,7 @@ def test_a_send_after_an_idle_close_resumes_the_session(world: World) -> None:
     assert follow_up.result == "turns=2"
 
 
+@pytest.mark.slow
 def test_a_send_racing_an_idle_close_resumes_the_session(world: World) -> None:
     world.configure("idle_close_s = 0")
     orchestrator = world.orchestrator()
@@ -82,6 +85,7 @@ def test_idle_close_reaps_workers(world: World) -> None:
     assert world.all_gone(timeout_s=3)
 
 
+@pytest.mark.slow
 def test_close_ends_running_and_settled_threads(world: World) -> None:
     orchestrator = world.orchestrator()
     for brief in ("@say done", "@gate"):
@@ -94,6 +98,7 @@ def test_close_ends_running_and_settled_threads(world: World) -> None:
         assert sent.json["error"]["kind"] == "thread_ended", sent
 
 
+@pytest.mark.slow
 def test_queued_sends_keep_separate_results(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate("@gate\n@say first")

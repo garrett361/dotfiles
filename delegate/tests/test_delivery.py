@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from conftest import World
 
 
@@ -7,6 +8,7 @@ def pushes(inbox: list[dict]) -> list[str]:
     return [entry["text"] for entry in inbox if "text" in entry]
 
 
+@pytest.mark.slow
 def test_a_result_is_pushed_once_and_wait_then_shows_a_pointer(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say the answer")
@@ -35,6 +37,7 @@ def test_an_attached_wait_takes_the_result_and_nothing_is_pushed(world: World) -
     assert not world.logged(task_id, "Push")
 
 
+@pytest.mark.slow
 def test_an_approval_is_not_pushed_but_a_question_is(world: World) -> None:
     orchestrator = world.orchestrator()
     approval = orchestrator.delegate("@approve deploy")

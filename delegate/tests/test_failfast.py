@@ -181,10 +181,12 @@ MCP_INPUTS = [
 
 @pytest.mark.parametrize("tool,args", MCP_INPUTS)
 def test_mcp_invalid_input_is_read_only(world: World, tool: str, args: dict) -> None:
-    from test_mcp import connected, text
+    from test_mcp import memory_client, text
+
+    connection = memory_client(world)
 
     async def scenario() -> None:
-        async with connected(world) as client:
+        async with connection as client:
             before = snapshot(world)
             result = await client.call_tool(tool, args)
             assert result.is_error, text(result)
@@ -204,12 +206,17 @@ def test_mcp_invalid_input_is_read_only(world: World, tool: str, args: dict) -> 
         "max_cost_usd = nan",
     ],
 )
-def test_invalid_config_limits_are_refused(world: World, setting: str) -> None:
+def test_invalid_config_limits_are_refused(
+    world: World, setting: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from delegate.cli import main
+
     world.configure(setting)
-    owner = world.orchestrator()
+    for name, value in world.env.items():
+        monkeypatch.setenv(name, value)
     before = snapshot(world)
-    result = owner.dg("config", "check")
-    assert result.code == 5, result
+    assert main(["config", "check", "--json"]) == 5
+    capsys.readouterr()
     assert snapshot(world) == before
 
 
@@ -382,10 +389,12 @@ def test_empty_title_is_refused(world: World) -> None:
     ],
 )
 def test_mcp_rejects_ignored_arguments(world: World, tool: str, args: dict) -> None:
-    from test_mcp import connected, text
+    from test_mcp import memory_client, text
+
+    connection = memory_client(world)
 
     async def scenario() -> None:
-        async with connected(world) as client:
+        async with connection as client:
             before = snapshot(world)
             result = await client.call_tool(tool, args)
             assert result.is_error, text(result)
@@ -501,10 +510,12 @@ def test_unknown_names_list_choices(
     ],
 )
 def test_mcp_remaining_invalid_arguments_are_read_only(world: World, tool: str, args: dict) -> None:
-    from test_mcp import connected, text
+    from test_mcp import memory_client, text
+
+    connection = memory_client(world)
 
     async def scenario() -> None:
-        async with connected(world) as client:
+        async with connection as client:
             before = snapshot(world)
             result = await client.call_tool(tool, args)
             assert result.is_error, text(result)

@@ -30,6 +30,24 @@ async def connected(world: World) -> AsyncIterator[Client]:
         yield client
 
 
+def memory_client(world: World) -> Client:
+    from test_failure_paths import in_process
+
+    from delegate.delegate import Services
+    from delegate.mcp_server import build
+
+    store, deps, task = in_process(world, "unused", lambda: 1.0)
+    services = Services(
+        store=store,
+        config=deps.config,
+        harnesses=deps.harnesses,
+        routes=deps.routes,
+        spawn=lambda _: False,
+        environ=world.env,
+    )
+    return Client(build(services, store.thread(task.thread_id).owner))
+
+
 async def call(
     client: Client, tool: str, meta: dict[str, object] | None = None, **args: object
 ) -> dict:
@@ -82,6 +100,7 @@ def pushed(world: World, text: str) -> list[dict]:
     return [line for line in inbox(world) if text in line.get("text", "")]
 
 
+@pytest.mark.slow
 def test_a_delegation_runs_to_its_result_and_pushes_to_the_meta_session(world: World) -> None:
     async def scenario() -> tuple[dict, dict, dict]:
         async with connected(world) as client:
@@ -103,6 +122,7 @@ def test_a_delegation_runs_to_its_result_and_pushes_to_the_meta_session(world: W
     assert world.all_gone()
 
 
+@pytest.mark.slow
 def test_a_question_is_answered_through_the_answer_tool(world: World) -> None:
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
@@ -128,6 +148,7 @@ def test_a_question_is_answered_through_the_answer_tool(world: World) -> None:
     assert settled["tasks"][0]["status"] == "completed"
 
 
+@pytest.mark.slow
 def test_a_send_starts_a_follow_up_task_and_status_reads_it(world: World) -> None:
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
@@ -141,6 +162,7 @@ def test_a_send_starts_a_follow_up_task_and_status_reads_it(world: World) -> Non
     assert (read["status"], read["summary"]) == ("completed", "two")
 
 
+@pytest.mark.slow
 def test_cancel_stops_a_running_task(world: World) -> None:
     async def scenario() -> dict:
         async with connected(world) as client:
@@ -150,6 +172,7 @@ def test_cancel_stops_a_running_task(world: World) -> None:
     assert asyncio.run(scenario())["status"] == "cancelled"
 
 
+@pytest.mark.slow
 def test_a_refusal_comes_back_as_a_tool_error_naming_its_kind(world: World) -> None:
     async def scenario() -> CallToolResult:
         async with connected(world) as client:
@@ -160,6 +183,7 @@ def test_a_refusal_comes_back_as_a_tool_error_naming_its_kind(world: World) -> N
     assert "unknown_task: No task with id ffff exists" in text(result)
 
 
+@pytest.mark.slow
 def test_closing_the_pipe_tears_down_every_thread_the_owner_started(world: World) -> None:
     async def scenario() -> tuple[str, str]:
         async with connected(world) as client:
@@ -175,6 +199,7 @@ def test_closing_the_pipe_tears_down_every_thread_the_owner_started(world: World
     assert world.task(idle).status == "completed"
 
 
+@pytest.mark.slow
 def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
     world: World,
 ) -> None:
@@ -193,6 +218,7 @@ def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
     assert [(task["status"], task["summary"]) for task in read["tasks"]] == [("completed", "two")]
 
 
+@pytest.mark.slow
 def test_cancelling_a_finished_task_stops_its_follow_up_and_keeps_its_result(world: World) -> None:
     async def scenario() -> tuple[dict, dict, dict]:
         async with connected(world) as client:
@@ -213,6 +239,7 @@ def test_cancelling_a_finished_task_stops_its_follow_up_and_keeps_its_result(wor
 
 
 @pytest.mark.parametrize("brief", ["@ask Pick one | red | blue", "@approve write"])
+@pytest.mark.slow
 def test_waiting_for_two_tasks_returns_when_either_needs_input(world: World, brief: str) -> None:
     async def scenario() -> dict:
         async with connected(world) as client:
@@ -228,6 +255,7 @@ def test_waiting_for_two_tasks_returns_when_either_needs_input(world: World, bri
     assert result["tasks"][1]["status"] == "waiting"
 
 
+@pytest.mark.slow
 def test_waiting_for_two_tasks_requires_both_to_finish(world: World) -> None:
     async def scenario() -> dict:
         async with connected(world) as client:

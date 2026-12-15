@@ -101,6 +101,7 @@ def test_legacy_task_events_keep_their_messages(tmp_path: Path, version: str) ->
 
 
 @pytest.mark.parametrize("version", ["7f", "188c733"])
+@pytest.mark.slow
 def test_commands_accept_previous_state(world: World, version: str) -> None:
     import asyncio
 

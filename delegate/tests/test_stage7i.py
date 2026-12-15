@@ -51,6 +51,7 @@ def test_answer_without_request_points_to_send(world: World) -> None:
     assert result.json["error"]["next"] == f"dg send {task}"
 
 
+@pytest.mark.slow
 def test_mcp_capabilities_reports_questions(world: World) -> None:
     import asyncio
 
@@ -65,6 +66,7 @@ def test_mcp_capabilities_reports_questions(world: World) -> None:
 
 
 @pytest.mark.parametrize("feature", ["readme", "notes", "reload"])
+@pytest.mark.slow
 def test_mcp_reloads_config_and_reports_paths(world: World, feature: str) -> None:
     import asyncio
 
@@ -197,6 +199,7 @@ def test_codex_defers_completion_until_idle(
 
 
 @pytest.mark.parametrize("check", ["fields", "pairs", "config", "input", "phase", "host"])
+@pytest.mark.slow
 def test_small_cli_fixes(world: World, check: str) -> None:
     from delegate.store import hostname
 
@@ -460,6 +463,7 @@ def test_agy_steer_final_usage_is_complete(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.slow
 def test_reducer_consumes_source_delivery(world: World, closed: bool) -> None:
     owner = world.orchestrator()
     owner.inbox_path.mkdir()

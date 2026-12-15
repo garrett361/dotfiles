@@ -2,6 +2,7 @@ import pytest
 from conftest import World
 
 
+@pytest.mark.slow
 def test_scratch_lifecycle(world: World) -> None:
     owner = world.orchestrator()
     done = owner.delegate("@say done")
@@ -39,6 +40,7 @@ def test_worker_receives_scratch(world: World) -> None:
     assert (store.task_dir(task.id) / "scratch").is_dir()
 
 
+@pytest.mark.slow
 def test_groups_select_only_their_members(world: World) -> None:
     owner = world.orchestrator()
     first = owner.dg("delegate", "fake", "--group", "batch", input="@gate")
@@ -81,6 +83,7 @@ def test_multi_target_validates_all_then_starts_group(world: World) -> None:
     assert {row["target"] for row in rows} == {"fake", "rigid"}
 
 
+@pytest.mark.slow
 def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     owner = world.orchestrator()
     first, second = world.root / "first.md", world.root / "second.md"
@@ -101,6 +104,7 @@ def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     assert len(world.store.tasks().tasks) == 2
 
 
+@pytest.mark.slow
 def test_reducer_waits_for_settled_inputs_and_writes_manifest(world: World) -> None:
     import json
 
@@ -149,6 +153,7 @@ def test_unknown_reducer_input_creates_nothing(world: World) -> None:
     assert list(world.store.tasks_dir.iterdir()) == []
 
 
+@pytest.mark.slow
 def test_group_digest_selects_structured_fields(world: World) -> None:
     owner = world.orchestrator()
     schema = world.root / "schema.json"
@@ -176,6 +181,7 @@ def test_group_digest_selects_structured_fields(world: World) -> None:
     assert '{"score": 3}' in plain.stdout
 
 
+@pytest.mark.slow
 def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
     from dataclasses import replace
 
@@ -196,6 +202,7 @@ def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
     assert other not in {row["task_id"] for row in rows}
 
 
+@pytest.mark.slow
 def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
     owner = world.orchestrator()
     started = owner.dg("delegate", "fake", "--timeout", "1s", input="@gate")
@@ -214,11 +221,24 @@ def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
     assert world.task(dependency).status == "running"
 
 
-def test_invalid_deadline_is_refused_before_creation(world: World) -> None:
-    owner = world.orchestrator()
+def test_invalid_deadline_is_refused_before_creation(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.cli import main
+    from delegate.model import Owner
+    from delegate.store import proc_ref
+
+    owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
+    monkeypatch.setattr("delegate.cli.find_owner", lambda _: owner)
+    for name, value in world.env.items():
+        monkeypatch.setenv(name, value)
+    import io
+    import sys
+
     for duration in ("-1", "0", "nan", "inf", "bad"):
-        result = owner.dg("delegate", "fake", "--timeout", duration, input="@say no")
-        assert result.code != 0, result
+        monkeypatch.setattr(sys, "stdin", io.StringIO("@say no"))
+        assert main(["delegate", "fake", "--timeout", duration, "--json"]) == 2
+        capsys.readouterr()
     assert world.store.tasks().tasks == ()
     assert list(world.store.tasks_dir.iterdir()) == []
 
@@ -238,6 +258,7 @@ def test_result_headers_include_tokens_cost_and_wall_time(world: World) -> None:
     assert world.task(task_id).finished_at >= world.task(task_id).created
 
 
+@pytest.mark.slow
 def test_followup_worker_uses_its_current_task_scratch(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate('@shell printf first > "$DG_SCRATCH/note"')
@@ -250,6 +271,7 @@ def test_followup_worker_uses_its_current_task_scratch(world: World) -> None:
     assert (world.store.scratch(second) / "note").read_text() == "second"
 
 
+@pytest.mark.slow
 def test_reducer_survives_idle_close_while_inputs_run(world: World) -> None:
     import time
 
@@ -337,6 +359,7 @@ def test_gc_scratch_refuses_older_than(world: World) -> None:
     assert note.read_text() == "keep"
 
 
+@pytest.mark.slow
 def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
     from delegate.store import is_running
 

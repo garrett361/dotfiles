@@ -7,8 +7,10 @@
 Run it from `delegate/` before every commit:
 
 ```sh
-uv run ruff format --check . && uv run ruff check . && uv run ty check delegate && uv run pytest -q -m "not live and not perf" -n auto
+uv run ruff format --check . && uv run ruff check . && uv run ty check delegate && uv run pytest -q -m "not live and not perf and not slow" -n auto --dist worksteal
 ```
+
+The full gate also runs `uv run pytest -q -m "slow and not live and not perf" -n auto --dist worksteal`, smoke, and the requested performance tests.
 
 Set `DG_PRIVATE_PATTERNS` to a file of regexes outside the repo, one per line, to also scan for your private strings.
 
@@ -64,6 +66,7 @@ The repo is public: no endpoint hosts, key variable names, team headers, interna
 ## Tests
 
 - Tests assert behavior (outputs, state changes, exceptions, side effects), not existence.
+- `slow` marks measured subprocess workflows and soak checks; they remain mandatory in the full gate.
 - `live` tests drive real harnesses and skip without their private values; `perf` tests measure time and memory.
 - Process tests run `dg` under the fake harness (`DG_FAKE=1`; `DG_FAKE=<harness>` keeps that real one beside it) and its fake orchestrator through `tests/conftest.py`; a brief's `@` lines script the worker. `uv run python tests/smoke.py` runs end to end.
 - Fix bugs red/green: failing test first, then the fix. A known bug is a `@pytest.mark.xfail(strict=True, reason=...)` test whose reason is a self-contained work item; the fix removes the marker.

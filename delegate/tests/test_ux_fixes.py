@@ -5,6 +5,7 @@ import pytest
 from conftest import World
 
 
+@pytest.mark.slow
 def test_queued_wait_attaches_once(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
@@ -49,6 +50,7 @@ def test_cancel_queued_leaves_predecessor_running(world: World) -> None:
     assert world.settled(first).result == "first"
 
 
+@pytest.mark.slow
 def test_outstanding_is_only_the_callers_direct_tasks(world: World) -> None:
     from dataclasses import replace
 
@@ -88,6 +90,7 @@ def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
     assert sum(task.result == "unique" for task in results) == 1
 
 
+@pytest.mark.slow
 def test_close_with_a_queue_cannot_resume(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
@@ -98,6 +101,7 @@ def test_close_with_a_queue_cannot_resume(world: World) -> None:
     assert result.json["error"]["kind"] == "thread_ended"
 
 
+@pytest.mark.slow
 def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
     import os
     import signal
@@ -117,6 +121,7 @@ def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
 
 
 @pytest.mark.parametrize("directive", ["@ask ready?", "@approve deploy"])
+@pytest.mark.slow
 def test_implicit_wait_reports_requests_once(world: World, directive: str) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate(directive)
@@ -155,6 +160,7 @@ def test_disconnected_peer_is_unreachable(world: World, monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("reason", ["depth_limit", "running_limit", "lineage_mismatch"])
+@pytest.mark.slow
 def test_adoption_checks_new_tree_before_mutation(world: World, reason: str) -> None:
     from dataclasses import replace
 
@@ -297,6 +303,7 @@ def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
     assert any(event.get("text") == "late" for event in store.task_events(first))
 
 
+@pytest.mark.slow
 def test_adoption_inherits_parent_limits(world: World) -> None:
     from dataclasses import replace
 
@@ -389,6 +396,7 @@ def test_rejected_steer_persists_queued_prompt(world: World) -> None:
     assert store.prompt(queued.id) == command.text
 
 
+@pytest.mark.slow
 def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
     import json
 

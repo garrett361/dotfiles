@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import psutil
+import pytest
 from conftest import World
 
 CANARY = "dg-canary-7f3a9c2e51b04d6f"
@@ -25,6 +26,7 @@ def files(*roots: Path) -> list[Path]:
     return [path for root in roots for path in root.rglob("*") if path.is_file()]
 
 
+@pytest.mark.slow
 def test_a_canary_key_reaches_only_the_worker_that_needs_it_and_is_never_written(
     world: World,
 ) -> None:

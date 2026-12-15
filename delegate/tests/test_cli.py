@@ -105,6 +105,7 @@ def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, stat
     assert ran.json["tasks"][0]["status"] == status
 
 
+@pytest.mark.slow
 def test_a_wait_timeout_exits_four_and_names_the_wait_command(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@sleep 30")
@@ -114,6 +115,7 @@ def test_a_wait_timeout_exits_four_and_names_the_wait_command(world: World) -> N
     assert ran.json["next"] == f"dg wait {task_id}"
 
 
+@pytest.mark.slow
 def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
     world: World,
 ) -> None:
@@ -138,6 +140,7 @@ def in_terminal(world: World, argv: list[str]) -> tuple[int, str]:
     return ran["code"], ran["stdout"]
 
 
+@pytest.mark.slow
 def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@sleep 30")

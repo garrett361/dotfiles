@@ -8,6 +8,7 @@ from conftest import World
 from delegate.store import is_running
 
 
+@pytest.mark.slow
 def test_restart_recovers_every_queued_task_in_order(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
@@ -160,6 +161,7 @@ def test_only_native_signins_are_subscription_billing(world: World) -> None:
         assert session.billing == "metered"
 
 
+@pytest.mark.slow
 def test_usage_session_survives_owner_process_change(world: World) -> None:
     from dataclasses import replace
 
@@ -178,6 +180,7 @@ def test_usage_session_survives_owner_process_change(world: World) -> None:
     assert resumed.json["total"]["input_tokens"] == 100
 
 
+@pytest.mark.slow
 def test_usage_buckets_name_the_upstream_model_and_align_long_names(world: World) -> None:
     from pathlib import Path
 
@@ -272,6 +275,7 @@ def test_upstream_price_source_requires_an_endpoint_before_allocation(world: Wor
     assert world.store.tasks().tasks == ()
 
 
+@pytest.mark.slow
 def test_usage_columns_align_without_model_mapping(world: World) -> None:
     from pathlib import Path
 
@@ -321,6 +325,7 @@ def test_local_route_prices_meter_the_mapped_model(world: World) -> None:
     assert owner.dg("usage").json["buckets"][0]["model"] == "example/upstream"
 
 
+@pytest.mark.slow
 def test_usage_maps_legacy_threads_without_a_saved_upstream_name(world: World) -> None:
     from dataclasses import replace
     from pathlib import Path

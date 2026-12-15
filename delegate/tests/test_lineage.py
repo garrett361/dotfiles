@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from conftest import World
 
 PYTHON = shlex.quote(sys.executable)
@@ -57,6 +58,7 @@ def refusal(world: World, task_id: str) -> str:
     return result["error"]["kind"]
 
 
+@pytest.mark.slow
 def test_a_worker_naming_a_deeper_thread_in_its_environment_meets_its_own_limit(
     world: World,
 ) -> None:
@@ -79,6 +81,7 @@ def test_a_worker_that_unsets_its_variables_still_meets_its_depth_limit(world: W
     assert refusal(world, task_id) == "depth_limit"
 
 
+@pytest.mark.slow
 def test_an_orchestrator_started_inside_a_worker_stays_within_its_lineage(world: World) -> None:
     orchestrator = world.orchestrator()
     inner = f"{PYTHON} -m delegate.harnesses.fake orchestrator --inbox $TMPDIR/inner.jsonl"
@@ -89,12 +92,14 @@ def test_an_orchestrator_started_inside_a_worker_stays_within_its_lineage(world:
     assert json.loads(ran["stdout"])["error"]["kind"] == "depth_limit"
 
 
+@pytest.mark.slow
 def test_a_detached_process_from_a_worker_has_no_owner(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(f"@shell {detached(world, nested())}", "--max-depth", "3")
     assert refusal(world, task_id) == "owner_not_found"
 
 
+@pytest.mark.slow
 def test_a_worker_within_its_depth_limit_delegates_as_its_thread(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(f"@shell {nested()}", "--max-depth", "2")
@@ -125,6 +130,7 @@ def lax_config(world: World) -> Path:
     return folder
 
 
+@pytest.mark.slow
 def test_a_worker_pointing_at_a_laxer_config_meets_the_roots_limits(world: World) -> None:
     world.configure("max_running = 2")
     orchestrator = world.orchestrator()
