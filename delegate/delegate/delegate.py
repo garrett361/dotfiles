@@ -276,13 +276,23 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
     audience, prompts_dir = target.harness, config.prompts_dir
     text = req.brief
     if req.skills:
-        skill = render(
+        first, *others = req.skills
+        lead = render(
             PromptKey.SKILL_REFERENCE,
             audience_harness=audience,
             prompts_dir=prompts_dir,
-            skill=", ".join(req.skills),
+            skill=first,
         )
-        text = skill + SEPARATOR + text
+        named = [
+            render(
+                PromptKey.SKILL_REFERENCE,
+                audience_harness=None,
+                prompts_dir=prompts_dir,
+                skill=skill,
+            )
+            for skill in others
+        ]
+        text = SEPARATOR.join([lead, *named, text])
     if req.output_schema is not None:
         schema = render(
             PromptKey.OUTPUT_SCHEMA,

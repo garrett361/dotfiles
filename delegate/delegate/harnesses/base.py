@@ -72,6 +72,7 @@ class SessionSpec:
     runtime_mode: RuntimeMode
     interaction_mode: InteractionMode
     resume: NativeSessionId | None = None
+    plan_captured: str = ""
 
 
 class Steering(ABC):
@@ -88,7 +89,8 @@ class Session(ABC):
     pids: tuple[int, ...]
 
     @abstractmethod
-    async def prompt(self, text: str) -> None: ...
+    async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
+        """Start a turn; output_schema is the task's, for a harness that enforces it natively."""
 
     @abstractmethod
     async def interrupt(self) -> None: ...

@@ -145,7 +145,7 @@ class FakeSession(Session):
             raise HarnessError("crashed") from error
 
     @override
-    async def prompt(self, text: str) -> None:
+    async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
         await self.send({"op": "prompt", "text": text})
 
     @override

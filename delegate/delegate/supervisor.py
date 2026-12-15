@@ -281,7 +281,7 @@ class Shell:
             case Open():
                 await self.open(state.task.id)
             case Prompt(text=text):
-                await self.session().prompt(text)
+                await self.session().prompt(text, self.store.schema(state.task.id))
             case Steer(send=send):
                 steering = self.session().steering
                 if steering is None:
@@ -323,6 +323,11 @@ class Shell:
             runtime_mode=thread.runtime_mode,
             interaction_mode=thread.interaction_mode,
             resume=thread.native_id,
+            plan_captured=render(
+                PromptKey.PLAN_CAPTURED,
+                audience_harness=thread.target.harness,
+                prompts_dir=self.deps.config.prompts_dir,
+            ),
         )
         stack = AsyncExitStack()
         try:

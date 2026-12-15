@@ -30,6 +30,7 @@ class PromptKey(StrEnum):
     USAGE_ROW = "usage_row"
     USAGE_FLAGS = "usage_flags"
     TASK_USAGE = "task_usage"
+    PLAN_CAPTURED = "plan_captured"
 
 
 Command = Literal[
@@ -94,6 +95,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.USAGE_ROW: USAGE_FIELDS,
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
+    PromptKey.PLAN_CAPTURED: frozenset(),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})
