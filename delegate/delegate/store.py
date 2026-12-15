@@ -2,6 +2,7 @@
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -12,12 +13,12 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from delegate.model import Owner, Task, Thread
+from delegate.model import Group, Owner, Task, Thread
 from delegate.types import Event, ProcRef, RequestId, TaskId, ThreadId
 
 if TYPE_CHECKING:
@@ -151,6 +152,13 @@ def task_adapter() -> "TypeAdapter[Task]":
 
 
 @cache
+def group_adapter() -> "TypeAdapter[Group]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(Group)
+
+
+@cache
 def proc_adapter() -> "TypeAdapter[ProcRef]":
     from pydantic import TypeAdapter
 
@@ -177,6 +185,28 @@ class Store:
         for folder in (root, self.threads_dir, self.tasks_dir, self.locks_dir, self.requests_dir):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder.chmod(0o700)
+
+    def group_path(self, owner: Owner, name: str) -> Path:
+        key = hashlib.sha256((owner_key(owner) + ":" + name).encode()).hexdigest()
+        return self.root / "groups" / f"{key}.json"
+
+    def group(self, owner: Owner, name: str) -> Group:
+        path = self.group_path(owner, name)
+        if not path.exists():
+            raise NotFound(name)
+        return group_adapter().validate_json(path.read_bytes())
+
+    def join_group(self, owner: Owner, name: str, task_id: TaskId) -> None:
+        self.require_lock(owner)
+        path = self.group_path(owner, name)
+        group = self.group(owner, name) if path.exists() else Group(name=name, owner=owner)
+        if task_id in group.members:
+            return
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        write_atomic(
+            path,
+            group_adapter().dump_json(replace(group, members=(*group.members, task_id))).decode(),
+        )
 
     def thread_dir(self, thread_id: ThreadId) -> Path:
         return self.folder(self.threads_dir, thread_id)

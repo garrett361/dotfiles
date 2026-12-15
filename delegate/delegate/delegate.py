@@ -92,6 +92,7 @@ class DelegateRequest:
     skills: tuple[str, ...] = ()
     output_schema: Mapping[str, object] | None = None
     request_id: RequestId | None = None
+    group: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -363,6 +364,8 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
     config, store, harnesses = services.config, services.store, services.harnesses
     routes, spawn, environ = services.routes, services.spawn, services.environ
     config_dir = services.config_dir
+    if req.group is not None and (not req.group.strip() or len(req.group) > 128):
+        return Refusal(kind="bad_arguments", fields={"detail": req.group})
     target = resolve_target(req, config, harnesses, routes, environ)
     if isinstance(target, Refusal):
         return target
@@ -424,6 +427,8 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         task = replace(created, supervisor=proc_ref())
         prompt = first_prompt(req, owner, target, config)
         store.create(thread, task, req.brief, prompt, req.output_schema)
+        if req.group is not None:
+            store.join_group(owner, req.group, task.id)
     try:
         started = await asyncio.to_thread(spawn, thread.id)
     except OSError:
@@ -1019,10 +1024,24 @@ async def wait(
     return WaitResult(tasks=tuple(results), timed_out=timed_out)
 
 
-def listed(store: Store, owner: Owner | None) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
+def group_members(store: Store, owner: Owner | None, name: str) -> tuple[TaskId, ...] | Refusal:
+    if owner is None:
+        return Refusal(kind="owner_not_found", fields={})
+    try:
+        return tuple(
+            task_id for task_id in store.group(owner, name).members if store.exists(task_id)
+        )
+    except NotFound:
+        return Refusal(kind="bad_arguments", fields={"detail": name})
+
+
+def listed(
+    store: Store, owner: Owner | None, members: tuple[TaskId, ...] | None = None
+) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
     """Tasks newest first with their threads: the owner's tree, or every one without an owner."""
     listing = store.tasks()
     tasks = listing.tasks if owner is None else tree(store, root_owner(store, owner))
+    tasks = [task for task in tasks if members is None or task.id in members]
     ordered = sorted(tasks, key=lambda task: task.created, reverse=True)
     return [
         (settle_lost(store, task), store.thread(task.thread_id)) for task in ordered
@@ -1072,9 +1091,11 @@ class Bucket:
     usage: UsageTotals
 
 
-def usage(store: Store, owner: Owner | None) -> tuple[Bucket, tuple[Bucket, ...]]:
+def usage(
+    store: Store, owner: Owner | None, members: tuple[TaskId, ...] | None = None
+) -> tuple[Bucket, tuple[Bucket, ...]]:
     """The total and one bucket per (harness, model), over the owner's tree or every task."""
-    entries, _ = listed(store, owner)
+    entries, _ = listed(store, owner, members)
     groups: dict[tuple[str, str], list[Task]] = {}
     for task, thread in entries:
         groups.setdefault((thread.target.harness, thread.target.model), []).append(task)

@@ -5,3 +5,5 @@ TARGET is a name from dg capabilities; or give --harness H --model M, picking th
 --skill NAME has it use a skill (repeatable); --output-schema FILE makes it end with JSON matching that JSON Schema.
 --request-id ID makes a re-run return the same task instead of starting another.
 --wait blocks until it settles or asks, and prints the result; --timeout S bounds that wait.
+
+Use --group NAME to join an owner-scoped group.

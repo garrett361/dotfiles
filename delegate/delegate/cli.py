@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from delegate.machine import Sent
     from delegate.model import Owner, Task
     from delegate.store import Store
-    from delegate.types import Approval, Question
+    from delegate.types import Approval, Question, TaskId
     from delegate.usage import UsageTotals
 
 PROG = "dg"
@@ -104,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate = add("delegate")
     delegate.add_argument("target", nargs="?")
     delegate.add_argument("--title")
+    delegate.add_argument("--group")
     delegate.add_argument("--role", choices=ROLES, default="general")
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
     delegate.add_argument("--mode", choices=RUNTIME_MODES)
@@ -126,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     waiting.add_argument("--any", action="store_true")
     waiting.add_argument("--all", action="store_true")
     wait.add_argument("--timeout", type=float)
+    wait.add_argument("--group")
     send = add("send")
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path)
@@ -137,13 +139,17 @@ def build_parser() -> argparse.ArgumentParser:
     for decide in (add("approve"), add("deny")):
         decide.add_argument("task_id")
         decide.add_argument("--request")
-    add("cancel").add_argument("task_id")
-    add("close").add_argument("task_id")
+    for verb in ("cancel", "close"):
+        command = add(verb)
+        command.add_argument("task_id", nargs="?")
+        command.add_argument("--group")
     route = add("route")
     route.add_argument("action", choices=("start", "stop"))
     route.add_argument("name")
-    add("ls").add_argument("--all", action="store_true")
-    add("usage").add_argument("--all", action="store_true")
+    for verb in ("ls", "usage"):
+        command = add(verb)
+        command.add_argument("--all", action="store_true")
+        command.add_argument("--group")
     gc = add("gc")
     gc.add_argument("--older-than", default="14d")
     gc.add_argument("--scratch", action="store_true")
@@ -542,6 +548,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     request = DelegateRequest(
         brief=brief,
         title=title,
+        group=args.group,
         cwd=args.cwd.resolve(),
         target=args.target,
         harness=args.harness,
@@ -620,13 +627,30 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     )
 
 
+def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...] | Refusal | None:
+    from delegate.delegate import group_members
+
+    if args.group is None:
+        return None
+    if (
+        getattr(args, "task_ids", None)
+        or getattr(args, "task_id", None)
+        or (getattr(args, "all", False) and args.command != "wait")
+    ):
+        raise BadArguments(args.group)
+    return group_members(ctx.store, agent_owner(ctx), args.group)
+
+
 def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import outstanding, wait
     from delegate.store import owner_key
 
     owner = agent_owner(ctx)
-    ids = args.task_ids
-    if not ids:
+    members = selected_group(args, ctx)
+    if isinstance(members, Refusal):
+        return members
+    ids = args.task_ids if members is None else members
+    if not ids and members is None:
         if owner is None:
             return Refusal(kind="owner_not_found", fields={})
         ids = outstanding(ctx.store, owner)
@@ -693,15 +717,35 @@ def decide_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def cancel_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import cancel
-
-    return reply_outcome(ctx, agent_owner(ctx), run(cancel(ctx.store, args.task_id)))
+    return group_action(args, ctx, close=False)
 
 
 def close_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import close_thread
+    return group_action(args, ctx, close=True)
 
-    return reply_outcome(ctx, agent_owner(ctx), run(close_thread(ctx.store, args.task_id)))
+
+def group_action(args: argparse.Namespace, ctx: Context, *, close: bool) -> Outcome | Refusal:
+    import asyncio
+
+    from delegate.delegate import cancel, close_thread
+
+    members = selected_group(args, ctx)
+    if isinstance(members, Refusal):
+        return members
+    if members is None and args.task_id is None:
+        raise BadArguments(args.command)
+    operation = close_thread if close else cancel
+    if members is None:
+        return reply_outcome(ctx, agent_owner(ctx), run(operation(ctx.store, args.task_id)))
+
+    async def perform() -> list:
+        return await asyncio.gather(*(operation(ctx.store, task_id) for task_id in members))
+
+    replies = run(perform())
+    for reply in replies:
+        if isinstance(reply, Refusal):
+            return reply
+    return tasks_outcome(ctx, agent_owner(ctx), replies, False)
 
 
 def age(seconds: float) -> str:
@@ -717,12 +761,15 @@ def request_text(request: Question | Approval) -> str:
     return request.text if isinstance(request, Question) else request.action
 
 
-def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome:
+def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import listed, usage
     from delegate.store import provably_dead
 
     owner = None if args.all else agent_owner(ctx)
-    entries, unreadable = listed(ctx.store, owner)
+    members = selected_group(args, ctx)
+    if isinstance(members, Refusal):
+        return members
+    entries, unreadable = listed(ctx.store, owner, members)
     now = time.time()
     rows = [
         {
@@ -766,7 +813,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome:
         "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
         for line in table
     ]
-    total, _ = usage(ctx.store, owner)
+    total, _ = usage(ctx.store, owner, members)
     lines.append(usage_row(ctx, TOTAL, total))
     envelope = {
         "ok": True,
@@ -777,11 +824,14 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
-def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome:
+def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import usage
 
     owner = None if args.all else agent_owner(ctx)
-    total, buckets = usage(ctx.store, owner)
+    members = selected_group(args, ctx)
+    if isinstance(members, Refusal):
+        return members
+    total, buckets = usage(ctx.store, owner, members)
     lines = [usage_row(ctx, TOTAL, total)]
     lines += [usage_row(ctx, f"{b.harness}/{b.model}", b) for b in buckets]
     envelope = {

@@ -252,10 +252,12 @@ class Tools:
         skills: tuple[str, ...] = (),
         outputSchema: Mapping[str, object] | None = None,
         clientRequestId: ClientRequestId | None = None,
+        group: str | None = None,
     ) -> TaskResult:
         owner = self.caller(ctx)
         request = DelegateRequest(
             brief=task,
+            group=group,
             title=title or title_of(task),
             cwd=working_dir(cwd),
             target=target,

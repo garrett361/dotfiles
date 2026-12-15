@@ -36,3 +36,31 @@ def test_worker_receives_scratch(world: World) -> None:
 
     asyncio.run(scenario())
     assert (store.task_dir(task.id) / "scratch").is_dir()
+
+
+def test_groups_select_only_their_members(world: World) -> None:
+    owner = world.orchestrator()
+    first = owner.dg("delegate", "fake", "--group", "batch", input="@gate")
+    assert first.code == 0, first
+    second = owner.dg("delegate", "fake", "--group", "batch", input="@gate")
+    assert second.code == 0, second
+    unrelated = owner.delegate("@gate")
+    ids = {first.json["task_id"], second.json["task_id"]}
+    listed = owner.dg("ls", "--group", "batch")
+    assert {row["task_id"] for row in listed.json["tasks"]} == ids
+    assert owner.dg("usage", "--group", "batch").json["total"]["tasks"] == 2
+    owner.dg("cancel", "--group", "batch")
+    assert all(world.task(task_id).status == "cancelled" for task_id in ids)
+    assert world.task(unrelated).status == "running"
+    waited = owner.dg("wait", "--group", "batch", "--all", "--timeout", "1")
+    assert {task["id"] for task in waited.json["tasks"]} == ids
+    owner.dg("close", "--group", "batch")
+    for task_id in ids:
+        assert owner.dg("send", task_id, input="again").json["error"]["kind"] == "thread_ended"
+
+
+def test_invalid_group_creates_no_tasks(world: World) -> None:
+    owner = world.orchestrator()
+    result = owner.dg("delegate", "fake", "--group", " ", input="@say no")
+    assert result.code != 0
+    assert world.store.tasks().tasks == ()

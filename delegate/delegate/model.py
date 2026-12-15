@@ -40,6 +40,15 @@ class Owner:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class Group:
+    __pydantic_config__ = FORBID
+
+    name: str
+    owner: Owner
+    members: tuple[TaskId, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Thread:
     """One worker conversation; follow-up tasks share it."""
 
