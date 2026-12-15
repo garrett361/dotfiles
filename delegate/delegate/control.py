@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
-FORBID = {"extra": "forbid"}
+FORBID = {"extra": "forbid", "cache_strings": False}
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
 LOCAL_PEERCRED = 1
@@ -123,7 +123,7 @@ class Unreachable(ConnectionError):
 def request_adapter() -> "TypeAdapter[Request]":
     from pydantic import TypeAdapter
 
-    return TypeAdapter(Request)
+    return TypeAdapter(Request, config={"cache_strings": False})
 
 
 @cache

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import fcntl
+import gc
 import itertools
 import json
 import os
@@ -102,6 +103,7 @@ from delegate.usage import Price
 EFFECT_TIMEOUT_S = 10.0
 OPEN_TIMEOUT_S = 60.0
 TICKS_PER_CLOSE = 10
+COLLECTION_TURNS = 256
 TICK_RANGE_S = (0.05, 30.0)
 READY = b"ready\n"
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -191,6 +193,7 @@ class Shell:
         self.backlog: deque[Input] = deque()
         self.calls: dict[CallId, asyncio.Future[Response]] = {}
         self.ids = itertools.count(1)
+        self.finished_turns = 0
         self.live: Live | None = None
         self.task_id: TaskId = TaskId("")
         self.has_schema = False
@@ -291,6 +294,9 @@ class Shell:
                     self.thread.id, item, self.turn_tasks.get(turn_id, state.task.id)
                 )
             if isinstance(item, TurnEnded):
+                self.finished_turns += 1
+                if self.finished_turns % COLLECTION_TURNS == 0:
+                    gc.collect()
                 previous_id = self.turn_tasks.pop(item.turn_id, state.task.id)
                 if previous_id != state.task.id:
                     previous = self.store.task(previous_id)

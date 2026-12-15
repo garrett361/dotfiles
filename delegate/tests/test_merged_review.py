@@ -389,3 +389,44 @@ def test_drain_persists_final_usage(world: World) -> None:
         assert store.task(task.id).usage.incomplete_turns == 0
 
     asyncio.run(scenario())
+
+
+def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    from test_failure_paths import in_process
+    from test_live_usage import report
+    from test_machine import CAPS
+
+    from delegate.machine import CancelCmd, SendCmd, ThreadState, step
+    from delegate.supervisor import Shell
+    from delegate.types import TurnEnded, TurnStarted, UsageUpdated
+
+    store, deps, task = in_process(world, "@say done", lambda: 1)
+    state = ThreadState(phase="running", task=replace(task, status="running"), turn_id="t1")
+    state, _ = step(state, UsageUpdated(turn_id="t1", usage=report(100)), CAPS)
+    state, _ = step(state, SendCmd(call=None, text="restart", mode="restart", now=2), CAPS)
+    state, _ = step(state, TurnStarted(turn_id="t2"), CAPS)
+    state, _ = step(state, TurnEnded(turn_id="t2", outcome="completed", usage=None), CAPS)
+    store.save(state.task)
+    store.append_event(task.thread_id, TurnStarted(turn_id="t1"), task.id)
+    next_id = store.new_task_id()
+    state, _ = step(
+        state, SendCmd(call=None, text="next", mode="queue", now=3, new_task_id=next_id), CAPS
+    )
+    state, _ = step(state, TurnStarted(turn_id="t3"), CAPS)
+    store.save(state.task)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            await shell.pricing
+            shell.inputs.put_nowait(TurnEnded(turn_id="t1", outcome="completed", usage=report(90)))
+            shell.inputs.put_nowait(CancelCmd(call=None))
+            await shell.run(state)
+        assert store.task(task.id).usage.input_tokens == 90
+        assert store.task(next_id).usage.input_tokens == 0
+        assert store.task(next_id).usage.cost_usd == 0
+
+    asyncio.run(scenario())
