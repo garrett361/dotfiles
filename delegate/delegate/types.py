@@ -13,6 +13,11 @@ TaskId = NewType("TaskId", str)
 ThreadId = NewType("ThreadId", str)
 NativeSessionId = NewType("NativeSessionId", str)
 RequestId = NewType("RequestId", str)
+CallId = NewType("CallId", str)
+
+SendMode = Literal["auto", "queue", "steer", "restart"]
+SEND_MODES: tuple[SendMode, ...] = get_args(SendMode)
+SendDelivery = Literal["started", "queued", "steered", "restarted"]
 
 FailureKind = Literal[
     "not_installed", "auth", "protocol", "protocol_drift", "crashed", "usage_limit"
@@ -33,6 +38,7 @@ ErrorKind = Literal[
     "send_blocked",
     "cannot_approve",
     "request_required",
+    "request_unknown",
     "thread_ended",
     "route_down",
     "supervisor_lost",
@@ -56,6 +62,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "send_blocked": frozenset({"thread_id", "task_id", "request_ids"}),
     "cannot_approve": frozenset({"task_id", "request_id"}),
     "request_required": frozenset({"task_id", "request_ids"}),
+    "request_unknown": frozenset({"task_id", "request_id"}),
     "thread_ended": frozenset({"thread_id"}),
     "route_down": frozenset({"route"}),
     "supervisor_lost": frozenset({"task_id", "host"}),
