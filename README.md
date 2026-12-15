@@ -74,3 +74,9 @@ How it works:
 3. sshd gives each session a fresh socket path, which a long-lived tmux session outlives, so
    `~/.ssh/rc` keeps `~/.ssh/agent.sock` on a live socket and the profiles export that name instead.
    Without it, `git push` from a pane older than the current session fails.
+
+## Private string hooks
+
+`install.sh` enables `.githooks` for this repository. Commit messages, staged added lines and outgoing commit messages and added lines are checked for the current home path, private-key headers and Python regular expressions from `$GIT_PRIVATE_PATTERNS` (default `~/.config/git-private/patterns`). Keep that file outside every Git work tree, in a private directory (mode 700) with file mode 600. A missing file leaves the generic checks active. Diagnostics give locations and pattern numbers without printing matching content. New branches check commits absent from all remote-tracking branches.
+
+Each POSIX shell dispatcher runs executable files in `.githooks/<hook>.d/` in name order, then `~/.config/git-private/hooks.d/<hook>/`, preserving arguments and replaying stdin to every check. The first failure stops the hook. Add private checks there without changing tracked files. Run `python3 -I tests/test_wiring.py` to test hooks and installation in temporary repositories and homes.

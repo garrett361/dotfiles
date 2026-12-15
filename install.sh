@@ -17,6 +17,9 @@ if [ -d "$HOME/.config/delegate" ] && [ ! -L "$HOME/.config/delegate" ]; then
     exit 1
 fi
 
+python3 -I .githooks/private_strings.py check-path || exit 1
+git config --local core.hooksPath .githooks || exit 1
+
 mkdir -p ~/.claude
 mkdir -p ~/.codex
 mkdir -p ~/.prime/agent
