@@ -938,6 +938,7 @@ def request_text(request: Question | Approval) -> str:
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import activity, listed, usage
+    from delegate.model import TERMINAL
     from delegate.store import hostname, owner_key, provably_dead
 
     if args.fields is not None and (
@@ -972,7 +973,12 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             and (task.status in (*UNSETTLED, "waiting") or task.delivery == "pending")
         ]
     now = time.time()
-    activities = {task.id: activity(ctx.store.task_events(task), task) for task, _ in entries}
+    activities = {
+        task.id: activity(ctx.store.task_events(task, tail_bytes=65536), task)
+        if task.status not in TERMINAL
+        else None
+        for task, _ in entries
+    }
     labels = {
         task_id: f"{latest.kind} {age(latest.age_s)}" if latest is not None else ""
         for task_id, latest in activities.items()

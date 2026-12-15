@@ -384,8 +384,8 @@ class Store:
         with os.fdopen(fd, "a") as file:
             file.write(json.dumps(record) + "\n")
 
-    def task_events(self, task: Task) -> list[dict]:
-        events = self.thread_events(task.thread_id)
+    def task_events(self, task: Task, *, tail_bytes: int | None = None) -> list[dict]:
+        events = self.thread_events(task.thread_id, tail_bytes=tail_bytes)
         boundary = float("inf")
         if any("task_id" not in event for event in events):
             boundary = min(
@@ -403,12 +403,22 @@ class Store:
             or ("task_id" not in event and task.created <= event.get("at", 0) < boundary)
         ]
 
-    def thread_events(self, thread_id: ThreadId) -> list[dict]:
+    def thread_events(self, thread_id: ThreadId, *, tail_bytes: int | None = None) -> list[dict]:
         path = self.thread_dir(thread_id) / "events.jsonl"
         if not path.exists():
             return []
+        if tail_bytes is None:
+            lines = path.read_bytes().splitlines()
+        else:
+            with path.open("rb") as file:
+                file.seek(0, os.SEEK_END)
+                offset = max(0, file.tell() - tail_bytes)
+                file.seek(offset)
+                lines = file.read(tail_bytes).splitlines()
+                if offset:
+                    lines = lines[1:]
         events = []
-        for line in path.read_text().splitlines():
+        for line in lines:
             try:
                 event = unversioned(line)
             except ValueError:

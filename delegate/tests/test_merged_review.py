@@ -1,6 +1,7 @@
 import io
 import json
 from pathlib import Path
+from typing import IO
 
 import pytest
 from conftest import World
@@ -222,3 +223,62 @@ def test_usage_skips_unreadable_threads(world: World, corrupt: bool) -> None:
                 assert result.json["total"]["input_tokens"] == 100
     finally:
         path.write_text(saved)
+
+
+def test_ls_skips_terminal_event_history(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.cli import Context, Outcome, build_parser, context, ls_command
+    from delegate.store import Store
+
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    task = world.settled(task_id)
+    owner.dg("close", task_id)
+    events = world.store.thread_dir(task.thread_id) / "events.jsonl"
+    events.write_text(events.read_text() * 10000)
+
+    def unexpected(*args: object, **kwargs: object) -> list:
+        pytest.fail("terminal history was read")
+
+    monkeypatch.setattr(Store, "task_events", unexpected)
+    ctx = context(world.env)
+    assert isinstance(ctx, Context)
+    result = ls_command(build_parser().parse_args(["ls", "--all"]), ctx)
+    assert isinstance(result, Outcome)
+    assert result.envelope["tasks"][0]["activity"] is None
+
+
+def test_active_event_history_reads_only_tail(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_failure_paths import in_process
+
+    store, _, task = in_process(world, "@say done", lambda: 1)
+    path = store.thread_dir(task.thread_id) / "events.jsonl"
+    entry = {
+        "schema_version": 1,
+        "type": "Message",
+        "task_id": task.id,
+        "text": "progress",
+        "at": 1,
+    }
+    path.write_text((json.dumps(entry) + "\n") * 10000)
+    original = Path.open
+    sizes = []
+
+    def tracked(self: Path, *args: object, **kwargs: object) -> IO:
+        stream = original(self, *args, **kwargs)
+        if self == path:
+            read = stream.read
+
+            def bounded(size: int = -1) -> bytes:
+                sizes.append(size)
+                return read(size)
+
+            stream.read = bounded
+        return stream
+
+    monkeypatch.setattr(Path, "open", tracked)
+    events = store.task_events(task, tail_bytes=65536)
+    assert events[-1]["text"] == "progress"
+    assert sizes and all(0 < size <= 65536 for size in sizes)
+    assert len(events) < 1000
