@@ -193,3 +193,36 @@ def test_prime_agent_authentication_errors_fail_as_auth() -> None:
     assert worker.failure(-32603, text, NOW) == HarnessFailed(kind="auth")
     other = json.dumps({"details": "boom", "category": "other"})
     assert worker.failure(-32603, f"Internal error {other}", NOW) is None
+
+
+def test_orchestrator_modes_accept_equals_flags() -> None:
+    assert AGY.orchestrator.modes(proc("agy", "--mode=accept-edits")) == (
+        "auto-accept-edits",
+        "default",
+    )
+    assert not PRIME_AGENT.orchestrator.is_me(proc("prime-agent", "--mode=daemon"))
+
+
+def test_agy_requires_the_advertised_config_option_model_path() -> None:
+    from unittest.mock import AsyncMock
+
+    async def run() -> None:
+        session = SimpleNamespace(
+            spec=SimpleNamespace(target=SimpleNamespace(model="m")),
+            started={"models": {"currentModelId": "m", "availableModels": [{"modelId": "m"}]}},
+            request=AsyncMock(),
+            native_id="s",
+        )
+        with pytest.raises(HarnessError) as error:
+            await AgyWorker().select_model(session)
+        assert error.value.kind == "protocol"
+        session.request.assert_not_called()
+        session.started = {
+            "configOptions": [{"id": "model", "currentValue": "other", "options": [{"value": "m"}]}]
+        }
+        await AgyWorker().select_model(session)
+        session.request.assert_awaited_once_with(
+            "session/set_config_option", {"sessionId": "s", "configId": "model", "value": "m"}
+        )
+
+    asyncio.run(run())

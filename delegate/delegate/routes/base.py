@@ -36,7 +36,6 @@ class RouteDown(Exception):
 class Route(ABC):
     kind: str
     name: str
-    serves: str | None
 
     @abstractmethod
     def env(self, target: Target) -> RouteEnv: ...

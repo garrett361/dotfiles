@@ -6,11 +6,13 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import time
 from abc import abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Literal
 
@@ -59,6 +61,7 @@ RECORD_ENV = "DG_RECORD_DIR"
 START_TIMEOUT_S = 50.0
 SETTLE_TIMEOUT_S = 5.0
 COMMAND_TIMEOUT_S = 8.0
+QUERY_TIMEOUT_S = 30.0
 AUTH_REQUIRED = -32000
 CANCELLED: Json = {"outcome": {"outcome": "cancelled"}}
 READ_KINDS = frozenset({"read", "search", "think"})
@@ -764,15 +767,7 @@ class AcpWorker(WorkerRole):
 
 def sole(error: BaseExceptionGroup) -> BaseException:
     """The one exception a task group wrapped, so callers see a HarnessError and not a group."""
-    leaves: list[BaseException] = []
-    pending: list[BaseException] = [error]
-    while pending:
-        found = pending.pop()
-        if isinstance(found, BaseExceptionGroup):
-            pending += found.exceptions
-        else:
-            leaves.append(found)
-    return leaves[0] if len(leaves) == 1 else error
+    return error.exceptions[0] if len(error.exceptions) == 1 else error
 
 
 @contextlib.asynccontextmanager
@@ -818,20 +813,44 @@ async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[S
                 yield session
             finally:
                 session.closing = True
+                for future in session.pending.values():
+                    if not future.done():
+                        future.set_result(None)
                 try:
-                    await worker.release(session)
-                finally:
-                    for future in session.pending.values():
-                        if not future.done():
-                            future.set_result(None)
                     try:
                         await session.connection().close()
                     finally:
                         await end(process)
                         await watcher
+                finally:
+                    await worker.release(session)
 
     finally:
         if process.returncode is None:
             await end(process)
         if record is not None:
             record.close(process.returncode)
+
+
+def option_value(argv: Sequence[str], name: str) -> str | None:
+    for index, argument in enumerate(argv):
+        if argument.startswith(f"{name}="):
+            return argument.partition("=")[2]
+        if argument == name and index + 1 < len(argv):
+            return argv[index + 1]
+    return None
+
+
+@cache
+def installed_version(binary: str) -> str:
+    try:
+        found = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=QUERY_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return found.stdout.strip()

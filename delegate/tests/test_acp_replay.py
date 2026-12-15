@@ -380,3 +380,18 @@ def test_teardown_settles_pending_replies_before_closing(
             session.pending["r"] = pending
 
     asyncio.run(run())
+
+
+def test_release_runs_after_the_client_cannot_create_more_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = prime_agent(tmp_path, "start")
+    release = worker.release
+
+    async def settled_release(session: Session) -> None:
+        assert session.process.returncode is not None
+        await release(session)
+
+    monkeypatch.setattr(worker, "release", settled_release)
+    spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
+    asyncio.run(replay(tmp_path, worker, spec, prompt_texts("prime-agent", "start")[0]))

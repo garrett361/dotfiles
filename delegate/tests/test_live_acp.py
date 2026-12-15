@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from delegate.harnesses.acp import passed_env
 from tests.conftest import Orchestrator, Ran, World
 
 MODEL = "DG_LIVE_MODEL"
@@ -31,12 +32,6 @@ def needs(*names: str, binary: str) -> None:
     missing = [name for name in names if not os.environ.get(name)]
     if missing or shutil.which(binary) is None:
         pytest.skip(f"set {', '.join(missing) or binary}")
-
-
-def passed(*refs: str) -> dict[str, str]:
-    """The variables the live config names through its *_env options, for dg's environment."""
-    names = [os.environ[ref] for ref in refs if os.environ.get(ref)]
-    return {name: os.environ[name] for name in names if name in os.environ}
 
 
 def daemon(socket: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -79,7 +74,14 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
         if name in os.environ
     }
     orchestrator = world.orchestrator(
-        "--mode", "full-access", env={**live, **passed(KEY_ENV, TEAM_ENV)}
+        "--mode",
+        "full-access",
+        env={
+            **live,
+            **passed_env(
+                {"key_env": os.environ.get(KEY_ENV, ""), "team_env": os.environ.get(TEAM_ENV, "")}
+            ),
+        },
     )
     first = orchestrator.delegate("Reply with the single word: pong", target="glm")
     task = world.settled(first, TURN_S)
@@ -91,13 +93,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
     sent = orchestrator.dg("send", first, input=brief)
     assert sent.code == 0, sent
     second = sent.json["task_id"]
-    steered = None
-    deadline = time.monotonic() + TURN_S
-    while steered is None and time.monotonic() < deadline:
-        events = world.store.thread_dir(task.thread_id) / "events.jsonl"
-        if '"ToolCall"' in events.read_text():
-            steered = orchestrator.dg("send", second, "--mode", "steer", input="End with STEERED.")
-        time.sleep(0.2)
+    steered = steer_after_tool(world, orchestrator, second)
     assert steered is not None and steered.code == 0, steered
     assert steered.json["delivery"] == "steered"
     done = world.settled(second, TURN_S)
@@ -168,7 +164,14 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         name: os.environ[name] for name in (MODEL, UPSTREAM, KEY_ENV, HEADER) if name in os.environ
     }
     orchestrator = world.orchestrator(
-        "--mode", "full-access", env={**live, **passed(KEY_ENV, TEAM_ENV)}
+        "--mode",
+        "full-access",
+        env={
+            **live,
+            **passed_env(
+                {"key_env": os.environ.get(KEY_ENV, ""), "team_env": os.environ.get(TEAM_ENV, "")}
+            ),
+        },
     )
     down = orchestrator.dg("delegate", "neon", "--title", "t", input="Reply with: pong")
     assert down.code != 0 and down.json["error"]["kind"] == "route_down", down
@@ -206,7 +209,16 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         orchestrator.kill()
         stopped = subprocess.run(
             [sys.executable, "-m", "delegate", "route", "stop", "live", "--json"],
-            env={**world.env, **live, **passed(KEY_ENV, TEAM_ENV)},
+            env={
+                **world.env,
+                **live,
+                **passed_env(
+                    {
+                        "key_env": os.environ.get(KEY_ENV, ""),
+                        "team_env": os.environ.get(TEAM_ENV, ""),
+                    }
+                ),
+            },
             capture_output=True,
             text=True,
             check=False,

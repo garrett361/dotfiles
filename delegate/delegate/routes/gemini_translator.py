@@ -37,7 +37,6 @@ if TYPE_CHECKING:
 Json = dict[str, Any]
 
 KIND = "gemini-translator"
-SERVES = "gemini"
 MODULE = "delegate.routes.gemini_translator"
 HOST = "127.0.0.1"
 ORIGIN = "http://127.0.0.1"
@@ -675,7 +674,6 @@ class GeminiTranslatorRoute(Route):
     """A local translator dg starts and stops: Gemini in, the route's chat endpoint out."""
 
     kind = KIND
-    serves = SERVES
 
     def __init__(
         self,

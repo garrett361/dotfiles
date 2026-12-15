@@ -3,9 +3,7 @@
 import json
 import os
 import re
-import subprocess
 from collections.abc import Mapping, Sequence
-from functools import cache
 from pathlib import Path
 
 from typing_extensions import override
@@ -17,6 +15,8 @@ from delegate.harnesses.acp import (
     PromptSteering,
     as_dict,
     as_list,
+    installed_version,
+    option_value,
     run_command,
     text_of,
 )
@@ -68,7 +68,6 @@ STARTUP_MODES: Mapping[str, RuntimeMode] = {
     "plan": "approval-required",
 }
 WORKER_MODES: tuple[RuntimeMode, ...] = ("approval-required", "auto-accept-edits", "full-access")
-QUERY_TIMEOUT_S = 30.0
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -184,17 +183,11 @@ class AgyWorker(AcpWorker):
         options = [as_dict(o) for o in as_list(session.started.get("configOptions"))]
         option = next((o for o in options if o.get("id") == MODEL_CONFIG), {})
         values = [text_of(as_dict(c).get("value")) for c in as_list(option.get("options"))]
-        models = as_dict(session.started.get("models"))
-        ids = [text_of(as_dict(m).get("modelId")) for m in as_list(models.get("availableModels"))]
-        if model in (option.get("currentValue"), models.get("currentModelId")):
+        if model == option.get("currentValue"):
             return
         if model in values:
             params = {"sessionId": session.native_id, "configId": MODEL_CONFIG, "value": model}
             await session.request("session/set_config_option", params)
-        elif model in ids:
-            await session.request(
-                "session/set_model", {"sessionId": session.native_id, "modelId": model}
-            )
         else:
             raise HarnessError("protocol", model)
 
@@ -213,12 +206,6 @@ class AgyWorker(AcpWorker):
     def stop_failure(self, stops: Sequence[str]) -> HarnessFailed | None:
         """agy stops with refusal only on an exhausted quota (T3: AntigravityTurnOutcome.ts)."""
         return HarnessFailed(kind="usage_limit") if "refusal" in stops else None
-
-
-def flag(argv: tuple[str, ...], name: str) -> str | None:
-    if name in argv[:-1]:
-        return argv[argv.index(name) + 1]
-    return None
 
 
 class AgyOrchestrator(OrchestratorRole):
@@ -243,7 +230,7 @@ class AgyOrchestrator(OrchestratorRole):
         """Only startup flags show agy's mode; default mode asks before acting, as T3 maps it."""
         if SKIP_PERMISSIONS in proc.argv:
             return "full-access", "default"
-        mode = flag(proc.argv, "--mode")
+        mode = option_value(proc.argv, "--mode")
         interaction: InteractionMode = "plan" if mode == PLAN_MODE else "default"
         return STARTUP_MODES.get(mode or "", "approval-required"), interaction
 
@@ -257,24 +244,8 @@ class AgyOrchestrator(OrchestratorRole):
             raise HarnessError("protocol")
 
 
-@cache
-def installed_version(binary: str) -> str:
-    try:
-        found = subprocess.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=QUERY_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return found.stdout.strip()
-
-
 class AgyHarness(Harness):
     name = NAME
-    speaks = ("gemini",)
     worker = AgyWorker()
     orchestrator = AgyOrchestrator()
 

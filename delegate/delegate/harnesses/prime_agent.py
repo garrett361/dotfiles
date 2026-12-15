@@ -8,18 +8,20 @@ import tempfile
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
-from functools import cache
 from pathlib import Path
 
 from typing_extensions import override
 
 from delegate.harnesses.acp import (
+    QUERY_TIMEOUT_S,
     AcpSession,
     AcpWorker,
     Json,
     MethodSteering,
     as_dict,
     as_list,
+    installed_version,
+    option_value,
     run_command,
     text_of,
 )
@@ -51,7 +53,6 @@ STEERING_META = "steering"
 DAEMON_MODE = "daemon"
 ACTIVE_STATES = frozenset({"active", "hidden"})
 AUTHENTICATION = re.compile(r"\"category\": \"authentication\"")
-QUERY_TIMEOUT_S = 30.0
 
 
 def option_env(options: Mapping[str, str]) -> dict[str, str]:
@@ -96,7 +97,7 @@ class PrimeAgentWorker(AcpWorker):
         if root is None:
             state = Path(spec.env.get("DG_STATE_DIR", str(spec.cwd)))
             root = str(state / NAME / "sessions")
-        folder = Path(root).expanduser()
+        folder = Path(root).expanduser().resolve()
         folder.mkdir(parents=True, exist_ok=True)
         owned = tempfile.mkdtemp(prefix="dg-", dir=folder)
         target = replace(spec.target, options={**spec.target.options, SESSION_DIR_OPTION: owned})
@@ -222,12 +223,6 @@ class PrimeAgentWorker(AcpWorker):
             raise HarnessError("protocol")
 
 
-def flag(argv: tuple[str, ...], name: str) -> str | None:
-    if name in argv[:-1]:
-        return argv[argv.index(name) + 1]
-    return None
-
-
 class PrimeAgentOrchestrator(OrchestratorRole):
     session_env = SESSION_ENV
 
@@ -245,7 +240,7 @@ class PrimeAgentOrchestrator(OrchestratorRole):
         """The session's worker under the daemon: the nearest prime-agent that is not the daemon."""
         if not proc.argv or Path(proc.argv[0]).name != BINARY:
             return False
-        return flag(proc.argv, "--mode") != DAEMON_MODE
+        return option_value(proc.argv, "--mode") != DAEMON_MODE
 
     @override
     def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
@@ -258,21 +253,6 @@ class PrimeAgentOrchestrator(OrchestratorRole):
         code, _ = await run_command([BINARY, "send", owner.session, text])
         if code != 0:
             raise HarnessError("protocol")
-
-
-@cache
-def installed_version(binary: str) -> str:
-    try:
-        found = subprocess.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=QUERY_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return found.stdout.strip()
 
 
 class PrimeAgentHarness(Harness):

@@ -14,7 +14,6 @@ DIRECT_KIND = "direct"
 class NativeRoute(Route):
     kind = NATIVE_ROUTE
     name = NATIVE_ROUTE
-    serves = None
 
     @override
     def env(self, target: Target) -> RouteEnv:
@@ -29,7 +28,6 @@ class DirectRoute(Route):
     """An endpoint the harness speaks itself (Codex to Responses, Claude to Messages)."""
 
     kind = DIRECT_KIND
-    serves = None
 
     def __init__(self, config: RouteConfig, environ: Mapping[str, str] | None = None) -> None:
         self.config = config
