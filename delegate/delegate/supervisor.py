@@ -698,14 +698,10 @@ class Shell:
         )
         while True:
             await asyncio.sleep(interval)
-            children = (
-                task
-                for task in self.store.tasks().tasks
-                if task.status not in TERMINAL
-                and self.store.thread(task.thread_id).owner.parent_thread == self.thread.id
-            )
-            if not any(children) or (
-                self.task_id and self.store.task(self.task_id).status == "running"
+            running = self.task_id and self.store.task(self.task_id).status == "running"
+            if running or not any(
+                self.store.thread(task.thread_id).owner.parent_thread == self.thread.id
+                for task in self.store.active_tasks()
             ):
                 await self.inputs.put(IdleTick(now=self.deps.clock()))
 

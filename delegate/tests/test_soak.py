@@ -29,5 +29,8 @@ def test_supervisor_memory_stays_flat_over_a_short_soak(world: World) -> None:
 @pytest.mark.perf
 def test_supervisor_memory_stays_flat_over_a_long_soak(world: World) -> None:
     middle, end = soak(world, 500)
-    print(f"soak rss_baseline={middle} rss_final={end} growth={end - middle}")
+    print(
+        f"soak rss_baseline={middle} rss_final={end} growth={end - middle} "
+        f"bytes_per_turn={(end - middle) / 500}"
+    )
     assert end - middle < GROWTH_BOUND

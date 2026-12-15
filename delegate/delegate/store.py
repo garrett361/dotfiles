@@ -18,7 +18,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from delegate.model import Group, Owner, Task, Thread
+from delegate.model import TERMINAL, Group, Owner, Task, Thread
 from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
 from delegate.state_version import UnsupportedVersion as UnsupportedVersion
 from delegate.types import Event, PlanWindow, ProcRef, RequestId, TaskId, ThreadId
@@ -378,6 +378,18 @@ class Store:
 
     def brief(self, task_id: TaskId) -> str:
         return (self.task_dir(task_id) / BRIEF_FILE).read_text()
+
+    def active_tasks(self) -> Generator[Task]:
+        with os.scandir(self.tasks_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                try:
+                    task = self.task(TaskId(entry.name))
+                except (Corrupt, NotFound):
+                    continue
+                if task.status not in TERMINAL:
+                    yield task
 
     def tasks(self, owner: Owner | None = None) -> Listing:
         """Every created task, optionally only those whose thread belongs to owner."""
