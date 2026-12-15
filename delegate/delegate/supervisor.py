@@ -398,10 +398,12 @@ class Shell:
         self.live = Live(
             session=session, stack=stack, pump=self.group.create_task(self.pump(session))
         )
-        if session.native_id != thread.native_id:
-            self.thread = replace(thread, native_id=session.native_id)
-            self.store.save(self.thread)
-        self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
+        try:
+            if session.native_id != thread.native_id:
+                self.thread = replace(thread, native_id=session.native_id)
+                self.store.save(self.thread)
+        finally:
+            self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
         self.note("opened", pids=",".join(str(pid) for pid in session.pids))
         self.backlog.append(SessionOpened())
 

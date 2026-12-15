@@ -378,3 +378,49 @@ def test_a_follow_up_never_writes_over_another_threads_task(
 
     asyncio.run(asyncio.wait_for(scenario(), 20))
     assert (store.task_dir(other.id) / "task.json").read_text() == before
+
+
+@pytest.mark.parametrize("save_fails", [True, False])
+def test_open_records_procs_even_when_native_id_save_fails(
+    world: World, monkeypatch: pytest.MonkeyPatch, save_fails: bool
+) -> None:
+    import io
+    from collections.abc import Iterable
+
+    from delegate.model import Thread
+    from delegate.types import ProcRef
+
+    store, deps, task = in_process(world, "@gate", time.time)
+    original_save = store.save
+    original_record = store.record_procs
+
+    def save(record: Task | Thread) -> None:
+        if save_fails and isinstance(record, Thread) and record.native_id is not None:
+            raise OSError("save")
+        original_save(record)
+
+    def record(thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:
+        if not save_fails:
+            assert store.thread(thread_id).native_id is not None
+        original_record(thread_id, procs)
+
+    monkeypatch.setattr(store, "save", save)
+    monkeypatch.setattr(store, "record_procs", record)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = supervisor_module.Shell(
+                store.thread(task.thread_id), deps, group, io.StringIO()
+            )
+            try:
+                if save_fails:
+                    with pytest.raises(OSError):
+                        await shell.open(task.id)
+                else:
+                    await shell.open(task.id)
+                assert store.procs(task.thread_id)
+            finally:
+                await shell.close()
+
+    asyncio.run(scenario())
+    assert all(exited(proc) for proc in store.procs(task.thread_id))
