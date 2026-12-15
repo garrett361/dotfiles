@@ -1,16 +1,16 @@
 """step(): the thread state machine, pure, with no I/O."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Literal, assert_never
 
-from delegate.model import TERMINAL, Role, Task
+from delegate.model import TERMINAL, Failure, Role, Task
 from delegate.types import (
     Answer,
     Approval,
     CallId,
     Decision,
     Event,
-    FailureKind,
     HarnessError,
     HarnessFailed,
     Message,
@@ -28,9 +28,10 @@ from delegate.types import (
 )
 from delegate.usage import PriceTable, turn_totals
 
-Phase = Literal["opening", "running", "waiting", "idle", "closed", "ended"]
+Phase = Literal["opening", "running", "checking", "idle", "closed", "ended"]
 QUEUE_CAP = 8
 PENDING_CAP = 16
+CORRECTION_CAP = 2
 QUEUE_JOIN = "\n\n"
 
 
@@ -45,26 +46,30 @@ class ThreadState:
     waiters: tuple[CallId, ...] = ()
     idle_since: float | None = None
     last_message: str | None = None
+    corrections: int = 0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Caps:
-    """What step() needs to know about the worker harness, the orchestrator and the limits."""
+    """What step() needs to know about the worker harness, the orchestrator, the task and limits."""
 
     can_steer: bool
     can_resume: bool
     can_push: bool
+    has_schema: bool
     idle_close_s: int
     prices: PriceTable
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SendCmd:
+    """A send; new_task_id names the task it starts if the current one has settled."""
+
     call: CallId | None
     text: str
     mode: SendMode
-    new_task_id: TaskId
     now: float
+    new_task_id: TaskId | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -100,8 +105,11 @@ class SessionOpened:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class SessionClosed:
-    pass
+class OutputChecked:
+    """The shell's verdict on a Check: the parsed value, or the correction to prompt."""
+
+    value: Mapping[str, object] | None = None
+    correction: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -116,7 +124,9 @@ class Prompt:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Steer:
-    text: str
+    """Join the running turn with send.text; if it fails, the send is queued instead."""
+
+    send: SendCmd
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -127,6 +137,13 @@ class Interrupt:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Respond:
     reply: Reply
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Check:
+    """Validate the turn's last message against the task's schema and answer OutputChecked."""
+
+    text: str | None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -162,18 +179,30 @@ class Notify:
     task: Task
 
 
-Effect = Open | Prompt | Steer | Interrupt | Respond | Close | Record | Push | AnswerCaller | Notify
+Effect = (
+    Open
+    | Prompt
+    | Steer
+    | Interrupt
+    | Respond
+    | Check
+    | Close
+    | Record
+    | Push
+    | AnswerCaller
+    | Notify
+)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class EffectFailed:
     effect: Effect
-    kind: FailureKind
+    kind: Failure
 
     @classmethod
     def from_error(cls, effect: Effect, error: Exception) -> "EffectFailed":
         """The failure of one effect, as an input; any error but a HarnessError is a crash."""
-        kind: FailureKind = error.kind if isinstance(error, HarnessError) else "crashed"
+        kind: Failure = error.kind if isinstance(error, HarnessError) else "crashed"
         return cls(effect=effect, kind=kind)
 
 
@@ -186,7 +215,7 @@ Input = (
     | OwnerGone
     | IdleTick
     | SessionOpened
-    | SessionClosed
+    | OutputChecked
     | EffectFailed
 )
 
@@ -210,56 +239,65 @@ def lost(task: Task) -> Task:
 
 
 def initial_state(task: Task) -> ThreadState:
-    """A supervisor's state before its first input: no session open."""
-    return ThreadState(phase="closed", task=task)
+    """A supervisor's state before its first input: no session open, no turn left running."""
+    unfinished = task.status in ("running", "waiting")
+    return ThreadState(phase="closed", task=lost(task) if unfinished else task)
 
 
 Step = tuple[ThreadState, tuple[Effect, ...]]
 
 
 def step(state: ThreadState, item: Input, caps: Caps) -> Step:
-    """One input in, the next state and the effects to carry out, in order."""
+    """One input in, the next state and its effects, which the shell runs in order up to the
+    first that fails, stepping that EffectFailed and what it yields before it honors ended."""
     match state.phase, item:
+        case _, EffectFailed() as failed:
+            return effect_failed(state, failed, caps)
+        case "ended", SendCmd() | ReplyCmd() | CancelCmd() as command:
+            refusal = Refusal(kind="thread_ended", fields={"thread_id": state.task.thread_id})
+            return state, answer(command.call, refusal)
+        case "ended", WaitCmd() as wait:
+            return attach(state, wait)
         case "ended", _:
             return state, ()
         case _, TurnEnded() as ended if ended.turn_id != state.turn_id:
             return counted(state, ended.usage, caps)
         case _, TurnEnded() as ended if state.queue:
             return prompt_next(replace(state, task=with_usage(state.task, ended.usage, caps)))
+        case _, TurnEnded(outcome="completed") as ended if caps.has_schema:
+            return check(state, ended, caps)
         case _, TurnEnded() as ended:
             return settle(state, ended, caps)
-        case "running" | "waiting", TurnStarted() as started:
+        case "running", TurnStarted() as started:
             return replace(state, turn_id=started.turn_id), ()
-        case "running" | "waiting", Message() as message if message.turn_id == state.turn_id:
+        case "running", Message() as message if message.turn_id == state.turn_id:
             return replace(state, last_message=message.text), ()
-        case _, TurnStarted() | Message() | ToolCall():
-            return state, ()
-        case "running" | "waiting", Question() | Approval() as request:
+        case "running", Question() | Approval() as request if request.turn_id == state.turn_id:
             return ask(state, request, caps)
-        case _, Question() | Approval():
+        case _, TurnStarted() | Message() | ToolCall() | Question() | Approval():
             return state, ()
         case _, HarnessFailed() as failed:
             return fail(state, failed.kind, failed.reset_at, caps)
-        case _, SessionClosed():
-            return fail(state, "crashed", None, caps)
         case "opening", SessionOpened() if state.queue:
             return prompt_next(state)
         case _, SessionOpened():
             return state, ()
-        case "idle" | "closed", SendCmd(mode="steer" | "restart") as send:
+        case "checking", OutputChecked() as checked:
+            return checked_output(state, checked, caps)
+        case _, OutputChecked():
+            return state, ()
+        case "running", SendCmd(mode="auto" | "steer") as send if caps.can_steer and state.turn_id:
+            return steer(state, send)
+        case "running", SendCmd(mode="steer" | "restart") as send if state.turn_id:
+            return restart(state, send)
+        case _, SendCmd(mode="steer" | "restart") as send:
             refusal = Refusal(kind="no_running_turn", fields={"task_id": state.task.id})
             return state, answer(send.call, refusal)
         case "idle", SendCmd() as send:
-            return start(state, send)
+            return start(state, send, caps)
         case "closed", SendCmd() as send:
-            return reopen(state, send)
-        case "running" | "waiting", SendCmd(mode="auto" | "steer") as send if (
-            caps.can_steer and state.turn_id
-        ):
-            return steer(state, send)
-        case "running" | "waiting", SendCmd(mode="steer" | "restart") as send if state.turn_id:
-            return restart(state, send)
-        case "opening" | "running" | "waiting", SendCmd() as send:
+            return reopen(state, send, caps)
+        case "opening" | "running" | "checking", SendCmd() as send:
             return enqueue(state, send)
         case _, ReplyCmd() as command:
             return reply(state, command)
@@ -279,8 +317,6 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
             return replace(state, phase="ended"), (Close(),)
         case _, IdleTick():
             return state, ()
-        case _, EffectFailed() as failed:
-            return effect_failed(state, failed, caps)
         case _:
             assert_never((state.phase, item))
 
@@ -303,10 +339,17 @@ def idle_for(state: ThreadState, now: float) -> float:
     return 0.0 if state.idle_since is None else now - state.idle_since
 
 
-def follow_up(task: Task, send: SendCmd) -> Task:
+def wakes(task: Task) -> bool:
+    """A settled task or an open question wakes the orchestrator; an approval is for the user."""
+    return task.status in TERMINAL or any(isinstance(known, Question) for known in task.pending)
+
+
+def follow_up(task: Task, send: SendCmd) -> Task | None:
     """The task a send continues: the current one, or a new one once it has settled."""
     if task.status not in TERMINAL:
         return task
+    if send.new_task_id is None:
+        return None
     created = new_task(
         task_id=send.new_task_id,
         thread_id=task.thread_id,
@@ -334,13 +377,18 @@ def announce(state: ThreadState, caps: Caps, *, push: bool) -> Step:
     if push and caps.can_push:
         task = replace(task, delivery="pushed") if settled else task
         return replace(state, task=task), (Record(task=task), Push(task=task))
-    return state, (Record(task=task),)
+    return replace(state, task=task), (Record(task=task),)
 
 
 def prompt_next(state: ThreadState) -> Step:
     task = replace(state.task, status="running", pending=())
     after = replace(state, phase="running", task=task, queue=state.queue[1:], turn_id=None)
     return after, (Record(task=task), Prompt(text=state.queue[0]))
+
+
+def finish(state: ThreadState, task: Task, caps: Caps) -> Step:
+    after = replace(state, phase="idle", task=task, turn_id=None, last_message=None)
+    return announce(after, caps, push=True)
 
 
 def settle(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
@@ -350,8 +398,28 @@ def settle(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
         result=state.last_message,
         pending=(),
     )
-    after = replace(state, phase="idle", task=task, turn_id=None, last_message=None)
-    return announce(after, caps, push=True)
+    return finish(state, task, caps)
+
+
+def check(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
+    """Hold a schema task's completed turn until the shell has checked its last message."""
+    task = replace(with_usage(state.task, ended.usage, caps), status="running", pending=())
+    after = replace(state, phase="checking", task=task, turn_id=None)
+    return after, (*recorded(state.task, task), Check(text=state.last_message))
+
+
+def checked_output(state: ThreadState, checked: OutputChecked, caps: Caps) -> Step:
+    if checked.correction is None and state.queue:
+        return prompt_next(state)
+    if checked.correction is None:
+        task = replace(
+            state.task, status="completed", result=state.last_message, result_json=checked.value
+        )
+        return finish(state, task, caps)
+    if state.corrections >= CORRECTION_CAP:
+        return fail(state, "output_invalid", None, caps)
+    after = replace(state, phase="running", corrections=state.corrections + 1)
+    return after, (Prompt(text=checked.correction),)
 
 
 def ask(state: ThreadState, request: Request, caps: Caps) -> Step:
@@ -361,14 +429,22 @@ def ask(state: ThreadState, request: Request, caps: Caps) -> Step:
     if len(pending) >= PENDING_CAP:
         return fail(state, "protocol", None, caps)
     task = replace(state.task, status="waiting", pending=(*pending, request))
-    return announce(replace(state, phase="waiting", task=task), caps, push=True)
+    return announce(replace(state, task=task), caps, push=isinstance(request, Question))
 
 
-def fail(state: ThreadState, kind: FailureKind, reset_at: float | None, caps: Caps) -> Step:
+def end(state: ThreadState, task: Task, caps: Caps, *, push: bool) -> Step:
+    """Close any session and settle as task, counting dropped queued sends; settled stays."""
     closing: tuple[Effect, ...] = () if state.phase == "closed" else (Close(),)
     ended = replace(state, phase="ended", turn_id=None, queue=(), last_message=None)
     if state.task.status in TERMINAL:
         return ended, closing
+    task = replace(task, dropped_sends=task.dropped_sends + len(state.queue))
+    after, effects = announce(replace(ended, task=task), caps, push=push)
+    return after, (*closing, *effects)
+
+
+def fail(state: ThreadState, kind: Failure, reset_at: float | None, caps: Caps) -> Step:
+    """Settle the task as failed and end the thread; queued sends are dropped and counted."""
     task = replace(
         state.task,
         status="failed",
@@ -376,8 +452,7 @@ def fail(state: ThreadState, kind: FailureKind, reset_at: float | None, caps: Ca
         reset_at=reset_at if kind == "usage_limit" else None,
         pending=(),
     )
-    after, effects = announce(replace(ended, task=task), caps, push=True)
-    return after, (*closing, *effects)
+    return end(state, task, caps, push=True)
 
 
 def stop(
@@ -386,69 +461,95 @@ def stop(
     call: CallId | None,
     caps: Caps,
 ) -> Step:
-    """Interrupt a running turn, close the session and settle the task with status."""
-    interrupt: tuple[Effect, ...] = (Interrupt(),) if state.phase in ("running", "waiting") else ()
-    closing: tuple[Effect, ...] = () if state.phase == "closed" else (Close(),)
-    ended = replace(state, phase="ended", turn_id=None, queue=(), last_message=None)
-    if state.task.status in TERMINAL:
-        return ended, (*interrupt, *closing, *answer(call, state.task))
-    task = replace(state.task, status=status, pending=())
-    after, effects = announce(replace(ended, task=task), caps, push=False)
-    return after, (*interrupt, *closing, *effects, *answer(call, after.task))
+    """Interrupt a running turn and end the thread; a caller's own cancel counts as read."""
+    interrupt: tuple[Effect, ...] = (Interrupt(),) if state.phase == "running" else ()
+    delivery = state.task.delivery if call is None else "read"
+    task = replace(state.task, status=status, pending=(), delivery=delivery)
+    after, effects = end(state, task, caps, push=False)
+    return after, (*interrupt, *effects, *answer(call, after.task))
 
 
-def start(state: ThreadState, send: SendCmd) -> Step:
-    task = replace(follow_up(state.task, send), status="running")
+def missing_task_id(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
+    """A send that must start a task but names no id breaks the shell's contract."""
+    after, effects = fail(state, "protocol", None, caps)
+    refusal = Refusal(kind="thread_ended", fields={"thread_id": state.task.thread_id})
+    return after, (*effects, *answer(send.call, refusal))
+
+
+def start(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
+    task = follow_up(state.task, send)
+    if task is None:
+        return missing_task_id(state, send, caps)
+    task = replace(task, status="running")
     after = replace(
-        state, phase="running", task=task, turn_id=None, idle_since=None, last_message=None
+        state,
+        phase="running",
+        task=task,
+        turn_id=None,
+        idle_since=None,
+        last_message=None,
+        corrections=0,
     )
     sent = Sent(delivery="started", task_id=task.id)
     return after, (Record(task=task), Prompt(text=send.text), *answer(send.call, sent))
 
 
-def reopen(state: ThreadState, send: SendCmd) -> Step:
+def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
     task = follow_up(state.task, send)
+    if task is None:
+        return missing_task_id(state, send, caps)
     after = replace(
-        state, phase="opening", task=task, queue=(send.text,), idle_since=None, last_message=None
+        state,
+        phase="opening",
+        task=task,
+        queue=(send.text,),
+        idle_since=None,
+        last_message=None,
+        corrections=0,
     )
     sent = Sent(delivery="started", task_id=task.id)
     return after, (*recorded(state.task, task), Open(), *answer(send.call, sent))
 
 
-def enqueue(state: ThreadState, send: SendCmd) -> Step:
-    """Hold a send for the turn's end; past the cap it joins the last queued send."""
-    queue = state.queue
+def queued(queue: tuple[str, ...], text: str, *, first: bool = False) -> tuple[str, ...]:
+    """Add text at the end of the queue, or at its head; past the cap it joins its neighbor."""
     if len(queue) < QUEUE_CAP:
-        queue = (*queue, send.text)
-    else:
-        queue = (*queue[:-1], queue[-1] + QUEUE_JOIN + send.text)
+        return (text, *queue) if first else (*queue, text)
+    if first:
+        return (text + QUEUE_JOIN + queue[0], *queue[1:])
+    return (*queue[:-1], queue[-1] + QUEUE_JOIN + text)
+
+
+def enqueue(state: ThreadState, send: SendCmd) -> Step:
     sent = Sent(delivery="queued", task_id=state.task.id)
-    return replace(state, queue=queue), answer(send.call, sent)
+    return replace(state, queue=queued(state.queue, send.text)), answer(send.call, sent)
 
 
 def steer(state: ThreadState, send: SendCmd) -> Step:
     """Join the running turn, unless it waits on a question the message would never reach."""
-    questions = [
-        request.request_id for request in state.task.pending if isinstance(request, Question)
-    ]
-    if questions:
-        refusal = Refusal(
-            kind="send_blocked",
-            fields={
-                "thread_id": state.task.thread_id,
-                "task_id": state.task.id,
-                "request_ids": " or ".join(questions),
-            },
-        )
-        return state, answer(send.call, refusal)
+    question = next((known for known in state.task.pending if isinstance(known, Question)), None)
+    if question is not None:
+        fields = {
+            "thread_id": state.task.thread_id,
+            "task_id": state.task.id,
+            "request_id": question.request_id,
+        }
+        return state, answer(send.call, Refusal(kind="send_blocked", fields=fields))
     sent = Sent(delivery="steered", task_id=state.task.id)
-    return state, (Steer(text=send.text), *answer(send.call, sent))
+    return state, (Steer(send=send), *answer(send.call, sent))
+
+
+def resteer(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
+    """A steer the harness refused becomes the next queued send, as T3 re-dispatches it."""
+    if state.phase in ("idle", "closed"):
+        return step(state, replace(send, mode="queue", call=None), caps)
+    return replace(state, queue=queued(state.queue, send.text, first=True)), ()
 
 
 def restart(state: ThreadState, send: SendCmd) -> Step:
     """Interrupt the running turn and start a new one; its stale end is dropped by turn id."""
     task = replace(state.task, status="running", pending=())
-    after = replace(state, phase="running", task=task, turn_id=None)
+    after = replace(state, task=task, turn_id=None, last_message=None)
     sent = Sent(delivery="restarted", task_id=task.id)
     return after, (
         Interrupt(),
@@ -466,14 +567,9 @@ def reply(state: ThreadState, command: ReplyCmd) -> Step:
     match request, command.reply:
         case (Question(), Answer()) | (Approval(), Decision()):
             pending = tuple(known for known in task.pending if known != request)
-            if pending:
-                task = replace(task, status="waiting", pending=pending)
-                after = replace(state, phase="waiting", task=task)
-            else:
-                task = replace(task, status="running", pending=pending)
-                after = replace(state, phase="running", task=task)
-            reply_effects = (Respond(reply=command.reply), Record(task=task))
-            return after, (*reply_effects, *answer(command.call, task))
+            task = replace(task, status="waiting" if pending else "running", pending=pending)
+            effects = (Respond(reply=command.reply), Record(task=task))
+            return replace(state, task=task), (*effects, *answer(command.call, task))
         case Approval(), Answer():
             return state, answer(command.call, Refusal(kind="cannot_approve", fields=fields))
         case (None, Answer() | Decision()) | (Question(), Decision()):
@@ -485,25 +581,44 @@ def reply(state: ThreadState, command: ReplyCmd) -> Step:
 def attach(state: ThreadState, wait: WaitCmd) -> Step:
     """Hold a waiter until its task settles or asks; answer at once if it already has."""
     task = state.task
-    current = wait.task_id == task.id
-    if current and task.status not in TERMINAL and task.status != "waiting":
+    if wait.task_id != task.id:
+        refusal = Refusal(kind="task_settled", fields={"task_id": wait.task_id})
+        return state, answer(wait.call, refusal)
+    if task.status in ("starting", "running"):
         return replace(state, waiters=(*state.waiters, wait.call)), ()
-    if current and task.status in TERMINAL and task.delivery != "read":
+    if task.status in TERMINAL and task.delivery != "read":
         task = replace(task, delivery="read")
         return replace(state, task=task), (Record(task=task), Notify(calls=(wait.call,), task=task))
     return state, (Notify(calls=(wait.call,), task=task),)
 
 
+def undelivered(state: ThreadState, delivery: Push | Notify, caps: Caps) -> Step:
+    """A failed push leaves the result pending; a failed notify falls back to a push."""
+    if delivery.task.id != state.task.id:
+        return state, ()
+    task = state.task
+    if task.status in TERMINAL:
+        task = replace(task, delivery="pending")
+    match delivery:
+        case Push():
+            return replace(state, task=task), recorded(state.task, task)
+        case Notify():
+            return announce(replace(state, task=task), caps, push=wakes(task))
+        case _:
+            assert_never(delivery)
+
+
 def effect_failed(state: ThreadState, failed: EffectFailed, caps: Caps) -> Step:
     match failed.effect:
-        case Push(task=delivered) | Notify(task=delivered) if (
-            delivered.id == state.task.id and delivered.status in TERMINAL
-        ):
-            task = replace(state.task, delivery="pending")
-            return replace(state, task=task), recorded(state.task, task)
-        case Push() | Notify() | AnswerCaller() | Close():
+        case Push() | Notify() as delivery:
+            return undelivered(state, delivery, caps)
+        case _ if state.phase == "ended":
             return state, ()
-        case Open() | Prompt() | Steer() | Interrupt() | Respond() | Record():
+        case Steer(send=send):
+            return resteer(state, send, caps)
+        case Interrupt() | AnswerCaller() | Close():
+            return state, ()
+        case Open() | Prompt() | Respond() | Check() | Record():
             return fail(state, failed.kind, None, caps)
         case _:
             assert_never(failed.effect)

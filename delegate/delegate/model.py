@@ -26,7 +26,7 @@ Status = Literal[
 TERMINAL: frozenset[Status] = frozenset({"completed", "failed", "cancelled", "interrupted"})
 Delivery = Literal["pending", "pushed", "read"]
 Role = Literal["implementation", "research", "review", "design", "test", "general"]
-Failure = FailureKind | Literal["supervisor_lost"]
+Failure = FailureKind | Literal["supervisor_lost", "output_invalid"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -76,6 +76,7 @@ class Task:
     usage: UsageTotals = field(default_factory=UsageTotals)
     failure: Failure | None = None
     reset_at: float | None = None
+    dropped_sends: int = 0
 
     def __post_init__(self) -> None:
         if self.failure is not None and self.status != "failed":

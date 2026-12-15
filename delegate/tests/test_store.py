@@ -39,7 +39,7 @@ from delegate.types import (
 )
 from delegate.usage import UsageTotals
 
-QUESTION = Question(request_id=RequestId("q1"), text="which?", choices=("a", "b"))
+QUESTION = Question(request_id=RequestId("q1"), turn_id="t1", text="which?", choices=("a", "b"))
 
 
 @pytest.fixture
@@ -103,7 +103,9 @@ def test_records_round_trip_through_owner_only_files(store: Store) -> None:
         supervisor=ProcRef(pid=1, start_key="boot:7", host="login1", started=2.5),
         pending=(
             QUESTION,
-            Approval(request_id=RequestId("p1"), action="shell", detail="rm -r build"),
+            Approval(
+                request_id=RequestId("p1"), turn_id="t1", action="shell", detail="rm -r build"
+            ),
         ),
         result="done",
         result_json={"findings": [{"line": 3}]},

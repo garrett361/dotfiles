@@ -38,6 +38,7 @@ ErrorKind = Literal[
     "cannot_approve",
     "request_required",
     "request_unknown",
+    "task_settled",
     "thread_ended",
     "route_down",
     "supervisor_lost",
@@ -58,10 +59,11 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "mode_refused": frozenset({"axis", "mode", "limit"}),
     "mode_unsupported": frozenset({"mode", "supported"}),
     "no_running_turn": frozenset({"task_id"}),
-    "send_blocked": frozenset({"thread_id", "task_id", "request_ids"}),
+    "send_blocked": frozenset({"thread_id", "task_id", "request_id"}),
     "cannot_approve": frozenset({"task_id", "request_id"}),
     "request_required": frozenset({"task_id", "request_ids"}),
     "request_unknown": frozenset({"task_id", "request_id"}),
+    "task_settled": frozenset({"task_id"}),
     "thread_ended": frozenset({"thread_id"}),
     "route_down": frozenset({"route"}),
     "supervisor_lost": frozenset({"task_id", "host"}),
@@ -136,6 +138,7 @@ class Question:
     __pydantic_config__ = FORBID
 
     request_id: RequestId
+    turn_id: str
     text: str
     choices: tuple[str, ...]
 
@@ -145,6 +148,7 @@ class Approval:
     __pydantic_config__ = FORBID
 
     request_id: RequestId
+    turn_id: str
     action: str
     detail: str
 
