@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from delegate.model import Group, Owner, Task, Thread
+from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
+from delegate.state_version import UnsupportedVersion as UnsupportedVersion
 from delegate.types import Event, ProcRef, RequestId, TaskId, ThreadId
 
 if TYPE_CHECKING:
@@ -41,7 +43,6 @@ BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
 Record = TypeVar("Record")
-SCHEMA_VERSION = 1
 
 
 class NotFound(LookupError):
@@ -50,23 +51,6 @@ class NotFound(LookupError):
 
 class Corrupt(ValueError):
     """A record file that does not parse or does not match its record type."""
-
-
-class UnsupportedVersion(RuntimeError):
-    def __init__(self, version: object) -> None:
-        super().__init__(f"schema_version={version}; supported={SCHEMA_VERSION}")
-
-
-def versioned(data: bytes) -> str:
-    return json.dumps({**json.loads(data), "schema_version": SCHEMA_VERSION})
-
-
-def unversioned(data: str | bytes) -> str:
-    record = json.loads(data)
-    version = record.pop("schema_version", 0)
-    if type(version) is not int or version < 0 or version > SCHEMA_VERSION:
-        raise UnsupportedVersion(version)
-    return json.dumps(record)
 
 
 class LockNotHeld(RuntimeError):
@@ -222,7 +206,7 @@ class Store:
         path = self.group_path(owner, name)
         if not path.exists():
             raise NotFound(name)
-        return group_adapter().validate_json(unversioned(path.read_bytes()))
+        return group_adapter().validate_python(unversioned(path.read_bytes()))
 
     def join_group(self, owner: Owner, name: str, task_id: TaskId) -> None:
         self.require_lock(owner)
@@ -239,9 +223,9 @@ class Store:
     def prune_groups(self) -> None:
         for path in (self.root / "groups").glob("*.json"):
             try:
-                group = group_adapter().validate_json(unversioned(path.read_bytes()))
+                group = group_adapter().validate_python(unversioned(path.read_bytes()))
                 with self.lock(group.owner):
-                    group = group_adapter().validate_json(unversioned(path.read_bytes()))
+                    group = group_adapter().validate_python(unversioned(path.read_bytes()))
                     members = tuple(task_id for task_id in group.members if self.exists(task_id))
                     if not members:
                         path.unlink()
@@ -338,7 +322,7 @@ class Store:
 
     def rejected(self, task_id: TaskId) -> Mapping[str, str | None] | None:
         path = self.task_dir(task_id) / REJECTED_FILE
-        return json.loads(unversioned(path.read_text())) if path.exists() else None
+        return unversioned(path.read_text()) if path.exists() else None
 
     def save(self, record: Thread | Task) -> None:
         """Write the record's file through a temporary file and os.replace."""
@@ -401,8 +385,22 @@ class Store:
             file.write(json.dumps(record) + "\n")
 
     def task_events(self, task: Task) -> list[dict]:
+        events = self.thread_events(task.thread_id)
+        boundary = float("inf")
+        if any("task_id" not in event for event in events):
+            boundary = min(
+                (
+                    other.created
+                    for other in self.tasks().tasks
+                    if other.thread_id == task.thread_id and other.created > task.created
+                ),
+                default=boundary,
+            )
         return [
-            event for event in self.thread_events(task.thread_id) if event.get("task_id") == task.id
+            event
+            for event in events
+            if event.get("task_id") == task.id
+            or ("task_id" not in event and task.created <= event.get("at", 0) < boundary)
         ]
 
     def thread_events(self, thread_id: ThreadId) -> list[dict]:
@@ -412,8 +410,8 @@ class Store:
         events = []
         for line in path.read_text().splitlines():
             try:
-                event = json.loads(unversioned(line))
-            except json.JSONDecodeError:
+                event = unversioned(line)
+            except ValueError:
                 continue
             events.append(event)
         return events
@@ -431,7 +429,7 @@ class Store:
         if not path.exists():
             return []
         return [
-            proc_adapter().validate_json(unversioned(line))
+            proc_adapter().validate_python(unversioned(line))
             for line in path.read_text().splitlines()
         ]
 
@@ -490,11 +488,9 @@ class Store:
 
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
-    from pydantic import ValidationError
-
     try:
-        return adapter.validate_json(unversioned(path.read_text()))
+        return adapter.validate_python(unversioned(path.read_text()))
     except FileNotFoundError as error:
         raise NotFound(record_id) from error
-    except (ValidationError, json.JSONDecodeError) as error:
+    except ValueError as error:
         raise Corrupt(record_id) from error

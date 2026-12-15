@@ -114,6 +114,8 @@ def test_upstream_prices_are_cached_and_used_for_mapped_models(
 
     asyncio.run(scenario())
     assert calls == ["https://example.com/v1/models"]
+    cache = next((store.root / "prices").glob("*.json"))
+    assert json.loads(cache.read_text())["schema_version"] == 1
 
 
 def test_translator_passes_reported_cost_in_plain_and_streamed_usage() -> None:

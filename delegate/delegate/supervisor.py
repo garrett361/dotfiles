@@ -79,6 +79,7 @@ from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
+from delegate.state_version import SCHEMA_VERSION
 from delegate.store import Store, is_running, proc_ref, provably_dead, write_atomic
 from delegate.types import (
     Answer,
@@ -562,6 +563,7 @@ class Shell:
                 write_atomic(folder / f"{source.id}.md", source.result or "")
                 manifest.append(
                     {
+                        "schema_version": SCHEMA_VERSION,
                         "task": source.id,
                         "target": self.store.thread(source.thread_id).target.name,
                         "title": source.title,

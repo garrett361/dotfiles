@@ -479,6 +479,7 @@ def test_state_readers_never_observe_partial_record_or_key(
     )
     assert route.key_path.stat().st_mode & 0o077 == 0
     assert route.record_path.stat().st_mode & 0o077 == 0
+    assert json.loads(route.record_path.read_text())["schema_version"] == 1
 
 
 def test_server_instances_keep_their_own_config(

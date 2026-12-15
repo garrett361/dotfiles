@@ -138,6 +138,7 @@ def test_reducer_waits_for_settled_inputs_and_writes_manifest(world: World) -> N
         second: "cancelled",
     }
     assert all({"task", "target", "title", "status", "failure"} <= row.keys() for row in manifest)
+    assert all(row["schema_version"] == 1 for row in manifest)
 
 
 def test_unknown_reducer_input_creates_nothing(world: World) -> None:

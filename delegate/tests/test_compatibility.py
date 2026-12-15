@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import World
 
 from delegate.store import Store
 from delegate.types import TaskId, ThreadId
@@ -83,3 +84,114 @@ def test_future_version_refused(tmp_path: Path, kind: str) -> None:
         else:
             store.thread_events(task.thread_id)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("version", ["7f", "188c733"])
+def test_legacy_task_events_keep_their_messages(tmp_path: Path, version: str) -> None:
+    records = json.loads((FIXTURES / f"{version}.json").read_text())
+    store = Store(tmp_path)
+    folder = store.thread_dir(ThreadId("abcd"))
+    folder.mkdir()
+    task_folder = store.task_dir(TaskId("1234"))
+    task_folder.mkdir()
+    (folder / "thread.json").write_text(json.dumps(records["thread"]))
+    (task_folder / "task.json").write_text(json.dumps(records["task"]))
+    (folder / "events.jsonl").write_text(json.dumps(records["event"]) + "\n")
+    assert [event["text"] for event in store.task_events(store.task(TaskId("1234")))] == ["done"]
+
+
+@pytest.mark.parametrize("version", ["7f", "188c733"])
+def test_commands_accept_previous_state(world: World, version: str) -> None:
+    import asyncio
+
+    from test_mcp import call, connected
+
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    world.settled(task_id)
+    task = world.task(task_id)
+    folder = world.store.thread_dir(task.thread_id)
+    current_thread = json.loads((folder / "thread.json").read_text())
+    records = json.loads((FIXTURES / f"{version}.json").read_text())
+    records["thread"].update(
+        {
+            key: current_thread[key]
+            for key in ("id", "owner", "cwd", "target", "native_id", "created", "config_dir")
+        }
+    )
+    records["task"].update(id=task.id, thread_id=task.thread_id, created=task.created)
+    records["event"]["at"] = task.created + 1
+    if "task_id" in records["event"]:
+        records["event"]["task_id"] = task.id
+    (folder / "thread.json").write_text(json.dumps(records["thread"]))
+    (world.store.task_dir(task.id) / "task.json").write_text(json.dumps(records["task"]))
+    (folder / "events.jsonl").write_text(json.dumps(records["event"]) + "\n")
+    for args in [
+        ("capabilities",),
+        ("models",),
+        ("status", task_id),
+        ("ls",),
+        ("usage",),
+        ("wait", task_id, "--timeout", "1"),
+        ("config", "check"),
+    ]:
+        result = owner.dg(*args)
+        assert result.json["ok"], (args, result)
+        assert "Traceback" not in result.stderr
+    assert owner.dg("status", task_id, "--messages", ":").json["messages"] == ["done"]
+
+    async def check() -> None:
+        async with connected(world) as client:
+            result = await call(client, "task_status", taskId=task_id, messages=":")
+            assert result["messages"] == ["done"]
+
+    asyncio.run(check())
+    for args in [
+        ("answer", task_id),
+        ("approve", task_id),
+        ("deny", task_id),
+        ("cancel", task_id),
+        ("close", task_id),
+    ]:
+        result = owner.dg(*args, input="yes")
+        assert result.json.get("error", {}).get("kind") != "internal", (args, result)
+        assert "Traceback" not in result.stderr
+    result = owner.dg("send", task_id, input="@say resumed")
+    assert result.json.get("error", {}).get("kind") != "internal", result
+    new_id = owner.delegate("@say next")
+    world.settled(new_id)
+    assert owner.dg("gc").json["ok"]
+
+
+def test_future_version_is_a_clear_cli_refusal(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    world.settled(task_id)
+    path = world.store.task_dir(TaskId(task_id)) / "task.json"
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps({**record, "schema_version": 999}))
+    before = path.read_bytes()
+    try:
+        for args in [("status", task_id), ("ls",), ("wait", task_id, "--timeout", "0")]:
+            result = owner.dg(*args)
+            assert not result.json["ok"]
+            assert result.json["error"]["kind"] == "state_version"
+            assert "newer dg version" in result.json["error"]["message"]
+            assert "Traceback" not in result.stderr
+            assert path.read_bytes() == before
+    finally:
+        path.write_text(json.dumps(record))
+
+
+def test_future_translator_record_is_preserved(tmp_path: Path) -> None:
+    from delegate.config import RouteConfig
+    from delegate.routes.gemini_translator import GeminiTranslatorRoute
+    from delegate.state_version import UnsupportedVersion
+
+    route = GeminiTranslatorRoute(RouteConfig(name="example", kind="gemini-translator"), tmp_path)
+    route.folder.mkdir()
+    record = json.dumps({"schema_version": 999, "pid": 1, "port": 1, "fingerprint": "future"})
+    route.record_path.write_text(record)
+    with pytest.raises(UnsupportedVersion):
+        route.record()
+    assert route.record_path.read_text() == record

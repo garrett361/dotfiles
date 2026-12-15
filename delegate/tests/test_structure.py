@@ -23,6 +23,7 @@ TOP = "delegate"
 RANK = {
     "types": 0,
     "route_kinds": 0,
+    "state_version": 0,
     "config": 1,
     "modes": 1,
     "usage": 1,
@@ -57,7 +58,7 @@ RANK = {
 
 EXTENSION_PACKAGES = ("harnesses", "routes")
 EXTENSION_IMPORTS = frozenset(
-    {"types", "config", "usage", "model", "harnesses.base", "routes.base"}
+    {"types", "state_version", "config", "usage", "model", "harnesses.base", "routes.base"}
 )
 MCP_SERVER_FORBIDDEN = frozenset({"machine", "store", "control", "supervisor"})
 MACHINE_IMPORTS = frozenset({"types", "config", "model", "usage", "modes"})

@@ -13,6 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from delegate.config import RouteConfig
+from delegate.state_version import unversioned, versioned
 from delegate.usage import PER_TOKENS, Price, load_prices, parse_prices
 
 CACHE_SECONDS = 300
@@ -70,7 +71,10 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
     path = folder / f"{digest}.json"
     try:
         if time.time() - path.stat().st_mtime < CACHE_SECONDS:
-            return parse_prices(json.loads(path.read_text()))
+            record = json.loads(path.read_text())
+            if "schema_version" in record and not isinstance(record["schema_version"], dict):
+                record = unversioned(path.read_text())["prices"]
+            return parse_prices(record)
     except (OSError, ValueError, TypeError):
         pass
     request = urllib.request.Request(url, headers=headers)
@@ -83,7 +87,11 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
     fd, temporary = tempfile.mkstemp(dir=folder)
     try:
         with os.fdopen(fd, "w") as file:
-            json.dump({name: asdict(price) for name, price in prices.items()}, file)
+            file.write(
+                versioned(
+                    json.dumps({"prices": {name: asdict(price) for name, price in prices.items()}})
+                )
+            )
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
