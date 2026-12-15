@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import select
+import subprocess
 import sys
 from collections.abc import Callable, Generator, Mapping, Sequence
 from typing import TYPE_CHECKING
@@ -114,17 +115,24 @@ def is_agent(proc: ProcInfo, harnesses: Harnesses) -> bool:
     return supervised_thread(proc.argv) is not None or orchestrator_of(proc, harnesses) is not None
 
 
+def has_terminal(pid: int) -> bool:
+    """Whether pid has a controlling terminal, asked fresh: psutil caches its terminal map."""
+    found = subprocess.run(
+        ["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    terminal = found.stdout.strip()
+    return found.returncode == 0 and terminal not in ("", "?", "??")
+
+
 def may_decide(pid: int, harnesses: Harnesses) -> bool:
     """Whether a process may decide approvals: it has a terminal and no agent above it."""
     import psutil
 
     try:
-        process = psutil.Process(pid)
-        terminal = process.terminal()
+        own = info(psutil.Process(pid))
     except psutil.Error:
         return False
-    own = info(process)
-    if terminal is None or own is None:
+    if own is None or not has_terminal(pid):
         return False
     return not any(is_agent(proc, harnesses) for proc in [own, *ancestors(pid)])
 

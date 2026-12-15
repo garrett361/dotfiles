@@ -1,0 +1,166 @@
+import io
+import json
+import os
+import pty
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from conftest import World
+
+from delegate.cli import main
+
+QUESTION = "@ask which branch? | main | dev"
+
+
+def run_main(
+    argv: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[int, dict]:
+    code = main([*argv, "--json"])
+    out = capsys.readouterr().out
+    return code, json.loads(out)
+
+
+@pytest.fixture
+def plain_shell(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
+    """This test process as a plain shell: no agent orchestrator among its parents."""
+    for name, value in world.env.items():
+        monkeypatch.setenv(name, value)
+    return world
+
+
+def test_delegate_without_an_agent_owner_is_refused(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO("@say hi"))
+    code, envelope = run_main(["delegate", "fake"], capsys, monkeypatch)
+    assert code == 5
+    assert envelope["ok"] is False
+    assert envelope["error"]["kind"] == "owner_not_found"
+    assert envelope["error"]["next"] == "dg capabilities --json"
+
+
+def test_read_commands_work_from_a_plain_shell(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id = plain_shell.orchestrator().delegate("@say listed")
+    plain_shell.settled(task_id)
+    code, listing = run_main(["ls"], capsys, monkeypatch)
+    assert (code, [row["task_id"] for row in listing["tasks"]]) == (0, [task_id])
+    code, status = run_main(["status", task_id], capsys, monkeypatch)
+    assert (code, status["task"]["result"]) == (0, "listed")
+
+
+def test_an_unknown_task_is_refused_with_its_kind_and_next(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, envelope = run_main(["status", "ffff"], capsys, monkeypatch)
+    assert code == 5
+    assert envelope["error"]["kind"] == "unknown_task"
+    assert envelope["error"]["next"] == "dg ls --all"
+
+
+def test_bad_arguments_exit_two_with_an_envelope(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, envelope = run_main(["send", "a41c", "--mode", "sideways"], capsys, monkeypatch)
+    assert code == 2
+    assert envelope["error"]["kind"] == "bad_arguments"
+    assert envelope["error"]["next"] == "dg send --help"
+
+
+def test_text_from_a_terminal_is_refused_rather_than_awaited(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id = plain_shell.orchestrator().delegate("@say first")
+    plain_shell.settled(task_id)
+    terminal = io.StringIO("")
+    monkeypatch.setattr(terminal, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdin", terminal)
+    code, envelope = run_main(["send", task_id], capsys, monkeypatch)
+    assert code == 2
+    assert envelope["error"]["kind"] == "input_required"
+
+
+def test_an_invalid_config_is_refused_with_its_issues(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Path(plain_shell.env["DG_CONFIG"]).write_text("[limits]\nmax_running = 'many'\n")
+    code, envelope = run_main(["config", "check"], capsys, monkeypatch)
+    assert code == 5
+    assert envelope["error"]["kind"] == "config_invalid"
+    assert [issue["where"] for issue in envelope["issues"]] == ["limits.max_running"]
+
+
+EXITS = {
+    "completed": ("@say done", 0, "completed"),
+    "failed": ("@fail", 1, "failed"),
+    "waiting on a question": (QUESTION, 3, "waiting"),
+}
+
+
+@pytest.mark.parametrize(("brief", "code", "status"), EXITS.values(), ids=EXITS.keys())
+def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, status: str) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate(brief)
+    ran = orchestrator.dg("wait", task_id, "--timeout", "10")
+    assert ran.code == code
+    assert ran.json["tasks"][0]["status"] == status
+
+
+def test_a_wait_timeout_exits_four_and_names_the_wait_command(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@sleep 30")
+    ran = orchestrator.dg("wait", task_id, "--timeout", "0.3")
+    assert ran.code == 4
+    assert ran.json["timed_out"] is True
+    assert ran.json["next"] == f"dg wait {task_id}"
+
+
+def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
+    world: World,
+) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate(f"{QUESTION}\n@approve rm -r build")
+    assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
+    assert orchestrator.dg("answer", task_id, "--option", "dev").json["ok"] is True
+    deadline = time.monotonic() + 10
+    while not any(r.request_id == "r2" for r in world.task(task_id).pending):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    refused = orchestrator.dg("answer", task_id, "--request", "r2", input="yes")
+    assert refused.json["error"]["kind"] == "cannot_approve"
+    from_agent = orchestrator.dg("approve", task_id)
+    assert from_agent.json["error"]["kind"] == "user_only"
+    code, output = in_terminal(world, ["approve", task_id, "--json"])
+    assert code == 0, output
+    assert world.settled(task_id).result == "verdict=allow_once"
+
+
+def in_terminal(world: World, argv: list[str]) -> tuple[int, str]:
+    """Run dg with a controlling terminal, as the user would from their own shell."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve(sys.executable, [sys.executable, "-m", "delegate", *argv], world.env)
+    chunks = []
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+    _, status = os.waitpid(pid, 0)
+    os.close(fd)
+    return os.waitstatus_to_exitcode(status), b"".join(chunks).decode()
+
+
+def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@sleep 30")
+    ran = orchestrator.dg("cancel", task_id)
+    assert ran.code == 1
+    assert ran.json["task"]["status"] == "cancelled"
+    assert world.all_gone()
