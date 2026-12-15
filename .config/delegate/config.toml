@@ -1,3 +1,6 @@
+[limits]
+max_mode = "full-access"
+
 [routes.pi]
 kind = "gemini-translator"
 prices = "upstream"
