@@ -19,7 +19,13 @@ SendMode = Literal["auto", "queue", "steer", "restart"]
 SendDelivery = Literal["started", "queued", "steered", "restarted"]
 
 FailureKind = Literal[
-    "not_installed", "auth", "protocol", "protocol_drift", "crashed", "usage_limit"
+    "not_installed",
+    "auth",
+    "protocol",
+    "protocol_drift",
+    "crashed",
+    "usage_limit",
+    "steer_rejected",
 ]
 
 ErrorKind = Literal[
