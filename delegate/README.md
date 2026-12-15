@@ -66,7 +66,7 @@ note = "broad reading and test checks"
 
 The config folder may be checked in and symlinked, so keep secrets out of `config.toml`. Every string value and table key may reference environment variables as `$NAME` or `${NAME}`, expanded only in memory. API keys appear only as `key_env` fields naming the environment variable that holds the key (or a reference that expands to that variable name). A target, route, or harness entry referencing an unset variable becomes unavailable on that machine (along with any target or harness using an unavailable route) while the rest of the config still loads; an unset variable anywhere else refuses the config. `dg` refuses values that expand to credential-looking strings and fields named like keys, tokens, secrets, passwords, auth headers, or cookies, and warns on literal values that look like credentials.
 
-Validate your config at any time with `dg config check`. Routes of kind `gemini-translator` serve a local Gemini-compatible proxy in front of an OpenAI-compatible chat endpoint; it forwards Gemini's thinking level, or thinking budget (0 is `none`, up to 2048 `low`, 8192 `medium`, 24576 `high`, above that `xhigh`, and the dynamic budget `high`), as the upstream's `reasoning_effort`, so `--effort` on agy targets reaches the model; manage them explicitly with `dg route start NAME` and `dg route stop NAME` (and see `dg config --help` for pricing and stall-interval settings).
+Validate your config at any time with `dg config check`, and run `dg doctor` before a first delegation to check each target's binary, login, route, sandbox prerequisites, and which provider credential variables reach the worker; names are reported, never values. Routes of kind `gemini-translator` serve a local Gemini-compatible proxy in front of an OpenAI-compatible chat endpoint; it forwards Gemini's thinking level, or thinking budget (0 is `none`, up to 2048 `low`, 8192 `medium`, 24576 `high`, above that `xhigh`, and the dynamic budget `high`), as the upstream's `reasoning_effort`, so `--effort` on agy targets reaches the model; manage them explicitly with `dg route start NAME` and `dg route stop NAME` (and see `dg config --help` for pricing and stall-interval settings).
 
 ## Agent skills
 
@@ -107,6 +107,7 @@ dg stats                         # aggregate settled task metrics on this machin
 dg gc                            # remove settled records or scratch files
 
 dg config check                  # validate configuration
+dg doctor                        # check targets without starting a worker
 dg route <start|stop> <name>     # manage a configured translator
 dg skills                        # preview skill installation and setup
 dg hook <harness> <event>        # receive a harness hook payload

@@ -58,6 +58,7 @@ from delegate.types import (
     HarnessError,
     HarnessFailed,
     InteractionMode,
+    LoginState,
     Message,
     NativeSessionId,
     PlanWindow,
@@ -120,6 +121,7 @@ CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 BASE_URL_ENV = "ANTHROPIC_BASE_URL"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 CREDENTIAL_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", CONFIG_ENV)
+CREDENTIAL_NAMES = (API_KEY_ENV, CREDENTIAL_ENV[0])
 DOT_DIR = ".claude"
 SKILLS_DIR = "skills"
 SKILL_FILE = "SKILL.md"
@@ -1196,9 +1198,35 @@ async def open_session(spec: SessionSpec, wire: WireFactory) -> AsyncGenerator[S
 
 class ClaudeWorker(WorkerRole):
     credential_env = CREDENTIAL_ENV
+    credential_names = CREDENTIAL_NAMES
 
     def __init__(self, wire: WireFactory = Spawned) -> None:
         self.wire = wire
+
+    @override
+    def login_status(
+        self, route: RouteEnv, environ: Mapping[str, str], route_key: str | None = None
+    ) -> LoginState:
+        path = shutil.which(BINARY, path=environ.get("PATH"))
+        if path is None:
+            return "unknown"
+        env = dict(environ)
+        if route.base_url is not None:
+            env[BASE_URL_ENV] = route.base_url
+        if route.api_key is not None:
+            env[API_KEY_ENV] = route.api_key
+        try:
+            run = subprocess.run(
+                [path, "auth", "status"],
+                capture_output=True,
+                text=True,
+                timeout=VERSION_TIMEOUT_S,
+                check=False,
+                env=env,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        return parse_auth_status(run.stdout)
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:
@@ -1310,6 +1338,20 @@ class ClaudeOrchestrator(OrchestratorRole):
         write_record(path, {"runtime": runtime, "interaction": interaction})
 
 
+def parse_auth_status(text: str) -> LoginState:
+    """The login state claude's auth status reports, from its JSON body."""
+    try:
+        found = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return "unknown"
+    logged = found.get("loggedIn") if isinstance(found, dict) else None
+    if logged is True:
+        return "logged_in"
+    if logged is False:
+        return "logged_out"
+    return "unknown"
+
+
 @cache
 def cli_version() -> str:
     path = shutil.which(BINARY)
@@ -1334,6 +1376,10 @@ class ClaudeHarness(Harness):
     def __init__(self, state: Path) -> None:
         self.worker = ClaudeWorker()
         self.orchestrator = ClaudeOrchestrator(state / NAME)
+
+    @override
+    def binary(self, environ: Mapping[str, str]) -> str:
+        return BINARY
 
     @override
     def version(self) -> str:

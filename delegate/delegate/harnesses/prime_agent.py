@@ -46,7 +46,14 @@ from delegate.harnesses.base import (
 )
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
-from delegate.types import Effort, HarnessError, HarnessFailed, InteractionMode, RuntimeMode
+from delegate.types import (
+    Effort,
+    HarnessError,
+    HarnessFailed,
+    InteractionMode,
+    LoginState,
+    RuntimeMode,
+)
 
 NAME = "prime-agent"
 BINARY = "prime-agent"
@@ -56,6 +63,7 @@ SESSION_DIR_ENV = "PRIME_AGENT_SESSION_DIR"
 SOCKET_OPTION = "daemon_socket"
 SESSION_DIR_OPTION = "session_dir"
 PROVIDER_OPTION = "provider"
+PRIME_KEY_ENV = "PRIME_API_KEY"
 MODEL_CONFIG = "model"
 STEERING = "_session/steering"
 INJECTED = "injected"
@@ -102,6 +110,7 @@ class PrimeAgentWorker(AcpWorker):
     """prime-agent --mode acp, through its daemon: no modes and no permission requests."""
 
     option_names = frozenset({SOCKET_OPTION, SESSION_DIR_OPTION, PROVIDER_OPTION})
+    credential_names = (PRIME_KEY_ENV,)
 
     harness = NAME
     hold_limit_s = 30 * 60.0
@@ -229,6 +238,14 @@ class PrimeAgentWorker(AcpWorker):
     @override
     def env(self, spec: SessionSpec) -> dict[str, str]:
         return {**super().env(spec), **option_env(spec.target.options)}
+
+    @override
+    def login_status(
+        self, route: RouteEnv, environ: Mapping[str, str], route_key: str | None = None
+    ) -> LoginState:
+        if route_key is None:
+            return "unknown"
+        return "logged_in" if environ.get(route_key) else "logged_out"
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:
@@ -378,6 +395,10 @@ class PrimeAgentHarness(Harness):
     name = NAME
     worker = PrimeAgentWorker()
     orchestrator = PrimeAgentOrchestrator()
+
+    @override
+    def binary(self, environ: Mapping[str, str]) -> str:
+        return BINARY
 
     @override
     def version(self) -> str:

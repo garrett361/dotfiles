@@ -19,6 +19,7 @@ from delegate.types import (
     Effort,
     Event,
     InteractionMode,
+    LoginState,
     NativeSessionId,
     PlanWindow,
     Reply,
@@ -121,6 +122,7 @@ class WorkerRole(ABC):
     scratch_roots_at_open: bool = False
     option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
+    credential_names: tuple[str, ...] = ()
 
     def accepts_option(self, name: str) -> bool:
         return name in self.option_names
@@ -140,6 +142,19 @@ class WorkerRole(ABC):
     def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
         """Accepted effort values for target on route, or None when not advertised."""
         return None
+
+    def login_status(
+        self,
+        route: RouteEnv,
+        environ: Mapping[str, str],
+        route_key: str | None = None,
+    ) -> LoginState:
+        """Whether the worker would authenticate locally, where the harness can tell."""
+        return "unknown"
+
+    def sandbox_requirements(self, platform: str) -> tuple[str, ...]:
+        """Binaries the sandbox needs on platform, beyond the harness binary."""
+        return ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -186,6 +201,10 @@ class Harness(ABC):
     name: str
     worker: WorkerRole
     orchestrator: OrchestratorRole
+
+    def binary(self, environ: Mapping[str, str]) -> str:
+        """The executable to resolve on PATH, or an empty string when there is none."""
+        return ""
 
     @abstractmethod
     def version(self) -> str: ...

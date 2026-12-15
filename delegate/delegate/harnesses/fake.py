@@ -71,6 +71,8 @@ SESSION_ENV = "DG_FAKE_SESSION"
 INBOX_ENV = "DG_FAKE_INBOX"
 META_SESSION = "dg.fake/session"
 KEY_ENV = "DG_FAKE_API_KEY"
+DROPPED_KEY_ENV = "DG_FAKE_UNPASSED_KEY"
+BINARY_ENV = "DG_FAKE_BINARY"
 SESSIONS_OPTION = "sessions"
 STEER_OPTION = "steer"
 EFFORTS_OPTION = "efforts"
@@ -203,6 +205,7 @@ class FakeWorker(WorkerRole):
     option_names = frozenset({SESSIONS_OPTION, STEER_OPTION, EFFORTS_OPTION})
 
     credential_env = (KEY_ENV,)
+    credential_names = (KEY_ENV, DROPPED_KEY_ENV)
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:
@@ -295,6 +298,10 @@ class FakeHarness(Harness):
     name = NAME
     worker = FakeWorker()
     orchestrator = FakeOrchestrator()
+
+    @override
+    def binary(self, environ: Mapping[str, str]) -> str:
+        return environ.get(BINARY_ENV) or sys.executable
 
     @override
     def version(self) -> str:

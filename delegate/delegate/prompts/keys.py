@@ -50,6 +50,11 @@ class PromptKey(StrEnum):
     TOOL_ERROR = "tool_error"
     TOOL_WAIT_ADVICE = "tool_wait_advice"
     MODELS_UNLISTED = "models_unlisted"
+    DOCTOR_ROW = "doctor_row"
+    DOCTOR_HARNESS = "doctor_harness"
+    DOCTOR_NEXT = "doctor_next"
+    NEXT_DOCTOR = "next_doctor"
+    NEXT_DOCTOR_ROUTE = "next_doctor_route"
     EARLIER_REPORT = "earlier_report"
     EARLIER_REPORT_TOOL = "earlier_report_tool"
     NEXT_EARLIER = "next_earlier"
@@ -75,6 +80,7 @@ Command = Literal[
     "stats",
     "skills",
     "config",
+    "doctor",
     "hook",
 ]
 COMMANDS: tuple[Command, ...] = get_args(Command)
@@ -164,6 +170,23 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
     PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
+    PromptKey.DOCTOR_ROW: frozenset(
+        {
+            "target",
+            "harness",
+            "status",
+            "config",
+            "binary",
+            "login",
+            "route",
+            "sandbox",
+            "credentials",
+        }
+    ),
+    PromptKey.DOCTOR_HARNESS: frozenset({"harness", "path", "version"}),
+    PromptKey.DOCTOR_NEXT: frozenset({"next"}),
+    PromptKey.NEXT_DOCTOR: frozenset({"target"}),
+    PromptKey.NEXT_DOCTOR_ROUTE: frozenset({"route"}),
     PromptKey.EARLIER_REPORT: frozenset({"task_id"}),
     PromptKey.EARLIER_REPORT_TOOL: frozenset({"task_id"}),
     PromptKey.NEXT_EARLIER: frozenset({"task_id"}),

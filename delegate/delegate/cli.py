@@ -22,11 +22,12 @@ from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
-    from delegate.config import Config
+    from delegate.config import Config, ConfigIssue, RouteConfig, Target
     from delegate.delegate import Bucket, Services
-    from delegate.harnesses.base import Harnesses
+    from delegate.harnesses.base import Harness, Harnesses, WorkerRole
     from delegate.machine import Sent
     from delegate.model import Owner, Task
+    from delegate.routes.base import Route
     from delegate.store import Store
     from delegate.types import Approval, Question, TaskId
     from delegate.usage import UsageTotals
@@ -36,6 +37,7 @@ SUPERVISE = "supervise"
 ROLES = ("implementation", "research", "review", "design", "test", "general")
 VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once", "deny": "deny"}
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+DOCTOR_PROBE_TIMEOUT_S = 15.0
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = range(6)
 USAGE_KINDS = (
     "bad_arguments",
@@ -91,6 +93,36 @@ class Outcome:
     envelope: Mapping[str, object]
     text: str
     code: int = EXIT_OK
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DoctorBinary:
+    name: str
+    path: str | None
+    version: str
+    state: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DoctorRoute:
+    name: str
+    state: str
+    detail: str
+    next: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DoctorSandbox:
+    state: str
+    binaries: tuple[str, ...]
+    missing: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DoctorCredential:
+    name: str
+    passed: bool
+    via: str | None
 
 
 def run(awaitable: Coroutine[object, object, Result]) -> Result:
@@ -218,6 +250,8 @@ def build_parser() -> argparse.ArgumentParser:
     gc.add_argument("--older-than")
     gc.add_argument("--scratch", action="store_true")
     add("config").add_argument("action", choices=("check",), nargs="?")
+    doctor = add("doctor")
+    doctor.add_argument("targets", nargs="*")
     hook = add("hook")
     hook.add_argument("harness")
     hook.add_argument("event")
@@ -1420,6 +1454,361 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
     return replace(failed, envelope={**failed.envelope, "issues": found})
 
 
+def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    """Check targets and installed harnesses without starting a worker."""
+    import asyncio
+    import shutil
+
+    from delegate import registry
+    from delegate.config import NATIVE_ROUTE
+    from delegate.delegate import config_issues
+    from delegate.prompts.render import render, render_issue
+    from delegate.routes.base import RouteDown, RouteEnv
+
+    prompts_dir = ctx.config.prompts_dir
+    issues = config_issues(ctx.config, ctx.harnesses)
+    unavailable = {
+        where.removeprefix("targets."): detail
+        for where, detail in ctx.config.unavailable.items()
+        if where.startswith("targets.")
+    }
+    known = sorted({*ctx.config.targets, *unavailable})
+    if args.targets:
+        missing = [name for name in args.targets if name not in known]
+        if missing:
+            return Refusal(
+                kind="unknown_target",
+                fields={"target": missing[0], "targets": ", ".join(known)},
+            )
+        selected = list(dict.fromkeys(args.targets))
+    else:
+        selected = known
+    routes = registry.routes(ctx.config, ctx.environ)
+    next_config = render(
+        PromptKey.NEXT_CONFIG_CHECK, audience_harness=None, prompts_dir=prompts_dir
+    )
+
+    def target_issues(name: str) -> tuple[ConfigIssue, ...]:
+        prefix = f"targets.{name}"
+        return tuple(
+            issue
+            for issue in issues
+            if issue.where == prefix or issue.where.startswith(prefix + ".")
+        )
+
+    async def binary_probe(harness: Harness | None) -> DoctorBinary:
+        if harness is None:
+            return DoctorBinary(name="", path=None, version="", state="unknown")
+        try:
+            executable = harness.binary(ctx.environ)
+        except Exception:
+            return DoctorBinary(name="", path=None, version="", state="unknown")
+        if not executable:
+            return DoctorBinary(name="", path=None, version="", state="unknown")
+
+        def resolve() -> tuple[str | None, str]:
+            path = shutil.which(executable, path=ctx.environ.get("PATH"))
+            return path, harness.version() if path is not None else ""
+
+        try:
+            path, version = await asyncio.wait_for(
+                asyncio.to_thread(resolve), DOCTOR_PROBE_TIMEOUT_S
+            )
+        except Exception:
+            return DoctorBinary(name=executable, path=None, version="", state="unknown")
+        return DoctorBinary(
+            name=executable,
+            path=path,
+            version=version,
+            state="ok" if path is not None else "missing",
+        )
+
+    async def login_probe(
+        worker: WorkerRole | None, route_env: RouteEnv, route_key: str | None
+    ) -> str:
+        if worker is None:
+            return "unknown"
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(worker.login_status, route_env, ctx.environ, route_key),
+                DOCTOR_PROBE_TIMEOUT_S,
+            )
+        except Exception:
+            return "unknown"
+
+    async def route_probe(
+        name: str, route: Route | None, configured: RouteConfig | None
+    ) -> DoctorRoute:
+        if route is None:
+            return DoctorRoute(name=name, state="unknown", detail="", next="")
+        key_env = configured.key_env if configured is not None else None
+        if configured is not None and configured.kind == "gemini-translator" and key_env is None:
+            return DoctorRoute(name=name, state="missing", detail="key_env", next=next_config)
+        if key_env is not None and not ctx.environ.get(key_env):
+            return DoctorRoute(name=name, state="missing", detail=key_env, next=next_config)
+        try:
+            await asyncio.wait_for(route.health(), DOCTOR_PROBE_TIMEOUT_S)
+        except RouteDown:
+            started = render(
+                PromptKey.NEXT_DOCTOR_ROUTE,
+                audience_harness=None,
+                prompts_dir=prompts_dir,
+                route=name,
+            )
+            return DoctorRoute(name=name, state="down", detail="", next=started)
+        except Exception as error:
+            return DoctorRoute(
+                name=name, state="error", detail=type(error).__name__, next=next_config
+            )
+        return DoctorRoute(name=name, state="ok", detail="", next="")
+
+    async def sandbox_probe(worker: WorkerRole | None) -> DoctorSandbox:
+        if worker is None:
+            return DoctorSandbox(state="unknown", binaries=(), missing=())
+        try:
+            requirements = worker.sandbox_requirements(sys.platform)
+        except Exception:
+            return DoctorSandbox(state="unknown", binaries=(), missing=())
+        if not requirements:
+            return DoctorSandbox(state="ok", binaries=(), missing=())
+
+        def resolve() -> tuple[str, ...]:
+            return tuple(
+                binary
+                for binary in requirements
+                if shutil.which(binary, path=ctx.environ.get("PATH")) is None
+            )
+
+        try:
+            missing = await asyncio.wait_for(asyncio.to_thread(resolve), DOCTOR_PROBE_TIMEOUT_S)
+        except Exception:
+            return DoctorSandbox(state="unknown", binaries=tuple(requirements), missing=())
+        return DoctorSandbox(
+            state="missing" if missing else "ok",
+            binaries=tuple(requirements),
+            missing=missing,
+        )
+
+    def credential_rows(
+        worker: WorkerRole | None, configured: RouteConfig | None, route_env: RouteEnv
+    ) -> tuple[tuple[DoctorCredential, ...], str]:
+        rows: list[DoctorCredential] = []
+        parts: list[str] = []
+        if worker is None:
+            return (), "-"
+        for variable in worker.credential_names:
+            if variable not in ctx.environ:
+                continue
+            if variable in worker.credential_env:
+                via: str | None = "credential_env"
+            elif (configured is not None and configured.key_env == variable) or (
+                variable in route_env.env
+            ):
+                via = "route"
+            else:
+                via = None
+            rows.append(DoctorCredential(name=variable, passed=via is not None, via=via))
+            parts.append(
+                f"{variable}=passed:via={via}" if via is not None else f"{variable}=dropped"
+            )
+        return tuple(rows), ", ".join(parts) or "-"
+
+    def binary_text(binary: DoctorBinary) -> str:
+        if not binary.name:
+            return "-"
+        return (
+            f"{binary.name} path={binary.path or '-'} "
+            f"version={binary.version or '-'} state={binary.state}"
+        )
+
+    def route_text(route: DoctorRoute) -> str:
+        text = f"{route.name or '-'} state={route.state}"
+        return f"{text} detail={route.detail}" if route.detail else text
+
+    def sandbox_text(sandbox: DoctorSandbox) -> str:
+        binaries = ", ".join(sandbox.binaries) or "-"
+        return f"state={sandbox.state} binaries={binaries}"
+
+    def target_row(
+        name: str,
+        target: Target | None,
+        harness: Harness | None,
+        binary: DoctorBinary,
+        login: str,
+        route: DoctorRoute,
+        sandbox: DoctorSandbox,
+        credentials: tuple[DoctorCredential, ...],
+        credentials_text: str,
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        found = target_issues(name)
+        rendered = [
+            {
+                "kind": issue.kind,
+                "where": issue.where,
+                "message": render_issue(issue, audience_harness=None, prompts_dir=prompts_dir),
+            }
+            for issue in found
+        ]
+        problems: list[str] = []
+        if found:
+            problems.append("config")
+        if target is not None and harness is not None:
+            if binary.state == "missing":
+                problems.append("binary")
+            if route.state != "ok":
+                problems.append("route")
+            if sandbox.state == "missing":
+                problems.append("sandbox")
+            if login == "logged_out" and target.route == NATIVE_ROUTE:
+                problems.append("login")
+        status = problems[0] if problems else "ready"
+        ready = not problems
+        next_hint = route.next or ("" if ready else next_config)
+        harness_name = target.harness if target is not None else None
+        row = {
+            "name": name,
+            "harness": harness_name,
+            "model": target.model if target is not None else None,
+            "ready": ready,
+            "status": status,
+            "config": rendered,
+            "binary": asdict(binary),
+            "login": login,
+            "route": asdict(route),
+            "sandbox": asdict(sandbox),
+            "credentials": [asdict(credential) for credential in credentials],
+            "next": next_hint,
+        }
+        fields = {
+            "target": name,
+            "harness": harness_name or "-",
+            "status": status,
+            "config": "; ".join(str(issue["message"]) for issue in rendered) or "-",
+            "binary": binary_text(binary),
+            "login": login,
+            "route": route_text(route),
+            "sandbox": sandbox_text(sandbox),
+            "credentials": credentials_text,
+        }
+        return row, fields
+
+    async def probe_target(
+        name: str, target: Target | None
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        harness = ctx.harnesses.get(target.harness) if target is not None else None
+        route_name = target.route if target is not None else ""
+        route = routes.get(route_name) if target is not None else None
+        configured = ctx.config.routes.get(route_name) if target is not None else None
+        route_env = RouteEnv()
+        if target is not None and route is not None:
+            try:
+                route_env = route.env(target)
+            except RouteDown:
+                route_env = RouteEnv()
+        worker = harness.worker if harness is not None else None
+        async with asyncio.TaskGroup() as group:
+            binary_task = group.create_task(binary_probe(harness))
+            login_task = group.create_task(
+                login_probe(
+                    worker,
+                    route_env,
+                    configured.key_env if configured is not None else None,
+                )
+            )
+            route_task = group.create_task(route_probe(route_name, route, configured))
+            sandbox_task = group.create_task(sandbox_probe(worker))
+        binary = binary_task.result()
+        login = login_task.result()
+        route_result = route_task.result()
+        sandbox = sandbox_task.result()
+        credentials, credentials_text = credential_rows(worker, configured, route_env)
+        return target_row(
+            name,
+            target,
+            harness,
+            binary,
+            login,
+            route_result,
+            sandbox,
+            credentials,
+            credentials_text,
+        )
+
+    async def harness_probe(harness: Harness) -> dict[str, object] | None:
+        binary = await binary_probe(harness)
+        if binary.path is None:
+            return None
+        return {"harness": harness.name, "binary": binary.path, "version": binary.version}
+
+    async def probe_all() -> tuple[
+        list[tuple[dict[str, object], dict[str, object]]], list[dict[str, object]]
+    ]:
+        used = {target.harness for target in ctx.config.targets.values()}
+        async with asyncio.TaskGroup() as group:
+            target_tasks = {
+                name: group.create_task(probe_target(name, ctx.config.targets.get(name)))
+                for name in selected
+            }
+            harness_tasks = {
+                name: group.create_task(harness_probe(harness))
+                for name, harness in ctx.harnesses.items()
+                if name not in used
+            }
+        rows = [target_tasks[name].result() for name in selected]
+        harness_rows = [
+            row
+            for name in sorted(harness_tasks)
+            if (row := harness_tasks[name].result()) is not None
+        ]
+        return rows, harness_rows
+
+    rows, harness_rows = run(probe_all())
+    targets = [row for row, _ in rows]
+    lines = [
+        render(PromptKey.DOCTOR_ROW, audience_harness=None, prompts_dir=prompts_dir, **fields)
+        for _, fields in rows
+    ]
+    lines += [
+        render(
+            PromptKey.DOCTOR_HARNESS,
+            audience_harness=None,
+            prompts_dir=prompts_dir,
+            harness=row["harness"],
+            path=row["binary"],
+            version=row["version"],
+        )
+        for row in harness_rows
+    ]
+    route_next = next(
+        (str(row["next"]) for row in targets if row["status"] == "route" and row["next"]),
+        "",
+    )
+    ready = [str(row["name"]) for row in targets if row["ready"]]
+    if route_next:
+        after = route_next
+    elif any(not row["ready"] for row in targets):
+        after = next_config
+    elif ready:
+        after = render(
+            PromptKey.NEXT_DOCTOR,
+            audience_harness=None,
+            prompts_dir=prompts_dir,
+            target=ready[0],
+        )
+    else:
+        after = next_config
+    lines.append(
+        render(PromptKey.DOCTOR_NEXT, audience_harness=None, prompts_dir=prompts_dir, next=after)
+    )
+    ok = all(bool(row["ready"]) for row in targets)
+    code = EXIT_OK if ok else EXIT_FAILED
+    return Outcome(
+        envelope={"ok": ok, "targets": targets, "harnesses": harness_rows, "next": after},
+        text="\n".join(lines),
+        code=code,
+    )
+
+
 def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     """Start or stop a configured route's translator, which records its pid and port."""
     from delegate import registry
@@ -1536,6 +1925,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "stats": stats_command,
     "gc": gc_command,
     "route": route_command,
+    "doctor": doctor_command,
     "hook": hook_command,
     "mcp": mcp_command,
 }
