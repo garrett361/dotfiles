@@ -282,3 +282,23 @@ def test_active_event_history_reads_only_tail(
     assert events[-1]["text"] == "progress"
     assert sizes and all(0 < size <= 65536 for size in sizes)
     assert len(events) < 1000
+
+
+@pytest.mark.parametrize("value", ["0.0005", "0", "inf"])
+@pytest.mark.parametrize("section", ["limits", "targets.worker"])
+def test_stall_interval_accepts_every_positive_finite_value(
+    tmp_path: Path, value: str, section: str
+) -> None:
+    from delegate.config import check_config
+
+    path = tmp_path / "config.toml"
+    target = 'harness = "fake"\nmodel = "scripted"\n' if section != "limits" else ""
+    path.write_text(f"[{section}]\nstall_s = {value}\n{target}")
+    config, issues = check_config(path, environ={})
+    if value == "0.0005":
+        assert config is not None
+        assert not issues
+    else:
+        assert any(
+            issue.where == f"{section}.stall_s" and value in issue.detail for issue in issues
+        )

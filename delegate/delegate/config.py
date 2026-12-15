@@ -204,17 +204,19 @@ def check_config(
             ) and not valid_endpoint(route.upstream):
                 issues.append(ConfigIssue(kind="invalid_value", where=f"routes.{name}.upstream"))
 
-        for name, target in config.targets.items():
-            if target.stall_s is not None and (
-                not math.isfinite(target.stall_s) or target.stall_s <= 0
-            ):
-                issues.append(ConfigIssue(kind="invalid_value", where=f"targets.{name}.stall_s"))
+        intervals = {"limits.stall_s": config.limits.stall_s} | {
+            f"targets.{name}.stall_s": target.stall_s
+            for name, target in config.targets.items()
+            if target.stall_s is not None
+        }
+        for where, interval in intervals.items():
+            if not math.isfinite(interval) or interval <= 0:
+                issues.append(ConfigIssue(kind="invalid_value", where=where, detail=str(interval)))
 
         for name, minimum in (
             ("max_depth", 1),
             ("max_running", 1),
             ("idle_close_s", 0),
-            ("stall_s", 0.001),
             ("result_budget_bytes", 1),
             ("max_cost_usd", 0),
         ):
