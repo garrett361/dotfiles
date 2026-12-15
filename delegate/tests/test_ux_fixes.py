@@ -389,3 +389,27 @@ def test_rejected_steer_persists_queued_prompt(world: World) -> None:
 
     asyncio.run(scenario())
     assert store.prompt(queued.id) == command.text
+
+
+def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
+    import json
+
+    world.configure("max_running = 1")
+    first = world.orchestrator()
+    old = []
+    for _ in range(2):
+        task_id = first.delegate("@say old")
+        world.settled(task_id)
+        old.append(task_id)
+    first.kill()
+    assert world.all_gone()
+    second = world.orchestrator()
+    calls = {second.background("send", task_id, input="@gate") for task_id in old}
+    world.until(lambda: sum(row.get("background") in calls for row in second.inbox()) == 2)
+    results = [
+        json.loads(row["stdout"]) for row in second.inbox() if row.get("background") in calls
+    ]
+    assert sum(result.get("delivery") == "started" for result in results) == 1, results
+    assert sum(result.get("error", {}).get("kind") == "running_limit" for result in results) == 1, (
+        results
+    )

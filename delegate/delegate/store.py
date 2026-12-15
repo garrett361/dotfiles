@@ -347,9 +347,9 @@ class Store:
         return [proc_adapter().validate_json(line) for line in path.read_text().splitlines()]
 
     @contextlib.contextmanager
-    def lock(self, owner: Owner) -> Generator[None, None, None]:
+    def lock(self, owner: Owner, *, admission: bool = False) -> Generator[None, None, None]:
         """Hold the owner's file lock; lose_if_dead and claim_request require it, not reentrant."""
-        key = owner_key(owner)
+        key = owner_key(owner) + ("-admission" if admission else "")
         if self.held.get(key) == threading.get_ident():
             raise LockHeld(key)
         fd = os.open(self.locks_dir / f"{key}.lock", os.O_RDWR | os.O_CREAT, OWNER_ONLY)

@@ -385,7 +385,7 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
             kind="skill_unavailable", fields={"skill": missing[0], "harness": harness.name}
         )
     root = root_owner(store, owner)
-    with tree_locks(store, root, owner):
+    with store.lock(root, admission=True), tree_locks(store, root, owner):
         thread_id, task_id = store.new_thread_id(), store.new_task_id()
         if req.request_id is not None:
             earlier = store.claim_request(owner, req.request_id, task_id)
@@ -713,11 +713,9 @@ async def send(
     )
     if owner is not None and owner_key(owner) != owner_key(thread.owner) and not resumable:
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
+    if owner is not None and owner_key(owner) != owner_key(thread.owner):
+        return await asyncio.to_thread(adopt_and_send, task, thread, text, mode, owner, services)
     task = settle_lost(store, task)
-    adopted = await adopt(store, thread, owner, config.limits)
-    if isinstance(adopted, Refusal):
-        return adopted
-    thread = adopted
     if owner is not None:
         text = render_brief(
             "general",
@@ -731,6 +729,18 @@ async def send(
         store, task, SendRequest(text=text, mode=mode), resume=spawn if resumable else None
     )
     return outcome(store, task, reply)
+
+
+def adopt_and_send(
+    task: Task, thread: Thread, text: str, mode: SendMode, owner: Owner, services: Services
+) -> Sent | Task | Refusal:
+    store = services.store
+    root = root_owner(store, owner)
+    with store.lock(root, admission=True):
+        adopted = adopt_locked(store, thread, owner, services.config.limits)
+        if isinstance(adopted, Refusal):
+            return adopted
+        return asyncio.run(send(task.id, text, mode, owner=owner, services=services))
 
 
 def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal:
