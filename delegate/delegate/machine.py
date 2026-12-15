@@ -140,6 +140,7 @@ class DependenciesReady:
     task_id: TaskId
     text: str
     now: float
+    unsuccessful_inputs: tuple[TaskId, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -458,14 +459,16 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return attach(state, wait)
         case "ended", _:
             return state, ()
-        case "dependencies", DependenciesReady(task_id=task_id, text=text, now=now) if (
+        case "dependencies", DependenciesReady(task_id=task_id, text=text, now=now) as ready if (
             task_id == state.task.id
         ):
-            return reopen(
-                state,
+            updated = replace(state.task, unsuccessful_inputs=ready.unsuccessful_inputs)
+            after, effects = reopen(
+                replace(state, task=updated),
                 SendCmd(call=None, text=text, mode="queue", now=now, new_task_id=task_id),
                 caps,
             )
+            return after, (*recorded(state.task, updated), *effects)
         case _, DependenciesReady():
             return state, ()
         case "dependencies", SendCmd() as send:

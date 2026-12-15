@@ -855,7 +855,15 @@ def waiting_inputs(ctx: Context, task: Task) -> tuple[TaskId, ...]:
 
 def task_status(ctx: Context, task: Task) -> str:
     inputs = waiting_inputs(ctx, task)
-    return say(ctx, PromptKey.WAITING_INPUTS, tasks=", ".join(inputs)) if inputs else task.status
+    if inputs:
+        return say(ctx, PromptKey.WAITING_INPUTS, tasks=", ".join(inputs))
+    if task.unsuccessful_inputs:
+        return (
+            task.status
+            + " "
+            + say(ctx, PromptKey.UNSUCCESSFUL_INPUTS, tasks=", ".join(task.unsuccessful_inputs))
+        )
+    return task.status
 
 
 def silence(ctx: Context, task: Task) -> str:
@@ -1110,6 +1118,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "pinned_mode": thread.target.mode,
             "status": task.status,
             "waiting_inputs": list(waiting_inputs(ctx, task)),
+            "unsuccessful_inputs": list(task.unsuccessful_inputs),
             "silent": silence(ctx, task),
             "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
             "age_s": round(now - task.created),

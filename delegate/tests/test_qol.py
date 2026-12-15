@@ -136,6 +136,9 @@ def test_reducer_waits_for_settled_inputs_and_writes_manifest(world: World) -> N
     owner.dg("cancel", second)
     world.until(lambda: any(row.get("background") == pending for row in owner.inbox()))
     assert world.task(reducer).result == "reduced"
+    details = owner.dg("status", reducer)
+    assert details.json["task"]["unsuccessful_inputs"] == [second]
+    assert f"unsuccessful inputs: {second}" in owner.dg("status", reducer, json_output=False).stdout
     assert world.settled(follow.json["task_id"]).result == "followup"
     assert (world.store.scratch(reducer) / "checked").read_text() == "ready"
     folder = world.store.scratch(reducer) / "inputs"

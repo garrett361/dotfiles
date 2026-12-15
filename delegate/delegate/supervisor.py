@@ -766,7 +766,16 @@ class Shell:
                 prompts_dir=self.deps.config.prompts_dir,
                 folder=str(folder),
             )
-        await self.inputs.put(DependenciesReady(task_id=task.id, text=text, now=self.deps.clock()))
+        await self.inputs.put(
+            DependenciesReady(
+                task_id=task.id,
+                text=text,
+                now=self.deps.clock(),
+                unsuccessful_inputs=tuple(
+                    source.id for source in inputs if source.status != "completed"
+                ),
+            )
+        )
 
     async def tick(self) -> None:
         limits = self.thread.limits

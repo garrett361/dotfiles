@@ -93,6 +93,7 @@ class Task:
     finished_at: float | None = None
     timeout_s: float | None = None
     after: tuple[TaskId, ...] = ()
+    unsuccessful_inputs: tuple[TaskId, ...] = ()
     seen_requests: tuple[tuple[str, str], ...] = ()
     last_event_at: float | None = None
     stall_at: float | None = None

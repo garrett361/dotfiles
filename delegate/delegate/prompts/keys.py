@@ -32,6 +32,7 @@ class PromptKey(StrEnum):
     ERROR = "error"
     NEXT_CONFIG_HELP = "next_config_help"
     NEXT_CONFIG_CHECK = "next_config_check"
+    UNSUCCESSFUL_INPUTS = "unsuccessful_inputs"
     WAITING_INPUTS = "waiting_inputs"
     REDUCER_INPUTS = "reducer_inputs"
     NEXT_WAIT = "next_wait"
@@ -140,6 +141,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.NEXT_CONFIG_HELP: frozenset(),
     PromptKey.NEXT_CONFIG_CHECK: frozenset(),
+    PromptKey.UNSUCCESSFUL_INPUTS: frozenset({"tasks"}),
     PromptKey.WAITING_INPUTS: frozenset({"tasks"}),
     PromptKey.REDUCER_INPUTS: frozenset({"folder"}),
     PromptKey.NEXT_WAIT: frozenset({"task_ids"}),
