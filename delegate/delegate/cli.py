@@ -1522,6 +1522,11 @@ def main(argv: list[str] | None = None) -> int:
     from delegate.store import UnsupportedVersion
 
     args_list = sys.argv[1:] if argv is None else argv
+    args_list = list(args_list)
+    for index in range(len(args_list) - 2, -1, -1):
+        value = args_list[index + 1]
+        if args_list[index] == "--messages" and value.startswith("-") and value[1:2].isdigit():
+            args_list[index : index + 2] = [f"--messages={value}"]
     as_json = "--json" in args_list
     try:
         if args_list[:1] == [SUPERVISE]:

@@ -247,3 +247,5 @@ Upstream service-error banners fail the task with a retry hint instead of consum
 Background continuations preserve the preceding report alongside their final response, so an acknowledgement cannot hide completed work. See `dg status --help` for inspecting results and messages.
 
 Reducer status identifies pending input tasks while waiting and records unsuccessful inputs supplied when execution began. See `dg status --help` and `dg ls --help`.
+
+Message inspection accepts negative slices for reading recent messages; see `dg status --help`.

@@ -158,3 +158,13 @@ def test_dg_fake_replaces_the_real_harnesses_unless_it_names_them(tmp_path: Path
     assert set(registry.harnesses(state)) == {"claude", "codex", "agy", "prime-agent"}
     assert set(registry.harnesses({**state, "DG_FAKE": "1"})) == {"fake"}
     assert set(registry.harnesses({**state, "DG_FAKE": "agy,codex"})) == {"fake", "agy", "codex"}
+
+
+def test_negative_message_slice_separated_from_option(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id = plain_shell.orchestrator().delegate("@say first\n@say second")
+    plain_shell.settled(task_id)
+    code, envelope = run_main(["status", task_id, "--messages", "-3:"], capsys, monkeypatch)
+    assert code == 0
+    assert envelope["messages"] == ["first", "second", "second"]
