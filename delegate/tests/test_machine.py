@@ -847,7 +847,8 @@ SAMPLE_INPUTS: list[Input] = [
     A1,
     ended(),
     ended("t0"),
-    HarnessFailed(kind="crashed"),
+    HarnessFailed(kind="crashed", reset_at=1.0),
+    HarnessFailed(kind="usage_limit", reset_at=1.0),
     reply(ANSWER_Q1),
     reply(ALLOW_P1),
     CancelCmd(call=CALL),
@@ -863,6 +864,10 @@ SAMPLE_INPUTS: list[Input] = [
 
 def consistent(state: ThreadState) -> bool:
     task = state.task
+    if (task.failure is not None and task.status != "failed") or (
+        task.reset_at is not None and task.failure != "usage_limit"
+    ):
+        return False
     match state.phase:
         case "opening":
             return task.status == "starting" and bool(state.queue)
