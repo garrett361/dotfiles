@@ -196,3 +196,29 @@ def test_price_fetch_does_not_block_shell_input(
                 release.set()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_usage_skips_unreadable_threads(world: World, corrupt: bool) -> None:
+    owner = world.orchestrator()
+    good = owner.delegate("@usage 100 50")
+    broken = owner.delegate("@usage 200 50")
+    for task_id in (good, broken):
+        world.settled(task_id)
+        owner.dg("close", task_id)
+    thread_id = world.task(broken).thread_id
+    path = world.store.thread_dir(thread_id) / "thread.json"
+    saved = path.read_text()
+    if corrupt:
+        path.write_text("{")
+    else:
+        path.unlink()
+    try:
+        for command in (("usage", "--session"), ("usage",), ("ls",)):
+            result = owner.dg(*command)
+            assert result.code == 0, result.stderr
+            assert broken in result.json["unreadable"]
+            if command[0] == "usage":
+                assert result.json["total"]["input_tokens"] == 100
+    finally:
+        path.write_text(saved)

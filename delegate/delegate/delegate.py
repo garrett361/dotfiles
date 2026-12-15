@@ -1307,17 +1307,34 @@ def group_members(store: Store, owner: Owner | None, name: str) -> tuple[TaskId,
         return Refusal(kind="bad_arguments", fields={"detail": name})
 
 
+def readable_tasks(store: Store) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
+    listing = store.tasks()
+    entries = []
+    unreadable = list(listing.unreadable)
+    for task in listing.tasks:
+        try:
+            thread = store.thread(task.thread_id)
+            root_owner(store, thread.owner)
+        except (NotFound, Corrupt):
+            unreadable.append(task.id)
+        else:
+            entries.append((task, thread))
+    return entries, tuple(unreadable)
+
+
 def listed(
     store: Store, owner: Owner | None, members: tuple[TaskId, ...] | None = None
 ) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
     """Tasks newest first with their threads: the owner's tree, or every one without an owner."""
-    listing = store.tasks()
-    tasks = listing.tasks if owner is None else tree(store, root_owner(store, owner))
-    tasks = [task for task in tasks if members is None or task.id in members]
-    ordered = sorted(tasks, key=lambda task: task.created, reverse=True)
-    return [
-        (settle_lost(store, task), store.thread(task.thread_id)) for task in ordered
-    ], listing.unreadable
+    entries, unreadable = readable_tasks(store)
+    key = None if owner is None else owner_key(root_owner(store, owner))
+    selected = [
+        (settle_lost(store, task), thread)
+        for task, thread in entries
+        if (members is None or task.id in members)
+        and (key is None or owner_key(root_owner(store, thread.owner)) == key)
+    ]
+    return sorted(selected, key=lambda entry: entry[0].created, reverse=True), unreadable
 
 
 def clear_scratch(store: Store) -> list[TaskId]:

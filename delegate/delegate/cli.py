@@ -1065,12 +1065,13 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import root_owner, usage
+    from delegate.delegate import readable_tasks, root_owner, usage
 
     owner = None if args.all else agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
+    readable, unreadable = readable_tasks(ctx.store)
     if args.session:
         if owner is None:
             return Refusal(kind="bad_arguments", fields={"detail": "--session"})
@@ -1079,9 +1080,8 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             return Refusal(kind="bad_arguments", fields={"detail": "--session"})
         members = tuple(
             task.id
-            for task in ctx.store.tasks().tasks
-            if (found := root_owner(ctx.store, ctx.store.thread(task.thread_id).owner)).harness
-            == root.harness
+            for task, thread in readable
+            if (found := root_owner(ctx.store, thread.owner)).harness == root.harness
             and found.session == root.session
         )
         owner = None
@@ -1096,6 +1096,7 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "ok": True,
         "total": bucket_json(total),
         "buckets": [bucket_json(bucket) for bucket in buckets],
+        "unreadable": list(unreadable),
     }
     return Outcome(envelope=envelope, text="\n".join(lines))
 
