@@ -180,7 +180,8 @@ def test_group_digest_selects_structured_fields(world: World) -> None:
     world.settled(task_id)
     digest = owner.dg("ls", "--group", "digest", "--fields", "score", json_output=False)
     assert digest.code == 0, digest
-    assert digest.stdout.splitlines()[0] == str(world.store.group_folder("digest"))
+    group_owner = world.store.thread(world.task(task_id).thread_id).owner
+    assert digest.stdout.splitlines()[0] == str(world.store.group_folder(group_owner, "digest"))
     assert len(digest.stdout.strip().splitlines()) == 2
     assert "score=3" in digest.stdout
     assert "completed" in digest.stdout

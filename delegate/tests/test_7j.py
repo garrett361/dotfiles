@@ -39,12 +39,13 @@ def test_group_scratch_folder(world: World, monkeypatch: pytest.MonkeyPatch) -> 
     from test_failure_paths import in_process
 
     from delegate.cli import Context, Outcome, build_parser, context, ls_command
+    from delegate.store import owner_key
 
     store, _, task = in_process(world, "unused", lambda: 1.0)
     owner = store.thread(task.thread_id).owner
     with store.lock(owner):
         store.join_group(owner, "batch", task.id)
-    expected = store.root / "groups" / "batch" / task.id
+    expected = store.root / "groups" / owner_key(owner) / "batch" / task.id
     assert store.scratch(task.id).resolve() == expected
     assert expected.is_dir()
     monkeypatch.setattr("delegate.cli.agent_owner", lambda _: owner)

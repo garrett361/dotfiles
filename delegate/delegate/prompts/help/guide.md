@@ -13,7 +13,7 @@ Delegation workflow.
 
 A target's effort is its default; --effort overrides it while keeping the target's note. A configured mode pins the target's runtime mode; otherwise it inherits the orchestrator's mode within configured limits. Check effective_mode in capabilities.
 
-For isolated work, make a git worktree or archive yourself and pass `--cwd`. For fan-out, use `dg delegate T1 T2 --group G --output-schema SCHEMA`, then a reducer with `dg delegate TARGET --after ID1,ID2`, which receives its inputs' results. Group scratch lives at `groups/G/ID/` under the state directory, with its parent available for shared files; `dg ls --group G` prints that folder. Read the digest with `dg ls --group G --fields F`; `--fields F` picks fields of the output schema.
+For isolated work, make a git worktree or archive yourself and pass `--cwd`. For fan-out, use `dg delegate T1 T2 --group G --output-schema SCHEMA`, then a reducer with `dg delegate TARGET --after ID1,ID2`, which receives its inputs' results. Group scratch lives at `groups/OWNER/G/ID/` under the state directory, one group folder per orchestrator, with its parent available for shared files; `dg ls --group G` prints that folder. Read the digest with `dg ls --group G --fields F`; `--fields F` picks fields of the output schema.
 
 `dg status ID` shows a task; `dg cancel ID` stops it.
 

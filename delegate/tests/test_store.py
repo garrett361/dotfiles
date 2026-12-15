@@ -395,3 +395,32 @@ def test_events_append_as_typed_json_lines(store: Store) -> None:
 def test_the_state_directory_comes_from_the_environment_or_the_default(tmp_path: Path) -> None:
     assert state_dir({"DG_STATE_DIR": str(tmp_path)}) == tmp_path
     assert state_dir({}) == Path("~/.local/state/delegate").expanduser()
+
+
+def test_groups_of_the_same_name_keep_each_orchestrators_files_apart(store: Store) -> None:
+    first, second = owner(51122), owner(51123)
+    folders = []
+    for by in (first, second):
+        task = created(store, by=by)
+        with store.lock(by):
+            store.join_group(by, "notes", task.id)
+        scratch = store.scratch(task.id)
+        assert scratch.name == task.id and scratch.is_dir()
+        (scratch.parent / "mean.md").write_text(f"written for {by.proc.pid}")
+        folders.append(scratch.parent)
+    assert folders[0] != folders[1]
+    assert [(folder / "mean.md").read_text() for folder in folders] == [
+        "written for 51122",
+        "written for 51123",
+    ]
+
+
+def test_metrics_name_the_group_of_an_owner_scoped_folder(store: Store) -> None:
+    from delegate.metrics import Recorder
+
+    by = owner()
+    task = created(store, by=by)
+    with store.lock(by):
+        store.join_group(by, "neon notes", task.id)
+    recorder = Recorder(store.root / "metrics", store, store.thread(task.thread_id), "1", None)
+    assert recorder.common(task, 1.0, 2.0)["group"] == "neon notes"

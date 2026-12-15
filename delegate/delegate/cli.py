@@ -1132,9 +1132,9 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         }
         for task, thread in entries
     ]
-    if members is not None:
+    if members is not None and owner is not None:
         keys = args.fields.split(",") if args.fields is not None else []
-        folder = str(ctx.store.group_folder(args.group))
+        folder = str(ctx.store.group_folder(owner, args.group))
         lines = [folder]
         for row, (task, _thread) in zip(rows, entries, strict=True):
             selected = {key: bounded_field((task.result_json or {}).get(key)) for key in keys}

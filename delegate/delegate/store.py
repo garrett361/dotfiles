@@ -243,10 +243,11 @@ class Store:
                 continue
         return result
 
-    def group_folder(self, name: str) -> Path:
+    def group_folder(self, owner: Owner, name: str) -> Path:
         from urllib.parse import quote
 
-        return self.root / "groups" / quote(name, safe="").replace(".", "%2E")
+        folder = quote(name, safe="").replace(".", "%2E")
+        return self.root / "groups" / owner_key(owner) / folder
 
     def group_path(self, owner: Owner, name: str) -> Path:
         key = hashlib.sha256((owner_key(owner) + ":" + name).encode()).hexdigest()
@@ -265,7 +266,7 @@ class Store:
         if task_id in group.members:
             return
         path.parent.mkdir(mode=0o700, exist_ok=True)
-        folder = self.group_folder(name) / task_id
+        folder = self.group_folder(owner, name) / task_id
         folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         scratch = self.task_dir(task_id) / "scratch"
         if not scratch.is_symlink():
