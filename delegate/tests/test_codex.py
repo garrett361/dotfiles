@@ -147,8 +147,8 @@ def test_modes_come_from_the_latest_turn_context_of_this_thread(
     }
     thread_log(tmp_path, thread_id, [earlier, latest])
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    monkeypatch.setenv("CODEX_THREAD_ID", thread_id)
-    assert CodexHarness().orchestrator.modes(proc("codex")) == ("auto", "plan")
+    monkeypatch.setenv("CODEX_THREAD_ID", "unrelated")
+    assert CodexHarness().orchestrator.modes(proc("codex"), thread_id) == ("auto", "plan")
 
 
 def test_modes_are_unknown_without_a_thread_or_its_log(
@@ -157,9 +157,9 @@ def test_modes_are_unknown_without_a_thread_or_its_log(
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     role = CodexHarness().orchestrator
-    assert role.modes(proc("codex")) == (None, None)
+    assert role.modes(proc("codex"), None) == (None, None)
     monkeypatch.setenv("CODEX_THREAD_ID", "01a277fd-2f38-74d1-b256-2996656ad1e7")
-    assert role.modes(proc("codex")) == (None, None)
+    assert role.modes(proc("codex"), "missing") == (None, None)
 
 
 def test_push_queues_the_text_on_the_owner_thread(tmp_path: Path) -> None:

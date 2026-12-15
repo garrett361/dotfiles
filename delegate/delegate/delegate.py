@@ -204,7 +204,7 @@ def parent_modes(
         proc = None
     if proc is None:
         return None, "default"
-    runtime, interaction = harness.orchestrator.modes(proc)
+    runtime, interaction = harness.orchestrator.modes(proc, owner.session)
     return runtime, interaction or "default"
 
 

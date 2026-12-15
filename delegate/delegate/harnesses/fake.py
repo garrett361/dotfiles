@@ -245,7 +245,9 @@ class FakeOrchestrator(OrchestratorRole):
         return MODULE in proc.argv and ORCHESTRATOR in proc.argv
 
     @override
-    def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(
+        self, proc: ProcInfo, session: str | None
+    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
         mode = flag_value(proc.argv, "--mode")
         runtime = next((known for known in RUNTIME_MODES if known == mode), None)
         return runtime, "plan" if "--plan" in proc.argv else "default"

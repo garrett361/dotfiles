@@ -852,9 +852,11 @@ class CodexOrchestrator(OrchestratorRole):
         return NAME in names
 
     @override
-    def modes(self, proc: ProcInfo) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(
+        self, proc: ProcInfo, session: str | None
+    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
         """From the latest turn_context in the log of the thread whose shell runs dg."""
-        thread_id = os.environ.get(THREAD_ENV)
+        thread_id = session
         path = rollout(thread_id, codex_home()) if thread_id else None
         context = latest_context(path) if path is not None else None
         if context is None:
