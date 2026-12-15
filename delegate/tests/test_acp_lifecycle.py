@@ -422,3 +422,29 @@ def test_interrupt_settles_a_held_background_turn(tmp_path: Path) -> None:
         )
 
     asyncio.run(run())
+
+
+def test_recorded_executor_error_fails_before_schema_correction(tmp_path: Path) -> None:
+    import json
+
+    from delegate.machine import Check, step
+    from tests.test_machine import SCHEMA, TURN
+
+    async def run() -> None:
+        path = Path(__file__).parent / "fixtures/dogfood/executor-error.jsonl"
+        for line in path.read_text().splitlines():
+            session = session_for(tmp_path)
+            turn = acp.Turn("t1", None)
+            session.turn = turn
+            turn.chunks.append(json.loads(line)["text"])
+            session.finish(turn)
+            state = TURN
+            effects = []
+            while not session.queue.empty():
+                state, emitted = step(state, session.queue.get_nowait(), SCHEMA)
+                effects.extend(emitted)
+            assert state.task.status == "failed"
+            assert state.task.failure == "protocol"
+            assert not any(isinstance(effect, Check) for effect in effects)
+
+    asyncio.run(run())

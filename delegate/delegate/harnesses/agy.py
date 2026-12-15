@@ -283,6 +283,7 @@ class AgyWorker(AcpWorker):
     def message_failure(self, text: str) -> HarnessFailed | None:
         banner = re.compile(
             r"There was a network issue connecting to the server, please try again\."
+            r"|(?m:^\s*⚠\s*agent executor error:.*Error 5[0-9]{2},)"
         )
         return HarnessFailed(kind="protocol") if banner.search(text) else None
 
