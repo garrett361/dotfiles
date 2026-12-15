@@ -26,3 +26,14 @@ def test_ls_and_digest_show_latest_activity(world: World, brief: str, kind: str)
         assert row["activity"]["kind"] == kind
         assert row["activity"]["age_s"] >= 0
         assert kind in owner.dg(*args, json_output=False).stdout
+
+
+@pytest.mark.parametrize("kind", ["started", "usage"])
+def test_activity_includes_latest_worker_events(world: World, kind: str) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@usage 20 2\n@gate" if kind == "usage" else "@gate")
+    world.started(task_id)
+    if kind == "usage":
+        world.until(lambda: world.task(task_id).usage.input_tokens == 20)
+    row = owner.dg("ls").json["tasks"][0]
+    assert row["activity"]["kind"] == kind

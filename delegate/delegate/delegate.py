@@ -676,18 +676,23 @@ class Activity:
 def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
     if task.status in TERMINAL:
         return None
+    kinds = {
+        "TurnStarted": "started",
+        "Message": "message",
+        "ToolCall": "tool",
+        "UsageUpdated": "usage",
+        "Question": "question",
+        "Approval": "approval",
+    }
     for event in reversed(events):
-        if event["type"] in ("Message", "ToolCall"):
+        kind = kinds.get(event["type"])
+        if kind is not None:
             text = (
                 f"{event['name']}: {event['summary']}"
                 if event["type"] == "ToolCall"
-                else event["text"]
+                else event.get("text", event.get("action", kind))
             )
-            return Activity(
-                kind="tool" if event["type"] == "ToolCall" else "message",
-                text=text[:240],
-                age_s=max(0, time.time() - event["at"]),
-            )
+            return Activity(kind=kind, text=text[:240], age_s=max(0, time.time() - event["at"]))
     return None
 
 

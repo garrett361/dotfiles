@@ -380,6 +380,10 @@ def step(state: ThreadState, item: Input, caps: Caps) -> Step:
 def usage_event(
     state: ThreadState, item: UsageUpdated | TurnEnded, caps: Caps
 ) -> tuple[ThreadState, UsageUpdated | TurnEnded]:
+    if isinstance(item, TurnEnded) and not any(
+        turn_id == item.turn_id for turn_id, _ in state.live_usage
+    ):
+        return state, item
     if state.phase == "ended" or (
         isinstance(item, UsageUpdated)
         and (state.phase != "running" or item.turn_id != state.turn_id)
@@ -593,10 +597,7 @@ def counted(state: ThreadState, usage: Usage | None, caps: Caps) -> Step:
 def unseen(task: Task, caller: str | None) -> bool:
     return (
         caller is None
-        or (
-            task.stall_at is not None
-            and (caller, f"stall:{task.stall_at}") not in task.seen_requests
-        )
+        or (task.stall_at is not None and (caller, task.stall_at) not in task.seen_stalls)
         or any(
             (caller, f"{request.turn_id}:{request.request_id}") not in task.seen_requests
             for request in task.pending
@@ -610,9 +611,14 @@ def seen(task: Task, caller: str | None) -> Task:
     receipts = tuple(
         (caller, f"{request.turn_id}:{request.request_id}") for request in task.pending
     )
+    stalls = task.seen_stalls
     if task.stall_at is not None:
-        receipts = (*receipts, (caller, f"stall:{task.stall_at}"))
-    return replace(task, seen_requests=tuple(dict.fromkeys((*task.seen_requests, *receipts))))
+        stalls = (*(entry for entry in stalls if entry[0] != caller), (caller, task.stall_at))
+    return replace(
+        task,
+        seen_requests=tuple(dict.fromkeys((*task.seen_requests, *receipts))),
+        seen_stalls=stalls,
+    )
 
 
 def announce(state: ThreadState, caps: Caps, *, push: bool) -> Step:

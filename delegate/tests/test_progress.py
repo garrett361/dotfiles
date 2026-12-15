@@ -74,3 +74,29 @@ def test_stall_reaches_push_wait_status_and_group(world: World) -> None:
     world.gate(task_id)
     world.settled(task_id)
     assert world.task(task_id).stall_at is None
+
+
+def test_stall_receipts_do_not_accumulate_in_question_history() -> None:
+    state, _ = step(TURN, TurnStarted(turn_id="t1"), replace(CAPS, now=1))
+    for interval in range(1, 21):
+        now = 1 + interval * 600
+        state, _ = step(state, IdleTick(now=now), replace(CAPS, now=now))
+        state, _ = step(
+            state, WaitCmd(call=CallId("wait"), task_id=state.task.id, caller="owner"), CAPS
+        )
+    assert state.task.seen_requests == ()
+    assert state.task.seen_stalls == (("owner", 12001),)
+
+
+def test_target_stall_interval_overrides_global_limit(world: World) -> None:
+    from pathlib import Path
+
+    world.configure("stall_s = 1200")
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(
+        config.read_text().replace("[targets.fake]\n", "[targets.fake]\nstall_s = 0.1\n")
+    )
+    owner = world.orchestrator()
+    task_id = owner.delegate("@gate")
+    world.started(task_id)
+    world.until(lambda: world.task(task_id).stall_at is not None, timeout_s=2)

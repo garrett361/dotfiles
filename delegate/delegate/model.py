@@ -95,6 +95,7 @@ class Task:
     seen_requests: tuple[tuple[str, str], ...] = ()
     last_event_at: float | None = None
     stall_at: float | None = None
+    seen_stalls: tuple[tuple[str, float], ...] = ()
     dropped_sends: int = 0
     thread_phase: Literal["closed", "ended"] = "closed"
 
