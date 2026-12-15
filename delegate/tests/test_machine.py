@@ -11,7 +11,9 @@ OPEN_QUESTION = Question(request_id=RequestId("r1"), text="which branch?", choic
 
 
 def started() -> Task:
-    return new_task(task_id=TaskId("a41c"), thread_id=ThreadId("b7e2"), title="t", role="review")
+    return new_task(
+        task_id=TaskId("a41c"), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
+    )
 
 
 def test_new_task_starts_undelivered_with_no_result() -> None:
@@ -26,7 +28,8 @@ def test_new_task_starts_undelivered_with_no_result() -> None:
 
 @pytest.mark.parametrize("status", get_args(Status))
 def test_lost_fails_only_an_unsettled_task(status: Status) -> None:
-    task = replace(started(), status=status, pending=(OPEN_QUESTION,))
+    pending = (OPEN_QUESTION,) if status == "waiting" else ()
+    task = replace(started(), status=status, pending=pending)
     marked = lost(task)
     if status in TERMINAL:
         assert marked == task

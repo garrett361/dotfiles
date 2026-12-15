@@ -9,7 +9,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from delegate.types import ConfigIssueKind, RuntimeMode
+from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
 
 if TYPE_CHECKING:
     from pydantic import SecretStr, TypeAdapter
@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 CONFIG_ENV = "DG_CONFIG"
 DEFAULT_PATH = Path("~/.config/delegate/config.toml")
 NATIVE_ROUTE = "native"
-FORBID = {"extra": "forbid"}
 ENTRY_SECTIONS = ("targets", "routes", "harnesses")
 NAMED_SECTIONS = ("targets", "routes")
 ROUTED_SECTIONS = ("targets", "harnesses")

@@ -7,12 +7,14 @@ import os
 import re
 import secrets
 import socket
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Generator, Mapping
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from delegate.model import Owner, Task, Thread
 from delegate.types import Event, ProcRef, RequestId, TaskId, ThreadId
@@ -26,11 +28,31 @@ ID = re.compile(r"[0-9a-f]{4,16}")
 REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 ID_ATTEMPTS = 32
-START_TOLERANCE_S = 0.5
+PROC = Path("/proc")
+BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
+START_TICKS_FIELD = 19
+OWNER_ONLY = 0o600
+Record = TypeVar("Record")
 
 
 class NotFound(LookupError):
     """No thread or task folder by that id, or the id is malformed."""
+
+
+class Corrupt(ValueError):
+    """A record file that does not parse or does not match its record type."""
+
+
+class LockNotHeld(RuntimeError):
+    """A store call that must run under the owner's lock ran without it."""
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Listing:
+    """Every readable task, and the ids of task or thread records that could not be read."""
+
+    tasks: tuple[Task, ...]
+    unreadable: tuple[str, ...]
 
 
 def state_dir(environ: Mapping[str, str] | None = None) -> Path:
@@ -42,12 +64,27 @@ def hostname() -> str:
     return socket.gethostname()
 
 
+def start_key(pid: int) -> str:
+    """When pid started, immune to clock steps: boot id and start ticks on Linux."""
+    if sys.platform.startswith("linux"):
+        fields = (PROC / str(pid) / "stat").read_text().rpartition(")")[2].split()
+        return f"{BOOT_ID.read_text().strip()}:{fields[START_TICKS_FIELD]}"
+    import psutil
+
+    return repr(psutil.Process(pid).create_time())
+
+
 def proc_ref(pid: int | None = None) -> ProcRef:
     """A reference to a live process on this host, by default this one."""
     import psutil
 
     process = psutil.Process(pid)
-    return ProcRef(pid=process.pid, started=process.create_time(), host=hostname())
+    return ProcRef(
+        pid=process.pid,
+        start_key=start_key(process.pid),
+        host=hostname(),
+        started=process.create_time(),
+    )
 
 
 def is_running(proc: ProcRef) -> bool:
@@ -55,12 +92,11 @@ def is_running(proc: ProcRef) -> bool:
     import psutil
 
     try:
-        started = psutil.Process(proc.pid).create_time()
-    except psutil.NoSuchProcess:
+        return start_key(proc.pid) == proc.start_key
+    except (FileNotFoundError, ProcessLookupError, psutil.NoSuchProcess):
         return False
     except psutil.AccessDenied:
         return True
-    return abs(started - proc.started) < START_TOLERANCE_S
 
 
 def provably_dead(proc: ProcRef | None) -> bool:
@@ -69,7 +105,7 @@ def provably_dead(proc: ProcRef | None) -> bool:
 
 def owner_key(owner: Owner) -> str:
     proc = owner.proc
-    return f"{UNSAFE.sub('_', proc.host)}-{proc.pid}-{round(proc.started * 1000)}"
+    return UNSAFE.sub("_", f"{proc.host}-{proc.pid}-{proc.start_key}")
 
 
 def write_atomic(path: Path, data: str) -> None:
@@ -82,20 +118,6 @@ def write_atomic(path: Path, data: str) -> None:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
         raise
-
-
-def create_exclusive(path: Path, data: str) -> bool:
-    """Write path with data only if it does not exist yet; False if another writer won."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as file:
-            file.write(data)
-        os.link(tmp, path)
-    except FileExistsError:
-        return False
-    finally:
-        os.unlink(tmp)
-    return True
 
 
 @cache
@@ -124,25 +146,14 @@ class Store:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.threads_dir = root / "threads"
+        self.tasks_dir = root / "tasks"
+        self.locks_dir = root / "locks"
+        self.requests_dir = root / "requests"
+        self.held: set[str] = set()
         for folder in (root, self.threads_dir, self.tasks_dir, self.locks_dir, self.requests_dir):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder.chmod(0o700)
-
-    @property
-    def threads_dir(self) -> Path:
-        return self.root / "threads"
-
-    @property
-    def tasks_dir(self) -> Path:
-        return self.root / "tasks"
-
-    @property
-    def locks_dir(self) -> Path:
-        return self.root / "locks"
-
-    @property
-    def requests_dir(self) -> Path:
-        return self.root / "requests"
 
     def thread_dir(self, thread_id: ThreadId) -> Path:
         return self.folder(self.threads_dir, thread_id)
@@ -189,71 +200,96 @@ class Store:
         write_atomic(path, data.decode())
 
     def thread(self, thread_id: ThreadId) -> Thread:
-        path = self.thread_dir(thread_id) / "thread.json"
-        try:
-            return thread_adapter().validate_json(path.read_text())
-        except FileNotFoundError as error:
-            raise NotFound(thread_id) from error
+        return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)
 
     def task(self, task_id: TaskId) -> Task:
-        path = self.task_dir(task_id) / "task.json"
-        try:
-            return task_adapter().validate_json(path.read_text())
-        except FileNotFoundError as error:
-            raise NotFound(task_id) from error
+        return read(task_adapter(), self.task_dir(task_id) / "task.json", task_id)
 
     def brief(self, task_id: TaskId) -> str:
         return (self.task_dir(task_id) / "brief.md").read_text()
 
-    def tasks(self, owner: Owner | None = None) -> list[Task]:
+    def tasks(self, owner: Owner | None = None) -> Listing:
         """Every created task, optionally only those whose thread belongs to owner."""
-        found = [
-            self.task(TaskId(path.parent.name))
-            for path in sorted(self.tasks_dir.glob("*/task.json"))
-        ]
-        if owner is None:
-            return found
-        thread_ids = {task.thread_id for task in found}
-        owned = {thread_id for thread_id in thread_ids if self.thread(thread_id).owner == owner}
-        return [task for task in found if task.thread_id in owned]
+        found: list[Task] = []
+        unreadable: list[str] = []
+        owners: dict[ThreadId, Owner] = {}
+        for path in sorted(self.tasks_dir.glob("*/task.json")):
+            try:
+                task = self.task(TaskId(path.parent.name))
+                if owner is not None and task.thread_id not in owners:
+                    owners[task.thread_id] = self.thread(task.thread_id).owner
+            except (Corrupt, NotFound):
+                unreadable.append(path.parent.name)
+                continue
+            if owner is None or owners[task.thread_id] == owner:
+                found.append(task)
+        return Listing(tasks=tuple(found), unreadable=tuple(unreadable))
 
     def append_event(self, thread_id: ThreadId, event: Event) -> None:
         record = {"type": type(event).__name__, "at": time.time()}
         record |= event_adapter().dump_python(event, mode="json")
-        with (self.thread_dir(thread_id) / "events.jsonl").open("a") as file:
+        path = self.thread_dir(thread_id) / "events.jsonl"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
+        with os.fdopen(fd, "a") as file:
             file.write(json.dumps(record) + "\n")
 
     @contextlib.contextmanager
     def lock(self, owner: Owner) -> Generator[None, None, None]:
-        """Hold the owner's file lock: the delegate-time checks, the create and lost marking."""
-        path = self.locks_dir / f"{owner_key(owner)}.lock"
-        with path.open("a") as file:
-            fcntl.flock(file, fcntl.LOCK_EX)
+        """Hold the owner's file lock; lose_if_dead and claim_request require it, not reentrant."""
+        key = owner_key(owner)
+        fd = os.open(self.locks_dir / f"{key}.lock", os.O_RDWR | os.O_CREAT, OWNER_ONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.held.add(key)
             try:
                 yield
             finally:
-                fcntl.flock(file, fcntl.LOCK_UN)
+                self.held.discard(key)
+        finally:
+            os.close(fd)
+
+    def require_lock(self, owner: Owner) -> None:
+        if owner_key(owner) not in self.held:
+            raise LockNotHeld(owner_key(owner))
 
     def claim_request(self, owner: Owner, request_id: RequestId, task_id: TaskId) -> TaskId:
-        """The task that owns request_id: task_id if this call claimed it, else the earlier one."""
+        """Under the owner's lock: the task request_id already names, else task_id, now claimed."""
+        self.require_lock(owner)
         if not REQUEST.fullmatch(request_id):
             raise NotFound(request_id)
         folder = self.requests_dir / owner_key(owner)
         folder.mkdir(mode=0o700, exist_ok=True)
         path = folder / request_id
-        if create_exclusive(path, task_id):
-            return task_id
-        return TaskId(path.read_text())
+        with contextlib.suppress(FileNotFoundError):
+            claimed = TaskId(path.read_text())
+            if ID.fullmatch(claimed) and (self.tasks_dir / claimed / "task.json").exists():
+                return claimed
+        write_atomic(path, task_id)
+        return task_id
+
+    def lose_if_dead(self, task_id: TaskId, lose: Callable[[Task], Task]) -> Task:
+        """Under the owner's lock: save lose(task) only if its supervisor is provably dead here."""
+        task = self.task(task_id)
+        self.require_lock(self.thread(task.thread_id).owner)
+        if not provably_dead(task.supervisor):
+            return task
+        marked = lose(task)
+        if marked != task:
+            self.save(marked)
+        return marked
 
     def mark_lost(self, task_id: TaskId, lose: Callable[[Task], Task]) -> Task:
-        """Save lose(task) under the owner's lock, only if its supervisor is provably dead here."""
-        thread = self.thread(self.task(task_id).thread_id)
-        with self.lock(thread.owner):
-            task = self.task(task_id)
-            thread = self.thread(task.thread_id)
-            if not provably_dead(thread.supervisor):
-                return task
-            marked = lose(task)
-            if marked != task:
-                self.save(marked)
-            return marked
+        """lose_if_dead under the owner's lock, for a caller that does not hold it."""
+        with self.lock(self.thread(self.task(task_id).thread_id).owner):
+            return self.lose_if_dead(task_id, lose)
+
+
+def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
+    from pydantic import ValidationError
+
+    try:
+        return adapter.validate_json(path.read_text())
+    except FileNotFoundError as error:
+        raise NotFound(record_id) from error
+    except ValidationError as error:
+        raise Corrupt(record_id) from error

@@ -13,8 +13,18 @@ import pytest
 from delegate import store as store_module
 from delegate.config import Target
 from delegate.machine import lost, new_task
-from delegate.model import Owner, Task, Thread
-from delegate.store import NotFound, Store, hostname, proc_ref, state_dir
+from delegate.model import Owner, Status, Task, Thread
+from delegate.store import (
+    Corrupt,
+    LockNotHeld,
+    NotFound,
+    Store,
+    hostname,
+    is_running,
+    owner_key,
+    proc_ref,
+    state_dir,
+)
 from delegate.types import (
     Approval,
     ProcRef,
@@ -26,6 +36,8 @@ from delegate.types import (
     Usage,
 )
 from delegate.usage import UsageTotals
+
+QUESTION = Question(request_id=RequestId("q1"), text="which?", choices=("a", "b"))
 
 
 @pytest.fixture
@@ -46,13 +58,13 @@ def dead_proc() -> Iterator[ProcRef]:
 
 def owner(pid: int = 51122) -> Owner:
     return Owner(
-        proc=ProcRef(pid=pid, started=1797283001.2, host=hostname()),
+        proc=ProcRef(pid=pid, start_key="boot:100", host=hostname(), started=1797283001.2),
         harness="claude",
         parent_thread=None,
     )
 
 
-def thread(store: Store, supervisor: ProcRef | None = None, by: Owner | None = None) -> Thread:
+def thread(store: Store, by: Owner | None = None) -> Thread:
     return Thread(
         id=store.new_thread_id(),
         target=Target(name="astra", harness="codex", model="gpt", options={"effort": "high"}),
@@ -62,13 +74,17 @@ def thread(store: Store, supervisor: ProcRef | None = None, by: Owner | None = N
         interaction_mode="default",
         depth=1,
         max_depth=1,
-        supervisor=supervisor,
+        created=1797283001.5,
     )
 
 
+def fresh_task(task_id: TaskId, thread_id: ThreadId) -> Task:
+    return new_task(task_id=task_id, thread_id=thread_id, title="t", role="review", created=2.0)
+
+
 def created(store: Store, supervisor: ProcRef | None = None, by: Owner | None = None) -> Task:
-    record = thread(store, supervisor, by)
-    task = new_task(task_id=store.new_task_id(), thread_id=record.id, title="t", role="review")
+    record = thread(store, by)
+    task = replace(fresh_task(store.new_task_id(), record.id), supervisor=supervisor)
     store.create(record, task, "Review the diff.")
     return task
 
@@ -78,12 +94,13 @@ def mode(path: Path) -> int:
 
 
 def test_records_round_trip_through_owner_only_files(store: Store) -> None:
-    record = thread(store, supervisor=ProcRef(pid=1, started=2.5, host="login1"))
+    record = thread(store)
     task = replace(
-        new_task(task_id=store.new_task_id(), thread_id=record.id, title="t", role="review"),
+        fresh_task(store.new_task_id(), record.id),
         status="waiting",
+        supervisor=ProcRef(pid=1, start_key="boot:7", host="login1", started=2.5),
         pending=(
-            Question(request_id=RequestId("q1"), text="which?", choices=("a", "b")),
+            QUESTION,
             Approval(request_id=RequestId("p1"), action="shell", detail="rm -r build"),
         ),
         result="done",
@@ -91,11 +108,19 @@ def test_records_round_trip_through_owner_only_files(store: Store) -> None:
         usage=UsageTotals(turns=2, input_tokens=10, cost_usd=0.5),
     )
     store.create(record, task, "Review the diff.")
+    store.append_event(record.id, TurnEnded(turn_id="t1", outcome="completed", usage=None))
+    with store.lock(owner()):
+        pass
     assert store.thread(record.id) == record
     assert store.task(task.id) == task
     assert store.brief(task.id) == "Review the diff."
-    files = [store.thread_dir(record.id) / "thread.json", store.task_dir(task.id) / "task.json"]
-    assert [mode(path) for path in files] == [0o600, 0o600]
+    files = [
+        store.thread_dir(record.id) / "thread.json",
+        store.thread_dir(record.id) / "events.jsonl",
+        store.task_dir(task.id) / "task.json",
+        store.locks_dir / f"{owner_key(owner())}.lock",
+    ]
+    assert [mode(path) for path in files] == [0o600] * 4
     folders = [store.root, store.threads_dir, store.tasks_dir, store.task_dir(task.id)]
     assert [mode(path) for path in folders] == [0o700] * 4
 
@@ -128,6 +153,51 @@ def test_malformed_or_unknown_ids_are_not_found(store: Store, bad: str) -> None:
         store.thread(ThreadId(bad))
 
 
+CORRUPTIONS: dict[str, Callable[[dict[str, object]], object]] = {
+    "not JSON": lambda _: "{",
+    "a misspelled field": lambda r: {**r, "stauts": r.pop("status")},
+    "an extra field": lambda r: {**r, "colour": "red"},
+    "a failure on a completed task": lambda r: {**r, "status": "completed", "failure": "crashed"},
+    "a question on a running task": lambda r: {
+        **r,
+        "status": "running",
+        "pending": [{"request_id": "q", "text": "?", "choices": []}],
+    },
+    "a reset time without a usage limit": lambda r: {
+        **r,
+        "status": "failed",
+        "failure": "crashed",
+        "reset_at": 5.0,
+    },
+}
+
+
+@pytest.mark.parametrize("change", CORRUPTIONS.values(), ids=CORRUPTIONS.keys())
+def test_a_bad_record_is_corrupt_and_listings_skip_and_report_it(
+    store: Store, change: Callable[[dict[str, object]], object]
+) -> None:
+    good, bad = created(store), created(store)
+    path = store.task_dir(bad.id) / "task.json"
+    changed = change(json.loads(path.read_text()))
+    path.write_text(changed if isinstance(changed, str) else json.dumps(changed))
+    with pytest.raises(Corrupt):
+        store.task(bad.id)
+    listing = store.tasks(owner())
+    assert (listing.tasks, listing.unreadable) == ((good,), (bad.id,))
+
+
+def test_a_task_holds_a_failure_only_when_failed_and_a_reset_time_only_on_a_usage_limit() -> None:
+    task = fresh_task(TaskId("a41c"), ThreadId("b7e2"))
+    limited = replace(task, status="failed", failure="usage_limit", reset_at=9.0)
+    assert limited.reset_at == 9.0
+    with pytest.raises(ValueError):
+        replace(limited, status="completed")
+    with pytest.raises(ValueError):
+        replace(limited, failure="crashed")
+    with pytest.raises(ValueError):
+        replace(task, pending=(QUESTION,))
+
+
 def test_concurrent_id_creation_never_collides(store: Store) -> None:
     with ThreadPoolExecutor(max_workers=16) as pool:
         ids = list(pool.map(lambda _: store.new_task_id(), range(400)))
@@ -143,31 +213,55 @@ def test_an_id_collision_retries_with_a_fresh_id(
     assert [store.new_task_id(), store.new_task_id()] == ["aaaa", "bbbb"]
 
 
+def claim(store: Store, by: Owner, request: str, task_id: TaskId) -> TaskId:
+    with store.lock(by):
+        return store.claim_request(by, RequestId(request), task_id)
+
+
 def test_a_repeated_request_id_yields_the_first_task(store: Store) -> None:
-    first, second = TaskId("a41c"), TaskId("b000")
-    request = RequestId("fix-1")
-    assert store.claim_request(owner(), request, first) == first
-    assert store.claim_request(owner(), request, second) == first
-    assert store.claim_request(owner(pid=7), request, second) == second
+    first, second = created(store), created(store)
+    assert claim(store, owner(), "fix-1", first.id) == first.id
+    assert claim(store, owner(), "fix-1", second.id) == first.id
+    assert claim(store, owner(pid=7), "fix-1", second.id) == second.id
+
+
+def test_a_claim_whose_task_was_never_created_is_replaced(store: Store) -> None:
+    task = created(store)
+    never_created = store.new_task_id()
+    assert claim(store, owner(), "fix-1", never_created) == never_created
+    assert claim(store, owner(), "fix-1", task.id) == task.id
 
 
 def test_concurrent_request_claims_agree_on_one_task(store: Store) -> None:
-    candidates = [TaskId(f"{n:04x}") for n in range(32)]
+    candidates = [created(store).id for _ in range(16)]
     with ThreadPoolExecutor(max_workers=16) as pool:
-        winners = set(
-            pool.map(lambda t: store.claim_request(owner(), RequestId("r"), t), candidates)
-        )
+        winners = set(pool.map(lambda t: claim(store, owner(), "r", t), candidates))
     assert len(winners) == 1
     assert winners <= set(candidates)
 
 
+LOCKED_CALLS: dict[str, Callable[[Store, TaskId], object]] = {
+    "claim_request": lambda s, t: s.claim_request(owner(), RequestId("r"), t),
+    "lose_if_dead": lambda s, t: s.lose_if_dead(t, lost),
+}
+
+
+@pytest.mark.parametrize("call", LOCKED_CALLS.values(), ids=LOCKED_CALLS.keys())
+def test_calls_that_need_the_owner_lock_refuse_without_it(
+    store: Store, call: Callable[[Store, TaskId], object]
+) -> None:
+    task = created(store)
+    with pytest.raises(LockNotHeld):
+        call(store, task.id)
+
+
 def test_a_malformed_request_id_is_refused(store: Store) -> None:
     with pytest.raises(NotFound):
-        store.claim_request(owner(), RequestId("../escape"), TaskId("a41c"))
+        claim(store, owner(), "../escape", TaskId("a41c"))
 
 
 def lock_is_free(store: Store, by: Owner) -> bool:
-    path = store.locks_dir / f"{store_module.owner_key(by)}.lock"
+    path = store.locks_dir / f"{owner_key(by)}.lock"
     with path.open("a") as file:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -184,40 +278,49 @@ def test_the_owner_lock_excludes_other_holders_of_that_owner_only(store: Store) 
     assert lock_is_free(store, owner())
 
 
-def alive_proc() -> ProcRef:
-    return proc_ref()
+def test_a_process_is_identified_by_its_start_not_its_wall_clock_time(dead_proc: ProcRef) -> None:
+    me = proc_ref()
+    assert is_running(replace(me, started=me.started - 3600))
+    assert replace(me, started=0.0) == me
+    assert not is_running(replace(me, start_key=me.start_key + "0"))
+    assert not is_running(dead_proc)
 
 
-def reused_pid() -> ProcRef:
-    return replace(proc_ref(), started=proc_ref().started - 3600)
-
-
-def other_host() -> ProcRef:
-    return ProcRef(pid=1, started=0.0, host=hostname() + "-elsewhere")
-
-
-LOSSES: dict[str, tuple[Callable[[ProcRef], ProcRef | None], str, bool]] = {
+LOSSES: dict[str, tuple[Callable[[ProcRef], ProcRef | None], Status, bool]] = {
     "dead supervisor here": (lambda dead: dead, "starting", True),
-    "pid reused by another process": (lambda _: reused_pid(), "running", True),
-    "live supervisor": (lambda _: alive_proc(), "running", False),
-    "supervisor on another host": (lambda _: other_host(), "running", False),
+    "pid reused by another process": (
+        lambda _: replace(proc_ref(), start_key="another-start"),
+        "running",
+        True,
+    ),
+    "live supervisor": (lambda _: proc_ref(), "running", False),
+    "supervisor on another host": (
+        lambda dead: replace(dead, host=hostname() + "-elsewhere"),
+        "running",
+        False,
+    ),
     "no supervisor recorded": (lambda _: None, "starting", False),
     "settled task": (lambda dead: dead, "completed", False),
 }
 
 
 @pytest.mark.parametrize(("supervisor", "status", "marked"), LOSSES.values(), ids=LOSSES.keys())
+@pytest.mark.parametrize("held", [False, True], ids=["mark_lost", "lose_if_dead under the lock"])
 def test_a_task_is_marked_lost_only_when_its_supervisor_is_provably_dead_here(
     store: Store,
     dead_proc: ProcRef,
     supervisor: Callable[[ProcRef], ProcRef | None],
-    status: str,
+    status: Status,
     marked: bool,
+    held: bool,
 ) -> None:
-    task = created(store, supervisor=supervisor(dead_proc))
-    task = replace(task, status=status)
+    task = replace(created(store, supervisor=supervisor(dead_proc)), status=status)
     store.save(task)
-    result = store.mark_lost(task.id, lost)
+    if held:
+        with store.lock(owner()):
+            result = store.lose_if_dead(task.id, lost)
+    else:
+        result = store.mark_lost(task.id, lost)
     assert store.task(task.id) == result
     assert (result.status, result.failure) == (
         ("failed", "supervisor_lost") if marked else (status, None)
@@ -227,8 +330,8 @@ def test_a_task_is_marked_lost_only_when_its_supervisor_is_provably_dead_here(
 def test_tasks_filter_by_owner(store: Store) -> None:
     mine = [created(store), created(store)]
     created(store, by=owner(pid=7))
-    assert sorted(t.id for t in store.tasks(owner())) == sorted(t.id for t in mine)
-    assert len(store.tasks()) == 3
+    assert sorted(t.id for t in store.tasks(owner()).tasks) == sorted(t.id for t in mine)
+    assert len(store.tasks().tasks) == 3
 
 
 def test_events_append_as_typed_json_lines(store: Store) -> None:

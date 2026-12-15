@@ -1,13 +1,13 @@
 """Shared vocabulary: modes, ids, events, replies, ProcRef and HarnessError."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, NewType, get_args
 
 RuntimeMode = Literal["approval-required", "auto-accept-edits", "auto", "full-access"]
 InteractionMode = Literal["default", "plan"]
 RUNTIME_MODES: tuple[RuntimeMode, ...] = get_args(RuntimeMode)
-INTERACTION_MODES: tuple[InteractionMode, ...] = get_args(InteractionMode)
+FORBID = {"extra": "forbid"}
 
 TaskId = NewType("TaskId", str)
 ThreadId = NewType("ThreadId", str)
@@ -56,16 +56,21 @@ Billing = Literal["api", "subscription", "metered", "unknown"]
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ProcRef:
-    """A process, safe against pid reuse."""
+    """A process, safe against pid reuse and clock steps; started is for display only."""
+
+    __pydantic_config__ = FORBID
 
     pid: int
-    started: float
+    start_key: str
     host: str
+    started: float = field(compare=False)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Usage:
     """One turn's usage: input includes cache reads and writes, output includes reasoning."""
+
+    __pydantic_config__ = FORBID
 
     harness: str
     model: str
@@ -99,6 +104,8 @@ class ToolCall:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Question:
+    __pydantic_config__ = FORBID
+
     request_id: RequestId
     text: str
     choices: tuple[str, ...]
@@ -106,6 +113,8 @@ class Question:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Approval:
+    __pydantic_config__ = FORBID
+
     request_id: RequestId
     action: str
     detail: str

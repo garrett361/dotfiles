@@ -3,10 +3,11 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal
 
 from delegate.config import Target
 from delegate.types import (
+    FORBID,
     Approval,
     FailureKind,
     InteractionMode,
@@ -25,12 +26,13 @@ Status = Literal[
 TERMINAL: frozenset[Status] = frozenset({"completed", "failed", "cancelled", "interrupted"})
 Delivery = Literal["pending", "pushed", "read"]
 Role = Literal["implementation", "research", "review", "design", "test", "general"]
-ROLES: tuple[Role, ...] = get_args(Role)
 Failure = FailureKind | Literal["supervisor_lost"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Owner:
+    __pydantic_config__ = FORBID
+
     proc: ProcRef
     harness: str | None
     parent_thread: ThreadId | None
@@ -40,6 +42,8 @@ class Owner:
 class Thread:
     """One worker conversation; follow-up tasks share it."""
 
+    __pydantic_config__ = FORBID
+
     id: ThreadId
     target: Target
     cwd: Path
@@ -48,19 +52,23 @@ class Thread:
     interaction_mode: InteractionMode
     depth: int
     max_depth: int
+    created: float
     native_id: NativeSessionId | None = None
-    supervisor: ProcRef | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Task:
     """One delegated job and its one result; its status changes only in machine.py."""
 
+    __pydantic_config__ = FORBID
+
     id: TaskId
     thread_id: ThreadId
     title: str
     role: Role
     status: Status
+    created: float
+    supervisor: ProcRef | None = None
     pending: tuple[Question | Approval, ...] = ()
     result: str | None = None
     result_json: Mapping[str, object] | None = None
@@ -68,3 +76,11 @@ class Task:
     usage: UsageTotals = field(default_factory=UsageTotals)
     failure: Failure | None = None
     reset_at: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.failure is not None and self.status != "failed":
+            raise ValueError("failure", self.status)
+        if self.reset_at is not None and self.failure != "usage_limit":
+            raise ValueError("reset_at", self.failure)
+        if self.pending and self.status != "waiting":
+            raise ValueError("pending", self.status)

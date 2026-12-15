@@ -1,13 +1,11 @@
+from typing import get_args
+
 import pytest
 
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
-from delegate.types import (
-    INTERACTION_MODES,
-    RUNTIME_MODES,
-    InteractionMode,
-    Refusal,
-    RuntimeMode,
-)
+from delegate.types import RUNTIME_MODES, InteractionMode, Refusal, RuntimeMode
+
+INTERACTION_MODES: tuple[InteractionMode, ...] = get_args(InteractionMode)
 
 APPROVAL: RuntimeMode = "approval-required"
 EDITS: RuntimeMode = "auto-accept-edits"

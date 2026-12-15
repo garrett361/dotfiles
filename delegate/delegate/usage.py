@@ -5,10 +5,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from delegate.types import Refusal, Usage
+from delegate.types import FORBID, Refusal, Usage
 
 PER_TOKENS = 1_000_000
-FORBID = {"extra": "forbid"}
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -29,6 +28,8 @@ PriceTable = Mapping[str, Price]
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UsageTotals:
     """Constant-size counters summed over turns, tasks, threads or a delegation tree."""
+
+    __pydantic_config__ = FORBID
 
     turns: int = 0
     input_tokens: int = 0
