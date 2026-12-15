@@ -31,6 +31,7 @@ from delegate.harnesses.base import (
     Steering,
     WorkerCapabilities,
     WorkerRole,
+    end,
     spawn,
 )
 from delegate.model import Owner
@@ -76,7 +77,6 @@ DIRECTIVE = "@"
 SEPARATOR = "|"
 SLEEPER = (sys.executable, "-c", "import time; time.sleep(600)")
 OPEN_TIMEOUT_S = 10.0
-CLOSE_TIMEOUT_S = 2.0
 STREAM_LIMIT = 16 * 1024 * 1024
 DEFAULT_TOKENS = (100, 20)
 RECORD_TYPES: Mapping[str, type] = {
@@ -159,17 +159,6 @@ def sessions_dir(options: Mapping[str, str]) -> Path:
     return Path(options.get(SESSIONS_OPTION) or Path(tempfile.gettempdir()) / "dg-fake")
 
 
-async def close(process: asyncio.subprocess.Process) -> None:
-    if process.stdin is not None:
-        process.stdin.close()
-    try:
-        await asyncio.wait_for(process.wait(), CLOSE_TIMEOUT_S)
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        await process.wait()
-
-
 @contextlib.asynccontextmanager
 async def open_session(spec: SessionSpec) -> AsyncGenerator[Session]:
     argv = [sys.executable, "-m", MODULE, WORKER, "--sessions"]
@@ -184,7 +173,7 @@ async def open_session(spec: SessionSpec) -> AsyncGenerator[Session]:
         steerable = spec.target.options.get(STEER_OPTION) != NO
         yield FakeSession(process, json.loads(line)["native_id"], steerable)
     finally:
-        await close(process)
+        await end(process)
 
 
 class FakeWorker(WorkerRole):
@@ -320,7 +309,7 @@ class FakeWorkerProcess:
         self.replies: dict[str, asyncio.Future[Reply]] = {}
         self.requests = 0
         self.current: asyncio.Task[None] | None = None
-        self.children: list[asyncio.subprocess.Process] = []
+        self.children: list[int] = []
 
     def save(self) -> None:
         self.record.write_text(json.dumps({"turns": self.turns, "later": self.later}))
@@ -370,8 +359,15 @@ class FakeWorkerProcess:
             for index in range(int(arg)):
                 emit(Message(turn_id=turn_id, text=str(index)))
         elif verb == "child":
-            self.children.append(await asyncio.create_subprocess_exec(*SLEEPER))
-            return f"child={self.children[-1].pid}"
+            child = await asyncio.to_thread(
+                subprocess.Popen,
+                SLEEPER,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.children.append(child.pid)
+            return f"child={child.pid}"
         elif verb == "shell":
             process = await asyncio.create_subprocess_shell(
                 arg,

@@ -229,3 +229,24 @@ def test_a_supervisor_that_never_reports_ready_leaves_the_task_failed(world: Wor
     assert isinstance(task, Task)
     assert (task.status, task.failure) == ("failed", "supervisor_lost")
     assert world.task(task.id) == replace(task)
+
+
+def test_a_workers_own_children_stop_with_its_session(world: World) -> None:
+    import psutil
+
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@child")
+    result = world.settled(task_id).result
+    assert result is not None and result.startswith("child=")
+    child = psutil.Process(int(result.removeprefix("child=")))
+    assert child.is_running()
+    orchestrator.kill()
+    assert world.all_gone()
+    deadline = time.monotonic() + 10
+    try:
+        while child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+            assert time.monotonic() < deadline, "the worker's child outlived its session"
+            time.sleep(0.05)
+    finally:
+        if child.is_running():
+            child.kill()

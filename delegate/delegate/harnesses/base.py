@@ -1,7 +1,9 @@
 """Harness, OrchestratorRole, WorkerRole, capabilities, Session and Steering."""
 
 import asyncio
+import contextlib
 import ctypes
+import os
 import signal
 import sys
 from abc import ABC, abstractmethod
@@ -24,6 +26,7 @@ from delegate.usage import Price
 
 PR_SET_PDEATHSIG = 1
 STREAM_LIMIT = 16 * 1024 * 1024
+END_TIMEOUT_S = 2.0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -164,3 +167,14 @@ async def spawn(
         preexec_fn=die_with_parent if sys.platform == "linux" else None,
         limit=STREAM_LIMIT,
     )
+
+
+async def end(process: asyncio.subprocess.Process, timeout_s: float = END_TIMEOUT_S) -> None:
+    """Close a worker's stdin, give it timeout_s to exit, then kill what is left of its group."""
+    if process.stdin is not None:
+        process.stdin.close()
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(process.wait(), timeout_s)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    await process.wait()
