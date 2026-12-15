@@ -132,6 +132,28 @@ def test_capabilities_text_names_the_config_folder_and_its_readme(world: World) 
     assert "{" not in ran.stdout
 
 
+def test_pinned_mode_appears_in_capabilities_status_and_ls(world: World) -> None:
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(
+        config.read_text()
+        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\nmode = "full-access"\n'
+    )
+    orchestrator = world.orchestrator("--mode", "approval-required")
+    caps = orchestrator.dg("capabilities").json["targets"]
+    pinned = next(target for target in caps if target["name"] == "pinned")
+    assert pinned["mode"] == "full-access"
+    assert "ignore_mode_ceiling" not in pinned
+    task_id = orchestrator.delegate("@say hi", target="pinned")
+    world.settled(task_id)
+    assert world.store.thread(world.task(task_id).thread_id).runtime_mode == "full-access"
+    status_json = orchestrator.dg("status", task_id).json
+    assert status_json["pinned_mode"] == "full-access"
+    assert "mode_ceiling_ignored" not in status_json
+    row = next(r for r in orchestrator.dg("ls").json["tasks"] if r["task_id"] == task_id)
+    assert row["pinned_mode"] == "full-access"
+    assert "mode_ceiling_ignored" not in row
+
+
 def test_a_failed_config_check_does_not_point_at_itself(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text("[limits]\nmax_running = 'many'\n")

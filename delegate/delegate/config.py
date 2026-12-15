@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from delegate.route_kinds import ROUTE_KINDS
-from delegate.types import FORBID, ConfigIssueKind, RuntimeMode
+from delegate.types import FORBID, RUNTIME_MODES, ConfigIssueKind, Effort, RuntimeMode
 
 if TYPE_CHECKING:
     from pydantic import SecretStr, TypeAdapter
@@ -55,8 +55,9 @@ class Target:
     route: str = NATIVE_ROUTE
     model: str
     options: Mapping[str, str] = field(default_factory=dict)
+    effort: Effort | None = None
+    mode: RuntimeMode | None = None
     mode_limit: RuntimeMode = "full-access"
-    ignore_mode_ceiling: bool = False
     note: str = ""
     stall_s: float | None = None
 
@@ -240,6 +241,7 @@ def check_config(
             for name, route in config.routes.items()
             if route.kind not in ROUTE_KINDS
         ]
+        issues += pinned_mode_issues(config)
     refused = any(issue.refuses for issue in issues)
     return (None if refused else config), tuple(issues)
 
@@ -382,6 +384,20 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
                 name: {**table, "name": name} if isinstance(table, dict) else table
                 for name, table in tables.items()
             }
+    targets = shaped.get("targets")
+    if isinstance(targets, dict):
+        for name, table in targets.items():
+            if not isinstance(table, dict) or "effort" not in table:
+                continue
+            effort = table["effort"]
+            if isinstance(effort, bool) or (isinstance(effort, str) and not effort.strip()):
+                issues.append(
+                    ConfigIssue(
+                        kind="invalid_value",
+                        where=f"targets.{name}.effort",
+                        detail="invalid effort",
+                    )
+                )
     if isinstance(shaped.get("prompts_dir"), str):
         shaped["prompts_dir"] = str(Path(shaped["prompts_dir"]).expanduser())
     try:
@@ -407,6 +423,19 @@ def unknown_routes(config: Config) -> list[ConfigIssue]:
         ConfigIssue(kind="unknown_route", where=where, detail=route)
         for where, route in uses
         if route != NATIVE_ROUTE and route not in config.routes
+    ]
+
+
+def pinned_mode_issues(config: Config) -> list[ConfigIssue]:
+    return [
+        ConfigIssue(
+            kind="invalid_value",
+            where=f"targets.{name}.mode",
+            detail=f"{target.mode} > {target.mode_limit}",
+        )
+        for name, target in config.targets.items()
+        if target.mode is not None
+        and RUNTIME_MODES.index(target.mode) > RUNTIME_MODES.index(target.mode_limit)
     ]
 
 

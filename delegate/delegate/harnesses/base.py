@@ -16,6 +16,7 @@ from delegate.config import Target
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
 from delegate.types import (
+    Effort,
     Event,
     InteractionMode,
     NativeSessionId,
@@ -55,6 +56,14 @@ class ProcInfo:
     started: float
     argv: tuple[str, ...]
     exe: str
+
+
+class EffortDiscoveryError(RuntimeError):
+    """A harness probe failed, so accepted effort values could not be checked."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -118,6 +127,10 @@ class WorkerRole(ABC):
 
     @abstractmethod
     def visible_skills(self) -> frozenset[str]: ...
+
+    def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+        """Accepted effort values for target on route, or None when not advertised."""
+        return None
 
 
 class OrchestratorRole(ABC):

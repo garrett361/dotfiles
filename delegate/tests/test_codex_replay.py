@@ -41,7 +41,7 @@ from delegate.types import (
 
 FIXTURES = Path(__file__).parent / "fixtures" / "codex"
 MODEL = "gpt-5.6-luna"
-OPTIONS = {"effort": "low"}
+EFFORT = "low"
 WORK = "/work"
 RESET_AT = 1_900_000_000
 STEER_DELAY_S = 1.0
@@ -171,7 +171,7 @@ def spec(
     resume: NativeSessionId | None = None,
 ) -> SessionSpec:
     return SessionSpec(
-        target=Target(name="codex", harness="codex", model=MODEL, options=OPTIONS),
+        target=Target(name="codex", harness="codex", model=MODEL, effort=EFFORT),
         cwd=cwd,
         env=env,
         route=RouteEnv(),
@@ -443,7 +443,7 @@ async def record(name: str) -> Path:
     logs = root / "logs"
     base = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TERM") if key in os.environ}
     worker = CodexWorker()
-    metadata: dict = {"model": MODEL, **OPTIONS}
+    metadata: dict = {"model": MODEL, "effort": EFFORT}
     try:
         resume = None
         if scenario.setup is not None:

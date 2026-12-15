@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, get_args
 
 from typing_extensions import override
 
+from delegate.config import Target
 from delegate.harnesses.base import (
     Harness,
     ModelInfo,
@@ -41,6 +42,7 @@ from delegate.types import (
     Answer,
     Approval,
     Billing,
+    Effort,
     Event,
     HarnessError,
     HarnessFailed,
@@ -71,8 +73,11 @@ META_SESSION = "dg.fake/session"
 KEY_ENV = "DG_FAKE_API_KEY"
 SESSIONS_OPTION = "sessions"
 STEER_OPTION = "steer"
+EFFORTS_OPTION = "efforts"
 NO = "no"
+NONE = "none"
 MODELS = ("scripted", "scripted-large")
+EFFORTS: tuple[Effort, ...] = ("low", "medium", "high")
 PRICE = Price(input=1.0, output=1.0)
 SKILLS = frozenset({"review"})
 DIRECTIVE = "@"
@@ -181,6 +186,7 @@ async def open_session(spec: SessionSpec) -> AsyncGenerator[Session]:
     argv = [sys.executable, "-m", MODULE, WORKER, "--sessions"]
     argv += [str(sessions_dir(spec.target.options)), "--model", spec.target.model]
     argv += ["--resume", spec.resume] if spec.resume else []
+    argv += ["--effort", json.dumps(spec.target.effort)] if spec.target.effort is not None else []
     process = await spawn(argv, env=spec.env, cwd=spec.cwd)
     try:
         assert process.stdout is not None
@@ -215,6 +221,21 @@ class FakeWorker(WorkerRole):
     @override
     def list_models(self, route: RouteEnv) -> list[ModelInfo]:
         return [ModelInfo(id=model, price=PRICE) for model in MODELS]
+
+    @override
+    def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+        raw = target.options.get(EFFORTS_OPTION)
+        if raw is None:
+            return EFFORTS
+        if raw == NONE:
+            return None
+        if not raw.strip():
+            return ()
+        return tuple(
+            int(item) if item.lstrip("-").isdigit() else item
+            for part in raw.split(",")
+            if (item := part.strip())
+        )
 
     @override
     def visible_skills(self) -> frozenset[str]:
@@ -324,10 +345,11 @@ def reply_value(reply: Reply) -> str | None:
 class FakeWorkerProcess:
     """The worker side: runs each prompt's @directives as one turn."""
 
-    def __init__(self, native: str, record: Path, model: str) -> None:
+    def __init__(self, native: str, record: Path, model: str, effort: Effort | None = None) -> None:
         self.native = native
         self.record = record
         self.model = model
+        self.effort = effort
         saved = json.loads(record.read_text()) if record.exists() else {}
         self.turns: int = saved.get("turns", 0)
         self.steers: list[str] = []
@@ -403,6 +425,8 @@ class FakeWorkerProcess:
             self.rejecting = True
         elif verb == "env":
             return f"{arg}={'set' if os.environ.get(arg) else 'unset'}"
+        elif verb == "effort":
+            return json.dumps(self.effort)
         return final
 
     async def turn(self, text: str) -> None:
@@ -467,7 +491,8 @@ def start_worker(args: argparse.Namespace) -> int:
     record = sessions / f"{native}.json"
     if args.resume and not record.exists():
         return 3
-    return asyncio.run(serve_worker(FakeWorkerProcess(native, record, args.model)))
+    effort: Effort | None = json.loads(args.effort) if args.effort is not None else None
+    return asyncio.run(serve_worker(FakeWorkerProcess(native, record, args.model, effort)))
 
 
 async def serve_worker(worker: FakeWorkerProcess) -> int:
@@ -545,6 +570,7 @@ def main(argv: list[str]) -> int:
     worker.add_argument("--sessions", required=True)
     worker.add_argument("--model", required=True)
     worker.add_argument("--resume")
+    worker.add_argument("--effort")
     orchestrator = roles.add_parser(ORCHESTRATOR)
     orchestrator.add_argument("--inbox", required=True)
     orchestrator.add_argument("--mode")

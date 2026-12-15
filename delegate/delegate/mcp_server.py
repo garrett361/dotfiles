@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
 from pydantic import Field
 from typing_extensions import TypedDict, override
 
-from delegate.config import config_dir
+from delegate.config import ConfigIssue, config_dir
 from delegate.delegate import (
     DelegateRequest,
     Services,
@@ -29,17 +29,20 @@ from delegate.delegate import (
     outstanding,
     send,
     status,
+    target_efforts,
     teardown,
     title_of,
 )
 from delegate.delegate import answer as answer_task
 from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
+from delegate.harnesses.base import EffortDiscoveryError
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
 from delegate.prompts.keys import PromptKey, Tool
 from delegate.prompts.render import render_guide, render_issue, render_tool, render_tool_error
 from delegate.types import (
     Approval,
+    Effort,
     InteractionMode,
     Question,
     Refusal,
@@ -129,8 +132,10 @@ class TargetResult(TypedDict):
     model: str
     route: str
     mayRequestApproval: bool
+    mode: RuntimeMode | None
     modeLimit: RuntimeMode
-    ignoreModeCeiling: bool
+    effort: Effort | None
+    acceptedEfforts: tuple[Effort, ...] | None
     note: str
 
 
@@ -255,6 +260,7 @@ class Tools:
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
         runtimeMode: RuntimeMode | Literal["inherit"] | None = None,
         interactionMode: InteractionMode | Literal["inherit"] | None = None,
+        effort: Effort | None = None,
         cwd: Text | None = None,
         maxDepth: Annotated[int, Field(ge=1)] | None = None,
         skills: tuple[str, ...] = (),
@@ -264,6 +270,8 @@ class Tools:
         after: tuple[str, ...] = (),
         taskTimeoutMs: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None,
     ) -> TaskResult:
+        if isinstance(effort, bool) or (isinstance(effort, str) and not effort.strip()):
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "effort"}))
         owner = self.caller(ctx)
         request = DelegateRequest(
             brief=task,
@@ -278,6 +286,7 @@ class Tools:
             role=role,
             mode=None if runtimeMode is None or runtimeMode == INHERIT else runtimeMode,
             interaction_mode=None if interactionMode in (None, INHERIT) else interactionMode,
+            effort=effort,
             max_depth=maxDepth,
             skills=skills,
             output_schema=self.checked_schema(outputSchema),
@@ -387,32 +396,48 @@ class Tools:
             session=owner.session,
             push=caps is not None and caps.can_receive_push,
         )
-        issues = config_issues(config, services.harnesses)
-        targets = tuple(
-            TargetResult(
-                name=target.name,
-                harness=target.harness,
-                model=target.model,
-                route=target.route,
-                modeLimit=target.mode_limit,
-                mayRequestApproval=may_request_approval(
-                    target,
-                    services.harnesses,
-                    limits=config.limits,
-                    owner=owner,
-                    parent=services.store.thread(owner.parent_thread)
-                    if owner.parent_thread
-                    else None,
-                ),
-                ignoreModeCeiling=target.ignore_mode_ceiling,
-                note=target.note,
+        issues = list(config_issues(config, services.harnesses))
+        targets = []
+        for target in available_targets(config, services.harnesses):
+            try:
+                accepted = await asyncio.to_thread(
+                    target_efforts, target, services.harnesses, services.routes
+                )
+            except EffortDiscoveryError as error:
+                accepted = None
+                issues.append(
+                    ConfigIssue(
+                        kind="invalid_value",
+                        where=f"targets.{target.name}.effort",
+                        detail=error.detail,
+                    )
+                )
+            targets.append(
+                TargetResult(
+                    name=target.name,
+                    harness=target.harness,
+                    model=target.model,
+                    route=target.route,
+                    mode=target.mode,
+                    mayRequestApproval=may_request_approval(
+                        target,
+                        services.harnesses,
+                        limits=config.limits,
+                        owner=owner,
+                        parent=services.store.thread(owner.parent_thread)
+                        if owner.parent_thread
+                        else None,
+                    ),
+                    modeLimit=target.mode_limit,
+                    effort=target.effort,
+                    acceptedEfforts=accepted,
+                    note=target.note,
+                )
             )
-            for target in available_targets(config, services.harnesses)
-        )
         return CapabilitiesResult(
             guide=render_guide(),
             orchestrator=orchestrator,
-            targets=targets,
+            targets=tuple(targets),
             harnesses=tuple(sorted(services.harnesses)),
             unavailable=tuple(
                 render_issue(issue, audience_harness=self.audience, prompts_dir=self.prompts_dir)

@@ -126,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
     delegate.add_argument("--mode", choices=RUNTIME_MODES)
     delegate.add_argument("--plan", action="store_true")
+    delegate.add_argument("--effort")
     delegate.add_argument("--max-depth", type=int)
     delegate.add_argument("--harness")
     delegate.add_argument("--model")
@@ -431,14 +432,29 @@ def tasks_outcome(
     return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out))
 
 
+def parse_effort(raw: str | None) -> str | int | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        raise BadArguments("--effort")
+    if text.isdecimal() or (text.startswith("-") and text[1:].isdecimal()):
+        return int(text)
+    return text
+
+
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.config import config_dir
+    from delegate import registry
+    from delegate.config import ConfigIssue, config_dir
     from delegate.delegate import (
         available_targets,
         config_issues,
         may_request_approval,
         orchestrator_caps,
+        resolve_effort,
+        target_efforts,
     )
+    from delegate.harnesses.base import EffortDiscoveryError
     from delegate.prompts.render import render_issue
 
     owner = agent_owner(ctx)
@@ -459,32 +475,76 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "push": bool(caps and caps.can_receive_push),
             "wait_command": wait_for(ctx, owner, ["ID"]),
         }
-    issues = config_issues(ctx.config, ctx.harnesses)
+    issues = list(config_issues(ctx.config, ctx.harnesses))
+    route_map = registry.routes(ctx.config, ctx.environ)
+    targets = []
+    target_lines: list[str] = []
+    for target in available_targets(ctx.config, ctx.harnesses):
+        effort_error: str | None = None
+        try:
+            accepted = target_efforts(target, ctx.harnesses, route_map)
+        except EffortDiscoveryError as error:
+            accepted = None
+            effort_error = error.detail
+            issues.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=error.detail,
+                )
+            )
+        else:
+            if target.effort is not None:
+                checked = resolve_effort(target.effort, target, accepted)
+                if isinstance(checked, Refusal):
+                    issues.append(
+                        ConfigIssue(
+                            kind="invalid_value",
+                            where=f"targets.{target.name}.effort",
+                            detail=f"{target.effort} not in {checked.fields['accepted']}",
+                        )
+                    )
+        effective_mode = target.mode or target.mode_limit
+        targets.append(
+            {
+                "name": target.name,
+                "harness": target.harness,
+                "model": target.model,
+                "route": target.route,
+                "mode": target.mode,
+                "mode_limit": target.mode_limit,
+                "effective_mode": effective_mode,
+                "may_request_approval": may_request_approval(
+                    target,
+                    ctx.harnesses,
+                    limits=ctx.config.limits,
+                    owner=owner,
+                    parent=ctx.store.thread(owner.parent_thread)
+                    if owner and owner.parent_thread
+                    else None,
+                ),
+                "effort": target.effort,
+                "accepted_efforts": None if accepted is None else list(accepted),
+                "effort_error": effort_error,
+                "note": target.note,
+            }
+        )
+        parts = [target.name, target.harness, target.model]
+        if target.mode is not None:
+            parts.append(f"mode={effective_mode}")
+        if target.effort is not None:
+            parts.append(f"effort={target.effort}")
+        if accepted:
+            parts.append(f"efforts={','.join(str(v) for v in accepted)}")
+        elif effort_error is not None:
+            parts.append(f"effort_error={effort_error}")
+        if target.note:
+            parts.append(target.note)
+        target_lines.append("  " + "  ".join(parts))
     unavailable = {
         issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
         for issue in issues
     }
-    targets = [
-        {
-            "name": target.name,
-            "harness": target.harness,
-            "model": target.model,
-            "route": target.route,
-            "mode_limit": target.mode_limit,
-            "may_request_approval": may_request_approval(
-                target,
-                ctx.harnesses,
-                limits=ctx.config.limits,
-                owner=owner,
-                parent=ctx.store.thread(owner.parent_thread)
-                if owner and owner.parent_thread
-                else None,
-            ),
-            "ignore_mode_ceiling": target.ignore_mode_ceiling,
-            "note": target.note,
-        }
-        for target in available_targets(ctx.config, ctx.harnesses)
-    ]
     after = say(ctx, PromptKey.NEXT_DELEGATE)
     envelope = {
         "ok": True,
@@ -505,11 +565,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")
     lines.append("targets:")
-    lines += [
-        f"  {t['name']}  {t['harness']}  {t['model']}  "
-        f"approvals={t['may_request_approval']}  {t['note']}"
-        for t in targets
-    ]
+    lines += target_lines
     lines += [f"unavailable: {message}" for message in unavailable.values()]
     lines.append(f"next: {after}")
     return Outcome(envelope=envelope, text="\n".join(lines))
@@ -518,6 +574,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.config import NATIVE_ROUTE, Target
     from delegate.registry import routes
+    from delegate.routes.base import RouteDown, RouteEnv
 
     if args.harness is not None and args.harness not in ctx.harnesses:
         return Refusal(
@@ -534,16 +591,34 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             continue
         model_id = defaults.model if defaults and defaults.model else ""
         probe = Target(name=name, harness=name, model=model_id)
-        for model in harness.worker.list_models(route.env(probe)):
+        try:
+            route_env = route.env(probe)
+        except RouteDown:
+            route_env = RouteEnv()
+        for model in harness.worker.list_models(route_env):
             if args.search and args.search.lower() not in model.id.lower():
                 continue
             price = None
             if model.price is not None:
                 price = {"input": model.price.input, "output": model.price.output}
             found.append(
-                {"harness": name, "id": model.id, "endpoint": model.endpoint, "price": price}
+                {
+                    "harness": name,
+                    "id": model.id,
+                    "endpoint": model.endpoint,
+                    "price": price,
+                }
             )
-    rows = [f"{m['harness']}\t{m['id']}\t{m['endpoint'] or ''}" for m in found]
+    rows = [
+        "\t".join(
+            [
+                str(m["harness"]),
+                str(m["id"]),
+                str(m["endpoint"] or ""),
+            ]
+        ).rstrip("\t")
+        for m in found
+    ]
     return Outcome(envelope={"ok": True, "models": found}, text="\n".join(rows))
 
 
@@ -594,6 +669,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         role=args.role,
         mode=args.mode,
         interaction_mode="plan" if args.plan else None,
+        effort=parse_effort(args.effort),
         max_depth=args.max_depth,
         skills=tuple(args.skill),
         output_schema=schema,
@@ -666,7 +742,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "ok": True,
         "task": task_json(task),
         "target": thread.target.name,
-        "mode_ceiling_ignored": thread.target.ignore_mode_ceiling,
+        "pinned_mode": thread.target.mode,
         "pending": [request_json(request) for request in task.pending],
         "rejected": ctx.store.rejected(task.id),
         "next": after,
@@ -867,7 +943,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "model": thread.target.model,
             "runtime_mode": thread.runtime_mode,
             "interaction_mode": thread.interaction_mode,
-            "mode_ceiling_ignored": thread.target.ignore_mode_ceiling,
+            "pinned_mode": thread.target.mode,
             "status": task.status,
             "silent": silence(ctx, task),
             "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
@@ -1013,11 +1089,13 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
     from delegate.config import ConfigIssue, check_config, config_path
+    from delegate.delegate import target_effort_issues
     from delegate.prompts.render import override_issues, render_issue
 
     config, issues = check_config(environ=environ)
     if config is not None:
         harnesses = registry.harnesses(environ)
+        routes = registry.routes(config, environ)
         issues = (
             *issues,
             *(
@@ -1025,6 +1103,7 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
                 for name, target in config.targets.items()
                 if target.harness not in harnesses
             ),
+            *target_effort_issues(config, harnesses, routes),
         )
     if config is not None:
         template_problems = override_issues(config.prompts_dir)

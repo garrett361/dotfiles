@@ -103,42 +103,77 @@ def test_interaction_mode_inherits_or_narrows_to_plan(
 
 
 CEILING_CASES = {
-    "the parent's mode when it is narrowest": (EDITS, AUTO, AUTO, FULL, False, EDITS),
-    "the default when the parent's mode is unknown": (None, EDITS, FULL, FULL, False, EDITS),
-    "max_mode caps a broader parent": (FULL, AUTO, AUTO, FULL, False, AUTO),
-    "mode_limit caps a broader parent": (FULL, AUTO, FULL, APPROVAL, False, APPROVAL),
-    "ignore_mode_ceiling skips the parent and max_mode": (APPROVAL, AUTO, AUTO, FULL, True, FULL),
-    "ignore_mode_ceiling still keeps mode_limit": (APPROVAL, AUTO, AUTO, EDITS, True, EDITS),
+    "the parent's mode when it is narrowest": (EDITS, AUTO, AUTO, FULL, None, EDITS),
+    "the default when the parent's mode is unknown": (None, EDITS, FULL, FULL, None, EDITS),
+    "max_mode caps a broader parent": (FULL, AUTO, AUTO, FULL, None, AUTO),
+    "mode_limit caps a broader parent": (FULL, AUTO, FULL, APPROVAL, None, APPROVAL),
+    "pinned mode overrides a narrower parent and max_mode": (
+        APPROVAL,
+        AUTO,
+        AUTO,
+        AUTO,
+        FULL,
+        FULL,
+    ),
+    "pinned mode overrides a broader parent": (FULL, AUTO, FULL, FULL, APPROVAL, APPROVAL),
 }
 
 
 @pytest.mark.parametrize(
-    ("parent", "default", "max_mode", "mode_limit", "ignore", "expected"),
+    ("parent", "default", "max_mode", "mode_limit", "pinned", "expected"),
     CEILING_CASES.values(),
     ids=CEILING_CASES.keys(),
 )
-def test_runtime_ceiling_applies_max_mode_mode_limit_and_the_exception(
+def test_runtime_ceiling_applies_max_mode_mode_limit_and_pinned_mode(
     parent: RuntimeMode | None,
     default: RuntimeMode,
     max_mode: RuntimeMode,
     mode_limit: RuntimeMode,
-    ignore: bool,
+    pinned: RuntimeMode | None,
     expected: RuntimeMode,
 ) -> None:
     ceiling = runtime_ceiling(
-        parent, default=default, max_mode=max_mode, mode_limit=mode_limit, ignore_ceiling=ignore
+        parent, default=default, max_mode=max_mode, mode_limit=mode_limit, pinned=pinned
     )
     assert ceiling == expected
 
 
-def test_an_ignore_ceiling_target_runs_full_access_under_a_supervised_orchestrator() -> None:
-    ceiling = runtime_ceiling(
-        APPROVAL, default=AUTO, max_mode=AUTO, mode_limit=FULL, ignore_ceiling=True
+def test_a_pinned_target_runs_at_its_pinned_mode_regardless_of_orchestrator() -> None:
+    from pathlib import Path
+
+    from delegate.config import Limits, Target
+    from delegate.delegate import DelegateRequest, resolve_modes
+    from delegate.harnesses.base import WorkerCapabilities
+
+    req = DelegateRequest(brief="b", title="t", cwd=Path())
+    caps = WorkerCapabilities(
+        can_ask_questions=False,
+        can_request_approval=False,
+        can_resume=False,
+        modes=(APPROVAL, AUTO, FULL),
+        can_plan=False,
     )
-    assert resolve_runtime_mode(ceiling, None, supported=(FULL,)) == FULL
-    capped = runtime_ceiling(
-        APPROVAL, default=AUTO, max_mode=AUTO, mode_limit=FULL, ignore_ceiling=False
+    pinned_full = Target(name="pa", harness="pa", model="m", mode=FULL)
+    assert resolve_modes(req, pinned_full, (APPROVAL, "default"), Limits(), caps) == (
+        FULL,
+        "default",
     )
-    assert resolve_runtime_mode(capped, FULL, supported=(FULL,)) == escalation(
+    pinned_narrow = Target(name="pa", harness="pa", model="m", mode=APPROVAL)
+    assert resolve_modes(req, pinned_narrow, (FULL, "default"), Limits(max_mode=FULL), caps) == (
+        APPROVAL,
+        "default",
+    )
+    narrowed = DelegateRequest(brief="b", title="t", cwd=Path(), mode=AUTO)
+    assert resolve_modes(narrowed, pinned_full, (APPROVAL, "default"), Limits(), caps) == (
+        AUTO,
+        "default",
+    )
+    escalated = DelegateRequest(brief="b", title="t", cwd=Path(), mode=FULL)
+    assert resolve_modes(escalated, pinned_narrow, (FULL, "default"), Limits(), caps) == escalation(
         "runtime", FULL, APPROVAL
+    )
+    unsupported = Target(name="pa", harness="pa", model="m", mode=EDITS)
+    assert resolve_modes(req, unsupported, (FULL, "default"), Limits(), caps) == Refusal(
+        kind="mode_unsupported",
+        fields={"mode": EDITS, "supported": "approval-required, auto, full-access"},
     )

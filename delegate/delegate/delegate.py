@@ -31,7 +31,12 @@ from delegate.control import (
     call,
     socket_path,
 )
-from delegate.harnesses.base import Harnesses, OrchestratorCapabilities, WorkerCapabilities
+from delegate.harnesses.base import (
+    EffortDiscoveryError,
+    Harnesses,
+    OrchestratorCapabilities,
+    WorkerCapabilities,
+)
 from delegate.machine import Sent, lost, new_task
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
@@ -39,7 +44,7 @@ from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import override_issues, render, render_brief, render_issue
-from delegate.routes.base import Route, RouteDown
+from delegate.routes.base import Route, RouteDown, RouteEnv
 from delegate.store import (
     REQUEST,
     Corrupt,
@@ -54,6 +59,7 @@ from delegate.store import (
 )
 from delegate.types import (
     Approval,
+    Effort,
     InteractionMode,
     Question,
     Refusal,
@@ -90,6 +96,7 @@ class DelegateRequest:
     role: Role = "general"
     mode: RuntimeMode | None = None
     interaction_mode: InteractionMode | None = None
+    effort: Effort | None = None
     max_depth: int | None = None
     skills: tuple[str, ...] = ()
     output_schema: Mapping[str, object] | None = None
@@ -167,6 +174,76 @@ def config_issues(config: Config, harnesses: Harnesses) -> tuple[ConfigIssue, ..
 
 def available_targets(config: Config, harnesses: Harnesses) -> tuple[Target, ...]:
     return tuple(target for target in config.targets.values() if target.harness in harnesses)
+
+
+def target_route_env(target: Target, routes: Mapping[str, Route]) -> RouteEnv:
+    route = routes.get(target.route)
+    if route is None:
+        return RouteEnv()
+    try:
+        return route.env(target)
+    except RouteDown:
+        return RouteEnv()
+
+
+def target_efforts(
+    target: Target, harnesses: Harnesses, routes: Mapping[str, Route]
+) -> tuple[Effort, ...] | None:
+    """Accepted effort values for target from its worker role, or None when not advertised."""
+    harness = harnesses.get(target.harness)
+    if harness is None:
+        return None
+    return harness.worker.effort_values(target, target_route_env(target, routes))
+
+
+def resolve_effort(
+    wanted: Effort, target: Target, accepted: tuple[Effort, ...] | None
+) -> Effort | Refusal:
+    """Pass through the effective effort unchanged, refusing if not in advertised values."""
+    if accepted is None:
+        return wanted
+    for choice in accepted:
+        if type(choice) is type(wanted) and choice == wanted:
+            return choice
+    for choice in accepted:
+        if {type(choice), type(wanted)} == {str, int} and str(choice) == str(wanted):
+            return choice
+    listed = ", ".join(str(value) for value in accepted) or "none"
+    return Refusal(
+        kind="effort_unsupported",
+        fields={"effort": str(wanted), "target": target.name, "accepted": listed},
+    )
+
+
+def target_effort_issues(
+    config: Config, harnesses: Harnesses, routes: Mapping[str, Route]
+) -> tuple[ConfigIssue, ...]:
+    """Config issues for targets whose configured default effort is unaccepted or unchecked."""
+    found: list[ConfigIssue] = []
+    for target in available_targets(config, harnesses):
+        if target.effort is None:
+            continue
+        try:
+            accepted = target_efforts(target, harnesses, routes)
+        except EffortDiscoveryError as error:
+            found.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=error.detail,
+                )
+            )
+            continue
+        checked = resolve_effort(target.effort, target, accepted)
+        if isinstance(checked, Refusal):
+            found.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=f"{target.effort} not in {checked.fields['accepted']}",
+                )
+            )
+    return tuple(found)
 
 
 def match_model(model: str, known: Sequence[str], harness: str) -> str | Refusal:
@@ -275,9 +352,9 @@ def resolve_modes(
         default=limits.default_runtime_mode,
         max_mode=limits.max_mode,
         mode_limit=target.mode_limit,
-        ignore_ceiling=target.ignore_mode_ceiling,
+        pinned=target.mode,
     )
-    runtime = resolve_runtime_mode(ceiling, req.mode, caps.modes)
+    runtime = resolve_runtime_mode(ceiling, req.mode or target.mode, caps.modes)
     if isinstance(runtime, Refusal):
         return runtime
     if caps.modes and runtime not in caps.modes:
@@ -442,6 +519,19 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     modes = resolve_modes(req, target, parent_modes(owner, parent, harnesses), limits, caps)
     if isinstance(modes, Refusal):
         return modes
+    wanted_effort = target.effort if req.effort is None else req.effort
+    if wanted_effort is not None:
+        try:
+            accepted = await asyncio.to_thread(target_efforts, target, harnesses, routes)
+        except EffortDiscoveryError as error:
+            return Refusal(
+                kind="effort_unchecked",
+                fields={"target": target.name, "detail": error.detail},
+            )
+        effort = resolve_effort(wanted_effort, target, accepted)
+        if isinstance(effort, Refusal):
+            return effort
+        target = replace(target, effort=effort)
     depth, max_depth = depths(req, parent, limits)
     if depth > max_depth:
         fields = {"depth": str(depth), "max_depth": str(max_depth)}

@@ -24,8 +24,10 @@ UPSTREAM = "DG_LIVE_UPSTREAM"
 HEADER = "DG_LIVE_HEADER"
 AGY_MODEL = "DG_LIVE_AGY_MODEL"
 AGY_WIRE = "DG_LIVE_AGY_WIRE"
+EFFORT = "DG_LIVE_EFFORT"
 DEFAULT_AGY_MODEL = "gemini-3.1-pro"
 DEFAULT_AGY_WIRE = "gemini-3.1-pro-preview,gemini-3.1-flash-lite"
+DEFAULT_EFFORT = "low"
 TURN_S = 240.0
 
 
@@ -66,7 +68,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
         config.read_text() + "[targets.glm]\n"
         'harness = "prime-agent"\n'
         f'model = "${MODEL}"\n'
-        "ignore_mode_ceiling = true\n"
+        'mode = "full-access"\n'
         f'options = {{ provider = "${PROVIDER}", key_env = "${KEY_ENV}"{team}, '
         f'daemon_socket = "{daemon_socket}", session_dir = "{tmp_path / "pa-sessions"}" }}\n'
     )
@@ -85,7 +87,10 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
             ),
         },
     )
-    first = orchestrator.delegate("Reply with the single word: pong", target="glm")
+    effort = os.environ.get(EFFORT, DEFAULT_EFFORT)
+    first = orchestrator.delegate(
+        "Reply with the single word: pong", "--effort", effort, target="glm"
+    )
     task = world.settled(first, TURN_S)
     assert task.status == "completed", task
     assert "pong" in (task.result or "").lower()
@@ -182,7 +187,10 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
     started = orchestrator.dg("route", "start", "live")
     assert started.code == 0 and started.json["port"], started
     try:
-        first = orchestrator.delegate("Reply with the single word: pong", target="neon")
+        effort = os.environ.get(EFFORT, DEFAULT_EFFORT)
+        first = orchestrator.delegate(
+            "Reply with the single word: pong", "--effort", effort, target="neon"
+        )
         task = world.settled(first, TURN_S)
         assert task.status == "completed" and "pong" in (task.result or "").lower(), task
         assert task.usage.turns == 1 and task.usage.input_tokens > 0

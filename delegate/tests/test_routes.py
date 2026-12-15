@@ -71,7 +71,7 @@ def full_access_only() -> WorkerCapabilities:
     )
 
 
-def test_a_full_access_only_worker_needs_ignore_mode_ceiling() -> None:
+def test_a_full_access_only_worker_needs_a_pinned_mode() -> None:
     request = DelegateRequest(brief="b", title="t", cwd=Path())
     target = Target(name="pa", harness="pa", model="m")
     caps = full_access_only()
@@ -79,8 +79,8 @@ def test_a_full_access_only_worker_needs_ignore_mode_ceiling() -> None:
     assert refused == Refusal(
         kind="mode_unsupported", fields={"mode": "approval-required", "supported": "full-access"}
     )
-    exempt = replace(target, ignore_mode_ceiling=True)
-    assert resolve_modes(request, exempt, ("auto", "default"), Limits(), caps) == (
+    pinned = replace(target, mode="full-access")
+    assert resolve_modes(request, pinned, ("auto", "default"), Limits(), caps) == (
         "full-access",
         "default",
     )
@@ -234,6 +234,36 @@ def test_tool_calls_and_results_pair_up_across_the_translation() -> None:
     part = final["candidates"][0]["content"]["parts"][0]
     assert part["functionCall"] == {"id": "c1", "name": "ls", "args": {"d": "."}}
     assert final["candidates"][0]["finishReason"] == "STOP"
+
+
+def test_translator_forwards_thinking_level_and_zero_budget_as_reasoning_effort() -> None:
+    high = openai_request(
+        "upstream-x",
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}},
+        },
+        stream=False,
+    )
+    assert high["reasoning_effort"] == "xhigh"
+    off = openai_request(
+        "upstream-x",
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}},
+        },
+        stream=False,
+    )
+    assert off["reasoning_effort"] == "none"
+    dynamic = openai_request(
+        "upstream-x",
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": -1}},
+        },
+        stream=False,
+    )
+    assert "reasoning_effort" not in dynamic
 
 
 def test_route_health_can_run_inside_an_event_loop() -> None:

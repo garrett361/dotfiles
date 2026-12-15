@@ -19,11 +19,11 @@ def runtime_ceiling(
     default: RuntimeMode,
     max_mode: RuntimeMode,
     mode_limit: RuntimeMode,
-    ignore_ceiling: bool,
+    pinned: RuntimeMode | None = None,
 ) -> RuntimeMode:
-    """The broadest mode a worker may run at: the parent's, capped by max_mode and mode_limit."""
-    if ignore_ceiling:
-        return mode_limit
+    """The broadest runtime mode allowed: pinned, or parent capped by max_mode and mode_limit."""
+    if pinned is not None:
+        return pinned
     return min(parent or default, max_mode, mode_limit, key=runtime_rank)
 
 

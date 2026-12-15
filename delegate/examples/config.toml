@@ -24,7 +24,7 @@ note = "careful implementation, long refactors"
 [targets.astra]
 harness = "codex"
 model = "gpt-6.3-astra"
-options = { effort = "high" }
+effort = "high"
 note = "reviews, second opinions"
 
 [targets.neon]
@@ -36,5 +36,5 @@ note = "tests, broad reading"
 [targets.fast]
 harness = "prime-agent"
 model = "example-org/example-model"
-ignore_mode_ceiling = true
+mode = "full-access"
 note = "fast and cheap: summaries, log reading"

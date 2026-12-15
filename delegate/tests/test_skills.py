@@ -69,3 +69,10 @@ def test_every_documented_command_parses(path: Path) -> None:
 def test_the_skill_documents_the_commands_an_orchestrator_needs() -> None:
     used = {argv[0] for argv in invocations(GUIDE)}
     assert {"capabilities", "models", "delegate", "send", "answer", "status"} <= used
+
+
+def test_the_skill_covers_count_and_effort_mapping() -> None:
+    text = (SKILL / "SKILL.md").read_text()
+    commands = invocations(SKILL / "SKILL.md")
+    assert any(argv[0] == "delegate" and "--effort" in argv for argv in commands)
+    assert "closest" in text and "accepted" in text

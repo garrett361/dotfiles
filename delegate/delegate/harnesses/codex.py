@@ -16,6 +16,7 @@ from typing import IO, Any, Literal, TypeVar, assert_never
 
 from typing_extensions import override
 
+from delegate.config import Target
 from delegate.harnesses import codex_protocol as wire
 from delegate.harnesses.base import (
     Harness,
@@ -39,6 +40,7 @@ from delegate.types import (
     Approval,
     Billing,
     Decision,
+    Effort,
     Event,
     HarnessError,
     HarnessFailed,
@@ -68,7 +70,6 @@ META_THREAD = "threadId"
 RECORD_ENV = "DG_RECORD_DIR"
 ROUTE_KEY_ENV = "CODEX_ROUTE_API_KEY"
 PROVIDER = "dg"
-EFFORT_OPTION = "effort"
 OPEN_TIMEOUT_S = 30.0
 PUSH_TIMEOUT_S = 20.0
 VERSION_TIMEOUT_S = 10.0
@@ -205,9 +206,35 @@ def recorder(env: Mapping[str, str]) -> IO[str] | None:
     return os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
 
 
+def effort_of(spec: SessionSpec) -> str | None:
+    return None if spec.target.effort is None else str(spec.target.effort)
+
+
 def thread_config(spec: SessionSpec) -> dict[str, object]:
-    effort = spec.target.options.get(EFFORT_OPTION)
+    """Thread reasoning effort config (T3 CodexAdapterV2.ts:1014-1026)."""
+    effort = effort_of(spec)
     return {"model_reasoning_effort": effort} if effort else {}
+
+
+def cached_models() -> list[dict[str, object]]:
+    """Model entries from codex's models_cache.json (T3 CodexChatGptModels.ts:50-65)."""
+    try:
+        cached = json.loads((codex_home() / "models_cache.json").read_text())
+    except (OSError, ValueError):
+        return []
+    models = cached.get("models", []) if isinstance(cached, dict) else []
+    return [model for model in models if isinstance(model, dict) and model.get("slug")]
+
+
+def model_efforts(entry: Mapping[str, object]) -> tuple[Effort, ...]:
+    levels = entry.get("supported_reasoning_levels")
+    if not isinstance(levels, list):
+        return ()
+    return tuple(
+        level["effort"]
+        for level in levels
+        if isinstance(level, dict) and isinstance(level.get("effort"), str)
+    )
 
 
 def billing(account: wire.AccountResult, route: RouteEnv) -> Billing:
@@ -471,7 +498,7 @@ class CodexSession(Session):
         if self.native_id is None:
             raise HarnessError("protocol")
         permissions = PERMISSIONS[spec.runtime_mode]
-        effort = spec.target.options.get(EFFORT_OPTION)
+        effort = effort_of(spec)
         settings = wire.CollaborationSettings(model=spec.target.model, reasoning_effort=effort)
         params = wire.TurnStartParams(
             threadId=self.native_id,
@@ -813,16 +840,20 @@ class CodexWorker(WorkerRole):
         """The models listed in codex's own model cache for its login; none on another route."""
         if route.base_url:
             return []
-        try:
-            cached = json.loads((codex_home() / "models_cache.json").read_text())
-        except (OSError, ValueError):
-            return []
-        models = cached.get("models", []) if isinstance(cached, dict) else []
         return [
             ModelInfo(id=str(model["slug"]))
-            for model in models
-            if isinstance(model, dict) and model.get("slug") and model.get("visibility") == "list"
+            for model in cached_models()
+            if model.get("visibility") == "list"
         ]
+
+    @override
+    def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+        if route.base_url:
+            return None
+        for model in cached_models():
+            if str(model["slug"]) == target.model:
+                return model_efforts(model) if "supported_reasoning_levels" in model else None
+        return None
 
     @override
     def visible_skills(self) -> frozenset[str]:

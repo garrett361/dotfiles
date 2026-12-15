@@ -98,7 +98,9 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
         headers={"X-Example-Team": "team-7"},
         prices="upstream",
     )
-    assert config.targets["fast"].ignore_mode_ceiling
+    assert config.targets["astra"].effort == "high"
+    assert config.targets["astra"].options == {}
+    assert config.targets["fast"].mode == "full-access"
     assert config.harnesses["agy"].route == "example"
     assert config.limits == Limits()
 
@@ -254,6 +256,23 @@ REFUSALS = {
             where="targets.t.mode_limit",
             detail="Input should be 'approval-required', 'auto-accept-edits', 'auto' "
             "or 'full-access'",
+        ),
+    ),
+    "an unknown pinned mode": (
+        '[targets.t]\nharness = "h"\nmodel = "m"\nmode = "yolo"\n',
+        ConfigIssue(
+            kind="invalid_value",
+            where="targets.t.mode",
+            detail="Input should be 'approval-required', 'auto-accept-edits', 'auto' "
+            "or 'full-access'",
+        ),
+    ),
+    "removed ignore_mode_ceiling": (
+        '[targets.t]\nharness = "h"\nmodel = "m"\nignore_mode_ceiling = true\n',
+        ConfigIssue(
+            kind="invalid_value",
+            where="targets.t.ignore_mode_ceiling",
+            detail="Unexpected keyword argument",
         ),
     ),
     "a route no table defines": (

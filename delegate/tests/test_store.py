@@ -69,7 +69,7 @@ def owner(pid: int = 51122) -> Owner:
 def thread(store: Store, by: Owner | None = None) -> Thread:
     return Thread(
         id=store.new_thread_id(),
-        target=Target(name="astra", harness="codex", model="gpt", options={"effort": "high"}),
+        target=Target(name="astra", harness="codex", model="gpt", effort="high"),
         cwd=Path("/work/repo"),
         owner=by or owner(),
         runtime_mode="auto",
