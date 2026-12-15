@@ -521,6 +521,9 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "mode": target.mode,
                 "mode_limit": target.mode_limit,
                 "effective_mode": resolved_mode,
+                "asks_questions": ctx.harnesses[target.harness]
+                .worker.capabilities(ctx.harnesses[target.harness].version())
+                .can_ask_questions,
                 "may_request_approval": may_request_approval(
                     target,
                     ctx.harnesses,
@@ -539,6 +542,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         parts = [target.name, target.harness, target.model]
         parts.append(f"mode={resolved_mode}")
         parts.append(f"approvals={targets[-1]['may_request_approval']}")
+        parts.append(f"questions={targets[-1]['asks_questions']}")
         if target.effort is not None:
             parts.append(f"effort={target.effort}")
         if accepted:

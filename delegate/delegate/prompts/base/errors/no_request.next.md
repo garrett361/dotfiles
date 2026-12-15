@@ -1,1 +1,1 @@
-dg status {task_id}
+dg send {task_id}

@@ -35,3 +35,29 @@ def test_option_validation_is_shared(world: World) -> None:
     assert str(path) in refused.json["error"]["message"]
     assert "targets.bad.options.typo" in refused.json["error"]["message"]
     assert world.store.tasks().tasks == ()
+
+
+def test_capabilities_reports_questions(world: World) -> None:
+    owner = world.orchestrator()
+    assert owner.dg("capabilities").json["targets"][0]["asks_questions"] is True
+
+
+def test_answer_without_request_points_to_send(world: World) -> None:
+    owner = world.orchestrator()
+    task = owner.delegate("@say done")
+    world.settled(task)
+    result = owner.dg("answer", task, "--option", "x")
+    assert result.json["error"]["next"] == f"dg send {task}"
+
+
+def test_mcp_capabilities_reports_questions(world: World) -> None:
+    import asyncio
+
+    from tests.test_mcp import call, connected
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            result = await call(client, "capabilities")
+            assert result["targets"][0]["asksQuestions"] is True
+
+    asyncio.run(scenario())

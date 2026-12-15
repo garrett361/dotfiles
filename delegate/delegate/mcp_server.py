@@ -132,6 +132,7 @@ class TargetResult(TypedDict):
     harness: str
     model: str
     route: str
+    asksQuestions: bool
     mayRequestApproval: bool
     mode: RuntimeMode | None
     effectiveMode: RuntimeMode | None
@@ -430,6 +431,9 @@ class Tools:
                         if owner.parent_thread
                         else None,
                     ),
+                    asksQuestions=services.harnesses[target.harness]
+                    .worker.capabilities(services.harnesses[target.harness].version())
+                    .can_ask_questions,
                     mayRequestApproval=may_request_approval(
                         target,
                         services.harnesses,
