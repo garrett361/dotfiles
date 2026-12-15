@@ -1,0 +1,3 @@
+Link the delegate skill and install the hooks each orchestrator harness asks for.
+
+`dg skills` previews the bundled skill, destinations, hooks and remaining setup steps without writing anything. `dg skills --install` links into the harness discovery folders and merges requested hooks into settings. `--dir DIR` overrides the skill destination. `--claude-settings FILE` overrides the hook settings file. Existing unrelated hooks and settings are preserved; invalid JSON and foreign skill destinations are refused. Repeating installation repairs owned links and does not duplicate hooks. Other setup steps, including MCP entries and exec-policy rules, are printed only. `--json` returns the same report in a JSON envelope.

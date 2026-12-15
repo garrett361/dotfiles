@@ -1,0 +1,1169 @@
+{
+ "codex_version": "0.177.4",
+ "surface": {
+  "initialize": {
+   "params": {
+    "fields": {
+     "clientInfo": {
+      "fields": {
+       "name": {
+        "type": [
+         "string"
+        ]
+       },
+       "version": {
+        "type": [
+         "string"
+        ]
+       }
+      },
+      "required": [
+       "name",
+       "version"
+      ]
+     },
+     "capabilities": {
+      "fields": {
+       "experimentalApi": {
+        "type": [
+         "boolean"
+        ]
+       },
+       "optOutNotificationMethods": {
+        "items": {
+         "type": [
+          "string"
+         ]
+        }
+       }
+      },
+      "required": []
+     }
+    },
+    "required": [
+     "clientInfo"
+    ]
+   },
+   "result": {
+    "fields": {
+     "userAgent": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "userAgent"
+    ]
+   }
+  },
+  "account/read": {
+   "params": {
+    "fields": {
+     "refreshToken": {
+      "type": [
+       "boolean"
+      ]
+     }
+    },
+    "required": []
+   },
+   "result": {
+    "fields": {
+     "requiresOpenaiAuth": {
+      "type": [
+       "boolean"
+      ]
+     },
+     "account": {
+      "fields": {
+       "type": {
+        "type": [
+         "string"
+        ]
+       }
+      },
+      "required": [
+       "type"
+      ]
+     }
+    },
+    "required": [
+     "requiresOpenaiAuth"
+    ]
+   }
+  },
+  "thread/start": {
+   "params": {
+    "fields": {
+     "cwd": {
+      "type": [
+       "string"
+      ]
+     },
+     "model": {
+      "type": [
+       "string"
+      ]
+     },
+     "config": {
+      "values": "any"
+     }
+    },
+    "required": []
+   },
+   "result": {
+    "fields": {
+     "thread": {
+      "fields": {
+       "id": {
+        "type": [
+         "string"
+        ]
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     "model": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "model",
+     "thread"
+    ]
+   }
+  },
+  "thread/resume": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "cwd": {
+      "type": [
+       "string"
+      ]
+     },
+     "model": {
+      "type": [
+       "string"
+      ]
+     },
+     "config": {
+      "values": "any"
+     },
+     "excludeTurns": {
+      "type": [
+       "boolean"
+      ]
+     }
+    },
+    "required": [
+     "threadId"
+    ]
+   },
+   "result": {
+    "fields": {
+     "thread": {
+      "fields": {
+       "id": {
+        "type": [
+         "string"
+        ]
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     "model": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "model",
+     "thread"
+    ]
+   }
+  },
+  "turn/start": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "input": {
+      "items": {
+       "fields": {
+        "type": {
+         "enum": [
+          "text"
+         ]
+        },
+        "text": {
+         "type": [
+          "string"
+         ]
+        }
+       },
+       "required": [
+        "text",
+        "type"
+       ]
+      }
+     },
+     "approvalPolicy": {
+      "enum": [
+       "never",
+       "on-request",
+       "untrusted"
+      ]
+     },
+     "approvalsReviewer": {
+      "enum": [
+       "auto_review",
+       "guardian_subagent",
+       "user"
+      ]
+     },
+     "sandboxPolicy": {
+      "fields": {
+       "type": {
+        "enum": [
+         "dangerFullAccess",
+         "readOnly",
+         "workspaceWrite"
+        ]
+       },
+       "writableRoots": {
+        "items": {
+         "type": [
+          "string"
+         ]
+        }
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "collaborationMode": {
+      "fields": {
+       "mode": {
+        "enum": [
+         "default",
+         "plan"
+        ]
+       },
+       "settings": {
+        "fields": {
+         "model": {
+          "type": [
+           "string"
+          ]
+         },
+         "reasoning_effort": {
+          "type": [
+           "string"
+          ]
+         }
+        },
+        "required": [
+         "model"
+        ]
+       }
+      },
+      "required": [
+       "mode",
+       "settings"
+      ]
+     },
+     "effort": {
+      "type": [
+       "string"
+      ]
+     },
+     "outputSchema": {
+      "values": "any"
+     }
+    },
+    "required": [
+     "input",
+     "threadId"
+    ]
+   },
+   "result": {
+    "fields": {
+     "turn": {
+      "fields": {
+       "id": {
+        "type": [
+         "string"
+        ]
+       },
+       "status": {
+        "enum": [
+         "completed",
+         "failed",
+         "inProgress",
+         "interrupted"
+        ]
+       },
+       "error": {
+        "fields": {
+         "message": {
+          "type": [
+           "string"
+          ]
+         },
+         "codexErrorInfo": "any"
+        },
+        "required": [
+         "message"
+        ]
+       }
+      },
+      "required": [
+       "id",
+       "status"
+      ]
+     }
+    },
+    "required": [
+     "turn"
+    ]
+   }
+  },
+  "turn/steer": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "expectedTurnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "input": {
+      "items": {
+       "fields": {
+        "type": {
+         "enum": [
+          "text"
+         ]
+        },
+        "text": {
+         "type": [
+          "string"
+         ]
+        }
+       },
+       "required": [
+        "text",
+        "type"
+       ]
+      }
+     }
+    },
+    "required": [
+     "expectedTurnId",
+     "input",
+     "threadId"
+    ]
+   },
+   "result": {
+    "fields": {
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "turnId"
+    ]
+   }
+  },
+  "thread/backgroundTerminals/clean": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "threadId"
+    ]
+   }
+  },
+  "turn/interrupt": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "threadId",
+     "turnId"
+    ]
+   }
+  },
+  "turn/started": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turn": {
+      "fields": {
+       "id": {
+        "type": [
+         "string"
+        ]
+       },
+       "status": {
+        "enum": [
+         "completed",
+         "failed",
+         "inProgress",
+         "interrupted"
+        ]
+       },
+       "error": {
+        "fields": {
+         "message": {
+          "type": [
+           "string"
+          ]
+         },
+         "codexErrorInfo": "any"
+        },
+        "required": [
+         "message"
+        ]
+       }
+      },
+      "required": [
+       "id",
+       "status"
+      ]
+     }
+    },
+    "required": [
+     "threadId",
+     "turn"
+    ]
+   }
+  },
+  "turn/completed": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turn": {
+      "fields": {
+       "id": {
+        "type": [
+         "string"
+        ]
+       },
+       "status": {
+        "enum": [
+         "completed",
+         "failed",
+         "inProgress",
+         "interrupted"
+        ]
+       },
+       "error": {
+        "fields": {
+         "message": {
+          "type": [
+           "string"
+          ]
+         },
+         "codexErrorInfo": "any"
+        },
+        "required": [
+         "message"
+        ]
+       }
+      },
+      "required": [
+       "id",
+       "status"
+      ]
+     }
+    },
+    "required": [
+     "threadId",
+     "turn"
+    ]
+   }
+  },
+  "item/started": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "item": {
+      "values": "any"
+     }
+    },
+    "required": [
+     "item",
+     "threadId",
+     "turnId"
+    ]
+   }
+  },
+  "item/completed": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "item": {
+      "values": "any"
+     }
+    },
+    "required": [
+     "item",
+     "threadId",
+     "turnId"
+    ]
+   }
+  },
+  "thread/tokenUsage/updated": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "tokenUsage": {
+      "fields": {
+       "total": {
+        "fields": {
+         "inputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "cachedInputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "outputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "reasoningOutputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "cacheWriteInputTokens": {
+          "type": [
+           "integer"
+          ]
+         }
+        },
+        "required": [
+         "cachedInputTokens",
+         "inputTokens",
+         "outputTokens",
+         "reasoningOutputTokens"
+        ]
+       },
+       "last": {
+        "fields": {
+         "inputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "cachedInputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "outputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "reasoningOutputTokens": {
+          "type": [
+           "integer"
+          ]
+         },
+         "cacheWriteInputTokens": {
+          "type": [
+           "integer"
+          ]
+         }
+        },
+        "required": [
+         "cachedInputTokens",
+         "inputTokens",
+         "outputTokens",
+         "reasoningOutputTokens"
+        ]
+       }
+      },
+      "required": [
+       "last",
+       "total"
+      ]
+     }
+    },
+    "required": [
+     "threadId",
+     "tokenUsage",
+     "turnId"
+    ]
+   }
+  },
+  "error": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "willRetry": {
+      "type": [
+       "boolean"
+      ]
+     },
+     "error": {
+      "fields": {
+       "message": {
+        "type": [
+         "string"
+        ]
+       },
+       "codexErrorInfo": "any"
+      },
+      "required": [
+       "message"
+      ]
+     }
+    },
+    "required": [
+     "error",
+     "threadId",
+     "turnId",
+     "willRetry"
+    ]
+   }
+  },
+  "account/rateLimits/updated": {
+   "params": {
+    "fields": {
+     "rateLimits": {
+      "fields": {
+       "limitId": {
+        "type": [
+         "string"
+        ]
+       },
+       "primary": {
+        "fields": {
+         "usedPercent": {
+          "type": [
+           "integer"
+          ]
+         },
+         "windowDurationMins": {
+          "type": [
+           "integer"
+          ]
+         },
+         "resetsAt": {
+          "type": [
+           "integer"
+          ]
+         }
+        },
+        "required": [
+         "usedPercent"
+        ]
+       },
+       "secondary": {
+        "fields": {
+         "usedPercent": {
+          "type": [
+           "integer"
+          ]
+         },
+         "windowDurationMins": {
+          "type": [
+           "integer"
+          ]
+         },
+         "resetsAt": {
+          "type": [
+           "integer"
+          ]
+         }
+        },
+        "required": [
+         "usedPercent"
+        ]
+       }
+      },
+      "required": []
+     }
+    },
+    "required": [
+     "rateLimits"
+    ]
+   }
+  },
+  "item/commandExecution/requestApproval": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "itemId": {
+      "type": [
+       "string"
+      ]
+     },
+     "command": {
+      "type": [
+       "string"
+      ]
+     },
+     "reason": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "itemId",
+     "threadId",
+     "turnId"
+    ]
+   },
+   "result": {
+    "fields": {
+     "decision": {
+      "enum": [
+       "accept",
+       "acceptForSession",
+       "cancel",
+       "decline"
+      ]
+     }
+    },
+    "required": [
+     "decision"
+    ]
+   }
+  },
+  "item/fileChange/requestApproval": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "itemId": {
+      "type": [
+       "string"
+      ]
+     },
+     "reason": {
+      "type": [
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "itemId",
+     "threadId",
+     "turnId"
+    ]
+   },
+   "result": {
+    "fields": {
+     "decision": {
+      "enum": [
+       "accept",
+       "acceptForSession",
+       "cancel",
+       "decline"
+      ]
+     }
+    },
+    "required": [
+     "decision"
+    ]
+   }
+  },
+  "item/tool/requestUserInput": {
+   "params": {
+    "fields": {
+     "threadId": {
+      "type": [
+       "string"
+      ]
+     },
+     "turnId": {
+      "type": [
+       "string"
+      ]
+     },
+     "itemId": {
+      "type": [
+       "string"
+      ]
+     },
+     "questions": {
+      "items": {
+       "fields": {
+        "id": {
+         "type": [
+          "string"
+         ]
+        },
+        "question": {
+         "type": [
+          "string"
+         ]
+        },
+        "options": {
+         "items": {
+          "fields": {
+           "label": {
+            "type": [
+             "string"
+            ]
+           }
+          },
+          "required": [
+           "label"
+          ]
+         }
+        }
+       },
+       "required": [
+        "id",
+        "question"
+       ]
+      }
+     }
+    },
+    "required": [
+     "itemId",
+     "questions",
+     "threadId",
+     "turnId"
+    ]
+   },
+   "result": {
+    "fields": {
+     "answers": {
+      "values": {
+       "fields": {
+        "answers": {
+         "items": {
+          "type": [
+           "string"
+          ]
+         }
+        }
+       },
+       "required": [
+        "answers"
+       ]
+      }
+     }
+    },
+    "required": [
+     "answers"
+    ]
+   }
+  },
+  "item/agentMessage": {
+   "fields": {
+    "type": {
+     "enum": [
+      "agentMessage"
+     ]
+    },
+    "id": {
+     "type": [
+      "string"
+     ]
+    },
+    "text": {
+     "type": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "text",
+    "type"
+   ]
+  },
+  "item/plan": {
+   "fields": {
+    "type": {
+     "enum": [
+      "plan"
+     ]
+    },
+    "id": {
+     "type": [
+      "string"
+     ]
+    },
+    "text": {
+     "type": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "text",
+    "type"
+   ]
+  },
+  "item/commandExecution": {
+   "fields": {
+    "type": {
+     "enum": [
+      "commandExecution"
+     ]
+    },
+    "id": {
+     "type": [
+      "string"
+     ]
+    },
+    "command": {
+     "type": [
+      "string"
+     ]
+    },
+    "processId": {
+     "type": [
+      "string"
+     ]
+    },
+    "status": {
+     "type": [
+      "string"
+     ]
+    },
+    "exitCode": {
+     "type": [
+      "integer"
+     ]
+    },
+    "aggregatedOutput": {
+     "type": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "command",
+    "id",
+    "status",
+    "type"
+   ]
+  },
+  "item/fileChange": {
+   "fields": {
+    "type": {
+     "enum": [
+      "fileChange"
+     ]
+    },
+    "id": {
+     "type": [
+      "string"
+     ]
+    },
+    "changes": {
+     "items": {
+      "fields": {
+       "path": {
+        "type": [
+         "string"
+        ]
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    }
+   },
+   "required": [
+    "changes",
+    "id",
+    "type"
+   ]
+  },
+  "item/mcpToolCall": {
+   "fields": {
+    "type": {
+     "enum": [
+      "mcpToolCall"
+     ]
+    },
+    "id": {
+     "type": [
+      "string"
+     ]
+    },
+    "server": {
+     "type": [
+      "string"
+     ]
+    },
+    "tool": {
+     "type": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "server",
+    "tool",
+    "type"
+   ]
+  },
+  "item/dynamicToolCall": {
+   "fields": {
+    "type": {
+     "enum": [
+      "dynamicToolCall"
+     ]
+    },
+    "id": {
+     "type": [
+      "string"
+     ]
+    },
+    "tool": {
+     "type": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "tool",
+    "type"
+   ]
+  },
+  "item/webSearch": {
+   "fields": {
+    "type": {
+     "enum": [
+      "webSearch"
+     ]
+    },
+    "id": {
+     "type": [
+      "string"
+     ]
+    },
+    "query": {
+     "type": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "query",
+    "type"
+   ]
+  }
+ }
+}

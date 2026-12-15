@@ -1,0 +1,281 @@
+"""Shared vocabulary: modes, ids, events, replies, ProcRef and HarnessError."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal, NewType, get_args
+
+RuntimeMode = Literal["approval-required", "auto-accept-edits", "auto", "full-access"]
+InteractionMode = Literal["default", "plan"]
+Effort = str | int
+RUNTIME_MODES: tuple[RuntimeMode, ...] = get_args(RuntimeMode)
+FORBID = {"extra": "forbid"}
+
+TaskId = NewType("TaskId", str)
+ThreadId = NewType("ThreadId", str)
+NativeSessionId = NewType("NativeSessionId", str)
+RequestId = NewType("RequestId", str)
+CallId = NewType("CallId", str)
+
+SendMode = Literal["auto", "queue", "steer", "restart"]
+SendDelivery = Literal["started", "queued", "steered", "restarted"]
+
+FailureKind = Literal[
+    "not_installed",
+    "auth",
+    "protocol",
+    "protocol_drift",
+    "crashed",
+    "usage_limit",
+    "steer_rejected",
+]
+
+ErrorKind = Literal[
+    "state_version",
+    "control_version",
+    "unknown_target",
+    "model_unknown",
+    "model_ambiguous",
+    "skill_unavailable",
+    "owner_not_found",
+    "owner_alive",
+    "depth_limit",
+    "budget_exceeded",
+    "budget_unpriced",
+    "mode_refused",
+    "mode_unsupported",
+    "effort_unsupported",
+    "effort_unchecked",
+    "no_running_turn",
+    "send_blocked",
+    "queue_full",
+    "cannot_approve",
+    "request_required",
+    "request_unknown",
+    "task_settled",
+    "thread_ended",
+    "route_down",
+    "route_busy",
+    "supervisor_lost",
+    "config_invalid",
+    "unknown_task",
+    "input_required",
+    "bad_arguments",
+    "running_limit",
+    "remote_host",
+    "internal",
+    "lineage_mismatch",
+    "no_request",
+    "invalid_choice",
+    "unresumable",
+    "group_unknown",
+    "fields_unknown",
+]
+
+MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
+
+ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
+    "state_version": frozenset({"detail"}),
+    "control_version": frozenset(),
+    "unknown_target": frozenset({"target", "targets"}),
+    "model_unknown": MODEL_FIELDS,
+    "model_ambiguous": MODEL_FIELDS,
+    "skill_unavailable": frozenset({"skill", "harness"}),
+    "owner_not_found": frozenset(),
+    "owner_alive": frozenset({"thread_id"}),
+    "depth_limit": frozenset({"depth", "max_depth"}),
+    "budget_exceeded": frozenset({"spent", "limit"}),
+    "budget_unpriced": frozenset({"model", "limit"}),
+    "mode_refused": frozenset({"axis", "mode", "limit"}),
+    "mode_unsupported": frozenset({"mode", "supported"}),
+    "effort_unsupported": frozenset({"effort", "target", "accepted"}),
+    "effort_unchecked": frozenset({"target", "detail"}),
+    "no_running_turn": frozenset({"task_id"}),
+    "queue_full": frozenset({"thread_id", "task_id"}),
+    "send_blocked": frozenset({"thread_id", "task_id", "request_id"}),
+    "cannot_approve": frozenset({"task_id", "request_id"}),
+    "request_required": frozenset({"task_id", "request_ids"}),
+    "request_unknown": frozenset({"task_id", "request_id"}),
+    "task_settled": frozenset({"task_id"}),
+    "thread_ended": frozenset({"thread_id"}),
+    "route_down": frozenset({"route"}),
+    "route_busy": frozenset({"route", "threads"}),
+    "supervisor_lost": frozenset({"task_id"}),
+    "config_invalid": frozenset({"path", "problem"}),
+    "unknown_task": frozenset({"task_id"}),
+    "input_required": frozenset({"command"}),
+    "bad_arguments": frozenset({"detail"}),
+    "running_limit": frozenset({"running", "requested", "limit", "free"}),
+    "remote_host": frozenset({"task_id", "host"}),
+    "internal": frozenset({"error"}),
+    "lineage_mismatch": frozenset({"thread_id"}),
+    "no_request": frozenset({"task_id"}),
+    "invalid_choice": frozenset({"task_id", "request_id", "choice", "choices"}),
+    "unresumable": frozenset({"thread_id", "task_id"}),
+    "group_unknown": frozenset({"group"}),
+    "fields_unknown": frozenset({"group", "fields", "accepted"}),
+}
+
+ConfigIssueKind = Literal[
+    "unreadable",
+    "invalid_value",
+    "missing_variable",
+    "unavailable",
+    "unknown_harness",
+    "literal_key",
+    "secret_reference",
+    "unknown_route",
+    "credential",
+]
+CONFIG_ISSUE_KINDS: tuple[ConfigIssueKind, ...] = get_args(ConfigIssueKind)
+
+Billing = Literal["api", "subscription", "metered", "unknown"]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProcRef:
+    """A process, safe against pid reuse and clock steps; started is for display only."""
+
+    __pydantic_config__ = FORBID
+
+    pid: int
+    start_key: str
+    host: str
+    started: float = field(compare=False)
+    pgid: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Usage:
+    """One turn's usage: input includes cache reads and writes, output includes reasoning."""
+
+    __pydantic_config__ = FORBID
+
+    harness: str
+    model: str
+    billing: Billing
+    status: Literal["complete", "partial", "unavailable"]
+    input_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    output_tokens: int
+    reasoning_tokens: int | None
+    reported_cost_usd: float | None
+    model_reported: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TurnStarted:
+    turn_id: str
+    continuation: bool = False
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Message:
+    turn_id: str
+    text: str
+    continuation: bool = False
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ToolCall:
+    turn_id: str
+    name: str
+    summary: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Question:
+    __pydantic_config__ = FORBID
+
+    request_id: RequestId
+    turn_id: str
+    text: str
+    choices: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Approval:
+    __pydantic_config__ = FORBID
+
+    request_id: RequestId
+    turn_id: str
+    action: str
+    detail: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TurnEnded:
+    turn_id: str
+    outcome: Literal["completed", "failed", "interrupted"]
+    usage: Usage | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class HarnessFailed:
+    kind: FailureKind
+    reset_at: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class UsageUpdated:
+    turn_id: str
+    usage: Usage
+
+
+Event = (
+    TurnStarted
+    | Message
+    | ToolCall
+    | Question
+    | Approval
+    | TurnEnded
+    | HarnessFailed
+    | UsageUpdated
+)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Answer:
+    request_id: RequestId
+    text: str | None = None
+    choice: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Decision:
+    request_id: RequestId
+    verdict: Literal["allow_once", "allow_session", "deny"]
+
+
+Reply = Answer | Decision
+
+
+class HarnessError(Exception):
+    """The only error type crossing a harness's edge."""
+
+    def __init__(self, kind: FailureKind, detail: str = "") -> None:
+        super().__init__(kind, detail)
+        self.kind: FailureKind = kind
+        self.detail = detail
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Refusal:
+    """What a command returns instead of acting; prompts/ renders it into a message and next."""
+
+    kind: ErrorKind
+    fields: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        if set(self.fields) != ERROR_FIELDS[self.kind]:
+            raise ValueError(self.kind, sorted(self.fields))
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PlanWindow:
+    window: str
+    window_minutes: int | None = None
+    status: str
+    reset_at: float | None = None
+    used_percent: float | None = None
+    overage: bool | None = None

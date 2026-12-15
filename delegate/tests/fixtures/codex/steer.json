@@ -1,0 +1,916 @@
+{
+ "provider": "codex",
+ "protocol": "codex.app-server",
+ "version": "0.177.4",
+ "scenario": "steer",
+ "metadata": {
+  "model": "gpt-5.6-luna",
+  "effort": "low"
+ },
+ "entries": [
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "dg",
+      "version": "1"
+     },
+     "capabilities": {
+      "experimentalApi": true,
+      "optOutNotificationMethods": [
+       "item/agentMessage/delta",
+       "item/plan/delta",
+       "item/reasoning/summaryTextDelta",
+       "item/reasoning/summaryPartAdded",
+       "item/reasoning/textDelta",
+       "item/commandExecution/outputDelta",
+       "item/fileChange/outputDelta",
+       "turn/diff/updated"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 1,
+    "result": {
+     "userAgent": "dg/0.177.4 (os)",
+     "codexHome": "~/.codex",
+     "platformFamily": "unix",
+     "platformOs": "macos"
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "method": "initialized"
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 2,
+    "method": "account/read",
+    "params": {
+     "refreshToken": false
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 2,
+    "result": {
+     "account": {
+      "type": "chatgpt",
+      "email": null,
+      "planType": null,
+      "workspaceName": null
+     },
+     "userId": null,
+     "requiresOpenaiAuth": true,
+     "workspaceRouting": {
+      "chatgptAccountId": "id-1",
+      "backendOrigin": "https://example.com",
+      "accountRoutingOverride": "NO_CONSTRAINT"
+     }
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 3,
+    "method": "thread/start",
+    "params": {
+     "cwd": "/work",
+     "model": "gpt-5.6-luna",
+     "config": {
+      "model_reasoning_effort": "low"
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 3,
+    "result": {
+     "thread": {
+      "id": "id-2",
+      "environments": [
+       {
+        "environmentId": "local",
+        "cwd": "/work",
+        "runtimeWorkspaceRoots": [
+         "/work"
+        ]
+       }
+      ],
+      "extra": null,
+      "sessionId": "id-2",
+      "forkedFromId": null,
+      "attachedToThreadId": null,
+      "parentThreadId": null,
+      "preview": "",
+      "ephemeral": false,
+      "section": null,
+      "sectionEnteredAt": null,
+      "projectId": null,
+      "historyMode": "paginated",
+      "modelProvider": "openai",
+      "model": "gpt-5.6-luna",
+      "reasoningEffort": "low",
+      "createdAt": 0,
+      "updatedAt": 0,
+      "recencyAt": 0,
+      "status": {
+       "type": "idle"
+      },
+      "path": "~/.codex/sessions/2026/12/15/rollout-2026-12-15T12-10-23-id-2.jsonl",
+      "cwd": "/work",
+      "cliVersion": "0.177.4",
+      "originator": "dg",
+      "source": "vscode",
+      "canAcceptDirectInput": true,
+      "threadSource": null,
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": null,
+      "daybreakEnabled": null,
+      "daybreakProgramPropagationEnrolled": false,
+      "turns": []
+     },
+     "model": "gpt-5.6-luna",
+     "modelProvider": "openai",
+     "serviceTier": null,
+     "disabledPluginIds": [],
+     "cwd": "/work",
+     "runtimeWorkspaceRoots": [
+      "/work"
+     ],
+     "instructionSources": [],
+     "approvalPolicy": "on-request",
+     "approvalsReviewer": "auto_review",
+     "sandbox": {
+      "type": "readOnly",
+      "networkAccess": false
+     },
+     "activePermissionProfile": {
+      "id": ":read-only",
+      "extends": null
+     },
+     "reasoningEffort": "low",
+     "multiAgentMode": "explicitRequestOnly"
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 4,
+    "method": "turn/start",
+    "params": {
+     "threadId": "id-2",
+     "input": [
+      {
+       "type": "text",
+       "text": "Run the shell command `sleep 20` and then reply with exactly the word FIRST."
+      }
+     ],
+     "approvalPolicy": "never",
+     "approvalsReviewer": "user",
+     "sandboxPolicy": {
+      "type": "dangerFullAccess"
+     },
+     "collaborationMode": {
+      "mode": "default",
+      "settings": {
+       "model": "gpt-5.6-luna",
+       "reasoning_effort": "low"
+      }
+     },
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 4,
+    "result": {
+     "turn": {
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": null,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "turn/started",
+    "params": {
+     "threadId": "id-2",
+     "turn": {
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 0,
+      "completedAt": null,
+      "durationMs": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-4",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "Run the shell command `sleep 20` and then reply with exactly the word FIRST.",
+        "text_elements": []
+       }
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": null
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-4",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "Run the shell command `sleep 20` and then reply with exactly the word FIRST.",
+        "text_elements": []
+       }
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": 0
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": null,
+     "completedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 5,
+    "method": "turn/steer",
+    "params": {
+     "threadId": "id-2",
+     "expectedTurnId": "id-3",
+     "input": [
+      {
+       "type": "text",
+       "text": "Change of plan: skip the command and reply with exactly the word STEERED."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 5,
+    "result": {
+     "turnId": "id-3"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "tokenUsage": {
+      "total": {
+       "totalTokens": 12958,
+       "inputTokens": 12861,
+       "cachedInputTokens": 8576,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 97,
+       "reasoningOutputTokens": 10
+      },
+      "last": {
+       "totalTokens": 12958,
+       "inputTokens": 12861,
+       "cachedInputTokens": 8576,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 97,
+       "reasoningOutputTokens": 10
+      },
+      "modelContextWindow": 258400
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 100,
+       "windowDurationMins": 300,
+       "resetsAt": 1797363750
+      },
+      "secondary": {
+       "usedPercent": 47,
+       "windowDurationMins": 10080,
+       "resetsAt": 1797914232
+      },
+      "credits": {
+       "hasCredits": true,
+       "unlimited": false,
+       "balance": null
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": null,
+      "rateLimitReachedType": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-5",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "Change of plan: skip the command and reply with exactly the word STEERED.",
+        "text_elements": []
+       }
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": null
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-5",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "Change of plan: skip the command and reply with exactly the word STEERED.",
+        "text_elements": []
+       }
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": 0
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": null,
+     "completedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "commandExecution",
+      "id": "exec-id-6",
+      "pluginId": null,
+      "scriptPath": null,
+      "command": "/bin/zsh -lc 'sleep 20'",
+      "cwd": "/work",
+      "processId": "82923",
+      "source": "unifiedExecStartup",
+      "status": "inProgress",
+      "commandActions": [
+       {
+        "type": "unknown",
+        "command": "sleep 20"
+       }
+      ],
+      "aggregatedOutput": null,
+      "exitCode": null,
+      "durationMs": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "tokenUsage": {
+      "total": {
+       "totalTokens": 26022,
+       "inputTokens": 25868,
+       "cachedInputTokens": 21434,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 154,
+       "reasoningOutputTokens": 30
+      },
+      "last": {
+       "totalTokens": 13064,
+       "inputTokens": 13007,
+       "cachedInputTokens": 12858,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 57,
+       "reasoningOutputTokens": 20
+      },
+      "modelContextWindow": 258400
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 100,
+       "windowDurationMins": 300,
+       "resetsAt": 1797363750
+      },
+      "secondary": {
+       "usedPercent": 47,
+       "windowDurationMins": 10080,
+       "resetsAt": 1797914232
+      },
+      "credits": {
+       "hasCredits": true,
+       "unlimited": false,
+       "balance": null
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": null,
+      "rateLimitReachedType": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "moderation": null,
+      "id": "item-7",
+      "text": "",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "moderation": null,
+      "id": "item-7",
+      "text": "STEERED",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": 0
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": 4,
+     "completedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "tokenUsage": {
+      "total": {
+       "totalTokens": 39143,
+       "inputTokens": 38971,
+       "cachedInputTokens": 34438,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 172,
+       "reasoningOutputTokens": 39
+      },
+      "last": {
+       "totalTokens": 13121,
+       "inputTokens": 13103,
+       "cachedInputTokens": 13004,
+       "cacheWriteInputTokens": 0,
+       "outputTokens": 18,
+       "reasoningOutputTokens": 9
+      },
+      "modelContextWindow": 258400
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 100,
+       "windowDurationMins": 300,
+       "resetsAt": 1797363750
+      },
+      "secondary": {
+       "usedPercent": 47,
+       "windowDurationMins": 10080,
+       "resetsAt": 1797914232
+      },
+      "credits": {
+       "hasCredits": true,
+       "unlimited": false,
+       "balance": null
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": null,
+      "rateLimitReachedType": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "id-2",
+     "turn": {
+      "id": "id-3",
+      "clientTurnId": null,
+      "rootTurnId": "id-3",
+      "items": [
+       {
+        "type": "agentMessage",
+        "moderation": null,
+        "id": "item-7",
+        "text": "STEERED",
+        "phase": "final_answer",
+        "memoryCitation": null,
+        "delivery": null,
+        "questions": null,
+        "startedAtMs": 0,
+        "completedAtMs": 0
+       }
+      ],
+      "itemsView": "summary",
+      "status": "completed",
+      "error": null,
+      "startedAt": 0,
+      "completedAt": 0,
+      "durationMs": 0
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "commandExecution",
+      "id": "exec-id-6",
+      "pluginId": null,
+      "scriptPath": null,
+      "command": "/bin/zsh -lc 'sleep 20'",
+      "cwd": "/work",
+      "processId": "82923",
+      "source": "unifiedExecStartup",
+      "status": "completed",
+      "commandActions": [
+       {
+        "type": "unknown",
+        "command": "sleep 20"
+       }
+      ],
+      "aggregatedOutput": null,
+      "exitCode": 0,
+      "durationMs": 0,
+      "startedAtMs": 0,
+      "completedAtMs": 0
+     },
+     "threadId": "id-2",
+     "turnId": "id-3",
+     "contentTokenCount": null,
+     "completedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 6,
+    "method": "turn/start",
+    "params": {
+     "threadId": "id-2",
+     "input": [
+      {
+       "type": "text",
+       "text": ""
+      }
+     ],
+     "approvalPolicy": "never",
+     "approvalsReviewer": "user",
+     "sandboxPolicy": {
+      "type": "dangerFullAccess"
+     },
+     "collaborationMode": {
+      "mode": "default",
+      "settings": {
+       "model": "gpt-5.6-luna",
+       "reasoning_effort": "low"
+      }
+     },
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 6,
+    "result": {
+     "turn": {
+      "id": "id-8",
+      "clientTurnId": null,
+      "rootTurnId": "id-8",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": null,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "turn/started",
+    "params": {
+     "threadId": "id-2",
+     "turn": {
+      "id": "id-8",
+      "clientTurnId": null,
+      "rootTurnId": "id-8",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 0,
+      "completedAt": null,
+      "durationMs": null
+     }
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-9",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "",
+        "text_elements": []
+       }
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": null
+     },
+     "threadId": "id-2",
+     "turnId": "id-8",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "id-9",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "",
+        "text_elements": []
+       }
+      ],
+      "startedAtMs": 0,
+      "completedAtMs": 0
+     },
+     "threadId": "id-2",
+     "turnId": "id-8",
+     "contentTokenCount": null,
+     "completedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 7,
+    "method": "turn/steer",
+    "params": {
+     "threadId": "id-2",
+     "expectedTurnId": "id-8",
+     "input": [
+      {
+       "type": "text",
+       "text": "Change of plan: skip the command and reply with exactly the word STEERED."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "moderation": null,
+      "id": "item-10",
+      "text": "",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null,
+      "startedAtMs": 0,
+      "completedAtMs": null
+     },
+     "threadId": "id-2",
+     "turnId": "id-8",
+     "startedAtMs": 0
+    },
+    "emittedAtMs": 0
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 7,
+    "result": {
+     "turnId": "id-8"
+    }
+   }
+  },
+  {
+   "type": "expect_outbound",
+   "frame": {
+    "id": 8,
+    "method": "thread/backgroundTerminals/clean",
+    "params": {
+     "threadId": "id-2"
+    }
+   }
+  },
+  {
+   "type": "emit_inbound",
+   "frame": {
+    "id": 8,
+    "result": {}
+   }
+  },
+  {
+   "type": "runtime_exit",
+   "status": "success"
+  }
+ ]
+}

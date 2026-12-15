@@ -1,0 +1,342 @@
+"""render(): the only path from typed values to text a model reads."""
+
+import json
+import re
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import assert_never
+
+from delegate.config import ConfigIssue
+from delegate.model import TERMINAL, Role, Task
+from delegate.prompts.keys import (
+    TOOL_ERROR_KINDS,
+    Command,
+    PromptKey,
+    Tool,
+    error_template,
+    help_template,
+    issue_template,
+    next_template,
+    template_fields,
+    tool_error_template,
+    tool_template,
+)
+from delegate.types import Approval, Question, Refusal
+
+PROMPTS = Path(__file__).parent
+BASE = "base"
+SEPARATOR = "\n\n"
+NO_CHOICES = "-"
+GENERAL_ROLE = "general"
+LEADING_COMMAND = re.compile(r"\s*(?:/|[$\u00a2-\u00a5\u20a0-\u20c0][a-zA-Z0-9:_-]*[a-zA-Z])")
+
+
+class TemplateError(LookupError):
+    """A template is missing, or the fields given do not match the ones it declares."""
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ErrorText:
+    message: str
+    next: str
+
+
+def override_issues(folder: Path | None) -> tuple[ConfigIssue, ...]:
+    if folder is None:
+        return ()
+    issues = []
+    declared = template_fields()
+    for path in folder.glob("*/**/*.md"):
+        name = "/".join(path.relative_to(folder).parts[1:]).removesuffix(".md")
+        fields = declared.get(name)
+        if fields is None:
+            continue
+        try:
+            path.read_text().format_map({key: "" for key in fields})
+        except (OSError, UnicodeError, ValueError, KeyError, IndexError, AttributeError):
+            issues.append(ConfigIssue(kind="invalid_value", where=str(path)))
+    return tuple(issues)
+
+
+def find(name: str, audience_harness: str | None, prompts_dir: Path | None) -> Path:
+    """The first of prompts_dir/<harness>, prompts_dir/base, prompts/<harness>, prompts/base."""
+    roots = [root for root in (prompts_dir, PROMPTS) if root is not None]
+    folders = [folder for folder in (audience_harness, BASE) if folder is not None]
+    for root in roots:
+        for folder in folders:
+            path = root / folder / f"{name}.md"
+            if path.is_file():
+                return path
+    raise TemplateError(name)
+
+
+def fill(
+    name: str,
+    fields: Mapping[str, object],
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    declared = template_fields().get(name)
+    if declared is None or set(fields) != declared:
+        raise TemplateError(name, sorted(fields), sorted(declared or ()))
+    text = find(name, audience_harness, prompts_dir).read_text().removesuffix("\n")
+    return text.format_map({key: str(value) for key, value in fields.items()})
+
+
+def render(
+    key: PromptKey,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+    **fields: object,
+) -> str:
+    """The text for key, read by a model running in audience_harness."""
+    return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+
+def render_error(
+    refusal: Refusal,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+    wake: bool = False,
+) -> ErrorText:
+    """A refusal's message and its next step; wake is whether completion wakes the caller."""
+    message, next_command = (
+        fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+        for name in (
+            error_template(refusal.kind),
+            next_template(refusal.kind, wake=wake and refusal.kind == "running_limit"),
+        )
+    )
+    return ErrorText(message=message, next=next_command)
+
+
+def render_issue(
+    issue: ConfigIssue, *, audience_harness: str | None, prompts_dir: Path | None
+) -> str:
+    fields = {"where": issue.where, "detail": issue.detail}
+    return fill(
+        issue_template(issue.kind),
+        fields,
+        audience_harness=audience_harness,
+        prompts_dir=prompts_dir,
+    )
+
+
+def render_guide() -> str:
+    return (PROMPTS / "help" / "guide.md").read_text().removesuffix("\n")
+
+
+def render_help(command: Command, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
+    return fill(
+        help_template(command), {}, audience_harness=audience_harness, prompts_dir=prompts_dir
+    )
+
+
+def render_tool(tool: Tool, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
+    """An MCP tool's description."""
+    return fill(tool_template(tool), {}, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+
+def render_tool_error(
+    refusal: Refusal,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+    wake: bool = False,
+) -> str:
+    """A refusal as an MCP tool's error, worded for tools where the command wording differs."""
+    kind = refusal.kind
+    name = tool_error_template(kind) if kind in TOOL_ERROR_KINDS else error_template(kind)
+    message = fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+    fields = {
+        "kind": kind,
+        "message": message,
+        "next": "end your turn; completion wakes this session"
+        if kind == "running_limit" and wake
+        else "wait"
+        if kind == "running_limit"
+        else "delegate_task"
+        if kind in ("thread_ended", "unresumable")
+        else "capabilities",
+    }
+    return fill(
+        PromptKey.TOOL_ERROR, fields, audience_harness=audience_harness, prompts_dir=prompts_dir
+    )
+
+
+def render_brief(
+    role: Role,
+    brief: str,
+    *,
+    harness: str,
+    session: str,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    """T3's brief: the role line unless general, then the sender line unless it starts a command."""
+
+    def line(key: PromptKey, fields: Mapping[str, str]) -> str:
+        return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+    text = brief
+    if role != GENERAL_ROLE:
+        text = line(PromptKey.ROLE, {"role": role}) + SEPARATOR + brief
+    if LEADING_COMMAND.match(text):
+        return text
+    note = line(PromptKey.SENT_BY, {"harness": harness, "session": session})
+    return note + SEPARATOR + text if text else note
+
+
+def render_results(
+    tasks: Sequence[Task],
+    *,
+    budget_bytes: int,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+    now: float | None = None,
+    refer: bool = True,
+) -> str:
+    """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
+
+    With refer False the pointer is a plain header, for a reader that is dg status itself.
+    """
+    now = time.time() if now is None else now
+    remaining = budget_bytes
+    parts = []
+    for task in tasks:
+        finished = task.finished_at if task.finished_at is not None else now
+        label = {
+            "task_id": task.id,
+            "title": task.title,
+            "thread_id": task.thread_id,
+            "status": task.status
+            if not task.unsuccessful_inputs
+            else f"{task.status} "
+            + fill(
+                PromptKey.UNSUCCESSFUL_INPUTS,
+                {"tasks": ", ".join(task.unsuccessful_inputs)},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            ),
+            "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
+            "cost_usd": cost_text(task.usage.cost_usd, task.usage.unpriced_turns > 0),
+            "wall_s": f"{max(0, finished - task.created):.1f}",
+        }
+        notice = (
+            [
+                fill(
+                    PromptKey.EARLIER_REPORT,
+                    {"task_id": task.id},
+                    audience_harness=audience_harness,
+                    prompts_dir=prompts_dir,
+                )
+            ]
+            if task.earlier_report
+            else []
+        )
+        if task.result is not None:
+            whole = fill(
+                PromptKey.RESULT,
+                {**label, "result": task.result},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+            size = len(whole.encode())
+            if size <= remaining:
+                remaining -= size
+                parts.append("\n".join([whole, *notice]))
+                continue
+        pointer = fill(
+            PromptKey.RESULT_POINTER if refer else PromptKey.RESULT_HEADER,
+            label,
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
+        parts.append("\n".join([pointer, *notice]))
+    return SEPARATOR.join(parts)
+
+
+def render_request(
+    task_id: str,
+    request: Question | Approval,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    """How the orchestrator learns a worker is blocked, and how to unblock it."""
+    match request:
+        case Question():
+            key = PromptKey.QUESTION
+            choices = ", ".join(request.choices) or NO_CHOICES
+            fields = {"task_id": task_id, "question": request.text, "choices": choices}
+        case Approval():
+            key, fields = PromptKey.APPROVAL, {"task_id": task_id, "action": request.action}
+        case _:
+            assert_never(request)
+    fields = {**fields, "request_id": request.request_id}
+    return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+
+def duration_text(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m"
+
+
+def render_delivery(
+    tasks: Sequence[Task],
+    *,
+    budget_bytes: int,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+    refer: bool = True,
+) -> str:
+    """What dg wait prints and a push sends: settled results within the budget, then requests."""
+    stalls = [
+        fill(
+            PromptKey.STALL,
+            {
+                "task_id": task.id,
+                "duration": duration_text(time.time() - task.last_event_at),
+            },
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
+        for task in tasks
+        if task.stall_at is not None and task.last_event_at is not None and task.status == "running"
+    ]
+    finished = [task for task in tasks if task.status in TERMINAL]
+    parts = (
+        [
+            render_results(
+                finished,
+                budget_bytes=budget_bytes,
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+                refer=refer,
+            )
+        ]
+        if finished
+        else []
+    )
+    parts += [
+        render_request(task.id, request, audience_harness=audience_harness, prompts_dir=prompts_dir)
+        for task in tasks
+        for request in task.pending
+    ]
+    return SEPARATOR.join([*parts, *stalls])
+
+
+def bounded_field(value: object, limit: int = 400) -> object:
+    text = json.dumps(value, ensure_ascii=False)
+    return value if len(text) <= limit else text[:limit] + " [truncated]"
+
+
+def cost_text(value: float, unpriced: bool, digits: int = 4) -> str:
+    if unpriced and value == 0:
+        return "unpriced"
+    return f"${value:.{digits}f}" + ("+unpriced" if unpriced else "")

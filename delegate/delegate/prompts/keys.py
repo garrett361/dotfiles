@@ -1,0 +1,210 @@
+"""PromptKey and the typed fields of each key."""
+
+from collections.abc import Mapping
+from enum import StrEnum
+from typing import Literal, get_args
+
+from delegate.types import CONFIG_ISSUE_KINDS, ERROR_FIELDS, ConfigIssueKind, ErrorKind
+
+SETTINGS_OPTION = "--claude-settings"
+
+
+class PromptKey(StrEnum):
+    BACKGROUND_OUTPUT = "background_output"
+    BACKGROUND_COMPLETED = "background_completed"
+    SKILLS = "skills"
+    SETUP = "setup"
+    STALL = "stall"
+    SILENT = "silent"
+    ACTIVITY = "activity"
+    SENT_BY = "sent_by"
+    ROLE = "role"
+    RESULT = "result"
+    RESULT_POINTER = "result_pointer"
+    RESULT_HEADER = "result_header"
+    QUESTION = "question"
+    APPROVAL = "approval"
+    WAKE_ADVICE = "wake_advice"
+    WAIT_ADVICE = "wait_advice"
+    BACKGROUND_WAIT = "background_wait"
+    SKILL_REFERENCE = "skill_reference"
+    OUTPUT_SCHEMA = "output_schema"
+    OUTPUT_REJECTED = "output_rejected"
+    ERROR = "error"
+    NEXT_CONFIG_HELP = "next_config_help"
+    NEXT_CONFIG_CHECK = "next_config_check"
+    UNSUCCESSFUL_INPUTS = "unsuccessful_inputs"
+    WAITING_INPUTS = "waiting_inputs"
+    REDUCER_INPUTS = "reducer_inputs"
+    NEXT_WAIT = "next_wait"
+    NEXT_WAIT_TIMEOUT = "next_wait_timeout"
+    NEXT_STATUS = "next_status"
+    NEXT_DELEGATE = "next_delegate"
+    NEXT_ANSWER = "next_answer"
+    NEXT_SEND = "next_send"
+    OUTPUT_INVALID = "output_invalid"
+    USAGE_ROW = "usage_row"
+    USAGE_FLAGS = "usage_flags"
+    TASK_USAGE = "task_usage"
+    PLAN_CAPTURED = "plan_captured"
+    TOOL_ERROR = "tool_error"
+    TOOL_WAIT_ADVICE = "tool_wait_advice"
+    MODELS_UNLISTED = "models_unlisted"
+    EARLIER_REPORT = "earlier_report"
+    EARLIER_REPORT_TOOL = "earlier_report_tool"
+    NEXT_EARLIER = "next_earlier"
+
+
+Command = Literal[
+    "capabilities",
+    "mcp",
+    "models",
+    "delegate",
+    "status",
+    "wait",
+    "send",
+    "route",
+    "answer",
+    "approve",
+    "deny",
+    "cancel",
+    "close",
+    "ls",
+    "gc",
+    "usage",
+    "stats",
+    "skills",
+    "config",
+    "hook",
+]
+COMMANDS: tuple[Command, ...] = get_args(Command)
+
+Tool = Literal[
+    "delegate_task",
+    "task_status",
+    "task_cancel",
+    "thread_send",
+    "wait",
+    "answer",
+    "capabilities",
+    "group_digest",
+    "usage",
+    "models",
+]
+TOOLS: tuple[Tool, ...] = get_args(Tool)
+TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
+    "no_request",
+    "send_blocked",
+    "request_required",
+    "no_running_turn",
+    "depth_limit",
+    "input_required",
+    "cannot_approve",
+)
+
+RESULT_FIELDS = frozenset(
+    {"task_id", "title", "thread_id", "status", "tokens", "cost_usd", "wall_s"}
+)
+USAGE_FIELDS = frozenset(
+    {
+        "label",
+        "tasks",
+        "turns",
+        "input_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "reasoning_cost_usd",
+        "reasoning_output_share",
+        "cost_usd",
+        "notional_usd",
+        "flags",
+    }
+)
+
+FIELDS: Mapping[PromptKey, frozenset[str]] = {
+    PromptKey.BACKGROUND_OUTPUT: frozenset({"output"}),
+    PromptKey.BACKGROUND_COMPLETED: frozenset({"exit", "command", "output"}),
+    PromptKey.SKILLS: frozenset({"source", "destinations", "settings", "action"}),
+    PromptKey.SETUP: frozenset(),
+    PromptKey.STALL: frozenset({"task_id", "duration"}),
+    PromptKey.SILENT: frozenset({"duration"}),
+    PromptKey.ACTIVITY: frozenset({"text", "age"}),
+    PromptKey.SENT_BY: frozenset({"harness", "session"}),
+    PromptKey.ROLE: frozenset({"role"}),
+    PromptKey.RESULT: RESULT_FIELDS | {"result"},
+    PromptKey.RESULT_POINTER: RESULT_FIELDS,
+    PromptKey.RESULT_HEADER: RESULT_FIELDS,
+    PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
+    PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
+    PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
+    PromptKey.BACKGROUND_WAIT: frozenset(),
+    PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),
+    PromptKey.SKILL_REFERENCE: frozenset({"skill"}),
+    PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
+    PromptKey.OUTPUT_REJECTED: frozenset({"detail"}),
+    PromptKey.ERROR: frozenset({"kind", "message", "next"}),
+    PromptKey.NEXT_CONFIG_HELP: frozenset(),
+    PromptKey.NEXT_CONFIG_CHECK: frozenset(),
+    PromptKey.UNSUCCESSFUL_INPUTS: frozenset({"tasks"}),
+    PromptKey.WAITING_INPUTS: frozenset({"tasks"}),
+    PromptKey.REDUCER_INPUTS: frozenset({"folder"}),
+    PromptKey.NEXT_WAIT: frozenset({"task_ids"}),
+    PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
+    PromptKey.NEXT_STATUS: frozenset({"task_id"}),
+    PromptKey.NEXT_DELEGATE: frozenset(),
+    PromptKey.NEXT_ANSWER: frozenset({"task_id", "request_id"}),
+    PromptKey.NEXT_SEND: frozenset({"task_id"}),
+    PromptKey.OUTPUT_INVALID: frozenset({"task_id", "output", "problem"}),
+    PromptKey.USAGE_ROW: USAGE_FIELDS,
+    PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
+    PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
+    PromptKey.PLAN_CAPTURED: frozenset(),
+    PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
+    PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
+    PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
+    PromptKey.EARLIER_REPORT: frozenset({"task_id"}),
+    PromptKey.EARLIER_REPORT_TOOL: frozenset({"task_id"}),
+    PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
+}
+
+ISSUE_FIELDS = frozenset({"where", "detail"})
+
+
+def error_template(kind: ErrorKind) -> str:
+    return f"errors/{kind}"
+
+
+def next_template(kind: ErrorKind, *, wake: bool = False) -> str:
+    return f"errors/{kind}.wake.next" if wake else f"errors/{kind}.next"
+
+
+def issue_template(kind: ConfigIssueKind) -> str:
+    return f"config/{kind}"
+
+
+def help_template(command: Command) -> str:
+    return f"help/{command}"
+
+
+def tool_template(tool: Tool) -> str:
+    return f"tools/{tool}"
+
+
+def tool_error_template(kind: ErrorKind) -> str:
+    return f"tools/errors/{kind}"
+
+
+def template_fields() -> dict[str, frozenset[str]]:
+    """Every template's name, the path under a prompts folder without .md, and its fields."""
+    found = {key.value: fields for key, fields in FIELDS.items()}
+    for kind, fields in ERROR_FIELDS.items():
+        found[error_template(kind)] = fields
+        found[next_template(kind)] = fields
+    found[next_template("running_limit", wake=True)] = ERROR_FIELDS["running_limit"]
+    found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
+    found |= {help_template(command): frozenset() for command in COMMANDS}
+    found |= {tool_template(tool): frozenset() for tool in TOOLS}
+    found |= {tool_error_template(kind): ERROR_FIELDS[kind] for kind in TOOL_ERROR_KINDS}
+    return found

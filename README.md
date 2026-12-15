@@ -23,6 +23,8 @@ Set `export NVIM_APPNAME=nvim_min` to use the minimal nvim config.
 <https://github.com/garrett361/git_tree>. `get_deps.sh` clones it as a sibling of this repo and
 `install.sh` installs it as an editable `uv` tool (auto-discovered by git as `git tree`).
 
+`.config/delegate` holds the config for `dg` (the `delegate/` package) and a README that orchestrating agents read before delegating. Private values stay in the environment: set `DG_PI_URL`, `DG_PI_TEAM_HEADER`, `DG_GLM_MODEL`, `DG_FLASH_MODEL`, `PRIME_API_KEY` and `PRIME_TEAM_ID` before running `dg`; a missing variable makes the targets that use it unavailable. `dg config check` and `dg capabilities` show what is usable.
+
 `.config/nvim/local_plugins/agent-comments` is a vendored, modified fork of the Lua half of
 herdr-nvim, <https://github.com/ChmaraX/herdr-nvim>, MIT, (c) 2026 Adam Chmara. See that
 directory's `LICENSE` and `README.md`.
@@ -74,3 +76,9 @@ How it works:
 3. sshd gives each session a fresh socket path, which a long-lived tmux session outlives, so
    `~/.ssh/rc` keeps `~/.ssh/agent.sock` on a live socket and the profiles export that name instead.
    Without it, `git push` from a pane older than the current session fails.
+
+## Private string hooks
+
+`install.sh` enables `.githooks` for this repository. Commit messages, staged added lines and outgoing commit messages and added lines are checked for the current home path, private-key headers and Python regular expressions from `$GIT_PRIVATE_PATTERNS` (default `~/.config/git-private/patterns`). Keep that file outside every Git work tree, in a private directory (mode 700) with file mode 600. A missing file leaves the generic checks active. Diagnostics give locations and pattern numbers without printing matching content. New branches check commits absent from all remote-tracking branches.
+
+Each POSIX shell dispatcher runs executable files in `.githooks/<hook>.d/` in name order, then `~/.config/git-private/hooks.d/<hook>/`, preserving arguments and replaying stdin to every check. The first failure stops the hook. Add private checks there without changing tracked files. Run `python3 -I tests/test_wiring.py` to test hooks and installation in temporary repositories and homes.

@@ -189,6 +189,7 @@ T.test("tmux: the default rules detect every supported harness", function()
 	local harnesses = {
 		{ command = "2.1.280", title = "✳ review", kind = "claude" },
 		{ command = "codex", title = "Ready", kind = "codex" },
+		{ command = "agy", title = "agy", kind = "agy" },
 		{ command = "prime-agent", title = "prime-agent - repo", kind = "prime-agent" },
 	}
 	with_session({ TMUX = TMUX_SOCKET, TMUX_PANE = "%0", agents = default_rules }, function()

@@ -1,0 +1,1452 @@
+"""delegate(), wait() and the other operations the commands and MCP tools call."""
+
+import asyncio
+import contextlib
+import difflib
+import json
+import math
+import os
+import select
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Generator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Literal
+
+from delegate.config import NATIVE_ROUTE, Config, ConfigIssue, Limits, Target, config_path
+from delegate.control import (
+    CancelRequest,
+    CloseRequest,
+    ReownRequest,
+    ReplyRequest,
+    Request,
+    Response,
+    SendRequest,
+    Unreachable,
+    WaitRequest,
+    call,
+    socket_path,
+)
+from delegate.harnesses.base import (
+    EffortDiscoveryError,
+    Harnesses,
+    OrchestratorCapabilities,
+    WorkerCapabilities,
+)
+from delegate.machine import Sent, lost, new_task, unseen
+from delegate.model import TERMINAL, Owner, Role, Task, Thread
+from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
+from delegate.owner import SUPERVISE, info
+from delegate.procs import stop, wait_gone
+from delegate.prompts.keys import PromptKey
+from delegate.prompts.render import override_issues, render, render_brief, render_issue
+from delegate.routes.base import Route, RouteDown, RouteEnv
+from delegate.store import (
+    REQUEST,
+    Corrupt,
+    NotFound,
+    Store,
+    hostname,
+    is_running,
+    owner_key,
+    proc_ref,
+    provably_dead,
+    task_adapter,
+)
+from delegate.types import (
+    Approval,
+    Effort,
+    InteractionMode,
+    Question,
+    Refusal,
+    RequestId,
+    RuntimeMode,
+    SendMode,
+    TaskId,
+    ThreadId,
+)
+from delegate.usage import UsageTotals, load_prices, over_budget
+
+READY_TIMEOUT_S = 15.0
+CONNECT_TRIES = 50
+RETRY_S = 0.1
+RESUMES = 3
+SHELL_MARGIN_S = 10
+CANDIDATES = 5
+SEPARATOR = "\n\n"
+TEARDOWN_TIMEOUT_S = 1.0
+TITLE_CHARS = 60
+
+Spawner = Callable[[ThreadId], bool]
+Verdict = Literal["allow_once", "deny"]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DelegateRequest:
+    brief: str
+    title: str
+    cwd: Path
+    target: str | None = None
+    harness: str | None = None
+    model: str | None = None
+    role: Role = "general"
+    mode: RuntimeMode | None = None
+    interaction_mode: InteractionMode | None = None
+    effort: Effort | None = None
+    max_depth: int | None = None
+    skills: tuple[str, ...] = ()
+    output_schema: Mapping[str, object] | None = None
+    request_id: RequestId | None = None
+    group: str | None = None
+    timeout_s: float | None = None
+    after: tuple[TaskId, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WaitResult:
+    tasks: tuple[Task, ...]
+    timed_out: bool
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Services:
+    """What the operations reach besides their arguments, built by the composition root."""
+
+    config: Config
+    store: Store
+    harnesses: Harnesses
+    routes: Mapping[str, Route]
+    spawn: Spawner
+    environ: Mapping[str, str] = field(repr=False)
+    config_dir: Path | None = None
+
+
+def start_supervisor(
+    thread_id: ThreadId, *, environ: Mapping[str, str], timeout_s: float = READY_TIMEOUT_S
+) -> bool:
+    """Start `python -m delegate supervise ID` in a new session; True once it reports ready."""
+    read_fd, write_fd = os.pipe()
+    argv = [sys.executable, *SUPERVISE, thread_id, "--ready-fd", str(write_fd)]
+    process = subprocess.Popen(
+        argv,
+        pass_fds=(write_fd,),
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=dict(environ),
+    )
+    os.close(write_fd)
+    try:
+        readable, _, _ = select.select([read_fd], [], [], timeout_s)
+        ready = bool(readable) and bool(os.read(read_fd, 64))
+    finally:
+        os.close(read_fd)
+    if not ready and process.poll() is None:
+        process.kill()
+        process.wait()
+    if ready:
+        threading.Thread(target=process.wait, daemon=True).start()
+    return ready
+
+
+def title_of(brief: str) -> str:
+    return brief.strip().splitlines()[0][:TITLE_CHARS]
+
+
+def config_issues(config: Config, harnesses: Harnesses) -> tuple[ConfigIssue, ...]:
+    return (
+        *(
+            ConfigIssue(kind="unavailable", where=entry, detail=variable)
+            for entry, variable in config.unavailable.items()
+        ),
+        *(
+            ConfigIssue(kind="unknown_harness", where=f"targets.{name}", detail=target.harness)
+            for name, target in config.targets.items()
+            if target.harness not in harnesses
+        ),
+        *(
+            issue
+            for target in config.targets.values()
+            for issue in target_option_issues(target, harnesses)
+        ),
+    )
+
+
+def target_option_issues(target: Target, harnesses: Harnesses) -> tuple[ConfigIssue, ...]:
+    harness = harnesses.get(target.harness)
+    if harness is None:
+        return ()
+    return tuple(
+        ConfigIssue(
+            kind="invalid_value", where=f"targets.{target.name}.options.{name}", detail=name
+        )
+        for name in target.options
+        if not harness.worker.accepts_option(name)
+    )
+
+
+def available_targets(config: Config, harnesses: Harnesses) -> tuple[Target, ...]:
+    return tuple(target for target in config.targets.values() if target.harness in harnesses)
+
+
+def target_route_env(target: Target, routes: Mapping[str, Route]) -> RouteEnv:
+    route = routes.get(target.route)
+    if route is None:
+        return RouteEnv()
+    try:
+        return route.env(target)
+    except RouteDown:
+        return RouteEnv()
+
+
+def target_efforts(
+    target: Target, harnesses: Harnesses, routes: Mapping[str, Route]
+) -> tuple[Effort, ...] | None:
+    """Accepted effort values for target from its worker role, or None when not advertised."""
+    harness = harnesses.get(target.harness)
+    if harness is None:
+        return None
+    return harness.worker.effort_values(target, target_route_env(target, routes))
+
+
+def resolve_effort(
+    wanted: Effort, target: Target, accepted: tuple[Effort, ...] | None
+) -> Effort | Refusal:
+    """Pass through the effective effort unchanged, refusing if not in advertised values."""
+    if accepted is None:
+        return wanted
+    for choice in accepted:
+        if type(choice) is type(wanted) and choice == wanted:
+            return choice
+    for choice in accepted:
+        if {type(choice), type(wanted)} == {str, int} and str(choice) == str(wanted):
+            return choice
+    listed = ", ".join(str(value) for value in accepted) or "none"
+    return Refusal(
+        kind="effort_unsupported",
+        fields={"effort": str(wanted), "target": target.name, "accepted": listed},
+    )
+
+
+def target_effort_issues(
+    config: Config, harnesses: Harnesses, routes: Mapping[str, Route]
+) -> tuple[ConfigIssue, ...]:
+    """Config issues for targets whose configured default effort is unaccepted or unchecked."""
+    found: list[ConfigIssue] = []
+    for target in available_targets(config, harnesses):
+        if target.effort is None:
+            continue
+        try:
+            accepted = target_efforts(target, harnesses, routes)
+        except EffortDiscoveryError as error:
+            found.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=error.detail,
+                )
+            )
+            continue
+        checked = resolve_effort(target.effort, target, accepted)
+        if isinstance(checked, Refusal):
+            found.append(
+                ConfigIssue(
+                    kind="invalid_value",
+                    where=f"targets.{target.name}.effort",
+                    detail=f"{target.effort} not in {checked.fields['accepted']}",
+                )
+            )
+    return tuple(found)
+
+
+def match_model(model: str, known: Sequence[str], harness: str) -> str | Refusal:
+    """The id that is model, or the one id containing it; refusing rather than guessing."""
+    if not known or model in known:
+        return model
+    containing = [found for found in known if model.lower() in found.lower()]
+    if len(containing) == 1:
+        return containing[0]
+    fields = {"model": model, "harness": harness}
+    if containing:
+        return Refusal(
+            kind="model_ambiguous", fields={**fields, "candidates": ", ".join(containing)}
+        )
+    close = difflib.get_close_matches(model, known, n=CANDIDATES, cutoff=0.0)
+    return Refusal(kind="model_unknown", fields={**fields, "candidates": ", ".join(close)})
+
+
+def unavailable(config: Config, entry: str, environ: Mapping[str, str]) -> Refusal | None:
+    """config_invalid when entry uses an environment variable that is not set here."""
+    variable = config.unavailable.get(entry)
+    if variable is None:
+        return None
+    issue = ConfigIssue(kind="unavailable", where=entry, detail=variable)
+    problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
+    fields = {"path": str(config_path(environ)), "problem": problem}
+    return Refusal(kind="config_invalid", fields=fields)
+
+
+def resolve_target(
+    req: DelegateRequest,
+    config: Config,
+    harnesses: Harnesses,
+    routes: Mapping[str, Route],
+    environ: Mapping[str, str],
+) -> Target | Refusal:
+    """The configured target, or an ad hoc one from --harness and --model with its defaults."""
+    entry = f"targets.{req.target}" if req.target is not None else f"harnesses.{req.harness}"
+    missing = unavailable(config, entry, environ)
+    if missing is not None:
+        return missing
+    if req.target is not None:
+        target = config.targets.get(req.target)
+        if target is None:
+            return Refusal(
+                kind="unknown_target",
+                fields={"target": req.target, "targets": ", ".join(config.targets)},
+            )
+        if target.harness not in harnesses:
+            issue = ConfigIssue(kind="unknown_harness", where=entry, detail=target.harness)
+            problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
+            fields = {"path": str(config_path(environ)), "problem": problem}
+            return Refusal(kind="config_invalid", fields=fields)
+        return target
+    name = req.harness or ""
+    defaults = config.harnesses.get(name)
+    model = req.model or (defaults.model if defaults else None)
+    if name not in harnesses or model is None:
+        return Refusal(
+            kind="unknown_target", fields={"target": name, "targets": ", ".join(harnesses)}
+        )
+    route_name = defaults.route if defaults else NATIVE_ROUTE
+    options = defaults.options if defaults else {}
+    target = Target(name=name, harness=name, route=route_name, model=model, options=options)
+    route = routes.get(route_name)
+    if route is None:
+        return Refusal(kind="route_down", fields={"route": route_name})
+    known = [found.id for found in harnesses[name].worker.list_models(route.env(target))]
+    resolved = match_model(model, known, name)
+    if isinstance(resolved, Refusal):
+        return resolved
+    return Target(name=name, harness=name, route=route_name, model=resolved, options=options)
+
+
+def parent_modes(
+    owner: Owner, parent: Thread | None, harnesses: Harnesses
+) -> tuple[RuntimeMode | None, InteractionMode]:
+    """The orchestrator's live modes, or the parent thread's inside a worker."""
+    if parent is not None:
+        return parent.runtime_mode, parent.interaction_mode
+    harness = harnesses.get(owner.harness or "")
+    if harness is None:
+        return None, "default"
+    import psutil
+
+    try:
+        proc = info(psutil.Process(owner.proc.pid))
+    except psutil.Error:
+        proc = None
+    if proc is None:
+        return None, "default"
+    runtime, interaction = harness.orchestrator.modes(proc, owner.session)
+    return runtime, interaction or "default"
+
+
+def resolve_modes(
+    req: DelegateRequest,
+    target: Target,
+    parent: tuple[RuntimeMode | None, InteractionMode],
+    limits: Limits,
+    caps: WorkerCapabilities,
+) -> tuple[RuntimeMode, InteractionMode] | Refusal:
+    """T3's rules: never broader than the parent, capped by max_mode and the target's limit."""
+    ceiling = runtime_ceiling(
+        parent[0],
+        default=limits.default_runtime_mode,
+        max_mode=limits.max_mode,
+        mode_limit=target.mode_limit,
+        pinned=target.mode,
+    )
+    runtime = resolve_runtime_mode(ceiling, req.mode or target.mode, caps.modes)
+    if isinstance(runtime, Refusal):
+        return runtime
+    if caps.modes and runtime not in caps.modes:
+        supported = ", ".join(caps.modes)
+        return Refusal(kind="mode_unsupported", fields={"mode": runtime, "supported": supported})
+    interaction = resolve_interaction_mode(parent[1], req.interaction_mode)
+    if isinstance(interaction, Refusal):
+        return interaction
+    if interaction == "plan" and not caps.can_plan:
+        return Refusal(kind="mode_unsupported", fields={"mode": "plan", "supported": "default"})
+    return runtime, interaction
+
+
+def depths(req: DelegateRequest, parent: Thread | None, limits: Limits) -> tuple[int, int]:
+    """The new thread's depth and the deepest its tree may reach, from the records alone."""
+    if parent is None:
+        return 1, req.max_depth or limits.max_depth
+    return parent.depth + 1, min(req.max_depth or parent.max_depth, parent.max_depth)
+
+
+def root_owner(store: Store, owner: Owner) -> Owner:
+    """The orchestrator at the top of owner's delegation tree, from the thread records."""
+    seen: set[ThreadId] = set()
+    while owner.parent_thread is not None and owner.parent_thread not in seen:
+        seen.add(owner.parent_thread)
+        owner = store.thread(owner.parent_thread).owner
+    return owner
+
+
+def tree(store: Store, root: Owner) -> list[Task]:
+    """Every task whose thread descends from root."""
+    tasks = store.tasks().tasks
+    roots = {
+        thread_id: root_owner(store, store.thread(thread_id).owner)
+        for thread_id in {t.thread_id for t in tasks}
+    }
+    key = owner_key(root)
+    return [task for task in tasks if owner_key(roots[task.thread_id]) == key]
+
+
+@contextlib.contextmanager
+def tree_locks(store: Store, root: Owner, owner: Owner) -> Generator[None, None, None]:
+    """The root's lock, which serializes the tree's checks, then the owner's if it differs."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(store.lock(root))
+        if owner_key(owner) != owner_key(root):
+            stack.enter_context(store.lock(owner))
+        yield
+
+
+def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Config) -> str:
+    """The brief as the worker first reads it: skill, brief and schema, under T3's two lines."""
+    audience, prompts_dir = target.harness, config.prompts_dir
+    text = req.brief
+    if req.skills:
+        first, *others = req.skills
+        lead = render(
+            PromptKey.SKILL_REFERENCE,
+            audience_harness=audience,
+            prompts_dir=prompts_dir,
+            skill=first,
+        )
+        named = [
+            render(
+                PromptKey.SKILL_REFERENCE,
+                audience_harness=None,
+                prompts_dir=prompts_dir,
+                skill=skill,
+            )
+            for skill in others
+        ]
+        text = SEPARATOR.join([lead, *named, text])
+    if req.output_schema is not None:
+        schema = render(
+            PromptKey.OUTPUT_SCHEMA,
+            audience_harness=audience,
+            prompts_dir=prompts_dir,
+            schema=json.dumps(req.output_schema, indent=2),
+        )
+        text = text + SEPARATOR + schema
+    return render_brief(
+        req.role,
+        text,
+        harness=owner.harness or "",
+        session=owner.session or str(owner.proc.pid),
+        audience_harness=audience,
+        prompts_dir=prompts_dir,
+    )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Prepared:
+    target: Target
+    parent: Thread | None
+    limits: Limits
+    modes: tuple[RuntimeMode, InteractionMode]
+    depth: int
+    max_depth: int
+
+
+async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> Prepared | Refusal:
+    """Validate every option before allocating task or thread records."""
+    config, store, harnesses = services.config, services.store, services.harnesses
+    if req.target is not None and (req.harness is not None or req.model is not None):
+        return Refusal(
+            kind="bad_arguments",
+            fields={"detail": f"{req.target}: --harness={req.harness}, --model={req.model}"},
+        )
+    routes, environ = services.routes, services.environ
+    problems = override_issues(config.prompts_dir)
+    if problems:
+        problem = render_issue(problems[0], audience_harness=None, prompts_dir=None)
+        return Refusal(
+            kind="config_invalid", fields={"path": str(config_path(environ)), "problem": problem}
+        )
+    if not req.title.strip():
+        return Refusal(kind="bad_arguments", fields={"detail": f"--title={req.title!r}"})
+    if not req.cwd.is_dir():
+        return Refusal(kind="bad_arguments", fields={"detail": str(req.cwd)})
+    if req.max_depth is not None and req.max_depth <= 0:
+        return Refusal(kind="bad_arguments", fields={"detail": str(req.max_depth)})
+    if req.request_id is not None and not REQUEST.fullmatch(req.request_id):
+        return Refusal(kind="bad_arguments", fields={"detail": req.request_id})
+    if req.timeout_s is not None and (not math.isfinite(req.timeout_s) or req.timeout_s <= 0):
+        return Refusal(kind="bad_arguments", fields={"detail": str(req.timeout_s)})
+    if req.group is not None and (not req.group.strip() or len(req.group) > 128):
+        return Refusal(kind="bad_arguments", fields={"detail": req.group})
+    for task_id in req.after:
+        found = find_task(store, task_id)
+        if isinstance(found, Refusal):
+            return found
+    target = resolve_target(req, config, harnesses, routes, environ)
+    if isinstance(target, Refusal):
+        return target
+    if not await route_up(routes.get(target.route)):
+        return Refusal(kind="route_down", fields={"route": target.route})
+    route_config = config.routes.get(target.route)
+    if (
+        route_config is not None
+        and route_config.key_env is not None
+        and not environ.get(route_config.key_env)
+    ):
+        return Refusal(kind="bad_arguments", fields={"detail": route_config.key_env})
+    if route_config is not None and route_config.prices not in (None, "upstream"):
+        price_path = Path(route_config.prices)
+        try:
+            await asyncio.to_thread(lambda: load_prices(price_path.expanduser()))
+        except (OSError, ValueError):
+            return Refusal(kind="bad_arguments", fields={"detail": f"routes.{target.route}.prices"})
+    harness = harnesses[target.harness]
+    option_issues = target_option_issues(target, harnesses)
+    if option_issues:
+        problem = render_issue(
+            option_issues[0], audience_harness=None, prompts_dir=config.prompts_dir
+        )
+        return Refusal(
+            kind="config_invalid", fields={"path": str(config_path(environ)), "problem": problem}
+        )
+    caps = harness.worker.capabilities(harness.version())
+    parent = store.thread(owner.parent_thread) if owner.parent_thread else None
+    limits = config.limits if parent is None else parent.limits
+    modes = resolve_modes(req, target, parent_modes(owner, parent, harnesses), limits, caps)
+    if isinstance(modes, Refusal):
+        return modes
+    wanted_effort = target.effort if req.effort is None else req.effort
+    if wanted_effort is not None:
+        try:
+            accepted = await asyncio.to_thread(target_efforts, target, harnesses, routes)
+        except EffortDiscoveryError as error:
+            return Refusal(
+                kind="effort_unchecked",
+                fields={"target": target.name, "detail": error.detail},
+            )
+        effort = resolve_effort(wanted_effort, target, accepted)
+        if isinstance(effort, Refusal):
+            return effort
+        target = replace(target, effort=effort)
+    depth, max_depth = depths(req, parent, limits)
+    if depth > max_depth:
+        fields = {"depth": str(depth), "max_depth": str(max_depth)}
+        return Refusal(kind="depth_limit", fields=fields)
+    missing = [skill for skill in req.skills if skill not in harness.worker.visible_skills()]
+    if missing:
+        return Refusal(
+            kind="skill_unavailable", fields={"skill": missing[0], "harness": harness.name}
+        )
+    return Prepared(
+        target=target, parent=parent, limits=limits, modes=modes, depth=depth, max_depth=max_depth
+    )
+
+
+async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) -> Task | Refusal:
+    checked = await prepare(req, owner=owner, services=services)
+    if isinstance(checked, Refusal):
+        return checked
+    limits, store = checked.limits, services.store
+    root = root_owner(store, owner)
+    with store.lock(root, admission=True), tree_locks(store, root, owner):
+        thread_id, task_id = store.new_thread_id(), store.new_task_id()
+        if req.request_id is not None:
+            earlier = store.claim_request(owner, req.request_id, task_id)
+            if earlier != task_id:
+                discard(store, thread_id, task_id)
+                return store.task(earlier)
+        mine = [settle_lost(store, task) for task in tree(store, root)]
+        running = [task for task in mine if task.status not in TERMINAL]
+        spent = sum((task.usage for task in mine), UsageTotals())
+        refusal = over_budget(spent, limits.max_cost_usd)
+        if len(running) >= limits.max_running:
+            refusal = running_refusal(len(running), 1, limits.max_running)
+        if refusal is not None:
+            discard(store, thread_id, task_id)
+            return refusal
+        task = create_prepared(req, checked, owner, services, thread_id, task_id)
+    return await launch(task, services)
+
+
+def running_refusal(running: int, requested: int, limit: int) -> Refusal:
+    fields = {
+        "running": str(running),
+        "requested": str(requested),
+        "limit": str(limit),
+        "free": str(max(limit - running, 0)),
+    }
+    return Refusal(kind="running_limit", fields=fields)
+
+
+def mapped_model(target: Target, config: Config | None) -> str:
+    route = config.routes.get(target.route) if config is not None else None
+    return route.models.get(target.model, target.model) if route is not None else target.model
+
+
+def create_prepared(
+    req: DelegateRequest,
+    checked: Prepared,
+    owner: Owner,
+    services: Services,
+    thread_id: ThreadId,
+    task_id: TaskId,
+) -> Task:
+    target, parent, limits = checked.target, checked.parent, checked.limits
+    modes, depth, max_depth = checked.modes, checked.depth, checked.max_depth
+    config, store, config_dir = services.config, services.store, services.config_dir
+    now = time.time()
+    thread = Thread(
+        id=thread_id,
+        target=target,
+        cwd=req.cwd,
+        owner=owner,
+        runtime_mode=modes[0],
+        interaction_mode=modes[1],
+        depth=depth,
+        max_depth=max_depth,
+        created=now,
+        usage_model=mapped_model(target, config),
+        limits=limits,
+        config_dir=config_dir if parent is None else parent.config_dir,
+    )
+    created = new_task(
+        task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
+    )
+    task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.timeout_s)
+    prompt = first_prompt(req, owner, target, config)
+    store.create(thread, task, req.brief, prompt, req.output_schema)
+    if req.group is not None:
+        store.join_group(owner, req.group, task.id)
+    return task
+
+
+async def launch(task: Task, services: Services) -> Task:
+    store, spawn = services.store, services.spawn
+    try:
+        started = await asyncio.to_thread(spawn, task.thread_id)
+    except OSError:
+        started = False
+    if not started:
+        stop(store.procs(task.thread_id))
+        settled = replace(lost(store.task(task.id)), supervisor=None)
+        store.save(settled)
+        return settled
+    return store.task(task.id)
+
+
+async def delegate_many(
+    requests: Sequence[DelegateRequest], *, owner: Owner, services: Services
+) -> tuple[Task, ...] | Refusal:
+    prepared = []
+    for request in requests:
+        if request.request_id is not None:
+            return Refusal(kind="bad_arguments", fields={"detail": "--request-id"})
+        checked = await prepare(request, owner=owner, services=services)
+        if isinstance(checked, Refusal):
+            return checked
+        prepared.append(checked)
+    store = services.store
+    root = root_owner(store, owner)
+    with store.lock(root, admission=True), tree_locks(store, root, owner):
+        mine = [settle_lost(store, task) for task in tree(store, root)]
+        running = sum(task.status not in TERMINAL for task in mine)
+        spent = sum((task.usage for task in mine), UsageTotals())
+        if not prepared:
+            return ()
+        limits = prepared[0].limits
+        refusal = over_budget(spent, limits.max_cost_usd)
+        if running + len(requests) > limits.max_running:
+            return running_refusal(running, len(requests), limits.max_running)
+        if refusal is not None:
+            return refusal
+        tasks = tuple(
+            create_prepared(
+                request, checked, owner, services, store.new_thread_id(), store.new_task_id()
+            )
+            for request, checked in zip(requests, prepared, strict=True)
+        )
+    return tuple(await asyncio.gather(*(launch(task, services) for task in tasks)))
+
+
+async def route_up(route: Route | None) -> bool:
+    """Whether the target's route can serve a worker now: its translator, if any, answers."""
+    if route is None:
+        return False
+    try:
+        await route.health()
+    except RouteDown:
+        return False
+    return True
+
+
+def discard(store: Store, thread_id: ThreadId, task_id: TaskId) -> None:
+    shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+    remove_group_scratch(store, task_id)
+    shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
+
+
+def orchestrator_caps(owner: Owner | None, harnesses: Harnesses) -> OrchestratorCapabilities | None:
+    if owner is None or owner.parent_thread is not None:
+        return None
+    harness = harnesses.get(owner.harness or "")
+    return None if harness is None else harness.orchestrator.capabilities(harness.version())
+
+
+def wait_command(
+    task_ids: Sequence[str], caps: OrchestratorCapabilities | None, config: Config
+) -> str:
+    """How this orchestrator should wait: in the background, or under its shell's time limit."""
+    ids = " ".join(task_ids)
+    if caps is None or caps.runs_background_commands or caps.shell_timeout_s is None:
+        return render(
+            PromptKey.NEXT_WAIT, audience_harness=None, prompts_dir=config.prompts_dir, task_ids=ids
+        )
+    return render(
+        PromptKey.NEXT_WAIT_TIMEOUT,
+        audience_harness=None,
+        prompts_dir=config.prompts_dir,
+        task_ids=ids,
+        timeout_s=str(max(caps.shell_timeout_s - SHELL_MARGIN_S, 1)),
+    )
+
+
+def advice(
+    owner: Owner | None,
+    harnesses: Harnesses,
+    task_ids: Sequence[str],
+    config: Config,
+    *,
+    template: PromptKey = PromptKey.WAIT_ADVICE,
+    command: str | None = None,
+) -> str:
+    """T3's line after a delegation: completion wakes you, or how to wait for it."""
+    caps = orchestrator_caps(owner, harnesses)
+    pushed = caps is not None and caps.can_receive_push
+    key = PromptKey.WAKE_ADVICE if pushed else template
+    fields = (
+        {"task_ids": ", ".join(task_ids)}
+        if key == PromptKey.TOOL_WAIT_ADVICE
+        else {
+            "wait_command": command
+            if command is not None
+            else wait_command((), caps, config).strip()
+        }
+    )
+    return render(
+        key,
+        audience_harness=owner.harness if owner else None,
+        prompts_dir=config.prompts_dir,
+        **fields,
+    )
+
+
+def settle_lost(store: Store, task: Task) -> Task:
+    """A task whose supervisor is provably dead here: stop its processes and mark it lost."""
+    if task.status in TERMINAL or not provably_dead(task.supervisor):
+        return task
+    stop(store.procs(task.thread_id))
+    if owner_key(store.thread(task.thread_id).owner) in store.held:
+        return store.lose_if_dead(task.id, lost)
+    return store.mark_lost(task.id, lost)
+
+
+def find_task(store: Store, task_id: str) -> Task | Refusal:
+    try:
+        return store.task(TaskId(task_id))
+    except NotFound:
+        return Refusal(kind="unknown_task", fields={"task_id": task_id})
+
+
+def status(store: Store, task_id: str) -> Task | Refusal:
+    """The task as recorded, marked lost first if its supervisor provably died here."""
+    task = find_task(store, task_id)
+    return task if isinstance(task, Refusal) else settle_lost(store, task)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Activity:
+    kind: str
+    text: str
+    age_s: float
+
+
+def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
+    if task.status in TERMINAL:
+        return None
+    kinds = {
+        "TurnStarted": "started",
+        "Message": "message",
+        "ToolCall": "tool",
+        "UsageUpdated": "usage",
+        "Question": "question",
+        "Approval": "approval",
+    }
+    for event in reversed(events):
+        kind = kinds.get(event["type"])
+        if kind is not None:
+            text = (
+                f"{event['name']}: {event['summary']}"
+                if event["type"] == "ToolCall"
+                else event.get("text", event.get("action", kind))
+            )
+            return Activity(kind=kind, text=text[:240], age_s=max(0, time.time() - event["at"]))
+    return None
+
+
+def messages(events: Sequence[Mapping], selection: str) -> tuple[str, ...] | Refusal:
+    texts = tuple(event["text"] for event in events if event["type"] == "Message")
+    try:
+        if ":" not in selection:
+            index = int(selection)
+            return (texts[index],) if -len(texts) <= index < len(texts) else ()
+        parts = selection.split(":")
+        if len(parts) > 3:
+            raise ValueError(selection)
+        return texts[slice(*(int(part) if part else None for part in parts))]
+    except ValueError:
+        return Refusal(kind="bad_arguments", fields={"detail": selection})
+
+
+def delivered(task: Task) -> Task:
+    """The task as a reader gets it: a result already pushed is a pointer, never sent twice."""
+    return replace(task, result=None) if task.delivery == "pushed" else task
+
+
+def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
+    supervisor = store.latest(thread_id).supervisor
+    return supervisor is not None and is_running(supervisor)
+
+
+async def ask(
+    store: Store,
+    task: Task,
+    message: Request,
+    *,
+    resume: Spawner | None = None,
+    timeout_s: float | None = None,
+) -> Response | Refusal | None:
+    """One request to the task's supervisor; None when none runs and resume is not given."""
+    supervisor = store.latest(task.thread_id).supervisor
+    if supervisor is not None and supervisor.host != hostname():
+        return Refusal(kind="remote_host", fields={"task_id": task.id, "host": supervisor.host})
+    path = socket_path(store.root, task.thread_id)
+    resumes = 0
+    for _ in range(CONNECT_TRIES):
+        with contextlib.suppress(Unreachable):
+            reply = await call(path, message, timeout_s)
+            if resume is None or not ending(reply):
+                return reply
+            await asyncio.sleep(RETRY_S)
+            continue
+        if not supervisor_alive(store, task.thread_id):
+            if resume is None or resumes >= RESUMES:
+                return None
+            resumes += 1
+            await asyncio.to_thread(resume, task.thread_id)
+            continue
+        await asyncio.sleep(RETRY_S)
+    return None
+
+
+def ending(reply: Response) -> bool:
+    """A supervisor answering from its last moments; a fresh one can resume the thread."""
+    return reply.refusal is not None and reply.refusal.kind == "thread_ended"
+
+
+def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent | Task | Refusal:
+    """What a supervisor answered; with none, the thread has ended or its supervisor is lost."""
+    if reply is None:
+        current = settle_lost(store, store.task(task.id))
+        if current.status in TERMINAL:
+            return Refusal(kind="thread_ended", fields={"thread_id": task.thread_id})
+        return Refusal(kind="supervisor_lost", fields={"task_id": task.id})
+    if isinstance(reply, Refusal):
+        return reply
+    return reply.refusal or reply.sent or reply.task or task
+
+
+async def adopt(
+    store: Store, thread: Thread, owner: Owner | None, limits: Limits | None = None
+) -> Thread | Refusal:
+    if owner is None or owner_key(owner) == owner_key(thread.owner):
+        return thread
+    return await asyncio.to_thread(adopt_locked, store, thread, owner, limits or thread.limits)
+
+
+def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> Thread | Refusal:
+    ancestor = owner
+    seen: set[ThreadId] = {thread.id}
+    while ancestor.parent_thread is not None:
+        if ancestor.parent_thread in seen:
+            return Refusal(kind="lineage_mismatch", fields={"thread_id": thread.id})
+        seen.add(ancestor.parent_thread)
+        ancestor = store.thread(ancestor.parent_thread).owner
+    root = ancestor
+    while True:
+        old_lock = (
+            contextlib.nullcontext()
+            if owner_key(thread.owner) in (owner_key(root), owner_key(owner))
+            else store.lock(thread.owner)
+        )
+        with tree_locks(store, root, owner), old_lock:
+            current = store.thread(thread.id)
+            if owner_key(current.owner) != owner_key(thread.owner):
+                thread = current
+                continue
+            if owner_key(current.owner) == owner_key(owner):
+                return current
+            if not provably_dead(current.owner.proc):
+                return Refusal(kind="owner_alive", fields={"thread_id": thread.id})
+            parent = store.thread(owner.parent_thread) if owner.parent_thread else None
+            inherited = parent.limits if parent is not None else limits
+            depth = parent.depth + 1 if parent is not None else 1
+            max_depth = parent.max_depth if parent is not None else inherited.max_depth
+            if depth > max_depth:
+                return Refusal(
+                    kind="depth_limit", fields={"depth": str(depth), "max_depth": str(max_depth)}
+                )
+            running = sum(task.status not in TERMINAL for task in tree(store, root))
+            if running >= inherited.max_running:
+                return running_refusal(running, 1, inherited.max_running)
+            ceiling = runtime_ceiling(
+                parent.runtime_mode if parent is not None else None,
+                default=inherited.default_runtime_mode,
+                max_mode=inherited.max_mode,
+                mode_limit=current.runtime_mode,
+            )
+            adopted = replace(
+                current,
+                owner=owner,
+                depth=depth,
+                max_depth=max_depth,
+                limits=inherited,
+                runtime_mode=ceiling,
+                config_dir=parent.config_dir if parent is not None else current.config_dir,
+            )
+            if supervisor_alive(store, thread.id):
+                result = asyncio.run(
+                    ask(store, store.latest(thread.id), ReownRequest(thread=adopted))
+                )
+                if isinstance(result, Response) and result.refusal is None:
+                    return store.thread(thread.id)
+                asyncio.run(end_thread(store, thread.id))
+            store.save(adopted)
+            return adopted
+
+
+async def send(
+    task_id: str, text: str, mode: SendMode, *, owner: Owner | None, services: Services
+) -> Sent | Task | Refusal:
+    """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
+    store, config = services.store, services.config
+    harnesses, spawn = services.harnesses, services.spawn
+    task = find_task(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    thread = store.thread(task.thread_id)
+    if store.latest(thread.id).thread_phase == "ended":
+        return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
+    harness = harnesses.get(thread.target.harness)
+    resumable = (
+        harness is not None
+        and thread.native_id is not None
+        and harness.worker.capabilities(harness.version()).can_resume
+    )
+    if owner is not None and owner_key(owner) != owner_key(thread.owner) and not resumable:
+        return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
+    if owner is not None and owner_key(owner) != owner_key(thread.owner):
+        return await asyncio.to_thread(adopt_and_send, task, thread, text, mode, owner, services)
+    task = settle_lost(store, task)
+    if owner is not None:
+        text = render_brief(
+            "general",
+            text,
+            harness=owner.harness or "",
+            session=owner.session or str(owner.proc.pid),
+            audience_harness=thread.target.harness,
+            prompts_dir=config.prompts_dir,
+        )
+    reply = await ask(
+        store, task, SendRequest(text=text, mode=mode), resume=spawn if resumable else None
+    )
+    return outcome(store, task, reply)
+
+
+def adopt_and_send(
+    task: Task, thread: Thread, text: str, mode: SendMode, owner: Owner, services: Services
+) -> Sent | Task | Refusal:
+    store = services.store
+    root = root_owner(store, owner)
+    with store.lock(root, admission=True):
+        adopted = adopt_locked(store, thread, owner, services.config.limits)
+        if isinstance(adopted, Refusal):
+            return adopted
+        return asyncio.run(send(task.id, text, mode, owner=owner, services=services))
+
+
+def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal:
+    """The open request named, or the only one; several need a name, none is refused."""
+    if not task.pending:
+        return Refusal(kind="no_request", fields={"task_id": task.id})
+    if named is None and len(task.pending) > 1:
+        ids = ", ".join(request.request_id for request in task.pending)
+        return Refusal(kind="request_required", fields={"task_id": task.id, "request_ids": ids})
+    found = next((r for r in task.pending if named is None or r.request_id == named), None)
+    if found is None:
+        fields = {"task_id": task.id, "request_id": named or ""}
+        return Refusal(kind="request_unknown", fields=fields)
+    return found
+
+
+def answered(reply: Sent | Task, after: str) -> tuple[dict[str, object], str]:
+    envelope: dict[str, object]
+    if isinstance(reply, Sent):
+        envelope = {"ok": True, "delivery": reply.delivery, "task_id": reply.task_id, "next": after}
+        text = f"{reply.delivery} {reply.task_id}"
+    else:
+        envelope = {
+            "ok": True,
+            "task": task_adapter().dump_python(reply, mode="json"),
+            "next": after,
+        }
+        text = f"{reply.id} {reply.status}"
+    return envelope, text + (f"\nnext: {after}" if after else "")
+
+
+def effective_mode(
+    target: Target,
+    harnesses: Harnesses,
+    *,
+    limits: Limits | None = None,
+    owner: Owner | None = None,
+    parent: Thread | None = None,
+) -> RuntimeMode | None:
+    harness = harnesses[target.harness]
+    caps = harness.worker.capabilities(harness.version())
+    modes = resolve_modes(
+        DelegateRequest(brief="", title="", cwd=Path(".")),
+        target,
+        parent_modes(owner, parent, harnesses) if owner else (None, "default"),
+        parent.limits if parent else limits or Limits(),
+        caps,
+    )
+    return None if isinstance(modes, Refusal) else modes[0]
+
+
+def may_request_approval(
+    target: Target,
+    harnesses: Harnesses,
+    *,
+    limits: Limits | None = None,
+    owner: Owner | None = None,
+    parent: Thread | None = None,
+) -> bool:
+    harness = harnesses[target.harness]
+    caps = harness.worker.capabilities(harness.version())
+    mode = effective_mode(target, harnesses, limits=limits, owner=owner, parent=parent)
+    return caps.can_request_approval and mode in caps.approval_modes
+
+
+async def answer(
+    store: Store, task_id: str, request_id: str | None, text: str | None, choice: str | None
+) -> Sent | Task | Refusal:
+    """Answer a worker's question; a choice must be one the question offers."""
+    task = find_task(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    request = pick_request(task, request_id)
+    if isinstance(request, Refusal):
+        return request
+    if isinstance(request, Approval):
+        return Refusal(
+            kind="cannot_approve", fields={"task_id": task.id, "request_id": request.request_id}
+        )
+    if isinstance(request, Question) and choice is not None:
+        choice = next(
+            (option for option in request.choices if option.casefold() == choice.casefold()), choice
+        )
+    if isinstance(request, Question) and choice is not None and choice not in request.choices:
+        fields = {
+            "task_id": task.id,
+            "request_id": request.request_id,
+            "choice": choice,
+            "choices": ", ".join(request.choices),
+        }
+        return Refusal(kind="invalid_choice", fields=fields)
+    message = ReplyRequest(request_id=request.request_id, text=text, choice=choice)
+    return outcome(store, task, await ask(store, task, message))
+
+
+async def decide(
+    store: Store, task_id: str, request_id: str | None, verdict: Verdict
+) -> Sent | Task | Refusal:
+    """The user's decision on a permission request; the supervisor checks it came from them."""
+    task = find_task(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    request = pick_request(task, request_id)
+    if isinstance(request, Refusal):
+        return request
+    if isinstance(request, Question):
+        return Refusal(
+            kind="request_unknown", fields={"task_id": task.id, "request_id": request.request_id}
+        )
+    message = ReplyRequest(request_id=request.request_id, verdict=verdict)
+    return outcome(store, task, await ask(store, task, message))
+
+
+async def cancel(
+    store: Store, task_id: str, *, include_followups: bool = False
+) -> Sent | Task | Refusal:
+    """Stop a running task, optionally including follow-ups, preserving any settled result."""
+    task = status(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    if task.status in TERMINAL and (
+        not include_followups or not supervisor_alive(store, task.thread_id)
+    ):
+        return task
+    reply = await ask(
+        store,
+        task,
+        CancelRequest(task_id=None if include_followups and task.status in TERMINAL else task.id),
+    )
+    if task.status in TERMINAL:
+        return reply if isinstance(reply, Refusal) else task
+    if reply is None:
+        current = status(store, task_id)
+        if isinstance(current, Refusal) or current.status in TERMINAL:
+            return current
+    return outcome(store, task, reply)
+
+
+async def close_thread(store: Store, task_id: str) -> Task | Refusal:
+    task = status(store, task_id)
+    if isinstance(task, Refusal):
+        return task
+    reply = await ask(store, task, CloseRequest())
+    if isinstance(reply, Refusal):
+        return reply
+    if reply is None:
+        await asyncio.to_thread(close_dead, store, task.thread_id)
+    await end_thread(store, task.thread_id)
+    return store.task(task.id)
+
+
+def close_dead(store: Store, thread_id: ThreadId) -> None:
+    with store.lock(store.thread(thread_id).owner):
+        latest = store.latest(thread_id)
+        if not supervisor_alive(store, thread_id):
+            store.save(replace(lost(latest), thread_phase="ended"))
+
+
+async def end_thread(
+    store: Store, thread_id: ThreadId, environ: Mapping[str, str] | None = None
+) -> None:
+    """Cancel the thread and wait briefly for cleanup before stopping surviving processes."""
+    supervisor = None
+    with contextlib.suppress(NotFound, Corrupt):
+        supervisor = store.latest(thread_id).supervisor
+    if supervisor is not None and (supervisor.pid == os.getpid() or supervisor.host != hostname()):
+        supervisor = None
+    procs = [
+        proc
+        for proc in store.procs(thread_id)
+        if proc.pid != os.getpid() and proc.host == hostname()
+    ]
+    if supervisor is not None:
+        procs.append(supervisor)
+        if is_running(supervisor):
+            path = socket_path(store.root, thread_id, environ)
+            with contextlib.suppress(Unreachable, TimeoutError):
+                await call(path, CancelRequest(), TEARDOWN_TIMEOUT_S)
+                await asyncio.to_thread(wait_gone, procs, TEARDOWN_TIMEOUT_S)
+    await asyncio.to_thread(stop, procs)
+
+
+async def teardown(
+    store: Store, owner: Owner, environ: Mapping[str, str] | None = None
+) -> list[ThreadId]:
+    """Cancel every readable thread owner started; nested threads follow their owners."""
+    key = owner_key(owner)
+    threads = sorted({task.thread_id for task in store.tasks().tasks})
+    mine = []
+    for thread_id in threads:
+        with contextlib.suppress(NotFound, Corrupt):
+            if owner_key(store.thread(thread_id).owner) == key:
+                mine.append(thread_id)
+    async with asyncio.TaskGroup() as group:
+        for thread_id in mine:
+            group.create_task(end_thread(store, thread_id, environ))
+    return mine
+
+
+def ready(task: Task) -> bool:
+    return task.status in TERMINAL or task.status == "waiting"
+
+
+def claim_dead(store: Store, task_id: TaskId) -> Task | None:
+    with store.lock(store.thread(store.task(task_id).thread_id).owner):
+        task = store.task(task_id)
+        if supervisor_alive(store, task.thread_id):
+            return None
+        task = lost(task)
+        if task.delivery == "read":
+            return replace(task, result=None, result_json=None)
+        if task.delivery == "pending":
+            store.save(replace(task, delivery="read"))
+        return task
+
+
+async def wait_one(store: Store, task_id: TaskId, caller: str | None = None) -> Task | Refusal:
+    while True:
+        task = store.task(task_id)
+        reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller))
+        if isinstance(reply, Refusal):
+            return reply
+        if reply is not None:
+            if reply.refusal is not None:
+                return reply.refusal
+            if reply.task is not None:
+                return reply.task
+        claimed = await asyncio.to_thread(claim_dead, store, task_id)
+        if claimed is not None:
+            return claimed
+        await asyncio.sleep(RETRY_S)
+
+
+def caller_key(owner: Owner) -> str:
+    return owner_key(owner)
+
+
+def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
+    return tuple(
+        task.id
+        for task in store.tasks().tasks
+        if owner_key(store.thread(task.thread_id).owner) == owner_key(owner)
+        and (task.status not in TERMINAL or task.delivery == "pending")
+    )
+
+
+async def wait(
+    store: Store,
+    task_ids: Sequence[str],
+    *,
+    any_: bool,
+    timeout_s: float | None,
+    caller: str | None = None,
+) -> WaitResult | Refusal:
+    """Until the tasks settle or ask something, or until timeout_s passes."""
+    if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s < 0):
+        return Refusal(kind="bad_arguments", fields={"detail": str(timeout_s)})
+    for task_id in task_ids:
+        found = find_task(store, task_id)
+        if isinstance(found, Refusal):
+            return found
+    ids = [TaskId(task_id) for task_id in task_ids]
+    async with asyncio.TaskGroup() as group:
+        waits = [group.create_task(wait_one(store, task_id, caller)) for task_id in ids]
+        deadline = None if timeout_s is None else asyncio.get_running_loop().time() + timeout_s
+        pending = set(waits)
+        done = set()
+        timed_out = False
+        while pending:
+            remaining = (
+                None if deadline is None else max(0, deadline - asyncio.get_running_loop().time())
+            )
+            settled, pending = await asyncio.wait(
+                pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+            )
+            done.update(settled)
+            if not settled:
+                timed_out = True
+                break
+            needs_input = any(
+                isinstance(result := finished.result(), Refusal)
+                or result.status == "waiting"
+                or result.stall_at is not None
+                for finished in settled
+            )
+            if any_ or needs_input:
+                ready = {
+                    waiter
+                    for task_id, waiter in zip(ids, waits, strict=True)
+                    if waiter in pending
+                    and (
+                        waiter.done()
+                        or (
+                            unseen(task := store.task(task_id), caller)
+                            and (task.pending or task.stall_at is not None)
+                        )
+                        or (task.status in TERMINAL and task.delivery == "pending")
+                    )
+                }
+                if ready:
+                    remaining = (
+                        None
+                        if deadline is None
+                        else max(0, deadline - asyncio.get_running_loop().time())
+                    )
+                    drained, _ = await asyncio.wait(ready, timeout=remaining)
+                    done.update(drained)
+                    pending.difference_update(drained)
+                break
+        for unfinished in pending:
+            unfinished.cancel()
+    results: list[Task] = []
+    for task_id, waited in zip(ids, waits, strict=True):
+        if (caller is not None or (any_ and not timed_out)) and waited not in done:
+            continue
+        found = waited.result() if waited in done else store.task(task_id)
+        if isinstance(found, Refusal):
+            return found
+        results.append(found)
+    return WaitResult(tasks=tuple(results), timed_out=timed_out)
+
+
+def group_members(store: Store, owner: Owner | None, name: str) -> tuple[TaskId, ...] | Refusal:
+    if owner is None:
+        return Refusal(kind="owner_not_found", fields={})
+    try:
+        return tuple(
+            task_id for task_id in store.group(owner, name).members if store.exists(task_id)
+        )
+    except NotFound:
+        return Refusal(kind="group_unknown", fields={"group": name})
+
+
+def readable_tasks(store: Store) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
+    listing = store.tasks()
+    entries = []
+    unreadable = list(listing.unreadable)
+    for task in listing.tasks:
+        try:
+            thread = store.thread(task.thread_id)
+            root_owner(store, thread.owner)
+        except (NotFound, Corrupt):
+            unreadable.append(task.id)
+        else:
+            entries.append((task, thread))
+    return entries, tuple(unreadable)
+
+
+def listed(
+    store: Store, owner: Owner | None, members: tuple[TaskId, ...] | None = None
+) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:
+    """Tasks newest first with their threads: the owner's tree, or every one without an owner."""
+    entries, unreadable = readable_tasks(store)
+    key = None if owner is None else owner_key(root_owner(store, owner))
+    selected = [
+        (settle_lost(store, task), thread)
+        for task, thread in entries
+        if (members is None or task.id in members)
+        and (key is None or owner_key(root_owner(store, thread.owner)) == key)
+    ]
+    return sorted(selected, key=lambda entry: entry[0].created, reverse=True), unreadable
+
+
+def clear_scratch(store: Store) -> list[TaskId]:
+    cleared = []
+    for task in store.tasks().tasks:
+        if task.status in TERMINAL:
+            path = store.scratch(task.id)
+            if path.is_symlink():
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            path.mkdir(mode=0o700, exist_ok=True)
+            cleared.append(task.id)
+    return cleared
+
+
+def collect(store: Store, older_than_s: float) -> list[ThreadId]:
+    """Delete threads on this host whose every task settled before the cutoff."""
+    cutoff = time.time() - older_than_s
+    by_thread: dict[ThreadId, list[Task]] = {}
+    for task in store.tasks().tasks:
+        by_thread.setdefault(task.thread_id, []).append(task)
+    deleted = []
+    for thread_id, tasks in sorted(by_thread.items()):
+        newest = max(tasks, key=lambda task: task.created)
+        supervisor = newest.supervisor
+        if supervisor is not None and (supervisor.host != hostname() or is_running(supervisor)):
+            continue
+        if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
+            continue
+        stop(store.procs(thread_id))
+        for task in tasks:
+            remove_group_scratch(store, task.id)
+            shutil.rmtree(store.task_dir(task.id), ignore_errors=True)
+        shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+        deleted.append(thread_id)
+    store.prune_groups()
+    store.prune_orchestrator_scratch(cutoff)
+    return deleted
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Bucket:
+    """Usage summed over the tasks of one harness and model, or of all of them."""
+
+    harness: str
+    model: str
+    tasks: int
+    usage: UsageTotals
+
+
+def usage(
+    store: Store,
+    owner: Owner | None,
+    members: tuple[TaskId, ...] | None = None,
+    *,
+    config: Config | None = None,
+) -> tuple[Bucket, tuple[Bucket, ...]]:
+    """The total and one bucket per (harness, model), over the owner's tree or every task."""
+    entries, _ = listed(store, owner, members)
+    groups: dict[tuple[str, str], list[Task]] = {}
+    for task, thread in entries:
+        model = thread.usage_model or mapped_model(thread.target, config)
+        groups.setdefault((thread.target.harness, model), []).append(task)
+    buckets = tuple(
+        Bucket(
+            harness=harness,
+            model=model,
+            tasks=len(tasks),
+            usage=sum((task.usage for task in tasks), UsageTotals()),
+        )
+        for (harness, model), tasks in sorted(groups.items())
+    )
+    total = Bucket(
+        harness="",
+        model="",
+        tasks=len(entries),
+        usage=sum((bucket.usage for bucket in buckets), UsageTotals()),
+    )
+    return total, buckets
+
+
+def remove_group_scratch(store: Store, task_id: TaskId) -> None:
+    path = store.scratch(task_id)
+    if path.is_relative_to((store.root / "groups").resolve()) and path.name == task_id:
+        shutil.rmtree(path, ignore_errors=True)

@@ -1,0 +1,337 @@
+import asyncio
+import contextlib
+import json
+import sys
+from collections.abc import AsyncIterator
+
+import pytest
+from conftest import World, detached, exited
+from mcp import Client
+from mcp.client.stdio import StdioServerParameters
+from mcp.types import CallToolResult, TextContent
+
+from delegate.harnesses.fake import META_SESSION
+from delegate.prompts.keys import TOOLS
+from delegate.prompts.render import render_tool
+
+FAKE = "delegate.harnesses.fake"
+SESSION = "s-meta"
+INBOX = "mcp-inbox.jsonl"
+
+
+@contextlib.asynccontextmanager
+async def connected(world: World) -> AsyncIterator[Client]:
+    """dg mcp as the fake orchestrator's child, its stdio wired to this client."""
+    server = [sys.executable, "-m", "delegate", "mcp"]
+    orchestrator = [sys.executable, "-m", FAKE, "orchestrator", "--inbox", str(world.root / INBOX)]
+    command, *args = detached([*orchestrator, "--mcp", *server], world.root / "mcp.pid")
+    params = StdioServerParameters(command=command, args=args, env=world.env, cwd=world.root)
+    async with Client(params, read_timeout_seconds=60) as client:
+        yield client
+
+
+def memory_client(world: World) -> Client:
+    from test_failure_paths import in_process
+
+    from delegate.delegate import Services
+    from delegate.mcp_server import build
+
+    store, deps, task = in_process(world, "unused", lambda: 1.0)
+    services = Services(
+        store=store,
+        config=deps.config,
+        harnesses=deps.harnesses,
+        routes=deps.routes,
+        spawn=lambda _: False,
+        environ=world.env,
+    )
+    return Client(build(services, store.thread(task.thread_id).owner))
+
+
+async def call(
+    client: Client, tool: str, meta: dict[str, object] | None = None, **args: object
+) -> dict:
+    result = await client.call_tool(tool, args, meta=meta)
+    assert not result.is_error, text(result)
+    assert result.structured_content is not None
+    return result.structured_content
+
+
+def text(result: CallToolResult) -> str:
+    return "\n".join(block.text for block in result.content if isinstance(block, TextContent))
+
+
+def inbox(world: World) -> list[dict]:
+    path = world.root / INBOX
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_each_tool_is_listed_with_its_description_from_prompts(world: World) -> None:
+    connection = memory_client(world)
+
+    async def scenario() -> dict[str, str]:
+        async with connection as client:
+            listed = await client.list_tools()
+            return {tool.name: tool.description or "" for tool in listed.tools}
+
+    expected = {
+        tool: render_tool(tool, audience_harness="fake", prompts_dir=None) for tool in TOOLS
+    }
+    assert asyncio.run(scenario()) == expected
+
+
+@pytest.mark.slow
+def test_capabilities_names_the_parent_as_orchestrator_with_the_meta_session(world: World) -> None:
+    async def scenario() -> tuple[dict, dict]:
+        async with connected(world) as client:
+            plain = await call(client, "capabilities")
+            refined = await call(client, "capabilities", meta={META_SESSION: SESSION})
+            return plain, refined
+
+    plain, refined = asyncio.run(scenario())
+    assert plain["orchestrator"]["harness"] == "fake"
+    assert plain["orchestrator"]["push"] is True
+    assert plain["orchestrator"]["session"] not in (None, SESSION)
+    assert refined["orchestrator"]["session"] == SESSION
+    assert [target["name"] for target in plain["targets"]] == ["fake", "rigid"]
+    assert all(
+        "mode" in target and "ignoreModeCeiling" not in target for target in plain["targets"]
+    )
+
+
+def pushed(world: World, text: str) -> list[dict]:
+    return [line for line in inbox(world) if text in line.get("text", "")]
+
+
+@pytest.mark.slow
+def test_a_delegation_runs_to_its_result_and_pushes_to_the_meta_session(world: World) -> None:
+    async def scenario() -> tuple[dict, dict, dict]:
+        async with connected(world) as client:
+            meta = {META_SESSION: SESSION}
+            waited = await call(
+                client, "delegate_task", meta, task="@say done", target="fake", mode="wait"
+            )
+            started = await call(client, "delegate_task", meta, task="@say later", target="fake")
+            world.until(lambda: pushed(world, "later"))
+            read = await call(client, "wait", taskIds=[started["taskId"]])
+            return waited, started, read
+
+    waited, started, read = asyncio.run(scenario())
+    assert (waited["status"], waited["summary"], waited["next"]) == ("completed", "done", None)
+    assert started["status"] in ("starting", "running")
+    assert started["next"] and "wakes" in started["next"]
+    assert [(task["status"], task["summary"]) for task in read["tasks"]] == [("completed", None)]
+    assert [line["session"] for line in pushed(world, "later")] == [SESSION]
+    assert world.all_gone()
+
+
+@pytest.mark.slow
+def test_a_question_is_answered_through_the_answer_tool(world: World) -> None:
+    async def scenario() -> tuple[dict, dict]:
+        async with connected(world) as client:
+            asked = await call(
+                client, "delegate_task", task="@ask Pick one | red | blue", target="fake"
+            )
+            blocked = await call(client, "wait", taskIds=[asked["taskId"]])
+            question = blocked["tasks"][0]["questions"][0]
+            await call(
+                client,
+                "answer",
+                taskId=asked["taskId"],
+                requestId=question["requestId"],
+                option="red",
+            )
+            settled = await call(client, "wait", taskIds=[asked["taskId"]])
+            return blocked, settled
+
+    blocked, settled = asyncio.run(scenario())
+    task = blocked["tasks"][0]
+    assert (task["status"], task["hasPendingQuestion"]) == ("waiting", True)
+    assert task["questions"][0]["choices"] == ["red", "blue"]
+    assert settled["tasks"][0]["status"] == "completed"
+
+
+@pytest.mark.slow
+def test_a_send_starts_a_follow_up_task_and_status_reads_it(world: World) -> None:
+    async def scenario() -> tuple[dict, dict]:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            sent = await call(client, "thread_send", taskId=first["taskId"], message="@say two")
+            await call(client, "wait", taskIds=[sent["taskId"]])
+            return sent, await call(client, "task_status", taskId=sent["taskId"])
+
+    sent, read = asyncio.run(scenario())
+    assert sent["delivery"] == "started"
+    assert (read["status"], read["summary"]) == ("completed", "two")
+
+
+@pytest.mark.slow
+def test_cancel_stops_a_running_task(world: World) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            running = await call(client, "delegate_task", task="@sleep 60", target="fake")
+            return await call(client, "task_cancel", taskId=running["taskId"])
+
+    assert asyncio.run(scenario())["status"] == "cancelled"
+
+
+@pytest.mark.slow
+def test_a_refusal_comes_back_as_a_tool_error_naming_its_kind(world: World) -> None:
+    connection = memory_client(world)
+
+    async def scenario() -> CallToolResult:
+        async with connection as client:
+            return await client.call_tool("task_status", {"taskId": "ffff"})
+
+    result = asyncio.run(scenario())
+    assert result.is_error
+    assert "unknown_task: No task with id ffff exists" in text(result)
+
+
+@pytest.mark.slow
+def test_closing_the_pipe_tears_down_every_thread_the_owner_started(world: World) -> None:
+    async def scenario() -> tuple[str, str]:
+        async with connected(world) as client:
+            running = await call(client, "delegate_task", task="@child\n@sleep 60", target="fake")
+            idle = await call(client, "delegate_task", task="@say idle", target="fake", mode="wait")
+            world.until(lambda: world.store.procs(world.task(running["taskId"]).thread_id))
+            assert world.running()
+            return running["taskId"], idle["taskId"]
+
+    running, idle = asyncio.run(scenario())
+    assert world.all_gone()
+    assert world.task(running).status == "cancelled"
+    assert world.task(idle).status == "completed"
+
+
+@pytest.mark.slow
+def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
+    world: World,
+) -> None:
+    world.configure("idle_close_s = 1")
+
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            supervisor = world.task(first["taskId"]).supervisor
+            assert supervisor is not None
+            world.until(lambda: exited(supervisor))
+            sent = await call(client, "thread_send", taskId=first["taskId"], message="@say two")
+            return await call(client, "wait", taskIds=[sent["taskId"]])
+
+    read = asyncio.run(scenario())
+    assert [(task["status"], task["summary"]) for task in read["tasks"]] == [("completed", "two")]
+
+
+@pytest.mark.slow
+def test_cancelling_a_finished_task_stops_its_follow_up_and_keeps_its_result(world: World) -> None:
+    async def scenario() -> tuple[dict, dict, dict]:
+        async with connected(world) as client:
+            first = await call(
+                client, "delegate_task", task="@say first", target="fake", mode="wait"
+            )
+            sent = await call(client, "thread_send", taskId=first["taskId"], message="@sleep 60")
+            cancelled = await call(client, "task_cancel", taskId=first["taskId"])
+            following = await call(client, "task_status", taskId=sent["taskId"])
+            original = await call(client, "task_status", taskId=first["taskId"])
+            return cancelled, following, original
+
+    cancelled, following, original = asyncio.run(scenario())
+    assert cancelled["taskId"] == original["taskId"]
+    assert cancelled["status"] == "completed"
+    assert original["summary"] == "first"
+    assert following["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("brief", ["@ask Pick one | red | blue", "@approve write"])
+@pytest.mark.slow
+def test_waiting_for_two_tasks_returns_when_either_needs_input(world: World, brief: str) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            running = await call(client, "delegate_task", task="@sleep 60", target="fake")
+            asking = await call(client, "delegate_task", task=brief, target="fake")
+            return await call(
+                client,
+                "wait",
+                taskIds=[running["taskId"], asking["taskId"]],
+                timeoutMs=500,
+                any=False,
+            )
+
+    result = asyncio.run(scenario())
+    assert result["timedOut"] is False
+    assert result["tasks"][0]["status"] == "running"
+    assert result["tasks"][1]["status"] == "waiting"
+
+
+@pytest.mark.slow
+def test_waiting_for_two_tasks_requires_both_to_finish(world: World) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say first", target="fake")
+            second = await call(
+                client, "delegate_task", task="@sleep 0.2\n@say second", target="fake"
+            )
+            return await call(
+                client, "wait", taskIds=[first["taskId"], second["taskId"]], any=False
+            )
+
+    result = asyncio.run(scenario())
+    assert result["timedOut"] is False
+    assert [task["status"] for task in result["tasks"]] == ["completed", "completed"]
+
+
+def test_negative_timeout_is_rejected(world: World) -> None:
+    connection = memory_client(world)
+
+    async def scenario() -> CallToolResult:
+        async with connection as client:
+            return await client.call_tool(
+                "delegate_task", {"task": "work", "target": "fake", "timeoutMs": -1}
+            )
+
+    assert asyncio.run(scenario()).is_error
+
+
+@pytest.mark.slow
+def test_status_slices_and_wait_without_ids(world: World) -> None:
+    async def scenario() -> None:
+        async with connected(world) as client:
+            started = await call(
+                client,
+                "delegate_task",
+                target="fake",
+                task="@say first\n@say second\n@gate",
+                title="slices",
+            )
+            task_id = started["taskId"]
+            await asyncio.to_thread(
+                world.until,
+                lambda: '"text": "second"' in world.thread_file(task_id, "events.jsonl"),
+            )
+            result = await call(client, "task_status", taskId=task_id, messages="0")
+            assert result["messages"] == ["first"]
+            waiting = asyncio.create_task(call(client, "wait", timeoutMs=3000))
+            await asyncio.to_thread(world.until, lambda: world.logged(task_id, "input=WaitCmd"))
+            world.gate(task_id)
+            result = await waiting
+            assert result["tasks"][0]["taskId"] == task_id
+            assert result["tasks"][0]["status"] == "completed"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.slow
+def test_task_status_returns_the_earlier_report_notice_as_data(world: World) -> None:
+    from dataclasses import replace
+
+    async def scenario() -> tuple[dict, dict]:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            plain = await call(client, "task_status", taskId=first["taskId"])
+            world.store.save(replace(world.task(first["taskId"]), earlier_report=True))
+            return plain, await call(client, "task_status", taskId=first["taskId"])
+
+    plain, flagged = asyncio.run(scenario())
+    assert plain["notice"] is None
+    assert "may be there" in flagged["notice"] and "-3:" in flagged["notice"]

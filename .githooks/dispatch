@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+hook=$1
+shift
+root=$(git rev-parse --show-toplevel)
+umask 077
+input=$(mktemp "${TMPDIR:-/tmp}/dotfiles-hook.XXXXXXXX")
+trap 'rm -f "$input"' EXIT HUP INT TERM
+cat >"$input"
+export LC_ALL=C
+for directory in "$root/.githooks/$hook.d" "$HOME/.config/git-private/hooks.d/$hook"; do
+    for check in "$directory"/*; do
+        [ -f "$check" ] && [ -x "$check" ] || continue
+        "$check" "$@" <"$input" || exit "$?"
+    done
+done

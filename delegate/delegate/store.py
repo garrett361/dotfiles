@@ -1,0 +1,612 @@
+"""Thread and task folders, written atomically."""
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Generator, Iterable, Mapping
+from dataclasses import asdict, dataclass, replace
+from functools import cache
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeVar
+
+from delegate.model import TERMINAL, Group, Owner, Task, Thread
+from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
+from delegate.state_version import UnsupportedVersion as UnsupportedVersion
+from delegate.types import Event, PlanWindow, ProcRef, RequestId, TaskId, ThreadId
+
+if TYPE_CHECKING:
+    from pydantic import TypeAdapter
+
+STATE_ENV = "DG_STATE_DIR"
+DEFAULT_STATE = Path("~/.local/state/delegate")
+ID = re.compile(r"[0-9a-f]{4,16}")
+REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
+UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+BRIEF_FILE = "brief.md"
+TASK_FILE = "task.json"
+RESULT_FILE = "result.md"
+PROMPT_FILE = "prompt.md"
+SCHEMA_FILE = "schema.json"
+REJECTED_FILE = "rejected.json"
+ID_ATTEMPTS = 32
+PROC = Path("/proc")
+BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
+START_TICKS_FIELD = 19
+OWNER_ONLY = 0o600
+Record = TypeVar("Record")
+
+
+class NotFound(LookupError):
+    """No thread or task folder by that id, or the id is malformed."""
+
+
+class Corrupt(ValueError):
+    """A record file that does not parse or does not match its record type."""
+
+
+class LockNotHeld(RuntimeError):
+    """A store call that must run under the owner's lock ran without it."""
+
+
+class LockHeld(RuntimeError):
+    """This thread asked for an owner lock it already holds, which would wait forever."""
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Listing:
+    """Every readable task, and the ids of task or thread records that could not be read."""
+
+    tasks: tuple[Task, ...]
+    unreadable: tuple[str, ...]
+
+
+def state_dir(environ: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    return Path(env.get(STATE_ENV) or DEFAULT_STATE).expanduser()
+
+
+def hostname() -> str:
+    return socket.gethostname()
+
+
+def start_key(pid: int) -> str:
+    """When pid started, immune to clock steps: boot id and start ticks on Linux, else the
+    unshifted start time psutil keeps privately for its own pid-reuse check (psutil pinned < 8)."""
+    if sys.platform.startswith("linux"):
+        fields = (PROC / str(pid) / "stat").read_text().rpartition(")")[2].split()
+        return f"{BOOT_ID.read_text().strip()}:{fields[START_TICKS_FIELD]}"
+    import psutil
+
+    return repr(psutil.Process(pid)._proc.create_time(monotonic=True))
+
+
+def proc_ref(pid: int | None = None) -> ProcRef:
+    """A reference to a live process on this host, by default this one."""
+    import psutil
+
+    process = psutil.Process(pid)
+    return ProcRef(
+        pid=process.pid,
+        start_key=start_key(process.pid),
+        host=hostname(),
+        started=process.create_time(),
+        pgid=os.getpgid(process.pid),
+    )
+
+
+def is_running(proc: ProcRef) -> bool:
+    """False only when the process is provably gone: no such pid, a pid reused since, or a
+    zombie, which a long-lived parent such as dg mcp holds until it reaps it."""
+    import psutil
+
+    try:
+        if start_key(proc.pid) != proc.start_key:
+            return False
+        return psutil.Process(proc.pid).status() != psutil.STATUS_ZOMBIE
+    except (FileNotFoundError, ProcessLookupError, psutil.NoSuchProcess):
+        return False
+    except psutil.AccessDenied:
+        return True
+
+
+def provably_dead(proc: ProcRef | None) -> bool:
+    return proc is not None and proc.host == hostname() and not is_running(proc)
+
+
+def owner_key(owner: Owner) -> str:
+    proc = owner.proc
+    return UNSAFE.sub("_", f"{proc.host}-{proc.pid}-{proc.start_key}")
+
+
+def write_atomic(path: Path, data: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as file:
+            file.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+@cache
+def thread_adapter() -> "TypeAdapter[Thread]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(Thread)
+
+
+@cache
+def task_adapter() -> "TypeAdapter[Task]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(Task)
+
+
+@cache
+def group_adapter() -> "TypeAdapter[Group]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(Group)
+
+
+@cache
+def proc_adapter() -> "TypeAdapter[ProcRef]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(ProcRef)
+
+
+@cache
+def event_adapter() -> "TypeAdapter[Event]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(Event)
+
+
+class Store:
+    """One owner-only folder per thread and per task; the supervisor writes after creation."""
+
+    def __init__(self, root: Path, *, initialize: bool = True) -> None:
+        self.root = root
+        self.threads_dir = root / "threads"
+        self.tasks_dir = root / "tasks"
+        self.locks_dir = root / "locks"
+        self.requests_dir = root / "requests"
+        self.held: dict[str, int] = {}
+        if initialize:
+            self.initialize()
+
+    def orchestrator_scratch(self, owner: Owner) -> Path:
+        key = hashlib.sha256((owner_key(owner) + ":" + (owner.session or "")).encode()).hexdigest()
+        folder = self.root / "orchestrators" / key
+        scratch = folder / "scratch"
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder.chmod(0o700)
+        scratch.chmod(0o700)
+        write_atomic(folder / "owner.json", proc_adapter().dump_json(owner.proc).decode())
+        return scratch
+
+    def prune_orchestrator_scratch(self, cutoff: float) -> None:
+        for folder in (self.root / "orchestrators").glob("*"):
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            try:
+                proc = proc_adapter().validate_json((folder / "owner.json").read_bytes())
+                if provably_dead(proc) and folder.stat().st_mtime <= cutoff:
+                    shutil.rmtree(folder)
+            except (OSError, ValueError):
+                continue
+
+    def initialize(self) -> None:
+        for folder in (
+            self.root,
+            self.threads_dir,
+            self.tasks_dir,
+            self.locks_dir,
+            self.requests_dir,
+        ):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            folder.chmod(0o700)
+
+    def save_plan(self, harness: str, windows: tuple[PlanWindow, ...], observed_at: float) -> None:
+        path = self.root / "plans" / f"{harness}.json"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomic(
+            path,
+            json.dumps(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "observed_at": observed_at,
+                    "windows": [asdict(window) for window in windows],
+                }
+            ),
+        )
+
+    def plans(self) -> dict[str, object]:
+        result = {}
+        for path in sorted((self.root / "plans").glob("*.json")):
+            try:
+                result[path.stem] = unversioned(path.read_bytes())
+            except (OSError, ValueError):
+                continue
+        return result
+
+    def group_folder(self, owner: Owner, name: str) -> Path:
+        from urllib.parse import quote
+
+        folder = quote(name, safe="").replace(".", "%2E")
+        return self.root / "groups" / owner_key(owner) / folder
+
+    def group_path(self, owner: Owner, name: str) -> Path:
+        key = hashlib.sha256((owner_key(owner) + ":" + name).encode()).hexdigest()
+        return self.root / "groups" / f"{key}.json"
+
+    def group(self, owner: Owner, name: str) -> Group:
+        path = self.group_path(owner, name)
+        if not path.exists():
+            raise NotFound(name)
+        return group_adapter().validate_python(unversioned(path.read_bytes()))
+
+    def join_group(self, owner: Owner, name: str, task_id: TaskId) -> None:
+        self.require_lock(owner)
+        path = self.group_path(owner, name)
+        group = self.group(owner, name) if path.exists() else Group(name=name, owner=owner)
+        if task_id in group.members:
+            return
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        folder = self.group_folder(owner, name) / task_id
+        folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        scratch = self.task_dir(task_id) / "scratch"
+        if not scratch.is_symlink():
+            scratch.rename(folder)
+            scratch.symlink_to(folder.resolve(), target_is_directory=True)
+        write_atomic(
+            path,
+            versioned(group_adapter().dump_json(replace(group, members=(*group.members, task_id)))),
+        )
+
+    def prune_groups(self) -> None:
+        for path in (self.root / "groups").glob("*.json"):
+            try:
+                group = group_adapter().validate_python(unversioned(path.read_bytes()))
+                with self.lock(group.owner):
+                    group = group_adapter().validate_python(unversioned(path.read_bytes()))
+                    members = tuple(task_id for task_id in group.members if self.exists(task_id))
+                    if not members:
+                        path.unlink()
+                    elif members != group.members:
+                        write_atomic(
+                            path,
+                            versioned(group_adapter().dump_json(replace(group, members=members))),
+                        )
+            except (FileNotFoundError, ValueError):
+                continue
+
+    def thread_dir(self, thread_id: ThreadId) -> Path:
+        return self.folder(self.threads_dir, thread_id)
+
+    def task_dir(self, task_id: TaskId) -> Path:
+        return self.folder(self.tasks_dir, task_id)
+
+    def folder(self, parent: Path, record_id: str) -> Path:
+        if not ID.fullmatch(record_id):
+            raise NotFound(record_id)
+        return parent / record_id
+
+    def reserve(self, parent: Path) -> str:
+        self.initialize()
+        for attempt in range(ID_ATTEMPTS):
+            record_id = secrets.token_hex(2 + attempt // 8)
+            try:
+                (parent / record_id).mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            return record_id
+        raise FileExistsError(parent)
+
+    def new_thread_id(self) -> ThreadId:
+        """Reserve a thread folder by exclusive mkdir, retrying on a collision."""
+        return ThreadId(self.reserve(self.threads_dir))
+
+    def unused_task_id(self) -> TaskId:
+        """A task id with no folder yet, for a task that may start later and make it then."""
+        for attempt in range(ID_ATTEMPTS):
+            record_id = secrets.token_hex(2 + attempt // 8)
+            if not (self.tasks_dir / record_id).exists():
+                return TaskId(record_id)
+        raise FileExistsError(self.tasks_dir)
+
+    def new_task_id(self) -> TaskId:
+        """Reserve a task folder by exclusive mkdir, retrying on a collision."""
+        return TaskId(self.reserve(self.tasks_dir))
+
+    def create(
+        self,
+        thread: Thread,
+        task: Task,
+        brief: str,
+        prompt: str,
+        schema: Mapping[str, object] | None = None,
+    ) -> None:
+        """Write a delegated task's files: thread, brief, first prompt, schema, then the task."""
+        self.save(thread)
+        folder = self.task_dir(task.id)
+        write_atomic(folder / BRIEF_FILE, brief)
+        write_atomic(folder / PROMPT_FILE, prompt)
+        if schema is not None:
+            write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
+        self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
+        self.save(task)
+
+    def follow_up(self, task: Task, brief: str) -> None:
+        """Create a follow-up task's folder exclusively, then its brief, prompt and record."""
+        folder = self.task_dir(task.id)
+        folder.mkdir(mode=0o700)
+        write_atomic(folder / BRIEF_FILE, brief)
+        write_atomic(folder / PROMPT_FILE, brief)
+        self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
+        self.save(task)
+
+    def scratch(self, task_id: TaskId) -> Path:
+        path = self.task_dir(task_id) / "scratch"
+        if path.is_symlink():
+            resolved = path.resolve()
+            if (
+                resolved.is_relative_to((self.root / "groups").resolve())
+                and resolved.name == task_id
+            ):
+                return resolved
+        return path
+
+    def exists(self, task_id: TaskId) -> bool:
+        return (self.task_dir(task_id) / TASK_FILE).exists()
+
+    def prompt(self, task_id: TaskId) -> str:
+        return (self.task_dir(task_id) / PROMPT_FILE).read_text()
+
+    def schema(self, task_id: TaskId) -> Mapping[str, object] | None:
+        path = self.task_dir(task_id) / SCHEMA_FILE
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def reject(self, task_id: TaskId, output: str | None, problem: str) -> None:
+        """Keep a structured result that failed its schema, and why, for status to show."""
+        record = {"output": output, "problem": problem, "schema_version": SCHEMA_VERSION}
+        write_atomic(self.task_dir(task_id) / REJECTED_FILE, json.dumps(record))
+
+    def rejected(self, task_id: TaskId) -> Mapping[str, str | None] | None:
+        path = self.task_dir(task_id) / REJECTED_FILE
+        return unversioned(path.read_text()) if path.exists() else None
+
+    def save(self, record: Thread | Task) -> None:
+        """Write the record's file through a temporary file and os.replace."""
+        if isinstance(record, Thread):
+            path = self.thread_dir(record.id) / "thread.json"
+            data = thread_adapter().dump_json(record, indent=2)
+        else:
+            path = self.task_dir(record.id) / TASK_FILE
+            data = task_adapter().dump_json(record, indent=2)
+            if record.result is not None:
+                write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
+        write_atomic(path, versioned(data))
+        if isinstance(record, Task):
+            for dependency in record.after:
+                folder = self.task_dir(dependency) / "reducers"
+                with contextlib.suppress(FileNotFoundError):
+                    folder.mkdir(mode=0o700, exist_ok=True)
+                    receipt = folder / record.id
+                    if not receipt.exists():
+                        write_atomic(receipt, record.id)
+
+    def reducers(self, task_id: TaskId) -> tuple[Task, ...]:
+        found = []
+        for receipt in (self.task_dir(task_id) / "reducers").glob("*"):
+            try:
+                candidate = self.task(TaskId(receipt.name))
+            except NotFound:
+                continue
+            if task_id in candidate.after:
+                found.append(candidate)
+        return tuple(found)
+
+    def thread(self, thread_id: ThreadId) -> Thread:
+        return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)
+
+    def task(self, task_id: TaskId) -> Task:
+        return read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
+
+    def brief(self, task_id: TaskId) -> str:
+        return (self.task_dir(task_id) / BRIEF_FILE).read_text()
+
+    def active_tasks(self) -> Generator[Task]:
+        with os.scandir(self.tasks_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                try:
+                    task = self.task(TaskId(entry.name))
+                except (Corrupt, NotFound):
+                    continue
+                if task.status not in TERMINAL:
+                    yield task
+
+    def tasks(self, owner: Owner | None = None) -> Listing:
+        """Every created task, optionally only those whose thread belongs to owner."""
+        found: list[Task] = []
+        unreadable: list[str] = []
+        owners: dict[ThreadId, Owner] = {}
+        for path in sorted(self.tasks_dir.glob("*/task.json")):
+            try:
+                task = self.task(TaskId(path.parent.name))
+                if owner is not None and task.thread_id not in owners:
+                    owners[task.thread_id] = self.thread(task.thread_id).owner
+            except (Corrupt, NotFound):
+                unreadable.append(path.parent.name)
+                continue
+            if owner is None or owners[task.thread_id] == owner:
+                found.append(task)
+        return Listing(tasks=tuple(found), unreadable=tuple(unreadable))
+
+    def latest(self, thread_id: ThreadId) -> Task:
+        """The most recently created task, which need not be the thread's active task."""
+        tasks = [task for task in self.tasks().tasks if task.thread_id == thread_id]
+        if not tasks:
+            raise NotFound(thread_id)
+        return max(tasks, key=lambda task: task.created)
+
+    def append_event(
+        self, thread_id: ThreadId, event: Event, task_id: TaskId | None = None
+    ) -> None:
+        record = {
+            "type": type(event).__name__,
+            "at": time.time(),
+            "task_id": task_id,
+            "schema_version": SCHEMA_VERSION,
+        }
+        record |= event_adapter().dump_python(event, mode="json")
+        path = self.thread_dir(thread_id) / "events.jsonl"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
+        with os.fdopen(fd, "a") as file:
+            file.write(json.dumps(record) + "\n")
+
+    def task_events(self, task: Task, *, tail_bytes: int | None = None) -> list[dict]:
+        events = self.thread_events(task.thread_id, tail_bytes=tail_bytes)
+        boundary = float("inf")
+        if any("task_id" not in event for event in events):
+            boundary = min(
+                (
+                    other.created
+                    for other in self.tasks().tasks
+                    if other.thread_id == task.thread_id and other.created > task.created
+                ),
+                default=boundary,
+            )
+        return [
+            event
+            for event in events
+            if event.get("task_id") == task.id
+            or ("task_id" not in event and task.created <= event.get("at", 0) < boundary)
+        ]
+
+    def thread_events(self, thread_id: ThreadId, *, tail_bytes: int | None = None) -> list[dict]:
+        path = self.thread_dir(thread_id) / "events.jsonl"
+        if not path.exists():
+            return []
+        if tail_bytes is None:
+            lines = path.read_bytes().splitlines()
+        else:
+            with path.open("rb") as file:
+                file.seek(0, os.SEEK_END)
+                offset = max(0, file.tell() - tail_bytes)
+                file.seek(offset)
+                lines = file.read(tail_bytes).splitlines()
+                if offset:
+                    lines = lines[1:]
+        events = []
+        for line in lines:
+            try:
+                event = unversioned(line)
+            except ValueError:
+                continue
+            events.append(event)
+        return events
+
+    def record_procs(self, thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:
+        """Append processes a session started to procs.jsonl, before anything is sent to them."""
+        lines = "".join(versioned(proc_adapter().dump_json(proc)) + "\n" for proc in procs)
+        path = self.thread_dir(thread_id) / "procs.jsonl"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
+        with os.fdopen(fd, "a") as file:
+            file.write(lines)
+
+    def procs(self, thread_id: ThreadId) -> list[ProcRef]:
+        path = self.thread_dir(thread_id) / "procs.jsonl"
+        if not path.exists():
+            return []
+        return [
+            proc_adapter().validate_python(unversioned(line))
+            for line in path.read_text().splitlines()
+        ]
+
+    @contextlib.contextmanager
+    def lock(self, owner: Owner, *, admission: bool = False) -> Generator[None, None, None]:
+        """Hold the owner's file lock; lose_if_dead and claim_request require it, not reentrant."""
+        self.initialize()
+        key = owner_key(owner) + ("-admission" if admission else "")
+        if self.held.get(key) == threading.get_ident():
+            raise LockHeld(key)
+        fd = os.open(self.locks_dir / f"{key}.lock", os.O_RDWR | os.O_CREAT, OWNER_ONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.held[key] = threading.get_ident()
+            try:
+                yield
+            finally:
+                del self.held[key]
+        finally:
+            os.close(fd)
+
+    def require_lock(self, owner: Owner) -> None:
+        if self.held.get(owner_key(owner)) != threading.get_ident():
+            raise LockNotHeld(owner_key(owner))
+
+    def claim_request(self, owner: Owner, request_id: RequestId, task_id: TaskId) -> TaskId:
+        """Under the owner's lock: the task request_id already names, else task_id, now claimed."""
+        self.require_lock(owner)
+        if not REQUEST.fullmatch(request_id):
+            raise NotFound(request_id)
+        folder = self.requests_dir / owner_key(owner)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / request_id
+        with contextlib.suppress(FileNotFoundError):
+            claimed = TaskId(path.read_text())
+            if ID.fullmatch(claimed) and (self.tasks_dir / claimed / TASK_FILE).exists():
+                return claimed
+        write_atomic(path, task_id)
+        return task_id
+
+    def lose_if_dead(self, task_id: TaskId, lose: Callable[[Task], Task]) -> Task:
+        """Under the owner's lock: save lose(task) only if its supervisor is provably dead here."""
+        task = self.task(task_id)
+        self.require_lock(self.thread(task.thread_id).owner)
+        if not provably_dead(task.supervisor):
+            return task
+        marked = lose(task)
+        if marked != task:
+            self.save(marked)
+        return marked
+
+    def mark_lost(self, task_id: TaskId, lose: Callable[[Task], Task]) -> Task:
+        """lose_if_dead under the owner's lock, for a caller that does not hold it."""
+        with self.lock(self.thread(self.task(task_id).thread_id).owner):
+            return self.lose_if_dead(task_id, lose)
+
+
+def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
+    try:
+        record = unversioned(path.read_text())
+        if adapter is thread_adapter():
+            target = record.get("target")
+            if isinstance(target, dict) and "ignore_mode_ceiling" in target:
+                ignored = target.pop("ignore_mode_ceiling")
+                if type(ignored) is not bool:
+                    raise ValueError("ignore_mode_ceiling")
+                target.setdefault(
+                    "mode", target.get("mode_limit", "full-access") if ignored else None
+                )
+        return adapter.validate_python(record)
+    except FileNotFoundError as error:
+        raise NotFound(record_id) from error
+    except ValueError as error:
+        raise Corrupt(record_id) from error

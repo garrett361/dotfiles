@@ -1,0 +1,1 @@
+{label:<30} {tasks:>5} tasks {turns:>6} turns {input_tokens:>11} in {cache_read_tokens:>11} cache-read {cache_write_tokens:>10} cache-write {output_tokens:>10} out {reasoning_tokens:>10} reasoning {reasoning_cost_usd} reasoning-cost {reasoning_output_share} of-output  {cost_usd} real  {notional_usd} notional (subscription){flags}

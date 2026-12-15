@@ -1,0 +1,236 @@
+"""Harness, OrchestratorRole, WorkerRole, capabilities, Session and Steering."""
+
+import asyncio
+import contextlib
+import ctypes
+import os
+import signal
+import sys
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from delegate.config import Target
+from delegate.model import Owner
+from delegate.routes.base import RouteEnv
+from delegate.types import (
+    Effort,
+    Event,
+    InteractionMode,
+    NativeSessionId,
+    PlanWindow,
+    Reply,
+    RuntimeMode,
+)
+from delegate.usage import Price
+
+PR_SET_PDEATHSIG = 1
+STREAM_LIMIT = 16 * 1024 * 1024
+END_TIMEOUT_S = 2.0
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class OrchestratorCapabilities:
+    runs_background_commands: bool
+    shell_timeout_s: int | None
+    sandboxed_shell: bool
+    can_receive_push: bool
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WorkerCapabilities:
+    can_ask_questions: bool
+    can_request_approval: bool
+    can_resume: bool
+    modes: tuple[RuntimeMode, ...]
+    can_plan: bool
+    approval_modes: tuple[RuntimeMode, ...] = ("approval-required", "auto-accept-edits", "auto")
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProcInfo:
+    """A process as an orchestrator role inspects it."""
+
+    pid: int
+    started: float
+    argv: tuple[str, ...]
+    exe: str
+
+
+class EffortDiscoveryError(RuntimeError):
+    """A harness probe failed, so accepted effort values could not be checked."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ModelInfo:
+    id: str
+    endpoint: str | None = None
+    price: Price | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SessionSpec:
+    target: Target
+    cwd: Path
+    env: Mapping[str, str] = field(repr=False)
+    route: RouteEnv
+    runtime_mode: RuntimeMode
+    interaction_mode: InteractionMode
+    resume: NativeSessionId | None = None
+    plan_captured: str = ""
+    background_completed: str = ""
+    background_output: str = ""
+    scratch_group: Path | None = None
+
+
+class Steering(ABC):
+    @abstractmethod
+    async def steer(self, text: str) -> None:
+        """Join the running turn, raising HarnessError(steer_rejected) if it no longer takes one."""
+
+
+class Session(ABC):
+    """One live worker; each method returns once the harness accepts the call."""
+
+    native_id: NativeSessionId | None
+    steering: Steering | None
+    pids: tuple[int, ...]
+    plan_state: tuple[PlanWindow, ...] = ()
+
+    @abstractmethod
+    async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
+        """Start a turn; output_schema is the task's, for a harness that enforces it natively."""
+
+    @abstractmethod
+    async def interrupt(self) -> None: ...
+
+    @abstractmethod
+    async def respond(self, reply: Reply) -> None: ...
+
+    @abstractmethod
+    def events(self) -> AsyncIterator[Event]: ...
+
+
+class WorkerRole(ABC):
+    scratch_roots_at_open: bool = False
+    option_names: frozenset[str] = frozenset()
+    credential_env: tuple[str, ...] = ()
+
+    def accepts_option(self, name: str) -> bool:
+        return name in self.option_names
+
+    @abstractmethod
+    def capabilities(self, version: str) -> WorkerCapabilities: ...
+
+    @abstractmethod
+    def open(self, spec: SessionSpec) -> AbstractAsyncContextManager[Session]: ...
+
+    @abstractmethod
+    def list_models(self, route: RouteEnv) -> list[ModelInfo]: ...
+
+    @abstractmethod
+    def visible_skills(self) -> frozenset[str]: ...
+
+    def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
+        """Accepted effort values for target on route, or None when not advertised."""
+        return None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SetupHook:
+    settings: str
+    event: str
+    matcher: str
+    argv: tuple[str, ...]
+
+
+class OrchestratorRole(ABC):
+    skill_directories: tuple[str, ...] = ()
+    setup_hooks: tuple[SetupHook, ...] = ()
+    setup_advice: bool = False
+    session_env: str | None = None
+    batch_completions: bool = False
+
+    def push_ready(self, owner: Owner) -> bool:
+        return True
+
+    @abstractmethod
+    def capabilities(self, version: str) -> OrchestratorCapabilities: ...
+
+    @abstractmethod
+    def is_me(self, proc: ProcInfo) -> bool: ...
+
+    @abstractmethod
+    def modes(
+        self, proc: ProcInfo, session: str | None
+    ) -> tuple[RuntimeMode | None, InteractionMode | None]: ...
+
+    @abstractmethod
+    async def push(self, owner: Owner, text: str) -> None: ...
+
+    def on_hook(self, event: str, payload: Mapping[str, object]) -> None:
+        return None
+
+    def meta_session(self, meta: Mapping[str, object]) -> str | None:
+        """The session an MCP call's _meta names, where this harness sends one."""
+        return None
+
+
+class Harness(ABC):
+    name: str
+    worker: WorkerRole
+    orchestrator: OrchestratorRole
+
+    @abstractmethod
+    def version(self) -> str: ...
+
+
+Harnesses = Mapping[str, Harness]
+
+
+def die_with_parent() -> None:
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+
+
+async def spawn(
+    argv: Sequence[str], *, env: Mapping[str, str], cwd: Path
+) -> asyncio.subprocess.Process:
+    """Start a worker in its own process group, piped on stdio; on Linux it dies with its parent."""
+    return await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=dict(env),
+        cwd=cwd,
+        start_new_session=True,
+        preexec_fn=die_with_parent if sys.platform == "linux" else None,
+        limit=STREAM_LIMIT,
+    )
+
+
+async def end(process: asyncio.subprocess.Process, timeout_s: float = END_TIMEOUT_S) -> None:
+    """Close a worker's stdin, give it timeout_s to exit, then kill what is left of its group."""
+    if process.stdin is not None:
+        process.stdin.close()
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(process.wait(), timeout_s)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    await process.wait()
+
+
+def writable_roots(spec: SessionSpec) -> tuple[str, ...]:
+    scratch = spec.env.get("DG_SCRATCH")
+    if scratch is None:
+        return ()
+    folder = Path(scratch).resolve()
+    return (str(folder),) + (
+        (str(spec.scratch_group.resolve()),) if spec.scratch_group is not None else ()
+    )

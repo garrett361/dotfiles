@@ -1,0 +1,1 @@
+Thread {thread_id} cannot take a follow-up to task {task_id}: dg would have to open a new session for it, and this worker's harness cannot resume a session, so the worker would lose the conversation. Nothing was started. Delegate a new task whose brief carries the context it needs.

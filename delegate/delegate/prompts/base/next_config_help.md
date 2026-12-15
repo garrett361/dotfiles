@@ -1,0 +1,1 @@
+dg config --help
