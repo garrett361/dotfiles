@@ -509,6 +509,9 @@ class AcpSession(Session):
             self.turn.continuation_started = False
         if self.worker.heartbeat(update):
             return
+        background_work = self.worker.background_work(update)
+        if self.turn is not None and background_work is not None:
+            self.turn.background_pending = background_work
         if self.turn is not None and kind in (
             "agent_message",
             "agent_message_chunk",
@@ -878,6 +881,9 @@ class AcpWorker(WorkerRole):
 
     def heartbeat(self, update: Json) -> bool:
         return False
+
+    def background_work(self, update: Json) -> bool | None:
+        return None
 
     def backgrounded(self, update: Json) -> bool:
         return False

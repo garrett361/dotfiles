@@ -209,6 +209,14 @@ class PrimeAgentWorker(AcpWorker):
         )
 
     @override
+    def background_work(self, update: Json) -> bool | None:
+        if update.get("sessionUpdate") != "session_info_update":
+            return None
+        metadata = as_dict(as_dict(update.get("_meta")).get("ai.primeintellect.prime-agent"))
+        jobs = as_dict(metadata.get("quiescence")).get("outstandingBackgroundJobs")
+        return jobs > 0 if isinstance(jobs, int) else None
+
+    @override
     def backgrounded(self, update: Json) -> bool:
         if update.get("sessionUpdate") != "tool_call_update":
             return False
