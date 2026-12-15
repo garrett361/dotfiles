@@ -69,6 +69,7 @@ For reports on what is in a dataset, also read `data.md`. To publish a report as
 ## Before publishing
 
 - Have a subagent check every number and derived claim against the data and the code that produced it. Give it the claims and file pointers, not your conclusions, and ask for OK or WRONG with evidence; repo docs can be wrong.
+- Name each measured quantity by what its code counts, not by what it was meant to count, and inspect a sample of what it flags.
 - Have a separate subagent read only for tone and length: blame, judgment words, claims stronger than the evidence, sections that do not lead with their point, and text a reader could skip.
 - After assembling a page from pieces, check that its tags nest correctly.
 - Fix what they confirm, then publish.
