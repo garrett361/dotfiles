@@ -323,3 +323,23 @@ def test_a_new_delegation_stops_the_hung_worker_of_a_dead_supervisor(world: Worl
     orchestrator.delegate("@say next")
     assert world.task(task_id).failure == "supervisor_lost"
     assert not is_running(worker)
+
+
+def test_a_send_after_a_supervisor_died_settles_the_old_task_as_lost(world: World) -> None:
+    orchestrator = world.orchestrator()
+    old = orchestrator.delegate("@sleep 30")
+    thread_id = world.task(old).thread_id
+    deadline = time.monotonic() + 10
+    while not world.store.procs(thread_id):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    supervisor = world.task(old).supervisor
+    assert supervisor is not None
+    os.kill(supervisor.pid, signal.SIGKILL)
+    while is_running(supervisor):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    ran = orchestrator.dg("send", old, input="@say resumed")
+    assert ran.json["delivery"] == "started", ran
+    assert (world.task(old).status, world.task(old).failure) == ("failed", "supervisor_lost")
+    assert world.settled(ran.json["task_id"]).result == "resumed"

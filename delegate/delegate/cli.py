@@ -529,10 +529,10 @@ def answered(ctx: Context, task: Task, reply: Response | Refusal | None) -> Outc
 def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate import registry
     from delegate.control import SendRequest
-    from delegate.delegate import find_task
+    from delegate.delegate import status
     from delegate.prompts.render import render_brief
 
-    task = find_task(ctx.store, args.task_id)
+    task = status(ctx.store, args.task_id)
     if isinstance(task, Refusal):
         return task
     text = read_text("send", None)

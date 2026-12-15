@@ -475,9 +475,9 @@ async def supervise(
     """Run one thread until it ends, then fail what is unfinished and stop its processes."""
     store = deps.store
     thread = store.thread(thread_id)
-    stamped = replace(store.latest(thread_id), supervisor=proc_ref())
-    store.save(stamped)
-    state = initial_state(stamped)
+    state = initial_state(store.latest(thread_id))
+    state = replace(state, task=replace(state.task, supervisor=proc_ref()))
+    store.save(state.task)
     folder = store.thread_dir(thread_id)
     log_path = folder / LOG_FILE
     log_path.touch(mode=0o600)
