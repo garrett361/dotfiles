@@ -41,9 +41,10 @@ def test_aggregates_keep_unknowns_and_separate_subscription_cost() -> None:
     assert result["success_rate"] == 2 / 3
     assert result["median_wall_s"] == 3
     assert result["p90_wall_s"] == 10
-    assert result["reasoning_tokens"] is None
-    assert result["reasoning_cost_usd"] is None
-    assert result["reasoning_output_share"] is None
+    assert result["reasoning_tokens"] == 4
+    assert result["reasoning_cost_usd"] == 0.02
+    assert result["reasoning_output_share"] == 0.5
+    assert result["unknown_tasks"] == {"reasoning_tokens": 1, "reasoning_cost_usd": 1}
     assert result["cost_usd"] == 0.04
     assert result["notional_usd"] == 0.02
     assert result["output_tokens"] == 12
@@ -147,3 +148,14 @@ def test_duplicate_task_metrics_keep_first_complete_row(tmp_path: Path) -> None:
     (summary,) = aggregate(rows, ())
     assert summary["count"] == 1
     assert summary["input_tokens"] == 10
+
+
+def test_stats_table_marks_columns_that_leave_tasks_out() -> None:
+    from delegate.cli import stats_cell
+
+    rows = [record(1), record(3, reasoning=None)]
+    (result,) = aggregate(rows, ())
+    assert stats_cell(result, "reasoning_tokens") == "2 (+1 unknown)"
+    assert stats_cell(result, "output_tokens") == "8"
+    (none_known,) = aggregate([record(1, reasoning=None)], ())
+    assert stats_cell(none_known, "reasoning_tokens") == "unknown"

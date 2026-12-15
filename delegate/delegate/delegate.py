@@ -1334,7 +1334,7 @@ def group_members(store: Store, owner: Owner | None, name: str) -> tuple[TaskId,
             task_id for task_id in store.group(owner, name).members if store.exists(task_id)
         )
     except NotFound:
-        return Refusal(kind="bad_arguments", fields={"detail": name})
+        return Refusal(kind="group_unknown", fields={"group": name})
 
 
 def readable_tasks(store: Store) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]]:

@@ -88,13 +88,13 @@ Run `dg --help` for the full delegation workflow guide and `dg <command> --help`
 
 ```sh
 dg capabilities                  # targets, modes, efforts and orchestrator capabilities
-dg models                        # available models
+dg models                        # available models (only Codex lists them)
 
 dg delegate [target ...]         # start workers with a self-contained brief
 dg send <task_id>                # follow up or redirect running work
 dg status <task_id>              # task status, pending requests and result
 dg wait [task_ids ...]           # collect results, questions and notices
-dg answer <task_id>              # answer a pending question
+dg answer <task_id>              # answer a pending question (text, --brief-file or --option)
 
 dg approve <task_id>             # approve from the user's terminal
 dg deny <task_id>                # deny from the user's terminal
@@ -178,7 +178,7 @@ dg usage
 
 `dg` records task and turn measurements as per-host JSONL files under the state folder's `metrics/tasks/` and `metrics/turns/` directories. They survive task cleanup and contain identifiers, timings, outcomes, counts and usage, without prompts, results or tool arguments. Keep the metrics directory private because identifiers and model names can reveal configuration. Set `metrics_dir` in configuration or `DG_METRICS_DIR` in the environment to store it elsewhere.
 
-`dg stats` summarizes settled tasks on this machine, including success rate, wall time, tokens and cost, without starting workers or contacting providers. It supports grouping and date filtering; see `dg stats --help` for options, file schemas and aggregation rules. Missing measurements remain unknown. Abrupt shutdown can leave missing records, and a crash between writing a task record and its receipt can produce duplicates; statistics count the first record for each task once.
+`dg stats` summarizes settled tasks on this machine, including success rate, wall time, tokens and cost, without starting workers or contacting providers. It supports grouping and date filtering; see `dg stats --help` for options, file schemas and aggregation rules. A column sums the tasks that report it and counts the rest as unknown, never as zero. Abrupt shutdown can leave missing records, and a crash between writing a task record and its receipt can produce duplicates; statistics count the first record for each task once.
 
 Usage totals also show reasoning cost when token counts and pricing are available. Unknown reasoning counts make reasoning cost unknown in both text and JSON. Reasoning tokens are included in output tokens, and reasoning cost is already included in the corresponding real or notional total; do not add it again.
 

@@ -82,12 +82,13 @@ def read(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
 
 
 def total(rows: list[Mapping[str, Any]], key: str) -> int | float | None:
-    values = [row.get(key) for row in rows]
-    return (
-        sum(value for value in values if value is not None)
-        if all(value is not None for value in values)
-        else None
-    )
+    """The sum over the rows that report key, or None when none of them do."""
+    values = [value for row in rows if (value := row.get(key)) is not None]
+    return sum(values) if values else None
+
+
+def unknown(rows: list[Mapping[str, Any]], key: str) -> int:
+    return sum(row.get(key) is None for row in rows)
 
 
 def aggregate(
@@ -102,7 +103,13 @@ def aggregate(
     for values, rows in sorted(groups.items(), key=lambda item: repr(item[0])):
         walls = sorted(row["wall_s"] for row in rows)
         counts = {key: total(rows, key) for key in COUNTERS}
-        reasoning, tokens = counts["reasoning_tokens"], counts["output_tokens"]
+        paired = [
+            row
+            for row in rows
+            if row.get("reasoning_tokens") is not None and row.get("output_tokens") is not None
+        ]
+        reasoning, tokens = total(paired, "reasoning_tokens"), total(paired, "output_tokens")
+        gaps = {key: unknown(rows, key) for key in COUNTERS}
         output.append(
             dict(zip(by, values, strict=True))
             | counts
@@ -122,6 +129,7 @@ def aggregate(
                 "reasoning_output_share": reasoning / tokens
                 if reasoning is not None and tokens
                 else None,
+                "unknown_tasks": {key: count for key, count in gaps.items() if count},
             }
         )
     return tuple(output)

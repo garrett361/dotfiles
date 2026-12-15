@@ -199,8 +199,12 @@ def render_results(
     audience_harness: str | None,
     prompts_dir: Path | None,
     now: float | None = None,
+    refer: bool = True,
 ) -> str:
-    """T3's delivery: each result whole while the shared byte budget lasts, else a pointer."""
+    """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
+
+    With refer False the pointer is a plain header, for a reader that is dg status itself.
+    """
     now = time.time() if now is None else now
     remaining = budget_bytes
     parts = []
@@ -210,7 +214,15 @@ def render_results(
             "task_id": task.id,
             "title": task.title,
             "thread_id": task.thread_id,
-            "status": task.status,
+            "status": task.status
+            if not task.unsuccessful_inputs
+            else f"{task.status} "
+            + fill(
+                PromptKey.UNSUCCESSFUL_INPUTS,
+                {"tasks": ", ".join(task.unsuccessful_inputs)},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            ),
             "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
             "cost_usd": cost_text(task.usage.cost_usd, task.usage.unpriced_turns > 0),
             "wall_s": f"{max(0, finished - task.created):.1f}",
@@ -229,7 +241,7 @@ def render_results(
                 continue
         parts.append(
             fill(
-                PromptKey.RESULT_POINTER,
+                PromptKey.RESULT_POINTER if refer else PromptKey.RESULT_HEADER,
                 label,
                 audience_harness=audience_harness,
                 prompts_dir=prompts_dir,
@@ -270,6 +282,7 @@ def render_delivery(
     budget_bytes: int,
     audience_harness: str | None,
     prompts_dir: Path | None,
+    refer: bool = True,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
     stalls = [
@@ -293,6 +306,7 @@ def render_delivery(
                 budget_bytes=budget_bytes,
                 audience_harness=audience_harness,
                 prompts_dir=prompts_dir,
+                refer=refer,
             )
         ]
         if finished

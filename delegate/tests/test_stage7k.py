@@ -41,7 +41,7 @@ def test_reducer_consumed_results_are_not_pushed(
     import time
     from dataclasses import replace
 
-    from delegate.supervisor import Shell
+    from delegate.supervisor import Shell, Undelivered
     from tests.test_failure_paths import in_process
 
     store, deps, member = in_process(world, "@say member", time.time)
@@ -64,7 +64,8 @@ def test_reducer_consumed_results_are_not_pushed(
     async def run() -> None:
         async with asyncio.TaskGroup() as group:
             shell = Shell(store.thread(member.thread_id), deps, group, io.StringIO())
-            await shell.push(member)
+            with pytest.raises(Undelivered):
+                await shell.push(member)
 
     asyncio.run(run())
     assert sent == []
@@ -270,3 +271,14 @@ def test_a_reducer_waiting_on_inputs_takes_a_running_slot(world: World) -> None:
     refused = owner.dg("delegate", "fake", input="@say unused")
     assert refused.json["error"]["kind"] == "running_limit"
     assert "8 running" in refused.json["error"]["message"]
+
+
+def test_a_member_finishing_after_its_reducer_exists_stays_readable(world: World) -> None:
+    owner = world.orchestrator()
+    member = owner.delegate("@gate\n@say member result")
+    reducer = owner.dg("delegate", "fake", "--after", member, input="@say reducer")
+    assert reducer.code == 0, reducer
+    world.gate(member)
+    world.settled(reducer.json["task_id"])
+    assert world.task(member).delivery != "pushed"
+    assert owner.dg("status", member).json["task"]["result"] == "member result"

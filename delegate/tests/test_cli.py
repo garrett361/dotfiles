@@ -168,3 +168,16 @@ def test_negative_message_slice_separated_from_option(
     code, envelope = run_main(["status", task_id, "--messages", "-3:"], capsys, monkeypatch)
     assert code == 0
     assert envelope["messages"] == ["first", "second", "second"]
+
+
+@pytest.mark.slow
+def test_a_question_is_answered_from_a_file(world: World, tmp_path: Path) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@ask Which branch?")
+    assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
+    reply = tmp_path / "reply.txt"
+    reply.write_text("the dev branch")
+    both = orchestrator.dg("answer", task_id, "--option", "dev", "--brief-file", str(reply))
+    assert both.code == 2
+    assert orchestrator.dg("answer", task_id, "--brief-file", str(reply)).json["ok"] is True
+    assert world.settled(task_id).result == "answer=the dev branch"

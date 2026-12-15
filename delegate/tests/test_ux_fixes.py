@@ -419,3 +419,29 @@ def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
     assert sum(result.get("error", {}).get("kind") == "running_limit" for result in results) == 1, (
         results
     )
+
+
+def test_dg_status_of_a_failed_task_has_no_result_pointer_to_itself(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@crash")
+    failed = world.settled(task_id)
+    assert (failed.status, failed.result) == ("failed", None)
+    shown = owner.dg("status", task_id, json_output=False).stdout
+    assert f"{task_id}) " in shown or task_id in shown
+    assert "Use dg status" not in shown
+
+
+def test_a_missing_group_and_an_unstructured_group_say_what_is_wrong(world: World) -> None:
+    owner = world.orchestrator()
+    missing = owner.dg("ls", "--group", "notes")
+    error = missing.json["error"]
+    assert (missing.code, error["kind"]) == (2, "group_unknown")
+    assert "notes" in error["message"] and error["next"] == "dg ls"
+    task = owner.dg("delegate", "fake", "--group", "notes", input="@say done").json["task_id"]
+    world.settled(task)
+    bare = owner.dg("ls", "--group", "notes", "--fields", "verdict,findings")
+    error = bare.json["error"]
+    assert (bare.code, error["kind"]) == (2, "fields_unknown")
+    assert "--fields findings, verdict names no field" in error["message"]
+    assert "accepted: none" in error["message"]
+    assert error["next"] == "dg ls --group notes"

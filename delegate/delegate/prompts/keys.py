@@ -21,6 +21,7 @@ class PromptKey(StrEnum):
     ROLE = "role"
     RESULT = "result"
     RESULT_POINTER = "result_pointer"
+    RESULT_HEADER = "result_header"
     QUESTION = "question"
     APPROVAL = "approval"
     WAKE_ADVICE = "wake_advice"
@@ -48,6 +49,7 @@ class PromptKey(StrEnum):
     PLAN_CAPTURED = "plan_captured"
     TOOL_ERROR = "tool_error"
     TOOL_WAIT_ADVICE = "tool_wait_advice"
+    MODELS_UNLISTED = "models_unlisted"
 
 
 Command = Literal[
@@ -130,6 +132,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
+    PromptKey.RESULT_HEADER: RESULT_FIELDS,
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
     PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
@@ -157,6 +160,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.PLAN_CAPTURED: frozenset(),
     PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
+    PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})

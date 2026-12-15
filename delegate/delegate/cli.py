@@ -36,7 +36,13 @@ ROLES = ("implementation", "research", "review", "design", "test", "general")
 VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once", "deny": "deny"}
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = range(6)
-USAGE_KINDS = ("bad_arguments", "input_required", "invalid_choice")
+USAGE_KINDS = (
+    "bad_arguments",
+    "input_required",
+    "invalid_choice",
+    "group_unknown",
+    "fields_unknown",
+)
 UNSETTLED = ("starting", "running")
 SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 if not SKILLS.is_dir():
@@ -184,6 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
     answer.add_argument("task_id")
     answer.add_argument("--request")
     answer.add_argument("--option")
+    answer.add_argument("--brief-file", type=Path, action="append")
     for decide in (add("approve"), add("deny")):
         decide.add_argument("task_id")
         decide.add_argument("--request")
@@ -445,7 +452,9 @@ def bucket_json(bucket: Bucket) -> dict[str, object]:
     }
 
 
-def explained(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
+def explained(
+    ctx: Context, owner: Owner | None, tasks: Sequence[Task], *, refer: bool = True
+) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
     from delegate.delegate import delivered
     from delegate.prompts.render import render_delivery
@@ -461,6 +470,7 @@ def explained(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
             budget_bytes=ctx.config.limits.result_budget_bytes,
             audience_harness=owner.harness if owner else None,
             prompts_dir=ctx.config.prompts_dir,
+            refer=refer,
         )
     ]
     for task in ready:
@@ -672,6 +682,7 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             kind="bad_arguments", fields={"detail": f"{args.harness}: {', '.join(ctx.harnesses)}"}
         )
     found = []
+    unlisted = []
     route_map = routes(ctx.config, ctx.environ)
     for name, harness in sorted(ctx.harnesses.items()):
         if args.harness and name != args.harness:
@@ -686,7 +697,10 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             route_env = route.env(probe)
         except RouteDown:
             route_env = RouteEnv()
-        for model in harness.worker.list_models(route_env):
+        listed = harness.worker.list_models(route_env)
+        if not listed:
+            unlisted.append(name)
+        for model in listed:
             if args.search and args.search.lower() not in model.id.lower():
                 continue
             price = None
@@ -710,7 +724,9 @@ def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         ).rstrip("\t")
         for m in found
     ]
-    return Outcome(envelope={"ok": True, "models": found}, text="\n".join(rows))
+    rows += [say(ctx, PromptKey.MODELS_UNLISTED, harness=name) for name in unlisted]
+    envelope = {"ok": True, "models": found, "unlisted": unlisted}
+    return Outcome(envelope=envelope, text="\n".join(rows))
 
 
 def load_schema(path: Path) -> Mapping[str, object]:
@@ -890,7 +906,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return task
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
-    text = explained(ctx, owner, [task]) if task.status not in UNSETTLED else ""
+    text = explained(ctx, owner, [task], refer=False) if task.status not in UNSETTLED else ""
     head = (
         f"{task.id} {task_status(ctx, task)} {usage_field(ctx, task.usage)} {silence(ctx, task)}"
     ).rstrip()
@@ -998,8 +1014,10 @@ def answer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import answer
 
     text = None
+    if args.option is not None and args.brief_file is not None:
+        raise BadArguments("--option with --brief-file")
     if args.option is None:
-        text = read_text("answer", None)
+        text = read_text("answer", args.brief_file)
         if isinstance(text, Refusal):
             return text
     reply = run(answer(ctx.store, args.task_id, args.request, text, args.option))
@@ -1084,7 +1102,14 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 accepted.update(properties)
         unknown = set(args.fields.split(",")) - accepted
         if unknown:
-            raise BadArguments(", ".join(sorted(unknown)))
+            return Refusal(
+                kind="fields_unknown",
+                fields={
+                    "group": args.group,
+                    "fields": ", ".join(sorted(unknown)),
+                    "accepted": ", ".join(sorted(accepted)) or "none",
+                },
+            )
     if args.pending:
         caller = agent_owner(ctx)
         if caller is None:
@@ -1198,6 +1223,16 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
+def stats_cell(row: Mapping[str, object], key: str) -> str:
+    value = row[key]
+    if value is None:
+        return "unknown"
+    cell = format(value, ".6g") if isinstance(value, float) else str(value)
+    gaps = row["unknown_tasks"]
+    missing = gaps.get(key) if isinstance(gaps, dict) else None
+    return f"{cell} (+{missing} unknown)" if missing else cell
+
+
 def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     from delegate.metrics import metrics_dir
     from delegate.stats import InvalidMetrics, aggregate, read
@@ -1226,16 +1261,7 @@ def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     )
     table = [columns]
     for row in rows:
-        table.append(
-            tuple(
-                "unknown"
-                if row[key] is None
-                else format(row[key], ".6g")
-                if isinstance(row[key], float)
-                else str(row[key])
-                for key in columns
-            )
-        )
+        table.append(tuple(stats_cell(row, key) for key in columns))
     widths = [max(len(row[index]) for row in table) for index in range(len(columns))]
     text = "\n".join(
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()

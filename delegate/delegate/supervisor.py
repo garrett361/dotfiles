@@ -136,7 +136,7 @@ class Live:
 
 
 class Undelivered(Exception):
-    """No attached waiter was still there to take a notification."""
+    """A notification found no attached waiter, or a reducer consumes the result."""
 
 
 def response(answer: Sent | Task | Refusal) -> Response:
@@ -609,7 +609,7 @@ class Shell:
 
     async def push(self, task: Task) -> None:
         if task.status in TERMINAL and self.consumed_by_reducer(task):
-            return
+            raise Undelivered(task.id)
         owner = self.thread.owner
         harness = self.deps.harnesses.get(owner.harness or "")
         if harness is None:
