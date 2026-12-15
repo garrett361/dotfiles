@@ -147,12 +147,15 @@ def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.Monk
 
     store, deps, first = in_process(world, "@say first", time.time)
     _, _, second = in_process(world, "@say second", time.time)
-    first = replace(first, status="completed", result="first", delivery="pushed")
+    first = replace(first, status="completed", result="x" * 8000, delivery="pushed")
     second = replace(
-        second, status="completed", result="second", delivery="pending", supervisor=None
+        second, status="completed", result="y" * 8000, delivery="pending", supervisor=None
     )
     store.save(first)
     store.save(second)
+    for task in (first, second):
+        thread = store.thread(task.thread_id)
+        store.save(replace(thread, limits=replace(thread.limits, result_budget_bytes=20000)))
     role = deps.harnesses["fake"].orchestrator
     monkeypatch.setattr(role, "batch_completions", True, raising=False)
     sent = []
@@ -172,7 +175,7 @@ def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.Monk
     asyncio.run(scenario())
     assert len(sent) == 1
     assert first.id in sent[0] and second.id in sent[0]
-    assert len(sent[0].encode()) <= 16384
+    assert len(sent[0].encode()) <= 16000
     assert store.task(second.id).delivery == "read"
 
 

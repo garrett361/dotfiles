@@ -502,7 +502,7 @@ class Shell:
                 return
             text = render_delivery(
                 tasks,
-                budget_bytes=min(self.thread.limits.result_budget_bytes, 16384),
+                budget_bytes=min(self.thread.limits.result_budget_bytes, 16000),
                 audience_harness=owner.harness,
                 prompts_dir=self.deps.config.prompts_dir,
             )
