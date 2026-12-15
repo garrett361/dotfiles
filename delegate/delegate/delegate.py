@@ -845,6 +845,13 @@ def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
     return supervisor is not None and is_running(supervisor)
 
 
+def current_supervisor(store: Store, thread_id: ThreadId) -> ProcRef | None:
+    """The supervisor the thread records now, after another process may have replaced it."""
+    with contextlib.suppress(NotFound):
+        return store.latest(thread_id).supervisor
+    return None
+
+
 @cache
 def own_build_id() -> str:
     """This process's build id, hashed once so polling loops never rehash the package."""
@@ -959,17 +966,25 @@ async def ask(
                 continue
             if version_mismatch(reply):
                 spawn = await resolve_upgrade(upgrade)
-                current = [
-                    record for record in store.tasks().tasks if record.thread_id == task.thread_id
-                ]
-                if (
+                replaced = (
                     supervisor is not None
                     and spawn is not None
-                    and retirable(store, current, own, same_protocol=False) is not None
                     and await asyncio.to_thread(
                         upgrade_supervisor, store, task.thread_id, spawn, own, observed=supervisor
                     )
+                )
+                current = current_supervisor(store, task.thread_id)
+                superseded = (
+                    current is not None
+                    and supervisor is not None
+                    and (current.pid, current.start_key) != (supervisor.pid, supervisor.start_key)
+                )
+                if (
+                    replaced
+                    or superseded
+                    or (supervisor is not None and not is_running(supervisor))
                 ):
+                    supervisor = current
                     continue
             return reply
         if not supervisor_alive(store, task.thread_id):

@@ -20,6 +20,7 @@ from delegate.control import (
     stale,
 )
 from delegate.delegate import (
+    Spawner,
     Upgrader,
     ask,
     cancel,
@@ -473,6 +474,77 @@ def test_wait_replaces_a_supervisor_that_answers_another_protocol(
     assert latest.supervisor is not None
     assert world.store.build_of(latest.thread_id, latest.supervisor) == build_id()
     assert latest.supervisor.pid != server.pid
+
+
+def same_build_refuser(world: World, task_id: str) -> tuple[subprocess.Popen, ProcRef]:
+    """A stale supervisor whose sidecar claims the current build, so only contact exposes it."""
+    server = old_protocol_supervisor(world, task_id)
+    refuser = world.task(task_id).supervisor
+    assert refuser is not None
+    world.store.record_build(world.task(task_id).thread_id, refuser, build_id())
+    return server, refuser
+
+
+def lagging_upgrader(world: World, task_id: str, refuser: ProcRef) -> Upgrader:
+    """An upgrader that first replays a racing winner's replacement, then resolves the spawner."""
+    thread_id = world.task(task_id).thread_id
+    spawn = partial(start_supervisor, environ=world.env)
+
+    def resolve() -> Spawner | None:
+        upgrade_supervisor(world.store, thread_id, spawn, build_id(), observed=refuser)
+        return spawn
+
+    return resolve
+
+
+def test_a_losing_upgrade_racer_retries_the_winners_replacement(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say done")
+    world.settled(task_id)
+    server, refuser = same_build_refuser(world, task_id)
+
+    async def scenario() -> Response | Refusal:
+        return await ask(
+            world.store,
+            world.task(task_id),
+            SendRequest(text="@say again", mode="auto"),
+            upgrade=lagging_upgrader(world, task_id, refuser),
+        )
+
+    reply = asyncio.run(scenario())
+    assert isinstance(reply, Response) and reply.sent is not None, reply
+    followup = world.task(reply.sent.task_id)
+    assert followup.supervisor is not None
+    assert followup.supervisor.pid != refuser.pid
+    world.settled(reply.sent.task_id)
+    world.until(lambda: server.poll() is not None)
+
+
+def test_a_losing_wait_racer_collects_through_the_winners_replacement(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    task_id = owner.delegate("@say done")
+    world.settled(task_id)
+    server, refuser = same_build_refuser(world, task_id)
+
+    async def scenario() -> Task:
+        return await asyncio.wait_for(
+            wait_one(
+                world.store, TaskId(task_id), upgrade=lagging_upgrader(world, task_id, refuser)
+            ),
+            10.0,
+        )
+
+    result = asyncio.run(scenario())
+    assert result.status == "completed"
+    assert result.result == "done"
+    assert result.delivery == "read"
+    world.until(lambda: server.poll() is not None)
 
 
 def test_an_observed_mismatch_never_retires_a_fresh_replacement(
