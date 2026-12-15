@@ -9,6 +9,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,7 @@ WORK = "/work"
 RESET_AT = 1_900_000_000
 STEER_DELAY_S = 1.0
 REPLAY_TIMEOUT_S = 20.0
+PAUSE_ENV = "DG_REPLAY_PAUSE_S"
 TIME_KEYS = frozenset(
     {
         "createdAt",
@@ -242,7 +244,9 @@ def path_pairs(cwd: str) -> list[tuple[str, str]]:
 
 
 def write_report(report: Path, cursor: int, total: int, problem: object = None) -> None:
-    report.write_text(json.dumps({"cursor": cursor, "total": total, "problem": problem}))
+    written = report.with_suffix(".tmp")
+    written.write_text(json.dumps({"cursor": cursor, "total": total, "problem": problem}))
+    written.replace(report)
 
 
 def play(fixture: Path, cwd: str, report: Path) -> int:
@@ -253,14 +257,18 @@ def play(fixture: Path, cwd: str, report: Path) -> int:
 
     def drain() -> int | None:
         nonlocal cursor
-        while cursor < len(entries) and entries[cursor]["type"] == "emit_inbound":
-            sys.stdout.write(json.dumps(entries[cursor]["frame"]) + "\n")
-            sys.stdout.flush()
-            cursor += 1
-        crashes = cursor < len(entries) and entries[cursor].get("status") == "error"
+        stop = cursor
+        while stop < len(entries) and entries[stop]["type"] == "emit_inbound":
+            stop += 1
+        crashes = stop < len(entries) and entries[stop].get("status") == "error"
         if crashes:
-            cursor += 1
-            write_report(report, cursor, len(entries))
+            write_report(report, stop + 1, len(entries))
+        for entry in entries[cursor:stop]:
+            sys.stdout.write(json.dumps(entry["frame"]) + "\n")
+            sys.stdout.flush()
+        cursor = stop
+        if crashes:
+            time.sleep(float(os.environ.get(PAUSE_ENV, "0")))
             return 1
         return None
 
@@ -458,7 +466,7 @@ class Replay:
     report: dict
 
 
-async def replay(transcript: dict, scenario: Scenario, tmp: Path) -> Replay:
+async def replay(transcript: dict, scenario: Scenario, tmp: Path, pause_s: float = 0.0) -> Replay:
     cwd = tmp / "work"
     cwd.mkdir(exist_ok=True)
     report = tmp / "report.json"
@@ -466,7 +474,7 @@ async def replay(transcript: dict, scenario: Scenario, tmp: Path) -> Replay:
     served.write_text(json.dumps(transcript))
     worker = CodexWorker((*PLAYER, str(served), str(cwd), str(report)))
     resume = transcript["metadata"].get("resume")
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp)}
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp), PAUSE_ENV: str(pause_s)}
     session_spec = spec(scenario, cwd, env, None if resume is None else NativeSessionId(resume))
     outcome = await asyncio.wait_for(run(worker, scenario, session_spec), REPLAY_TIMEOUT_S)
     return Replay(outcome=outcome, report=json.loads(report.read_text()))
@@ -477,10 +485,15 @@ def names() -> Iterator[str]:
 
 
 def replayed(
-    name: str, tmp_path: Path, transcript: dict | None = None, *, served: bool = True
+    name: str,
+    tmp_path: Path,
+    transcript: dict | None = None,
+    *,
+    served: bool = True,
+    pause_s: float = 0.0,
 ) -> Replay:
     scenario = SCENARIOS.get(name, SCENARIOS["start"])
-    result = asyncio.run(replay(transcript or fixture(name), scenario, tmp_path))
+    result = asyncio.run(replay(transcript or fixture(name), scenario, tmp_path, pause_s))
     if served:
         assert result.report["problem"] is None
         assert result.report["cursor"] == result.report["total"]
@@ -579,6 +592,11 @@ def test_the_restored_thread_totals_leave_no_count_behind(tmp_path: Path) -> Non
 
 def test_a_crashed_app_server_fails_the_session(tmp_path: Path) -> None:
     outcome = replayed("crash", tmp_path).outcome
+    assert outcome.events[-1] == HarnessFailed(kind="crashed")
+
+
+def test_a_crash_is_reported_even_when_its_kill_lands_first(tmp_path: Path) -> None:
+    outcome = replayed("crash", tmp_path, pause_s=1.0).outcome
     assert outcome.events[-1] == HarnessFailed(kind="crashed")
 
 
