@@ -160,12 +160,14 @@ class Usage:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class TurnStarted:
     turn_id: str
+    continuation: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Message:
     turn_id: str
     text: str
+    continuation: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

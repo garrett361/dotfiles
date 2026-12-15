@@ -56,6 +56,8 @@ class ThreadState:
     observers: tuple[tuple[TaskId, CallId], ...] = ()
     idle_since: float | None = None
     last_message: str | None = None
+    report: str | None = None
+    continuing: bool = False
     corrections: int = 0
 
 
@@ -475,9 +477,22 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
         case _, TurnEnded() as ended:
             return settle(state, ended, caps)
         case "running", TurnStarted() as started:
-            return replace(state, turn_id=started.turn_id), ()
+            return replace(
+                state,
+                turn_id=started.turn_id,
+                report=result_text(state) if started.continuation else state.report,
+                last_message=None if started.continuation else state.last_message,
+                continuing=started.continuation,
+            ), ()
         case "running", Message() as message if message.turn_id == state.turn_id:
-            return replace(state, last_message=message.text), ()
+            return replace(
+                state,
+                last_message=message.text,
+                report=state.last_message
+                if message.continuation and not state.continuing
+                else state.report,
+                continuing=state.continuing or message.continuation,
+            ), ()
         case "running", Question() | Approval() as request if request.turn_id == state.turn_id:
             return ask(state, request, caps)
         case _, TurnStarted() | Message() | ToolCall() | Question() | Approval() | UsageUpdated():
@@ -681,13 +696,23 @@ def prompt_next(state: ThreadState) -> Step:
         queue=state.queue[1:],
         turn_id=None,
         last_message=None,
+        report=None,
+        continuing=False,
         corrections=0,
     )
     return after, (Record(task=task), Prompt(text=state.queue[0].text))
 
 
 def finish(state: ThreadState, task: Task, caps: Caps) -> Step:
-    after = replace(state, phase="idle", task=task, turn_id=None, last_message=None)
+    after = replace(
+        state,
+        phase="idle",
+        task=task,
+        turn_id=None,
+        last_message=None,
+        report=None,
+        continuing=False,
+    )
     after, effects = announce(after, caps, push=True)
     if after.queue:
         after, following = prompt_next(after)
@@ -695,11 +720,15 @@ def finish(state: ThreadState, task: Task, caps: Caps) -> Step:
     return after, effects
 
 
+def result_text(state: ThreadState) -> str | None:
+    return "\n\n".join(part for part in (state.report, state.last_message) if part) or None
+
+
 def settle(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
     task = replace(
         with_usage(state.task, ended.usage, caps),
         status=ended.outcome,
-        result=state.last_message,
+        result=result_text(state),
         pending=(),
     )
     return finish(state, task, caps)
@@ -715,7 +744,7 @@ def check(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
 def checked_output(state: ThreadState, checked: OutputChecked, caps: Caps) -> Step:
     if checked.correction is None:
         task = replace(
-            state.task, status="completed", result=state.last_message, result_json=checked.value
+            state.task, status="completed", result=result_text(state), result_json=checked.value
         )
         return finish(state, task, caps)
     if state.corrections >= CORRECTION_CAP:
@@ -745,7 +774,15 @@ def end(
 ) -> Step:
     """Settle as task unless settled, counting dropped queued sends, answer call, close last."""
     closing: tuple[Effect, ...] = () if state.phase == "closed" else (Close(),)
-    ended = replace(state, phase="ended", turn_id=None, queue=(), last_message=None)
+    ended = replace(
+        state,
+        phase="ended",
+        turn_id=None,
+        queue=(),
+        last_message=None,
+        report=None,
+        continuing=False,
+    )
     if state.task.status in TERMINAL:
         after, effects = ended, ()
     else:
@@ -828,6 +865,8 @@ def start(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
         turn_id=None,
         idle_since=None,
         last_message=None,
+        report=None,
+        continuing=False,
         corrections=0,
     )
     sent = Sent(delivery="started", task_id=task.id)
@@ -845,6 +884,8 @@ def reopen(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
         queue=(Queued(task=None, text=send.text), *state.queue),
         idle_since=None,
         last_message=None,
+        report=None,
+        continuing=False,
         corrections=0,
     )
     sent = Sent(delivery="started", task_id=task.id)
@@ -905,7 +946,9 @@ def resteer(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
 def restart(state: ThreadState, send: SendCmd) -> Step:
     """Interrupt the running turn and start a new one; its stale end is dropped by turn id."""
     task = replace(state.task, status="running", pending=())
-    after = replace(state, task=task, turn_id=None, last_message=None)
+    after = replace(
+        state, task=task, turn_id=None, last_message=None, report=None, continuing=False
+    )
     sent = Sent(delivery="restarted", task_id=task.id)
     return after, (
         Interrupt(),

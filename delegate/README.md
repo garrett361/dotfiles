@@ -241,3 +241,5 @@ default_tools_approval_mode = "approve"
 ```
 
 `approve` preapproves this server's tools by default, avoiding an approval review for each dg tool call. Per-tool overrides and managed policy can still apply. Codex 0.154.0 accepts this setting in its MCP server config: `codex-rs/config/src/mcp_types_tests.rs`, `deserialize_server_config_with_default_tool_approval_mode`, in tag `rust-v0.154.0`.
+
+Background continuations preserve the preceding report alongside their final response, so an acknowledgement cannot hide completed work. See `dg status --help` for inspecting results and messages.

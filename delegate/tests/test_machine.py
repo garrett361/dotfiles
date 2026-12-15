@@ -1301,3 +1301,9 @@ def test_finished_at_is_stamped_once_in_state_and_delivery_effects() -> None:
     )
     running, _ = step(TURN, TurnStarted(turn_id="t2"), replace(CAPS, now=20.0))
     assert running.task.finished_at is None
+
+
+def test_silent_continuation_keeps_report_once() -> None:
+    state, _ = step(TURN, TurnStarted(turn_id="next", continuation=True), CAPS)
+    state, _ = step(state, TurnEnded(turn_id="next", outcome="completed", usage=None), CAPS)
+    assert state.task.result == "draft"

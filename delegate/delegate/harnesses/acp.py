@@ -588,7 +588,7 @@ class AcpSession(Session):
             if failure is not None:
                 turn.failure = failure
                 turn.errored = True
-            self.emit(Message(turn_id=turn.id, text=text))
+            self.emit(Message(turn_id=turn.id, text=text, continuation=turn.continuation_started))
 
     async def ask(self, request: Question | Approval) -> Reply | None:
         future: asyncio.Future[Reply | None] = asyncio.get_running_loop().create_future()

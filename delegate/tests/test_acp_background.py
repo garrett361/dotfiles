@@ -180,3 +180,38 @@ def test_agy_held_tool_has_a_bounded_end(
 
     monkeypatch.setattr(acp, "BACKGROUND_QUIET_S", 0.005)
     asyncio.run(run())
+
+
+def test_recorded_report_survives_background_acknowledgement(tmp_path: Path) -> None:
+    from delegate.machine import step
+    from delegate.types import TurnStarted
+    from tests.test_machine import CAPS, UNSTARTED
+
+    async def run() -> None:
+        path = Path(__file__).parent / "fixtures/dogfood/continuation-report.jsonl"
+        messages = [json.loads(line)["text"] for line in path.read_text().splitlines()]
+        session = session_for(tmp_path)
+        session.worker = PrimeAgentWorker()
+        turn = acp.Turn("t", None)
+        turn.open = 1
+        session.turn = turn
+        state, _ = step(UNSTARTED, TurnStarted(turn_id="t"), CAPS)
+        for index, text in enumerate(messages):
+            if index == 2:
+                turn.open = 0
+                turn.background_pending = True
+            session.update(
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": str(index),
+                    "content": {"type": "text", "text": text},
+                }
+            )
+            session.flush(turn)
+            while not session.queue.empty():
+                state, _ = step(state, session.queue.get_nowait(), CAPS)
+        state, _ = step(state, TurnEnded(turn_id="t", outcome="completed", usage=None), CAPS)
+        assert state.task.result == messages[1] + "\n\n" + messages[2]
+        assert messages[0] not in state.task.result
+
+    asyncio.run(run())

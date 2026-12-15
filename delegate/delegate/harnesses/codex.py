@@ -666,7 +666,7 @@ class CodexSession(Session):
             return
         self.turn = started.turn.id
         self.turn_state(self.turn)
-        self.put(TurnStarted(turn_id=started.turn.id))
+        self.put(TurnStarted(turn_id=started.turn.id, continuation=self.held is not None))
         if self.held is not None and self.held.id != started.turn.id:
             held = self.held
             self.held = None

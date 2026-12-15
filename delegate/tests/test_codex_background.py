@@ -138,7 +138,7 @@ def test_continuation_sends_t3_prompt_and_preserves_usage_and_schema(tmp_path: P
             events.append(event)
             state, _ = step(state, event, CAPS)
         assert state.task.status == "completed"
-        assert state.task.result == "CODEX42"
+        assert state.task.result == "STARTED\n\nCODEX42"
         assert state.task.usage.input_tokens == 27461
         assert not state.task.live_usage
         assert [event.turn_id for event in events if isinstance(event, TurnEnded)] == [
