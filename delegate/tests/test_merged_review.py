@@ -302,3 +302,38 @@ def test_stall_interval_accepts_every_positive_finite_value(
         assert any(
             issue.where == f"{section}.stall_s" and value in issue.detail for issue in issues
         )
+
+
+@pytest.mark.parametrize("limit", [1, 10])
+def test_batch_limits_are_evaluated_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    import asyncio
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from test_failure_paths import in_process
+
+    from delegate import delegate as operations
+    from delegate.delegate import DelegateRequest, Services
+    from delegate.types import Refusal
+
+    store, deps, task = in_process(world, "@say done", lambda: 1)
+    owner = store.thread(task.thread_id).owner
+    services = Services(
+        store=store,
+        config=replace(deps.config, limits=replace(deps.config.limits, max_running=limit)),
+        harnesses=deps.harnesses,
+        routes=deps.routes,
+        spawn=lambda _: False,
+        environ=world.env,
+    )
+    counter = Mock(wraps=operations.over_budget)
+    monkeypatch.setattr(operations, "over_budget", counter)
+    requests = [DelegateRequest(brief="work", title="work", cwd=world.root, target="fake")] * 3
+    result = asyncio.run(operations.delegate_many(requests, owner=owner, services=services))
+    assert counter.call_count == 1
+    if limit == 1:
+        assert isinstance(result, Refusal) and result.kind == "running_limit"
+    else:
+        assert isinstance(result, tuple) and len(result) == 3

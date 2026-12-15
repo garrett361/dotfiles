@@ -663,16 +663,17 @@ async def delegate_many(
         mine = [settle_lost(store, task) for task in tree(store, root)]
         running = sum(task.status not in TERMINAL for task in mine)
         spent = sum((task.usage for task in mine), UsageTotals())
-        for checked in prepared:
-            limits = checked.limits
-            if running + len(requests) > limits.max_running:
-                return Refusal(
-                    kind="running_limit",
-                    fields={"running": str(running), "limit": str(limits.max_running)},
-                )
-            refusal = over_budget(spent, limits.max_cost_usd)
-            if refusal is not None:
-                return refusal
+        if not prepared:
+            return ()
+        limits = prepared[0].limits
+        refusal = over_budget(spent, limits.max_cost_usd)
+        if running + len(requests) > limits.max_running:
+            return Refusal(
+                kind="running_limit",
+                fields={"running": str(running), "limit": str(limits.max_running)},
+            )
+        if refusal is not None:
+            return refusal
         tasks = tuple(
             create_prepared(
                 request, checked, owner, services, store.new_thread_id(), store.new_task_id()
