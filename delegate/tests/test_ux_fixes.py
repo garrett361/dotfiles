@@ -445,3 +445,20 @@ def test_a_missing_group_and_an_unstructured_group_say_what_is_wrong(world: Worl
     assert "--fields findings, verdict names no field" in error["message"]
     assert "accepted: none" in error["message"]
     assert error["next"] == "dg ls --group notes"
+
+
+def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> None:
+    from delegate.cli import SKILLS
+    from delegate.prompts.render import render_guide
+
+    guide = render_guide()
+    assert "Write brief files in `orchestrator_scratch` from capabilities;" in guide
+    assert "dg stores each brief with its task." in guide
+    notes = (SKILLS / "codex" / "NOTES.md").read_text()
+    assert "only a command that starts with `dg` and has no pipe, redirect or heredoc" in notes
+    assert "pass text with `--brief-file`, not stdin." in notes
+
+    owner = world.orchestrator()
+    assert owner.dg("capabilities").json["orchestrator_scratch"]
+    task_id = owner.delegate("@say stored brief")
+    assert (world.store.task_dir(task_id) / "brief.md").read_text().strip() == "@say stored brief"
