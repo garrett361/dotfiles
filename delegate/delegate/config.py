@@ -340,7 +340,11 @@ def entry_label(name: str, env: Mapping[str, str]) -> str:
 
 
 def expand_tree(
-    value: object, where: tuple[str, ...], env: Mapping[str, str], issues: list[ConfigIssue]
+    value: object,
+    where: tuple[str, ...],
+    env: Mapping[str, str],
+    issues: list[ConfigIssue],
+    field: str = "",
 ) -> object:
     if isinstance(value, dict):
         expanded = {}
@@ -355,12 +359,12 @@ def expand_tree(
                 continue
             if CREDENTIAL.search(key):
                 issues.append(ConfigIssue(kind="credential", where=".".join(place)))
-            expanded[name] = expand_tree(item, place, env, issues)
+            expanded[name] = expand_tree(item, place, env, issues, name)
         return expanded
     if not isinstance(value, str):
         return value
     place = ".".join(where)
-    if where[-1].endswith(ENV_SUFFIX):
+    if (field or where[-1]).endswith(ENV_SUFFIX):
         known = len(issues)
         name = expand(value, place, env, issues)
         if len(issues) > known:

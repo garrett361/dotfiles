@@ -339,6 +339,15 @@ def test_the_config_is_refused_with_the_place_of_each_problem(
     assert issues == (issue,)
 
 
+def test_a_key_that_expands_to_an_env_field_must_hold_a_variable_name(tmp_path: Path) -> None:
+    text = (
+        '[targets.t]\nharness = "h"\nmodel = "m"\noptions = { "$EXAMPLE_FIELD" = "q8Zr2-L.mP" }\n'
+    )
+    config, issues = check_config(write(tmp_path, text), environ={"EXAMPLE_FIELD": "key_env"})
+    assert config is None
+    assert issues == (ConfigIssue(kind="literal_key", where="targets.t.options.$EXAMPLE_FIELD"),)
+
+
 def test_unreadable_toml_is_refused(tmp_path: Path) -> None:
     config, issues = check_config(write(tmp_path, "[limits\n"), environ={})
     assert config is None
