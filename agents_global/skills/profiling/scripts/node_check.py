@@ -9,7 +9,12 @@ separated, default all):
   runs, since 15 s misses GPUs whose cooling falls behind after minutes), FP8 GEMM TFLOP/s (`torch._scaled_mm`,
   e4m3, tensorwise scales, short only), HBM bandwidth on 2 GiB buffers (`hbm_copy` counts read plus write, `hbm_fill`
   write only, `hbm_read` a float32 sum, read only; median of 30), and pinned host copies (`h2d`, `d2h`, 1 GiB, one
-  GPU at a time, since eight at once share host memory bandwidth and halve each GPU's figure). During
+  GPU at a time, since eight at once share host memory bandwidth and halve each GPU's figure). The same copies run
+  from buffers placed on the GPU's own NUMA node (`h2d_local`, `d2h_local`) and on the slowest other node
+  (`h2d_remote`, `d2h_remote`), one GPU at a time and then with every GPU copying at once, all from their own node
+  and then all from a far node (`h2d_local_all`, `h2d_remote_all`, ...). Each buffer is bound with `mbind` before `cudaHostRegister` (needs
+  libnuma); `numa_placed` is the fraction of each buffer's pages found on its target node. `h2d` itself uses
+  `pin_memory=True`, whose pages land wherever first touch puts them. During
   the sustained run, nvidia-smi samples each GPU's SM clock, power, temperature and throttle reasons
   (`sm_mhz`, `power_w`, `temp_c`, `throttle`: OR of the active reason bits, 0x4 is the SW power cap).
 - `p2p`: NCCL send/recv shift tests, each rank sending to rank+shift while receiving from rank-shift (256 MiB,
@@ -64,6 +69,7 @@ Usage: torchrun ... node_check.py --out FILE [--checks gpu,p2p,comm,health] [--s
 
 import argparse
 import ctypes
+import ctypes.util
 import glob
 import json
 import os
@@ -210,7 +216,92 @@ def gpu_checks(local_rank, sustain_s):
         if turn == local_rank:
             out["h2d"] = (1 << 30) / (timed_ms(lambda: dev.copy_(host, non_blocking=True), 10, 3) * 1e-3) / 1e9
             out["d2h"] = (1 << 30) / (timed_ms(lambda: host.copy_(dev, non_blocking=True), 10, 3) * 1e-3) / 1e9
+    out.update(numa_copies(dev, dev.device, local_rank, int(os.environ["LOCAL_WORLD_SIZE"])))
     return out, clocks
+
+
+def gpu_numa_node(device):
+    import torch
+
+    props = torch.cuda.get_device_properties(device)
+    path = f"/sys/bus/pci/devices/{props.pci_domain_id:04x}:{props.pci_bus_id:02x}:{props.pci_device_id:02x}.0/numa_node"
+    return int(open(path).read()) if os.path.exists(path) else -1
+
+
+def node_fraction(address, node):
+    """Fraction of the resident pages of the mapping at `address` that sit on NUMA node `node`."""
+    for line in open("/proc/self/numa_maps"):
+        if line.startswith(f"{address:x} "):
+            pages = {int(t[1:t.index("=")]): int(t.split("=")[1]) for t in line.split()[2:]
+                     if t[0] == "N" and "=" in t and t[1:t.index("=")].isdigit()}
+            return pages.get(node, 0) / max(1, sum(pages.values()))
+    return 0.0
+
+
+class PlacedHostBuffer:
+    """A page-locked host buffer bound to one NUMA node (`mbind` before `cudaHostRegister`)."""
+
+    def __init__(self, nbytes, node):
+        import mmap
+
+        import torch
+
+        libnuma = ctypes.CDLL("libnuma.so.1", use_errno=True)
+        libnuma.mbind.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.POINTER(ctypes.c_ulong),
+                                  ctypes.c_ulong, ctypes.c_uint]
+        self.mapping = mmap.mmap(-1, nbytes)
+        self.address = ctypes.addressof(ctypes.c_ubyte.from_buffer(self.mapping))
+        mpol_bind, mask = 2, ctypes.c_ulong(1 << node)
+        if libnuma.mbind(self.address, nbytes, mpol_bind, ctypes.byref(mask), ctypes.sizeof(mask) * 8, 0) != 0:
+            raise OSError(ctypes.get_errno(), f"mbind to node {node} failed")
+        self.host = torch.frombuffer(self.mapping, dtype=torch.uint8)
+        self.host.fill_(1)
+        if torch.cuda.cudart().cudaHostRegister(self.address, nbytes, 0) != 0:
+            raise RuntimeError("cudaHostRegister failed")
+        self.placed = node_fraction(self.address, node)
+
+    def copy_gbs(self, dev):
+        nbytes = dev.numel()
+        h2d = nbytes / (timed_ms(lambda: dev.copy_(self.host, non_blocking=True), 10, 3) * 1e-3) / 1e9
+        d2h = nbytes / (timed_ms(lambda: self.host.copy_(dev, non_blocking=True), 10, 3) * 1e-3) / 1e9
+        return h2d, d2h
+
+    def release(self):
+        import torch
+
+        torch.cuda.cudart().cudaHostUnregister(self.address)
+        del self.host
+
+
+def numa_copies(dev, device, local_rank, local_world):
+    """Host copies from buffers on the GPU's node and the slowest other node: one GPU at a time, then all at once."""
+    import torch.distributed as dist
+
+    nodes = sorted(int(os.path.basename(p)[4:]) for p in glob.glob("/sys/devices/system/node/node[0-9]*"))
+    local = gpu_numa_node(device)
+    if local < 0 or len(nodes) < 2:
+        return {}
+    if ctypes.util.find_library("numa") is None:
+        return {"numa_error": "libnuma not found"}
+    buffers = {node: PlacedHostBuffer(dev.numel(), node) for node in nodes}
+    remote = [node for node in nodes if node != local]
+    out = {"numa_placed": {str(node): b.placed for node, b in buffers.items()}}
+    for turn in range(local_world):
+        dist.barrier()
+        if turn == local_rank:
+            alone = {node: b.copy_gbs(dev) for node, b in buffers.items()}
+    together = {}
+    for index in range(len(nodes)):
+        node = local if index == 0 else remote[index - 1]
+        dist.barrier()
+        together[node] = buffers[node].copy_gbs(dev)
+    for name, picked in (("local", [local]), ("remote", remote)):
+        out[f"h2d_{name}"], out[f"d2h_{name}"] = min(alone[n][0] for n in picked), min(alone[n][1] for n in picked)
+        out[f"h2d_{name}_all"] = min(together[n][0] for n in picked)
+        out[f"d2h_{name}_all"] = min(together[n][1] for n in picked)
+    for b in buffers.values():
+        b.release()
+    return out
 
 
 def agreed_iters(fn, target_s=0.3):
@@ -525,7 +616,8 @@ def summarize(records):
     metrics = {}
     for h in hosts:
         row = {}
-        for metric in list(expect.get("gpu", {})) or ["bf16_short", "bf16_sustained", "fp8_short", "hbm_copy"]:
+        for metric in (list(expect.get("gpu", {})) or ["bf16_short", "bf16_sustained", "fp8_short", "hbm_copy"]) + [
+                "h2d_local", "h2d_remote", "h2d_local_all", "h2d_remote_all"]:
             values = [g[metric] for g in gpus_by_host[h] if metric in g]
             if values:
                 row[metric] = min(values)
@@ -554,8 +646,8 @@ def summarize(records):
         if bad:
             level = "FAIL" if len(bad) == len(results) and len(results) > 1 else "WARN"
             per_host[h].append((level, f"{len(bad)}/{len(results)} pairs low: " + "; ".join(p[0] for p in bad)))
-    columns = ["bf16_short", "bf16_sustained", "fp8_short", "hbm_copy", "h2d", "p2p_median", "intra_all_reduce",
-               "intra_all_to_all"]
+    columns = ["bf16_short", "bf16_sustained", "fp8_short", "hbm_copy", "h2d", "h2d_local_all", "h2d_remote_all",
+               "p2p_median", "intra_all_reduce", "intra_all_to_all"]
     print("| node | " + " | ".join(columns) + " | IB active | pairs low | verdict |")
     print("|---" * (len(columns) + 4) + "|")
     for h in sorted(per_host):
