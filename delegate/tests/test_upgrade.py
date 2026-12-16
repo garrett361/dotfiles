@@ -327,15 +327,24 @@ def test_wait_collects_a_settled_task_from_an_unresumable_old_protocol_thread(
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     task_id = owner.delegate("@say done")
     settled = world.settled(task_id)
-    old_protocol_supervisor(world, task_id)
+    server = old_protocol_supervisor(world, task_id)
     thread = world.store.thread(settled.thread_id)
     world.store.save(replace(thread, native_id=None))
 
-    ran = owner.dg("wait", task_id)
+    first = owner.dg("wait", task_id)
 
-    assert ran.code == 0, ran
-    assert ran.json["tasks"][0]["result"] == "done"
-    assert world.task(task_id).delivery == "pending"
+    assert first.code == 0, first
+    assert first.json["tasks"][0]["result"] == "done"
+    world.until(lambda: server.poll() is not None)
+    assert world.task(task_id).delivery == "read"
+
+    second = owner.dg("wait", task_id)
+    assert second.code == 0, second
+    assert second.json["tasks"][0]["result"] is None
+
+    drained = owner.dg("wait")
+    assert drained.code == 0, drained
+    assert drained.json["tasks"] == []
 
 
 def test_wait_uses_an_old_supervisor_that_speaks_the_same_protocol(

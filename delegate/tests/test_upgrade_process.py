@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -506,6 +506,34 @@ def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
     reduced = world.settled(reducer_id)
     assert reduced.status == "completed"
     assert reduced.result == "built"
+
+
+@pytest.mark.slow
+def test_wait_retires_a_previous_supervisor_that_cannot_resume(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    if previous is None:
+        pytest.skip("git history for the previous build is unavailable")
+    owner = world.orchestrator()
+    first = run(
+        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say done"
+    )
+    assert first.code == 0, first
+    task_id = first.json["task_id"]
+    assert world.settled(task_id).result == "done"
+    thread = world.store.thread(world.task(task_id).thread_id)
+    world.store.save(replace(thread, native_id=None))
+    running = supervisor(world, task_id)
+
+    waited = run(owner, PROJECT, builds.work, "wait", task_id)
+
+    assert waited.code == 0, waited
+    assert waited.json["tasks"][0]["status"] == "completed"
+    assert "done" in owner.wait_inbox(1)[0]["text"]
+    world.until(lambda: not is_running(running), timeout_s=STOP_S)
+    drained = run(owner, PROJECT, builds.work, "wait")
+    assert drained.code == 0, drained
+    assert drained.json["tasks"] == []
 
 
 @pytest.mark.slow

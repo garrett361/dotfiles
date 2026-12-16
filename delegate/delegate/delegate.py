@@ -914,6 +914,26 @@ def upgrade_supervisor(
     return bool(spawn(thread_id))
 
 
+def retire_refuser(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> None:
+    """Stop the exact supervisor that refused a protocol mismatch, once the thread is settled."""
+    owner = store.thread(thread_id).owner
+    if store.held.get(owner_key(owner)) == threading.get_ident():
+        return
+    with store.lock(owner):
+        records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
+        if not records or not all(record.status in TERMINAL for record in records):
+            return
+        recorded = max(records, key=lambda record: record.created).supervisor
+        if (
+            recorded is None
+            or (recorded.pid, recorded.start_key) != (supervisor.pid, supervisor.start_key)
+            or recorded.host != hostname()
+            or not is_running(recorded)
+        ):
+            return
+        retire_supervisor(store, thread_id, recorded)
+
+
 def retire_supervisor(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> None:
     """SIGTERM the supervisor once its pid and start key check out, then stop what outlives it."""
     stubborn: list[ProcRef] = []
@@ -965,6 +985,8 @@ async def ask(
                 continue
             if version_mismatch(reply):
                 spawn = await resolve_upgrade(upgrade)
+                if upgrade is not None and spawn is None and supervisor is not None:
+                    await asyncio.to_thread(retire_refuser, store, task.thread_id, supervisor)
                 replaced = (
                     supervisor is not None
                     and spawn is not None
@@ -1413,6 +1435,7 @@ def collect_settled(store: Store, task_id: TaskId) -> Task | None:
 async def wait_one(
     store: Store, task_id: TaskId, caller: str | None = None, *, upgrade: Upgrader | None = None
 ) -> Task | Refusal:
+    upgrades = 0
     while True:
         task = store.task(task_id)
         reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller), upgrade=upgrade)
@@ -1426,6 +1449,16 @@ async def wait_one(
                 if current.status == "waiting":
                     return current
                 if current.status in TERMINAL:
+                    spawn = await resolve_upgrade(upgrade)
+                    if spawn is not None and upgrades < RESUMES:
+                        upgrades += 1
+                        await asyncio.to_thread(
+                            upgrade_supervisor, store, task.thread_id, spawn, own_build_id()
+                        )
+                        continue
+                    claimed = await asyncio.to_thread(claim_dead, store, task_id)
+                    if claimed is not None:
+                        return claimed
                     collected = await asyncio.to_thread(collect_settled, store, task_id)
                     if collected is not None:
                         return collected
