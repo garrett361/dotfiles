@@ -129,6 +129,7 @@ ConfigIssueKind = Literal[
 CONFIG_ISSUE_KINDS: tuple[ConfigIssueKind, ...] = get_args(ConfigIssueKind)
 
 Billing = Literal["api", "subscription", "metered", "unknown"]
+LoginState = Literal["logged_in", "logged_out", "unknown"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

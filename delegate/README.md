@@ -66,7 +66,7 @@ note = "broad reading and test checks"
 
 The config folder may be checked in and symlinked, so keep secrets out of `config.toml`. Every string value and table key may reference environment variables as `$NAME` or `${NAME}`, expanded only in memory. API keys appear only as `key_env` fields naming the environment variable that holds the key (or a reference that expands to that variable name). A target, route, or harness entry referencing an unset variable becomes unavailable on that machine (along with any target or harness using an unavailable route) while the rest of the config still loads; an unset variable anywhere else refuses the config. `dg` refuses values that expand to credential-looking strings and fields named like keys, tokens, secrets, passwords, auth headers, or cookies, and warns on literal values that look like credentials.
 
-Validate your config at any time with `dg config check`. Routes of kind `gemini-translator` serve a local Gemini-compatible proxy in front of an OpenAI-compatible chat endpoint; it forwards Gemini's thinking level, or thinking budget (0 is `none`, up to 2048 `low`, 8192 `medium`, 24576 `high`, above that `xhigh`, and the dynamic budget `high`), as the upstream's `reasoning_effort`, so `--effort` on agy targets reaches the model; manage them explicitly with `dg route start NAME` and `dg route stop NAME` (and see `dg config --help` for pricing and stall-interval settings).
+Validate your config at any time with `dg config check`, and run `dg doctor` before a first delegation to check each target's binary, login, route, sandbox prerequisites, and which provider credential variables reach the worker; names are reported, never values. Routes of kind `gemini-translator` serve a local Gemini-compatible proxy in front of an OpenAI-compatible chat endpoint; it forwards Gemini's thinking level, or thinking budget (0 is `none`, up to 2048 `low`, 8192 `medium`, 24576 `high`, above that `xhigh`, and the dynamic budget `high`), as the upstream's `reasoning_effort`, so `--effort` on agy targets reaches the model; manage them explicitly with `dg route start NAME` and `dg route stop NAME` (and see `dg config --help` for pricing and stall-interval settings).
 
 ## Agent skills
 
@@ -107,6 +107,7 @@ dg stats                         # aggregate settled task metrics on this machin
 dg gc                            # remove settled records or scratch files
 
 dg config check                  # validate configuration
+dg doctor                        # check targets without starting a worker
 dg route <start|stop> <name>     # manage a configured translator
 dg skills                        # preview skill installation and setup
 dg hook <harness> <event>        # receive a harness hook payload
@@ -187,7 +188,7 @@ Usage totals also show reasoning cost when token counts and pricing are availabl
 
 ## How it works
 
-**One supervisor per worker thread.** Each `dg delegate` creates a thread and task record, then spawns a detached supervisor process (`python -m delegate supervise <thread_id>`) that owns the worker harness session. Commands talk to a running supervisor over a per-thread Unix domain socket under `$DG_RUNTIME_DIR` (default `/tmp/dg-<uid>/`), protected by an owner-only (`0700`) socket folder and peer UID checks on Linux and macOS. The peer PID is used to verify that permission decisions come from a user terminal. While a supervisor runs, only that supervisor writes its thread and task records; commands read them or send control requests. Commands reconcile dead-supervisor records under the owner lock.
+**One supervisor per worker thread.** Each `dg delegate` creates a thread and task record, then spawns a detached supervisor process (`python -m delegate supervise <thread_id>`) that owns the worker harness session. Commands talk to a running supervisor over a per-thread Unix domain socket under `$DG_RUNTIME_DIR` (default `/tmp/dg-<uid>/`), protected by an owner-only (`0700`) socket folder and peer UID checks on Linux and macOS. The peer PID is used to verify that permission decisions come from a user terminal. While a supervisor runs, only that supervisor writes its thread and task records; commands read them or send control requests. Commands reconcile dead-supervisor records under the owner lock. When the installed build changes, the next command on an idle thread replaces its supervisor with one from the new build under the owner's lock; a running task keeps the supervisor that started it.
 
 **A pure state machine.** Normal thread lifecycle transitions live in `delegate/machine.py`, which performs no I/O: `step()` takes the current state, capabilities, and one input (command, harness event, timer, or effect failure) and returns `(new_state, effects)` across phases (`dependencies`, `opening`, `running`, `checking`, `idle`, `closed`, `ended`). `delegate/supervisor.py` is the async I/O shell that feeds inputs to `step()` and runs each effect under a timeout.
 
@@ -219,6 +220,8 @@ The four runtime modes are `approval-required`, `auto-accept-edits`, `auto`, and
 **Background work.** Codex tasks remain running when a native turn ends with background terminals still active. Once those terminals complete, `dg` starts a continuation turn with their results and waits for its answer. Workers using the Agent Client Protocol (ACP) also hold tasks for tracked background work and continuation replies, with bounded inactivity handling: a hold ends once the continuation reply goes quiet or after a bounded silence, and a steer sent during a hold reaches the worker as a new prompt.
 
 ## Development
+
+To keep your daily `dg` stable, use an editable install from the main checkout, develop in a separate worktree and merge into `main` only after the full gate passes.
 
 Run the fast check before every commit:
 

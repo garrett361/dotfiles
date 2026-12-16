@@ -48,6 +48,7 @@ from delegate.types import (
     HarnessError,
     HarnessFailed,
     InteractionMode,
+    LoginState,
     RuntimeMode,
 )
 
@@ -123,6 +124,7 @@ class AgyWorker(AcpWorker):
     """agy acp: modes from session/new, client-side approvals, questions as form elicitations."""
 
     scratch_roots_at_open = True
+    credential_names = (KEY_ENV,)
     option_names = frozenset({DATA_OPTION})
     inactivity_timeout_s = 15 * 60.0
     final_usage_covers_turn = True
@@ -205,6 +207,14 @@ class AgyWorker(AcpWorker):
         methods = [as_dict(m).get("id") for m in as_list(session.info.get("authMethods"))]
         if session.spec.route.api_key is not None and API_KEY_AUTH in methods:
             await session.request("authenticate", {"methodId": API_KEY_AUTH})
+
+    @override
+    def login_status(
+        self, route: RouteEnv, environ: Mapping[str, str], route_key: str | None = None
+    ) -> LoginState:
+        if route_key is None:
+            return "unknown"
+        return "logged_in" if environ.get(route_key) else "logged_out"
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:
@@ -342,6 +352,10 @@ class AgyHarness(Harness):
     name = NAME
     worker = AgyWorker()
     orchestrator = AgyOrchestrator()
+
+    @override
+    def binary(self, environ: Mapping[str, str]) -> str:
+        return BINARY
 
     @override
     def version(self) -> str:

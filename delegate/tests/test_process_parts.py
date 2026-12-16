@@ -103,6 +103,23 @@ def test_a_route_key_never_shows_in_a_repr() -> None:
     assert "HIDDEN_VALUE" not in repr(route)
 
 
+def test_the_probe_env_has_the_allowlist_and_route_without_lineage() -> None:
+    from delegate.env import probe_env
+
+    route = RouteEnv(env={"EXAMPLE_BASE_URL": "http://localhost:8080"})
+    env = probe_env(FakeWorker(), route, ORCHESTRATOR_ENV)
+    assert env == {
+        "PATH": "/usr/bin",
+        "HOME": "/home/you",
+        "LANG": "C.UTF-8",
+        "DG_STATE_DIR": "/state",
+        "DG_FAKE_API_KEY": "WORKER_VALUE",
+        "EXAMPLE_BASE_URL": "http://localhost:8080",
+    }
+    assert "OTHER_API_KEY" not in env
+    assert "DG_THREAD_ID" not in env
+
+
 SUPERVISORS = {
     "supervisor": (
         ["/venv/python", "-m", "delegate", "supervise", "b7e2", "--ready-fd", "5"],

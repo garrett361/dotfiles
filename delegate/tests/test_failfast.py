@@ -102,6 +102,7 @@ CLI_GREEN = [
     ("route", "start", "missing"),
     ("route", "bad", "native"),
     ("config", "bad"),
+    ("doctor", "missing"),
     ("hook", "missing", "event"),
     ("--config-dir", "/nonexistent-example", "capabilities"),
 ]

@@ -50,3 +50,12 @@ def worker_env(
     if scratch is not None:
         clean["DG_SCRATCH"] = str(scratch)
     return clean
+
+
+def probe_env(role: WorkerRole, route: RouteEnv, environ: Mapping[str, str]) -> dict[str, str]:
+    """The allowlist and route a worker gets, without the names a thread adds."""
+    kept = (*BASE, *role.credential_env)
+    clean = {name: environ[name] for name in kept if name in environ}
+    clean |= {name: environ[name] for name in OWN if name in environ}
+    clean |= route.env
+    return clean

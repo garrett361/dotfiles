@@ -1,0 +1,314 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import World
+
+from delegate.harnesses.claude import parse_auth_status
+from delegate.harnesses.codex import CodexWorker, parse_login_status
+
+CLAUDE_LOGGED_IN = """{
+  "loggedIn": true,
+  "authMethod": "api_key",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/home/you/.claude/projects",
+  "configDirectory": "/home/you/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "apiKeySource": "ANTHROPIC_API_KEY"
+}"""
+
+CLAUDE_LOGGED_OUT = """{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/home/you/.claude/projects",
+  "configDirectory": "/home/you/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true
+}"""
+
+CODEX_LOGGED_IN = "Logged in using ChatGPT\n"
+CODEX_LOGGED_OUT = "Not logged in\n"
+
+PASSED = "doctor-canary-passed"
+DROPPED = "doctor-canary-dropped"
+ROUTE_KEY = "doctor-canary-route"
+OPENAI_KEY = "doctor-canary-openai"
+
+
+def test_claude_auth_status_parses_the_recorded_output() -> None:
+    assert parse_auth_status(CLAUDE_LOGGED_IN) == "logged_in"
+    assert parse_auth_status(CLAUDE_LOGGED_OUT) == "logged_out"
+    assert parse_auth_status("") == "unknown"
+
+
+def test_codex_login_status_parses_the_recorded_output() -> None:
+    assert parse_login_status(CODEX_LOGGED_IN) == "logged_in"
+    assert parse_login_status(CODEX_LOGGED_OUT) == "logged_out"
+    assert parse_login_status("") == "unknown"
+
+
+def test_codex_needs_bwrap_on_linux() -> None:
+    worker = CodexWorker()
+    assert worker.sandbox_requirements("linux") == ("bwrap",)
+    assert worker.sandbox_requirements("darwin") == ()
+
+
+def test_a_route_login_follows_its_key_variable() -> None:
+    from delegate.harnesses.agy import AgyWorker
+    from delegate.harnesses.prime_agent import PrimeAgentWorker
+    from delegate.routes.base import RouteEnv
+
+    for worker in (AgyWorker(), PrimeAgentWorker()):
+        assert worker.login_status(RouteEnv(), {}, None) == "unknown"
+        assert worker.login_status(RouteEnv(), {"EXAMPLE_KEY": "set"}, "EXAMPLE_KEY") == "logged_in"
+        assert worker.login_status(RouteEnv(), {}, "EXAMPLE_KEY") == "logged_out"
+
+
+def add_config(world: World, text: str) -> None:
+    path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    path.write_text(path.read_text() + "\n" + text)
+
+
+def write_claude(path: Path, status: str) -> None:
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('9.9.9 (Claude Code)')\n"
+        "elif sys.argv[1:3] == ['auth', 'status']:\n"
+        f"    sys.stdout.write({status!r})\n"
+        "    raise SystemExit(1)\n"
+        "raise SystemExit(2)\n"
+    )
+    path.chmod(0o755)
+
+
+def write_codex(path: Path, status: str) -> None:
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('9.9.9')\n"
+        "elif sys.argv[1:3] == ['login', 'status']:\n"
+        f"    sys.stderr.write({status!r})\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(2)\n"
+    )
+    path.chmod(0o755)
+
+
+def write_codex_recording_env(path: Path, seen: Path) -> None:
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "import os\n"
+        "import sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('9.9.9')\n"
+        "elif sys.argv[1:3] == ['login', 'status']:\n"
+        f"    open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))\n"
+        "    sys.stderr.write('Logged in using ChatGPT\\n')\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(2)\n"
+    )
+    path.chmod(0o755)
+
+
+def test_doctor_reports_every_target_without_printing_values(world: World) -> None:
+    sessions = world.root / "sessions"
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_claude(bindir / "claude", CLAUDE_LOGGED_OUT)
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "claude,codex"
+    world.env["DG_FAKE_API_KEY"] = PASSED
+    world.env["DG_FAKE_UNPASSED_KEY"] = DROPPED
+    world.env["EXAMPLE_API_KEY"] = ROUTE_KEY
+    world.env["OPENAI_API_KEY"] = OPENAI_KEY
+    add_config(
+        world,
+        '[targets.out]\nharness = "claude"\nmodel = "sonnet"\n'
+        '[targets.nobin]\nharness = "codex"\nroute = "dr"\nmodel = "gpt"\n'
+        '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
+        f'options = {{ sessions = "{sessions}" }}\n'
+        '[targets.unset]\nharness = "fake"\nmodel = "$DG_MISSING_MODEL"\n'
+        f'options = {{ sessions = "{sessions}" }}\n'
+        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        '[routes.dr]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
+        'key_env = "OPENAI_API_KEY"\n',
+    )
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == 1, ran
+    result = ran.json
+    assert result["ok"] is False
+    targets = {target["name"]: target for target in result["targets"]}
+    assert targets["fake"]["status"] == "ready"
+    assert targets["nobin"]["status"] == "binary"
+    assert targets["nobin"]["binary"]["path"] is None
+    nobin_credentials = {row["name"]: row for row in targets["nobin"]["credentials"]}
+    assert nobin_credentials["OPENAI_API_KEY"] == {
+        "name": "OPENAI_API_KEY",
+        "passed": True,
+        "via": "route",
+    }
+    assert targets["out"]["status"] == "login"
+    assert targets["out"]["login"] == "logged_out"
+    assert targets["down"]["status"] == "route"
+    assert targets["down"]["next"] == "dg route start gt"
+    assert targets["unset"]["status"] == "config"
+    assert "DG_MISSING_MODEL" in json.dumps(targets["unset"]["config"])
+    credentials = {row["name"]: row for row in targets["fake"]["credentials"]}
+    assert credentials["DG_FAKE_API_KEY"] == {
+        "name": "DG_FAKE_API_KEY",
+        "passed": True,
+        "via": "credential_env",
+    }
+    assert credentials["DG_FAKE_UNPASSED_KEY"] == {
+        "name": "DG_FAKE_UNPASSED_KEY",
+        "passed": False,
+        "via": None,
+    }
+    text = orchestrator.dg("doctor", json_output=False)
+    combined = ran.stdout + ran.stderr + text.stdout + text.stderr
+    assert PASSED not in combined
+    assert DROPPED not in combined
+    assert ROUTE_KEY not in combined
+    assert OPENAI_KEY not in combined
+    assert "DG_FAKE_API_KEY" in combined
+    assert "DG_MISSING_MODEL" in combined
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(CODEX_LOGGED_IN, "logged_in"), (CODEX_LOGGED_OUT, "logged_out")],
+    ids=["logged_in", "logged_out"],
+)
+def test_doctor_reads_codex_login_status_from_stderr(
+    world: World, status: str, expected: str
+) -> None:
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_codex(bindir / "codex", status)
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    add_config(world, '[targets.astra]\nharness = "codex"\nmodel = "gpt"\n')
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == (1 if expected == "logged_out" else 0), ran
+    targets = {target["name"]: target for target in ran.json["targets"]}
+    assert targets["astra"]["login"] == expected
+
+
+def test_doctor_reports_target_option_variables_as_passed(world: World) -> None:
+    from delegate.harnesses.prime_agent import NAME as PRIME_AGENT
+    from delegate.harnesses.prime_agent import PRIME_KEY_ENV
+
+    team_env = "EXAMPLE_TEAM_ID"
+    key_value = "doctor-option-key-value"
+    team_value = "doctor-option-team-value"
+    world.env[PRIME_KEY_ENV] = key_value
+    world.env[team_env] = team_value
+    world.env["DG_FAKE"] = PRIME_AGENT
+    add_config(
+        world,
+        f'[targets.metered]\nharness = "{PRIME_AGENT}"\nmodel = "m"\n'
+        f'options = {{ provider = "example", key_env = "{PRIME_KEY_ENV}", '
+        f'team_env = "{team_env}" }}\n',
+    )
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    targets = {target["name"]: target for target in ran.json["targets"]}
+    credentials = {row["name"]: row for row in targets["metered"]["credentials"]}
+    assert credentials[PRIME_KEY_ENV] == {
+        "name": PRIME_KEY_ENV,
+        "passed": True,
+        "via": "target_option",
+    }
+    assert credentials[team_env] == {
+        "name": team_env,
+        "passed": True,
+        "via": "target_option",
+    }
+    text = orchestrator.dg("doctor", json_output=False)
+    combined = ran.stdout + ran.stderr + text.stdout + text.stderr
+    assert key_value not in combined
+    assert team_value not in combined
+    assert f"{PRIME_KEY_ENV}=passed:via=target_option" in combined
+    assert f"{team_env}=passed:via=target_option" in combined
+
+
+def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    seen = world.root / "codex-env.json"
+    write_codex_recording_env(bindir / "codex", seen)
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    world.env["ORCHESTRATOR_ONLY"] = "dropped"
+    add_config(world, '[targets.astra]\nharness = "codex"\nmodel = "gpt"\n')
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == 0, ran
+    probe = json.loads(seen.read_text())
+    assert probe["DG_STATE_DIR"] == world.env["DG_STATE_DIR"]
+    assert "ORCHESTRATOR_ONLY" not in probe
+
+
+def test_doctor_reports_a_missing_fake_binary(world: World) -> None:
+    world.env["DG_FAKE_BINARY"] = str(world.root / "missing")
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == 1, ran
+    targets = {target["name"]: target for target in ran.json["targets"]}
+    assert targets["fake"]["status"] == "binary"
+    assert targets["fake"]["binary"]["state"] == "missing"
+
+
+def test_doctor_exits_zero_when_every_target_is_ready(world: World) -> None:
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == 0, ran
+    assert ran.json["ok"] is True
+    assert all(target["ready"] for target in ran.json["targets"])
+    assert ran.json["next"].startswith("dg delegate ")
+    assert not Path(world.env["DG_STATE_DIR"]).exists()
+
+
+def test_doctor_reports_a_route_whose_key_variable_is_unset(world: World) -> None:
+    sessions = world.root / "sessions"
+    add_config(
+        world,
+        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
+        f'options = {{ sessions = "{sessions}" }}\n',
+    )
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == 1, ran
+    targets = {target["name"]: target for target in ran.json["targets"]}
+    assert targets["down"]["status"] == "route"
+    assert targets["down"]["route"]["state"] == "missing"
+    assert targets["down"]["route"]["detail"] == "EXAMPLE_API_KEY"
+    assert targets["down"]["next"] == "dg config check"
+
+
+def test_doctor_lists_installed_harnesses_without_a_target(world: World) -> None:
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_claude(bindir / "claude", CLAUDE_LOGGED_OUT)
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "claude"
+    orchestrator = world.orchestrator()
+    ran = orchestrator.dg("doctor")
+    assert ran.code == 0, ran
+    rows = {row["harness"]: row for row in ran.json["harnesses"]}
+    assert rows["claude"]["binary"] == str(bindir / "claude")
+    assert rows["claude"]["version"] == "9.9.9"

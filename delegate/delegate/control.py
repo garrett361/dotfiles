@@ -25,7 +25,8 @@ if TYPE_CHECKING:
 RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 FORBID = {"extra": "forbid", "cache_strings": False}
-CONTROL_VERSION = 2
+CONTROL_VERSION = 3
+BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
 LOCAL_PEERCRED = 1
@@ -263,3 +264,20 @@ async def call(path: Path, request: Request, timeout_s: float | None = None) -> 
 
 def version_refusal() -> Response:
     return Response(refusal=Refusal(kind="control_version", fields={}))
+
+
+def build_id(root: Path | None = None) -> str:
+    """A short digest of the installed package's source and template files."""
+    package = Path(__file__).parent if root is None else root
+    digest = hashlib.sha256()
+    for path in sorted(package.rglob("*")):
+        if path.is_file() and path.suffix in BUILD_SUFFIXES and "__pycache__" not in path.parts:
+            digest.update(path.relative_to(package).as_posix().encode() + b"\0")
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+def stale(*, same_protocol: bool, recorded: str | None, own: str) -> bool:
+    """Whether a supervisor predates this CLI: the protocol differs, the recorded build
+    id differs, or none is recorded, as for supervisors started before build ids."""
+    return not same_protocol or recorded != own

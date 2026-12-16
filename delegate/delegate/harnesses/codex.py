@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
@@ -46,6 +47,7 @@ from delegate.types import (
     HarnessError,
     HarnessFailed,
     InteractionMode,
+    LoginState,
     Message,
     NativeSessionId,
     PlanWindow,
@@ -64,6 +66,7 @@ from delegate.usage import delta
 T = TypeVar("T")
 NAME = "codex"
 COMMAND = ("codex",)
+BWRAP = "bwrap"
 APP_SERVER = ("app-server",)
 CLIENT = wire.ClientInfo(name="dg", version="1")
 HOME_ENV = "CODEX_HOME"
@@ -79,6 +82,8 @@ VERSION_TIMEOUT_S = 10.0
 METHOD_NOT_FOUND = -32601
 HTTP_TOO_MANY = 429
 VERSION = re.compile(r"(\d+\.\d+\.\d+\S*)")
+LOGGED_IN = re.compile(r"^Logged in\b")
+LOGGED_OUT = re.compile(r"^Not logged in\b")
 USER_AGENT = re.compile(r"^[^/\s]+/(\S+)")
 QUIET = (
     "item/agentMessage/delta",
@@ -179,6 +184,16 @@ def installed_version(command: tuple[str, ...]) -> str:
         return ""
     found = VERSION.search(run.stdout)
     return found.group(1) if found else ""
+
+
+def parse_login_status(text: str) -> LoginState:
+    """The login state codex's login status reports, from its first line."""
+    line = text.strip()
+    if LOGGED_IN.search(line):
+        return "logged_in"
+    if LOGGED_OUT.search(line):
+        return "logged_out"
+    return "unknown"
 
 
 def launch(spec: SessionSpec, command: Sequence[str]) -> tuple[list[str], dict[str, str]]:
@@ -936,9 +951,34 @@ async def open_session(
 
 class CodexWorker(WorkerRole):
     credential_env = (HOME_ENV,)
+    credential_names = (KEY_ENV,)
 
     def __init__(self, command: Sequence[str] = COMMAND) -> None:
         self.command = tuple(command)
+
+    @override
+    def login_status(
+        self, route: RouteEnv, environ: Mapping[str, str], route_key: str | None = None
+    ) -> LoginState:
+        path = shutil.which(self.command[0], path=environ.get("PATH"))
+        if path is None:
+            return "unknown"
+        try:
+            run = subprocess.run(
+                [path, "login", "status"],
+                capture_output=True,
+                text=True,
+                timeout=VERSION_TIMEOUT_S,
+                check=False,
+                env=dict(environ),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        return parse_login_status(run.stdout + "\n" + run.stderr)
+
+    @override
+    def sandbox_requirements(self, platform: str) -> tuple[str, ...]:
+        return (BWRAP,) if platform.startswith("linux") else ()
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:
@@ -1132,6 +1172,10 @@ class CodexHarness(Harness):
         self.command = tuple(command)
         self.worker = CodexWorker(command)
         self.orchestrator = CodexOrchestrator(command)
+
+    @override
+    def binary(self, environ: Mapping[str, str]) -> str:
+        return self.command[0]
 
     @override
     def version(self) -> str:

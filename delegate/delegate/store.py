@@ -34,10 +34,12 @@ REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 BRIEF_FILE = "brief.md"
 TASK_FILE = "task.json"
+BUILD_FILE = "build.json"
 RESULT_FILE = "result.md"
 PROMPT_FILE = "prompt.md"
 SCHEMA_FILE = "schema.json"
 REJECTED_FILE = "rejected.json"
+READ_FILE = "read-receipt"
 ID_ATTEMPTS = 32
 PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
@@ -424,7 +426,14 @@ class Store:
         return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)
 
     def task(self, task_id: TaskId) -> Task:
-        return read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
+        task = read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
+        if (
+            task.status in TERMINAL
+            and task.delivery == "pending"
+            and (self.task_dir(task_id) / READ_FILE).exists()
+        ):
+            return replace(task, delivery="read")
+        return task
 
     def brief(self, task_id: TaskId) -> str:
         return (self.task_dir(task_id) / BRIEF_FILE).read_text()
@@ -539,6 +548,22 @@ class Store:
             for line in path.read_text().splitlines()
         ]
 
+    def record_build(self, thread_id: ThreadId, supervisor: ProcRef, build: str) -> None:
+        """Remember which build the thread's supervisor runs, in a file older builds never read."""
+        record = {"pid": supervisor.pid, "start_key": supervisor.start_key, "build_id": build}
+        write_atomic(self.thread_dir(thread_id) / BUILD_FILE, versioned(json.dumps(record)))
+
+    def build_of(self, thread_id: ThreadId, supervisor: ProcRef) -> str | None:
+        """The build the thread's supervisor recorded, or None when none or another process did."""
+        try:
+            record = unversioned((self.thread_dir(thread_id) / BUILD_FILE).read_text())
+        except (OSError, ValueError, UnsupportedVersion):
+            return None
+        if record.get("pid") != supervisor.pid or record.get("start_key") != supervisor.start_key:
+            return None
+        build = record.get("build_id")
+        return build if isinstance(build, str) else None
+
     @contextlib.contextmanager
     def lock(self, owner: Owner, *, admission: bool = False) -> Generator[None, None, None]:
         """Hold the owner's file lock; lose_if_dead and claim_request require it, not reentrant."""
@@ -591,6 +616,16 @@ class Store:
         """lose_if_dead under the owner's lock, for a caller that does not hold it."""
         with self.lock(self.thread(self.task(task_id).thread_id).owner):
             return self.lose_if_dead(task_id, lose)
+
+    def mark_read(self, task_id: TaskId) -> Task | None:
+        """Under the owner's lock: the settled task with its undelivered result, claimed once
+        for this reader through a receipt no supervisor owns."""
+        with self.lock(self.thread(self.task(task_id).thread_id).owner):
+            task = self.task(task_id)
+            if task.status not in TERMINAL or task.delivery != "pending":
+                return None
+            write_atomic(self.task_dir(task_id) / READ_FILE, task_id)
+            return replace(task, delivery="read")
 
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
