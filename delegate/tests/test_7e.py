@@ -38,6 +38,14 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
     assert "dg send ID" in help_text
 
 
+def test_top_level_help_omits_subcommand_descriptions() -> None:
+    from delegate.cli import build_parser, help_text
+
+    flat_top = " ".join(build_parser().format_help().split())
+    assert help_text("wait").split("\n", 1)[0] not in flat_top
+    assert "positional arguments:" not in flat_top
+
+
 def test_mcp_capabilities_returns_the_same_workflow_guide(world: World) -> None:
     import asyncio
 
