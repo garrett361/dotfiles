@@ -1510,6 +1510,8 @@ async def wait(
         if isinstance(found, Refusal):
             return found
     ids = [TaskId(task_id) for task_id in task_ids]
+    if ids:
+        await asyncio.to_thread(own_build_id)
     async with asyncio.TaskGroup() as group:
         waits = [
             group.create_task(
