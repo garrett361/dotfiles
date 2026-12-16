@@ -88,7 +88,17 @@ def write_claude(path: Path, status: str) -> None:
     path.chmod(0o755)
 
 
-def write_codex(path: Path, status: str) -> None:
+def write_bwrap(path: Path) -> None:
+    path.write_text("#!/bin/sh\nexit 0\n")
+    path.chmod(0o755)
+
+
+def write_codex(path: Path, status: str, sandbox_error: str | None = None) -> None:
+    sandbox_block = (
+        f"    sys.stderr.write({sandbox_error!r})\n    raise SystemExit(1)\n"
+        if sandbox_error is not None
+        else "    raise SystemExit(0)\n"
+    )
     path.write_text(
         f"#!{sys.executable}\n"
         "import sys\n"
@@ -97,6 +107,8 @@ def write_codex(path: Path, status: str) -> None:
         "elif sys.argv[1:3] == ['login', 'status']:\n"
         f"    sys.stderr.write({status!r})\n"
         "    raise SystemExit(0)\n"
+        "elif sys.argv[1:4] == ['sandbox', '--', 'true']:\n"
+        f"{sandbox_block}"
         "raise SystemExit(2)\n"
     )
     path.chmod(0o755)
@@ -113,6 +125,8 @@ def write_codex_recording_env(path: Path, seen: Path) -> None:
         "elif sys.argv[1:3] == ['login', 'status']:\n"
         f"    open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))\n"
         "    sys.stderr.write('Logged in using ChatGPT\\n')\n"
+        "    raise SystemExit(0)\n"
+        "elif sys.argv[1:4] == ['sandbox', '--', 'true']:\n"
         "    raise SystemExit(0)\n"
         "raise SystemExit(2)\n"
     )
@@ -195,6 +209,7 @@ def test_doctor_reads_codex_login_status_from_stderr(
 ) -> None:
     bindir = world.root / "bin"
     bindir.mkdir()
+    write_bwrap(bindir / "bwrap")
     write_codex(bindir / "codex", status)
     world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
     world.env["DG_FAKE"] = "codex"
@@ -247,6 +262,7 @@ def test_doctor_reports_target_option_variables_as_passed(world: World) -> None:
 def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
     bindir = world.root / "bin"
     bindir.mkdir()
+    write_bwrap(bindir / "bwrap")
     seen = world.root / "codex-env.json"
     write_codex_recording_env(bindir / "codex", seen)
     world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
@@ -312,3 +328,121 @@ def test_doctor_lists_installed_harnesses_without_a_target(world: World) -> None
     rows = {row["harness"]: row for row in ran.json["harnesses"]}
     assert rows["claude"]["binary"] == str(bindir / "claude")
     assert rows["claude"]["version"] == "9.9.9"
+
+
+@pytest.mark.linux
+def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: World) -> None:
+    error_line = "bwrap: Failed to make / slave: Permission denied"
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_bwrap(bindir / "bwrap")
+    write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error=f"{error_line}\nsecond line\n")
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    add_config(
+        world,
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n'
+        '[targets.unboxed]\nharness = "codex"\nmodel = "gpt"\nmode = "full-access"\n',
+    )
+    orchestrator = world.orchestrator()
+    doc = orchestrator.dg("doctor")
+    assert doc.code == 1, doc
+    doc_targets = {target["name"]: target for target in doc.json["targets"]}
+    assert doc_targets["boxed"]["ready"] is False
+    assert doc_targets["boxed"]["status"] == "sandbox"
+    assert doc_targets["boxed"]["sandbox"]["state"] == "error"
+    assert doc_targets["boxed"]["sandbox"]["detail"] == error_line
+    assert doc_targets["unboxed"]["ready"] is True
+
+    caps = orchestrator.dg("capabilities")
+    assert caps.code == 0, caps
+    caps_targets = {target["name"]: target for target in caps.json["targets"]}
+    assert caps_targets["boxed"]["ready"] is False
+    assert error_line in caps_targets["boxed"]["reason"]
+    assert caps_targets["boxed"]["next"] == "dg doctor boxed"
+    assert caps_targets["unboxed"]["ready"] is True
+    assert caps_targets["unboxed"]["reason"] is None
+    assert caps_targets["unboxed"]["next"] is None
+
+
+def test_capabilities_reports_down_route_and_ready_target(world: World) -> None:
+    sessions = world.root / "sessions"
+    world.env["EXAMPLE_API_KEY"] = ROUTE_KEY
+    add_config(
+        world,
+        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
+        f'options = {{ sessions = "{sessions}" }}\n',
+    )
+    orchestrator = world.orchestrator()
+    caps = orchestrator.dg("capabilities")
+    assert caps.code == 0, caps
+    targets = {target["name"]: target for target in caps.json["targets"]}
+    assert targets["fake"]["ready"] is True
+    assert targets["fake"]["reason"] is None
+    assert targets["fake"]["next"] is None
+    assert targets["down"]["ready"] is False
+    assert targets["down"]["reason"] == "route:down"
+    assert targets["down"]["next"] == "dg route start gt"
+
+
+@pytest.mark.linux
+def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from delegate import registry
+    from delegate.config import load_config
+    from delegate.delegate import Services
+    from delegate.mcp_server import Tools
+    from delegate.model import Owner
+    from delegate.store import Store
+    from delegate.types import ProcRef
+
+    error_line = "bwrap: Failed to make / slave: Permission denied"
+    sessions = world.root / "sessions"
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_bwrap(bindir / "bwrap")
+    write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error=f"{error_line}\n")
+    env = {
+        **world.env,
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "DG_FAKE": "codex",
+        "EXAMPLE_API_KEY": ROUTE_KEY,
+    }
+    add_config(
+        world,
+        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
+        f'options = {{ sessions = "{sessions}" }}\n'
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n',
+    )
+    config = load_config(environ=env)
+    services = Services(
+        config=config,
+        store=Store(Path(env["DG_STATE_DIR"])),
+        harnesses=registry.harnesses(env),
+        routes=registry.routes(config, env),
+        spawn=lambda _: True,
+        environ=env,
+    )
+    owner = Owner(
+        proc=ProcRef(pid=1, start_key="k", started=0.0, pgid=1, host="localhost"),
+        harness="fake",
+        parent_thread=None,
+        session="s",
+    )
+    ctx: Any = SimpleNamespace(request_context=SimpleNamespace(meta=None))
+    result = asyncio.run(Tools(services, owner).capabilities(cast(Any, ctx)))
+    targets = {target["name"]: target for target in result["targets"]}
+    assert targets["fake"]["ready"] is True
+    assert targets["down"]["ready"] is False
+    assert targets["down"]["reason"] == "route:down"
+    assert targets["down"]["next"] == "dg route start gt"
+    assert targets["boxed"]["ready"] is False
+    assert error_line in (targets["boxed"]["reason"] or "")
+    assert targets["boxed"]["next"] == "dg doctor boxed"

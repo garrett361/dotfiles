@@ -1,4 +1,4 @@
-List targets (harness, model, pinned mode, mode limit, effective mode, default effort, accepted efforts, note) and the detected orchestrator with its wait command, for dg delegate. Short list; dg models finds others.
+List targets (harness, model, pinned mode, mode limit, effective mode, readiness, default effort, accepted efforts, note) and the detected orchestrator with its wait command, for dg delegate. Short list; dg models finds others.
 The orchestrator entry names your harness, the NOTES.md to read before your first delegation, whether results wake you (push) and the exact wait command to use.
 
 The asks_questions flag reports whether a target can ask questions. The may_request_approval flag marks workers that can ask the user for permissions; it does not promise unattended execution in the selected mode.

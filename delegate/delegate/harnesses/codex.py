@@ -981,6 +981,38 @@ class CodexWorker(WorkerRole):
         return (BWRAP,) if platform.startswith("linux") else ()
 
     @override
+    def sandbox_probe(
+        self, platform: str, environ: Mapping[str, str], timeout_s: float
+    ) -> str | None:
+        if not platform.startswith("linux"):
+            return None
+        path = shutil.which(self.command[0], path=environ.get("PATH"))
+        if path is None:
+            return None
+        try:
+            run = subprocess.run(
+                [path, "sandbox", "--", "true"],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+                env=dict(environ),
+            )
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        except OSError as error:
+            lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+            return lines[0] if lines else type(error).__name__
+        if run.returncode == 0:
+            return None
+        for stream in (run.stderr, run.stdout):
+            for line in stream.splitlines():
+                text = line.strip()
+                if text:
+                    return text
+        return f"exit={run.returncode}"
+
+    @override
     def capabilities(self, version: str) -> WorkerCapabilities:
         return WorkerCapabilities(
             can_ask_questions=True,

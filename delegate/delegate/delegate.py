@@ -19,7 +19,15 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Literal
 
-from delegate.config import NATIVE_ROUTE, Config, ConfigIssue, Limits, Target, config_path
+from delegate.config import (
+    NATIVE_ROUTE,
+    Config,
+    ConfigIssue,
+    Limits,
+    RouteConfig,
+    Target,
+    config_path,
+)
 from delegate.control import (
     CancelRequest,
     CloseRequest,
@@ -40,6 +48,7 @@ from delegate.harnesses.base import (
     Harnesses,
     OrchestratorCapabilities,
     WorkerCapabilities,
+    WorkerRole,
 )
 from delegate.machine import Sent, lost, new_task, unseen
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
@@ -1701,3 +1710,204 @@ def remove_group_scratch(store: Store, task_id: TaskId) -> None:
     path = store.scratch(task_id)
     if path.is_relative_to((store.root / "groups").resolve()) and path.name == task_id:
         shutil.rmtree(path, ignore_errors=True)
+
+
+DOCTOR_PROBE_TIMEOUT_S = 15.0
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DoctorRoute:
+    name: str
+    state: str
+    detail: str
+    next: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class DoctorSandbox:
+    state: str
+    binaries: tuple[str, ...]
+    missing: tuple[str, ...]
+    detail: str = ""
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TargetReadiness:
+    ready: bool
+    reason: str | None = None
+    next: str | None = None
+
+
+async def probe_route(
+    name: str,
+    route: Route | None,
+    configured: RouteConfig | None,
+    environ: Mapping[str, str],
+    *,
+    prompts_dir: Path | None = None,
+    timeout_s: float = DOCTOR_PROBE_TIMEOUT_S,
+) -> DoctorRoute:
+    if route is None:
+        return DoctorRoute(name=name, state="unknown", detail="", next="")
+    next_config = render(
+        PromptKey.NEXT_CONFIG_CHECK, audience_harness=None, prompts_dir=prompts_dir
+    )
+    key_env = configured.key_env if configured is not None else None
+    if configured is not None and configured.kind == "gemini-translator" and key_env is None:
+        return DoctorRoute(name=name, state="missing", detail="key_env", next=next_config)
+    if key_env is not None and not environ.get(key_env):
+        return DoctorRoute(name=name, state="missing", detail=key_env, next=next_config)
+    try:
+        await asyncio.wait_for(route.health(), timeout_s)
+    except RouteDown:
+        started = render(
+            PromptKey.NEXT_DOCTOR_ROUTE,
+            audience_harness=None,
+            prompts_dir=prompts_dir,
+            route=name,
+        )
+        return DoctorRoute(name=name, state="down", detail="", next=started)
+    except (TimeoutError, OSError, RuntimeError, ValueError, TypeError) as error:
+        return DoctorRoute(name=name, state="error", detail=type(error).__name__, next=next_config)
+    return DoctorRoute(name=name, state="ok", detail="", next="")
+
+
+async def probe_sandbox(
+    worker: WorkerRole | None,
+    environ: Mapping[str, str],
+    *,
+    mode: RuntimeMode | None = None,
+    timeout_s: float = DOCTOR_PROBE_TIMEOUT_S,
+) -> DoctorSandbox:
+    if worker is None:
+        return DoctorSandbox(state="unknown", binaries=(), missing=())
+    if mode == "full-access":
+        return DoctorSandbox(state="ok", binaries=(), missing=())
+    requirements = worker.sandbox_requirements(sys.platform)
+
+    def resolve() -> tuple[str, ...]:
+        return tuple(
+            binary
+            for binary in requirements
+            if shutil.which(binary, path=environ.get("PATH")) is None
+        )
+
+    if requirements:
+        try:
+            missing = await asyncio.wait_for(asyncio.to_thread(resolve), timeout_s)
+        except (TimeoutError, OSError):
+            return DoctorSandbox(state="unknown", binaries=tuple(requirements), missing=())
+        if missing:
+            return DoctorSandbox(
+                state="missing",
+                binaries=tuple(requirements),
+                missing=missing,
+            )
+    try:
+        detail = await asyncio.wait_for(
+            asyncio.to_thread(worker.sandbox_probe, sys.platform, environ, timeout_s),
+            timeout_s,
+        )
+    except TimeoutError:
+        return DoctorSandbox(
+            state="error",
+            binaries=tuple(requirements),
+            missing=(),
+            detail="timeout",
+        )
+    except (
+        OSError,
+        UnicodeDecodeError,
+        subprocess.SubprocessError,
+        ValueError,
+        RuntimeError,
+    ) as error:
+        return DoctorSandbox(
+            state="error",
+            binaries=tuple(requirements),
+            missing=(),
+            detail=type(error).__name__,
+        )
+    if detail:
+        return DoctorSandbox(
+            state="error",
+            binaries=tuple(requirements),
+            missing=(),
+            detail=detail,
+        )
+    return DoctorSandbox(state="ok", binaries=tuple(requirements), missing=())
+
+
+async def probe_targets_readiness(
+    targets: Sequence[tuple[Target, RuntimeMode | None]],
+    config: Config,
+    harnesses: Harnesses,
+    routes: Mapping[str, Route],
+    environ: Mapping[str, str],
+    *,
+    timeout_s: float = DOCTOR_PROBE_TIMEOUT_S,
+) -> dict[str, TargetReadiness]:
+    route_names = tuple(dict.fromkeys(target.route for target, _ in targets))
+    sandbox_harnesses = tuple(
+        dict.fromkeys(
+            target.harness
+            for target, mode in targets
+            if mode != "full-access" and target.harness in harnesses
+        )
+    )
+    route_tasks: dict[str, asyncio.Task[DoctorRoute]] = {}
+    sandbox_tasks: dict[str, asyncio.Task[DoctorSandbox]] = {}
+    async with asyncio.TaskGroup() as group:
+        for name in route_names:
+            route_tasks[name] = group.create_task(
+                probe_route(
+                    name,
+                    routes.get(name),
+                    config.routes.get(name),
+                    environ,
+                    prompts_dir=config.prompts_dir,
+                    timeout_s=timeout_s,
+                )
+            )
+        for name in sandbox_harnesses:
+            sandbox_tasks[name] = group.create_task(
+                probe_sandbox(
+                    harnesses[name].worker,
+                    environ,
+                    timeout_s=timeout_s,
+                )
+            )
+    results: dict[str, TargetReadiness] = {}
+    for target, mode in targets:
+        route = route_tasks[target.route].result()
+        if route.state != "ok":
+            reason = (
+                f"route:{route.state}:{route.detail}" if route.detail else f"route:{route.state}"
+            )
+            results[target.name] = TargetReadiness(
+                ready=False,
+                reason=reason,
+                next=route.next or None,
+            )
+            continue
+        if mode != "full-access" and target.harness in sandbox_tasks:
+            sandbox = sandbox_tasks[target.harness].result()
+            if sandbox.state in ("missing", "error"):
+                detail = ",".join(sandbox.missing) if sandbox.state == "missing" else sandbox.detail
+                reason = (
+                    f"sandbox:{sandbox.state}:{detail}" if detail else f"sandbox:{sandbox.state}"
+                )
+                next_hint = render(
+                    PromptKey.NEXT_DOCTOR_TARGET,
+                    audience_harness=None,
+                    prompts_dir=config.prompts_dir,
+                    target=target.name,
+                )
+                results[target.name] = TargetReadiness(
+                    ready=False,
+                    reason=reason,
+                    next=next_hint,
+                )
+                continue
+        results[target.name] = TargetReadiness(ready=True)
+    return results

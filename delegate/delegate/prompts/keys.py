@@ -56,6 +56,7 @@ class PromptKey(StrEnum):
     DOCTOR_NEXT = "doctor_next"
     NEXT_DOCTOR = "next_doctor"
     NEXT_DOCTOR_ROUTE = "next_doctor_route"
+    NEXT_DOCTOR_TARGET = "next_doctor_target"
     EARLIER_REPORT = "earlier_report"
     EARLIER_REPORT_TOOL = "earlier_report_tool"
     NEXT_EARLIER = "next_earlier"
@@ -189,6 +190,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.DOCTOR_NEXT: frozenset({"next"}),
     PromptKey.NEXT_DOCTOR: frozenset({"target"}),
     PromptKey.NEXT_DOCTOR_ROUTE: frozenset({"route"}),
+    PromptKey.NEXT_DOCTOR_TARGET: frozenset({"target"}),
     PromptKey.EARLIER_REPORT: frozenset({"task_id"}),
     PromptKey.EARLIER_REPORT_TOOL: frozenset({"task_id"}),
     PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
