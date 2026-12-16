@@ -201,11 +201,14 @@ def render_results(
     now: float | None = None,
     refer: bool = True,
     fields: Sequence[str] | None = None,
+    empty: Mapping[str, str] | None = None,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
 
     With refer False the pointer is a plain header, for a reader that is dg status itself.
     With fields, every result is a pointer followed by those fields of its structured result.
+    With empty, a settled task that kept no final message gets a notice in place of the
+    pointer, naming the last activity the caller passed for its id.
     """
     now = time.time() if now is None else now
     remaining = budget_bytes
@@ -253,6 +256,15 @@ def render_results(
                 remaining -= size
                 parts.append("\n".join([whole, *notice]))
                 continue
+        if fields is None and empty is not None and task.id in empty:
+            line = fill(
+                PromptKey.RESULT_EMPTY,
+                {**label, "activity": empty[task.id]},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+            parts.append("\n".join([line, *notice]))
+            continue
         pointer = fill(
             PromptKey.RESULT_POINTER if refer else PromptKey.RESULT_HEADER,
             label,
@@ -298,6 +310,7 @@ def render_delivery(
     prompts_dir: Path | None,
     refer: bool = True,
     fields: Sequence[str] | None = None,
+    empty: Mapping[str, str] | None = None,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
     stalls = [
@@ -323,6 +336,7 @@ def render_delivery(
                 prompts_dir=prompts_dir,
                 refer=refer,
                 fields=fields,
+                empty=empty,
             )
         ]
         if finished

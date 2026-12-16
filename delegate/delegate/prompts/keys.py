@@ -17,11 +17,13 @@ class PromptKey(StrEnum):
     STALL = "stall"
     SILENT = "silent"
     ACTIVITY = "activity"
+    ACTIVITY_NONE = "activity_none"
     SENT_BY = "sent_by"
     ROLE = "role"
     RESULT = "result"
     RESULT_POINTER = "result_pointer"
     RESULT_HEADER = "result_header"
+    RESULT_EMPTY = "result_empty"
     STRAY_SESSION = "stray_session"
     QUESTION = "question"
     APPROVAL = "approval"
@@ -138,11 +140,13 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.STALL: frozenset({"task_id", "duration"}),
     PromptKey.SILENT: frozenset({"duration"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),
+    PromptKey.ACTIVITY_NONE: frozenset(),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.RESULT_HEADER: RESULT_FIELDS,
+    PromptKey.RESULT_EMPTY: RESULT_FIELDS | {"activity"},
     PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),

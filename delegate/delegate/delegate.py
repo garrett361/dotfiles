@@ -798,9 +798,7 @@ class Activity:
     age_s: float
 
 
-def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
-    if task.status in TERMINAL:
-        return None
+def last_activity(events: Sequence[Mapping]) -> Activity | None:
     kinds = {
         "TurnStarted": "started",
         "Message": "message",
@@ -819,6 +817,17 @@ def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
             )
             return Activity(kind=kind, text=text[:240], age_s=max(0, time.time() - event["at"]))
     return None
+
+
+def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
+    if task.status in TERMINAL:
+        return None
+    return last_activity(events)
+
+
+def empty_result(store: Store, task: Task) -> bool:
+    """Whether a settled task kept no final message, read from its record."""
+    return task.status in TERMINAL and store.task(task.id).result is None
 
 
 def messages(events: Sequence[Mapping], selection: str) -> tuple[str, ...] | Refusal:

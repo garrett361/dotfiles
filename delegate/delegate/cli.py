@@ -418,6 +418,11 @@ def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
     earlier = [task.id for task in tasks if task.earlier_report]
     if earlier:
         return say(ctx, PromptKey.NEXT_EARLIER, task_id=earlier[0])
+    from delegate.delegate import empty_result
+
+    empty = [task.id for task in tasks if empty_result(ctx.store, task)]
+    if empty:
+        return say(ctx, PromptKey.NEXT_EARLIER, task_id=empty[0])
     return ""
 
 
@@ -501,7 +506,7 @@ def explained(
     fields: Sequence[str] | None = None,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
-    from delegate.delegate import delivered
+    from delegate.delegate import delivered, empty_result, last_activity
     from delegate.prompts.render import render_delivery
 
     ready = [
@@ -509,6 +514,13 @@ def explained(
         for task in tasks
         if task.status not in UNSETTLED or task.stall_at is not None
     ]
+    empty: dict[str, str] = {
+        task.id: say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s))
+        if (latest := last_activity(ctx.store.task_events(task))) is not None
+        else say(ctx, PromptKey.ACTIVITY_NONE)
+        for task in ready
+        if empty_result(ctx.store, task)
+    }
     parts = [
         render_delivery(
             ready,
@@ -517,6 +529,7 @@ def explained(
             prompts_dir=ctx.config.prompts_dir,
             refer=refer,
             fields=fields,
+            empty=empty,
         )
     ]
     for task in ready:

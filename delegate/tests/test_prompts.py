@@ -275,3 +275,48 @@ def test_a_result_with_an_earlier_report_carries_the_notice_and_its_next() -> No
         [finished("a005", "ok")], budget_bytes=1000, audience_harness=None, prompts_dir=None
     )
     assert "messages=-3" not in plain
+
+
+def test_a_settled_task_without_a_final_message_says_so_with_its_last_activity() -> None:
+    task = finished("a41c", None)
+    text = render_results(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        empty={"a41c": "search: scanning (4m ago)"},
+    )
+    assert text == (
+        "Delegated task a41c (t) in child thread b7e2 (0 tokens, $0.0000, wall=0.0s) "
+        "[completed] finished without a final message. "
+        "Last activity: search: scanning (4m ago). "
+        "Read its recent messages with dg status a41c --messages=-3:"
+    )
+    bare = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    assert "finished without a final message" not in bare
+
+
+def test_an_empty_result_without_recorded_activity_names_none() -> None:
+    task = finished("a41c", None)
+    text = render_results(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        empty={"a41c": "none recorded"},
+    )
+    assert "Last activity: none recorded." in text
+
+
+def test_an_empty_result_waited_with_fields_keeps_the_pointer() -> None:
+    task = finished("a41c", None)
+    text = render_results(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        fields=("verdict",),
+        empty={"a41c": "none recorded"},
+    )
+    assert "finished without a final message" not in text
+    assert "Use dg status a41c to read the result." in text
