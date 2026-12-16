@@ -431,3 +431,60 @@ def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -
     assert targets["boxed"]["ready"] is False
     assert error_line in (targets["boxed"]["reason"] or "")
     assert targets["boxed"]["next"] == "dg doctor boxed"
+
+
+def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None:
+    import asyncio
+    import time
+    from typing import Any, cast
+
+    from delegate import registry
+    from delegate.config import load_config
+    from delegate.delegate import probe_targets_readiness
+    from delegate.routes.base import Route, RouteEnv
+
+    class SlowRoute(Route):
+        async def health(self) -> None:
+            await asyncio.sleep(1.0)
+
+        def env(self, target: Any) -> RouteEnv:
+            return RouteEnv()
+
+    add_config(
+        world,
+        '[targets.slowroute]\nharness = "fake"\nroute = "slow"\nmodel = "scripted"\n'
+        '[targets.slowbox]\nharness = "fake"\nmodel = "scripted"\nmode = "auto"\n',
+    )
+    config = load_config(environ=world.env)
+    harnesses = registry.harnesses(world.env)
+    worker = harnesses["fake"].worker
+    original_probe = worker.sandbox_probe
+
+    def slow_probe(platform: str, environ: Any, timeout_s: float) -> str | None:
+        time.sleep(0.2)
+        return None
+
+    cast(Any, worker).sandbox_probe = slow_probe
+    try:
+        routes = {**registry.routes(config, world.env), "slow": SlowRoute()}
+        result = asyncio.run(
+            probe_targets_readiness(
+                [
+                    (config.targets["slowroute"], "auto"),
+                    (config.targets["slowbox"], "auto"),
+                ],
+                config,
+                harnesses,
+                routes,
+                world.env,
+                timeout_s=0.05,
+            )
+        )
+    finally:
+        cast(Any, worker).sandbox_probe = original_probe
+    assert result["slowroute"].ready is False
+    assert result["slowroute"].reason == "timeout"
+    assert result["slowroute"].next == "dg doctor slowroute"
+    assert result["slowbox"].ready is False
+    assert result["slowbox"].reason == "timeout"
+    assert result["slowbox"].next == "dg doctor slowbox"

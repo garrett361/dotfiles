@@ -1789,7 +1789,7 @@ async def probe_sandbox(
             asyncio.to_thread(worker.sandbox_probe, sys.platform, environ, timeout_s),
             timeout_s,
         )
-    except TimeoutError:
+    except (TimeoutError, subprocess.TimeoutExpired):
         return DoctorSandbox(state="error", detail="timeout")
     except (OSError, subprocess.SubprocessError) as error:
         return DoctorSandbox(state="error", detail=type(error).__name__)
@@ -1839,19 +1839,18 @@ async def probe_targets_readiness(
             )
     results: dict[str, TargetReadiness] = {}
     for target, mode in targets:
-        doctor_next = render(
-            PromptKey.NEXT_DOCTOR_TARGET,
-            audience_harness=None,
-            prompts_dir=config.prompts_dir,
-            target=target.name,
-        )
         route = route_tasks[target.route].result()
         if route.state != "ok":
-            if route.detail == "timeout":
+            if route.state == "error" and route.detail == "timeout":
                 results[target.name] = TargetReadiness(
                     ready=False,
                     reason="timeout",
-                    next=doctor_next,
+                    next=render(
+                        PromptKey.NEXT_DOCTOR_TARGET,
+                        audience_harness=None,
+                        prompts_dir=config.prompts_dir,
+                        target=target.name,
+                    ),
                 )
             else:
                 reason = (
@@ -1868,17 +1867,16 @@ async def probe_targets_readiness(
         if mode != "full-access" and target.harness in sandbox_tasks:
             sandbox = sandbox_tasks[target.harness].result()
             if sandbox.state == "error":
-                reason = (
-                    "timeout"
-                    if sandbox.detail == "timeout"
-                    else f"sandbox:{sandbox.detail}"
-                    if sandbox.detail
-                    else "sandbox:error"
-                )
+                reason = "timeout" if sandbox.detail == "timeout" else f"sandbox:{sandbox.detail}"
                 results[target.name] = TargetReadiness(
                     ready=False,
                     reason=reason,
-                    next=doctor_next,
+                    next=render(
+                        PromptKey.NEXT_DOCTOR_TARGET,
+                        audience_harness=None,
+                        prompts_dir=config.prompts_dir,
+                        target=target.name,
+                    ),
                 )
                 continue
         results[target.name] = TargetReadiness(ready=True)
