@@ -474,6 +474,14 @@ class Store:
             raise NotFound(thread_id)
         return max(tasks, key=lambda task: task.created)
 
+    def delegated_running(self, thread_id: ThreadId) -> tuple[Task, ...]:
+        """The not-yet-settled tasks in threads whose owner delegated from this thread."""
+        return tuple(
+            task
+            for task in self.active_tasks()
+            if self.thread(task.thread_id).owner.parent_thread == thread_id
+        )
+
     def append_event(
         self, thread_id: ThreadId, event: Event, task_id: TaskId | None = None
     ) -> None:

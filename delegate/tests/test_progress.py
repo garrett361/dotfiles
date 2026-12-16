@@ -77,6 +77,39 @@ def test_stall_reaches_push_wait_status_and_group(world: World) -> None:
     assert world.task(task_id).stall_at is None
 
 
+@pytest.mark.slow
+def test_a_stall_notice_names_the_delegated_task_the_worker_waits_on(world: World) -> None:
+    import shlex
+    import sys
+
+    world.configure("stall_s = 2")
+    owner = world.orchestrator()
+    inner = (
+        f"echo '@sleep 30' | {shlex.quote(sys.executable)} -m delegate "
+        "delegate fake --title child --json"
+    )
+    overseer = owner.delegate(f"@shell {inner}\n@say waiting\n@sleep 25", "--max-depth", "2")
+    thread = world.task(overseer).thread_id
+    world.until(
+        lambda: any(
+            task.thread_id != thread
+            and world.store.thread(task.thread_id).owner.parent_thread == thread
+            for task in world.store.tasks().tasks
+        )
+    )
+    child = next(
+        task.id
+        for task in world.store.tasks().tasks
+        if task.thread_id != thread
+        and world.store.thread(task.thread_id).owner.parent_thread == thread
+    )
+    world.until(lambda: world.task(overseer).stall_at is not None)
+    notice = owner.wait_inbox(1)[0]
+    assert f"waiting on {child}, active" in notice["text"]
+    waited = owner.dg("wait", overseer)
+    assert f"waiting on {child}, active" in waited.json["text"]
+
+
 def test_stall_receipts_do_not_accumulate_in_question_history() -> None:
     state, _ = step(TURN, TurnStarted(turn_id="t1"), replace(CAPS, now=1))
     for interval in range(1, 21):

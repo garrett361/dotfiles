@@ -3,7 +3,7 @@
 import json
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import assert_never
@@ -302,6 +302,40 @@ def duration_text(seconds: float) -> str:
     return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m"
 
 
+def waiting_clause(
+    task: Task,
+    waiting: Callable[[Task], Sequence[Task]] | None,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    """What the silence notice appends when the worker is blocked on its own delegated tasks."""
+    if waiting is None:
+        return ""
+    running = waiting(task)
+    if not running:
+        return ""
+    names = "; ".join(
+        fill(
+            PromptKey.STALL_WAITING_TASK,
+            {"task_id": child.id, "age": duration_text(time.time() - active_at(child))},
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
+        for child in running
+    )
+    return fill(
+        PromptKey.STALL_WAITING,
+        {"tasks": names},
+        audience_harness=audience_harness,
+        prompts_dir=prompts_dir,
+    )
+
+
+def active_at(task: Task) -> float:
+    return task.last_event_at if task.last_event_at is not None else task.created
+
+
 def render_delivery(
     tasks: Sequence[Task],
     *,
@@ -311,6 +345,7 @@ def render_delivery(
     refer: bool = True,
     fields: Sequence[str] | None = None,
     empty: Mapping[str, str] | None = None,
+    waiting: Callable[[Task], Sequence[Task]] | None = None,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
     stalls = [
@@ -319,6 +354,9 @@ def render_delivery(
             {
                 "task_id": task.id,
                 "duration": duration_text(time.time() - task.last_event_at),
+                "waiting": waiting_clause(
+                    task, waiting, audience_harness=audience_harness, prompts_dir=prompts_dir
+                ),
             },
             audience_harness=audience_harness,
             prompts_dir=prompts_dir,

@@ -530,6 +530,7 @@ def explained(
             refer=refer,
             fields=fields,
             empty=empty,
+            waiting=lambda task: ctx.store.delegated_running(task.thread_id),
         )
     ]
     for task in ready:

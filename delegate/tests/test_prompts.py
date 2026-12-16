@@ -16,6 +16,7 @@ from delegate.prompts.render import (
     TemplateError,
     render,
     render_brief,
+    render_delivery,
     render_error,
     render_help,
     render_issue,
@@ -320,3 +321,46 @@ def test_an_empty_result_waited_with_fields_keeps_the_pointer() -> None:
     )
     assert "finished without a final message" not in text
     assert "Use dg status a41c to read the result." in text
+
+
+def stalled(task_id: str) -> Task:
+    task = new_task(
+        task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
+    )
+    return replace(task, status="running", stall_at=40.0, last_event_at=1.0)
+
+
+def test_a_stall_notice_names_the_delegated_tasks_the_worker_waits_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    monkeypatch.setattr(time, "time", lambda: 61.0)
+    task = stalled("9ab5")
+    child = replace(stalled("c31d"), stall_at=None, last_event_at=57.0)
+    text = render_delivery(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        waiting=lambda blocked: (child,) if blocked is task else (),
+    )
+    assert "has been silent 1m, waiting on c31d, active 4s ago." in text
+    assert "The worker is still running." in text
+
+
+def test_a_stalled_task_without_delegated_work_keeps_the_plain_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    monkeypatch.setattr(time, "time", lambda: 61.0)
+    text = render_delivery(
+        [stalled("9ab5")],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        waiting=lambda task: (),
+    )
+    assert "has been silent 1m. The worker is still running." in text
+    assert "waiting on" not in text

@@ -15,6 +15,8 @@ class PromptKey(StrEnum):
     SKILLS = "skills"
     SETUP = "setup"
     STALL = "stall"
+    STALL_WAITING = "stall_waiting"
+    STALL_WAITING_TASK = "stall_waiting_task"
     SILENT = "silent"
     ACTIVITY = "activity"
     ACTIVITY_NONE = "activity_none"
@@ -137,7 +139,9 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.BACKGROUND_COMPLETED: frozenset({"exit", "command", "output"}),
     PromptKey.SKILLS: frozenset({"source", "destinations", "settings", "action"}),
     PromptKey.SETUP: frozenset(),
-    PromptKey.STALL: frozenset({"task_id", "duration"}),
+    PromptKey.STALL: frozenset({"task_id", "duration", "waiting"}),
+    PromptKey.STALL_WAITING: frozenset({"tasks"}),
+    PromptKey.STALL_WAITING_TASK: frozenset({"task_id", "age"}),
     PromptKey.SILENT: frozenset({"duration"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),
     PromptKey.ACTIVITY_NONE: frozenset(),
