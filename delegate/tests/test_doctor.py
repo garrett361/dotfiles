@@ -6,7 +6,7 @@ import pytest
 from conftest import World
 
 from delegate.harnesses.claude import parse_auth_status
-from delegate.harnesses.codex import CodexWorker, parse_login_status
+from delegate.harnesses.codex import parse_login_status
 
 CLAUDE_LOGGED_IN = """{
   "loggedIn": true,
@@ -52,12 +52,6 @@ def test_codex_login_status_parses_the_recorded_output() -> None:
     assert parse_login_status("") == "unknown"
 
 
-def test_codex_needs_bwrap_on_linux() -> None:
-    worker = CodexWorker()
-    assert worker.sandbox_requirements("linux") == ("bwrap",)
-    assert worker.sandbox_requirements("darwin") == ()
-
-
 def test_a_route_login_follows_its_key_variable() -> None:
     from delegate.harnesses.agy import AgyWorker
     from delegate.harnesses.prime_agent import PrimeAgentWorker
@@ -88,7 +82,12 @@ def write_claude(path: Path, status: str) -> None:
     path.chmod(0o755)
 
 
-def write_codex(path: Path, status: str) -> None:
+def write_codex(path: Path, status: str, sandbox_error: str | None = None) -> None:
+    sandbox_block = (
+        f"    sys.stderr.write({sandbox_error!r})\n    raise SystemExit(1)\n"
+        if sandbox_error is not None
+        else "    raise SystemExit(0)\n"
+    )
     path.write_text(
         f"#!{sys.executable}\n"
         "import sys\n"
@@ -97,6 +96,8 @@ def write_codex(path: Path, status: str) -> None:
         "elif sys.argv[1:3] == ['login', 'status']:\n"
         f"    sys.stderr.write({status!r})\n"
         "    raise SystemExit(0)\n"
+        "elif sys.argv[1:4] == ['sandbox', '--', 'true']:\n"
+        f"{sandbox_block}"
         "raise SystemExit(2)\n"
     )
     path.chmod(0o755)
@@ -312,3 +313,181 @@ def test_doctor_lists_installed_harnesses_without_a_target(world: World) -> None
     rows = {row["harness"]: row for row in ran.json["harnesses"]}
     assert rows["claude"]["binary"] == str(bindir / "claude")
     assert rows["claude"]["version"] == "9.9.9"
+
+
+@pytest.mark.linux
+def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: World) -> None:
+    error_line = "bwrap: Failed to make / slave: Permission denied"
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error=f"{error_line}\nsecond line\n")
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    add_config(
+        world,
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n'
+        '[targets.unboxed]\nharness = "codex"\nmodel = "gpt"\nmode = "full-access"\n',
+    )
+    orchestrator = world.orchestrator()
+    doc = orchestrator.dg("doctor")
+    assert doc.code == 1, doc
+    doc_targets = {target["name"]: target for target in doc.json["targets"]}
+    assert doc_targets["boxed"]["ready"] is False
+    assert doc_targets["boxed"]["status"] == "sandbox"
+    assert doc_targets["boxed"]["sandbox"]["state"] == "error"
+    assert doc_targets["boxed"]["sandbox"]["detail"] == error_line
+    assert doc_targets["boxed"]["next"] != "dg config check"
+    assert 'mode = "full-access"' in doc_targets["boxed"]["next"]
+    assert doc.json["next"] == doc_targets["boxed"]["next"]
+    assert doc_targets["unboxed"]["ready"] is True
+
+    caps = orchestrator.dg("capabilities")
+    assert caps.code == 0, caps
+    caps_targets = {target["name"]: target for target in caps.json["targets"]}
+    assert caps_targets["boxed"]["ready"] is False
+    assert error_line in caps_targets["boxed"]["reason"]
+    assert caps_targets["boxed"]["next"] == "dg doctor boxed"
+    assert caps_targets["unboxed"]["ready"] is True
+    assert caps_targets["unboxed"]["reason"] is None
+    assert caps_targets["unboxed"]["next"] is None
+
+
+def test_capabilities_reports_down_route_and_ready_target(world: World) -> None:
+    sessions = world.root / "sessions"
+    world.env["EXAMPLE_API_KEY"] = ROUTE_KEY
+    add_config(
+        world,
+        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
+        f'options = {{ sessions = "{sessions}" }}\n',
+    )
+    orchestrator = world.orchestrator()
+    caps = orchestrator.dg("capabilities")
+    assert caps.code == 0, caps
+    targets = {target["name"]: target for target in caps.json["targets"]}
+    assert targets["fake"]["ready"] is True
+    assert targets["fake"]["reason"] is None
+    assert targets["fake"]["next"] is None
+    assert targets["down"]["ready"] is False
+    assert targets["down"]["reason"] == "route:down"
+    assert targets["down"]["next"] == "dg route start gt"
+
+
+@pytest.mark.linux
+def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from delegate import registry
+    from delegate.config import load_config
+    from delegate.delegate import Services
+    from delegate.mcp_server import Tools
+    from delegate.model import Owner
+    from delegate.store import Store
+    from delegate.types import ProcRef
+
+    error_line = "bwrap: Failed to make / slave: Permission denied"
+    sessions = world.root / "sessions"
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error=f"{error_line}\n")
+    env = {
+        **world.env,
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "DG_FAKE": "codex",
+        "EXAMPLE_API_KEY": ROUTE_KEY,
+    }
+    add_config(
+        world,
+        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
+        f'options = {{ sessions = "{sessions}" }}\n'
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n',
+    )
+    config = load_config(environ=env)
+    services = Services(
+        config=config,
+        store=Store(Path(env["DG_STATE_DIR"])),
+        harnesses=registry.harnesses(env),
+        routes=registry.routes(config, env),
+        spawn=lambda _: True,
+        environ=env,
+    )
+    owner = Owner(
+        proc=ProcRef(pid=1, start_key="k", started=0.0, pgid=1, host="localhost"),
+        harness="fake",
+        parent_thread=None,
+        session="s",
+    )
+    ctx: Any = SimpleNamespace(request_context=SimpleNamespace(meta=None))
+    result = asyncio.run(Tools(services, owner).capabilities(cast(Any, ctx)))
+    targets = {target["name"]: target for target in result["targets"]}
+    assert targets["fake"]["ready"] is True
+    assert targets["down"]["ready"] is False
+    assert targets["down"]["reason"] == "route:down"
+    assert targets["down"]["next"] == "dg route start gt"
+    assert targets["boxed"]["ready"] is False
+    assert error_line in (targets["boxed"]["reason"] or "")
+    assert targets["boxed"]["next"] == "dg doctor boxed"
+
+
+def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None:
+    import asyncio
+    import time
+    from collections.abc import Mapping
+    from typing import Any, cast
+
+    from delegate import registry
+    from delegate.config import Target, load_config
+    from delegate.delegate import probe_targets_readiness
+    from delegate.routes.base import Route, RouteEnv
+
+    class SlowRoute(Route):
+        async def health(self) -> None:
+            await asyncio.sleep(1.0)
+
+        def env(self, target: Target) -> RouteEnv:
+            return RouteEnv()
+
+    add_config(
+        world,
+        '[routes.slow]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
+        '[targets.slowroute]\nharness = "fake"\nroute = "slow"\nmodel = "scripted"\n'
+        '[targets.slowbox]\nharness = "fake"\nmodel = "scripted"\nmode = "auto"\n',
+    )
+    config = load_config(environ=world.env)
+    harnesses = registry.harnesses(world.env)
+    worker = harnesses["fake"].worker
+    original_probe = worker.sandbox_probe
+
+    def slow_probe(platform: str, environ: Mapping[str, str], timeout_s: float) -> str | None:
+        time.sleep(0.2)
+        return None
+
+    cast(Any, worker).sandbox_probe = slow_probe
+    try:
+        routes = {**registry.routes(config, world.env), "slow": SlowRoute()}
+        result = asyncio.run(
+            probe_targets_readiness(
+                [
+                    (config.targets["slowroute"], "auto"),
+                    (config.targets["slowbox"], "auto"),
+                ],
+                config,
+                harnesses,
+                routes,
+                world.env,
+                timeout_s=0.05,
+            )
+        )
+    finally:
+        cast(Any, worker).sandbox_probe = original_probe
+    assert result["slowroute"].ready is False
+    assert result["slowroute"].reason == "timeout"
+    assert result["slowroute"].next == "dg doctor slowroute"
+    assert result["slowbox"].ready is False
+    assert result["slowbox"].reason == "timeout"
+    assert result["slowbox"].next == "dg doctor slowbox"

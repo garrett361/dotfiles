@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
     from delegate.config import Config, ConfigIssue, RouteConfig, Target
-    from delegate.delegate import Bucket, Services
+    from delegate.delegate import Bucket, DoctorRoute, DoctorSandbox, Services
     from delegate.harnesses.base import Harness, Harnesses, WorkerRole
     from delegate.machine import Sent
     from delegate.model import Owner, Task, Thread, WatchItem
@@ -43,7 +43,6 @@ SUPERVISE = "supervise"
 ROLES = ("implementation", "research", "review", "design", "test", "general")
 VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once", "deny": "deny"}
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-DOCTOR_PROBE_TIMEOUT_S = 15.0
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = range(6)
 USAGE_KINDS = (
     "bad_arguments",
@@ -111,21 +110,6 @@ class DoctorBinary:
     path: str | None
     version: str
     state: str
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class DoctorRoute:
-    name: str
-    state: str
-    detail: str
-    next: str
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class DoctorSandbox:
-    state: str
-    binaries: tuple[str, ...]
-    missing: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -613,6 +597,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         may_request_approval,
         orchestrator_caps,
         parent_modes,
+        probe_targets_readiness,
         resolve_effort,
         target_efforts,
     )
@@ -648,9 +633,32 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         }
     issues = list(config_issues(ctx.config, ctx.harnesses))
     route_map = registry.routes(ctx.config, ctx.environ)
+    parent_thread = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
+    resolved_targets = [
+        (
+            target,
+            effective_mode(
+                target,
+                ctx.harnesses,
+                limits=ctx.config.limits,
+                owner=owner,
+                parent=parent_thread,
+            ),
+        )
+        for target in available_targets(ctx.config, ctx.harnesses)
+    ]
+    readiness_map = run(
+        probe_targets_readiness(
+            resolved_targets,
+            ctx.config,
+            ctx.harnesses,
+            route_map,
+            ctx.environ,
+        )
+    )
     targets = []
     target_lines: list[str] = []
-    for target in available_targets(ctx.config, ctx.harnesses):
+    for target, resolved_mode in resolved_targets:
         effort_error: str | None = None
         try:
             accepted = target_efforts(target, ctx.harnesses, route_map)
@@ -675,13 +683,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                             detail=f"{target.effort} not in {checked.fields['accepted']}",
                         )
                     )
-        resolved_mode = effective_mode(
-            target,
-            ctx.harnesses,
-            limits=ctx.config.limits,
-            owner=owner,
-            parent=parent,
-        )
+        readiness = readiness_map[target.name]
         targets.append(
             {
                 "name": target.name,
@@ -691,6 +693,9 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "mode": target.mode,
                 "mode_limit": target.mode_limit,
                 "effective_mode": resolved_mode,
+                "ready": readiness.ready,
+                "reason": readiness.reason,
+                "next": readiness.next,
                 "can_resume": ctx.harnesses[target.harness]
                 .worker.capabilities(ctx.harnesses[target.harness].version())
                 .can_resume,
@@ -702,7 +707,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                     ctx.harnesses,
                     limits=ctx.config.limits,
                     owner=owner,
-                    parent=parent,
+                    parent=parent_thread,
                 ),
                 "effort": target.effort,
                 "accepted_efforts": None if accepted is None else list(accepted),
@@ -721,6 +726,12 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             parts.append(f"efforts={','.join(str(v) for v in accepted)}")
         elif effort_error is not None:
             parts.append(f"effort_error={effort_error}")
+        if not readiness.ready:
+            parts.append("ready=False")
+            if readiness.reason:
+                parts.append(f"reason={readiness.reason}")
+            if readiness.next:
+                parts.append(f"next={readiness.next}")
         if target.note:
             parts.append(target.note)
         target_lines.append("  " + "  ".join(parts))
@@ -1702,7 +1713,13 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
     from delegate import registry
     from delegate.config import NATIVE_ROUTE
-    from delegate.delegate import config_issues
+    from delegate.delegate import (
+        DOCTOR_PROBE_TIMEOUT_S,
+        config_issues,
+        effective_mode,
+        probe_route,
+        probe_sandbox,
+    )
     from delegate.env import probe_env
     from delegate.prompts.render import render, render_issue
     from delegate.routes.base import RouteDown, RouteEnv
@@ -1781,59 +1798,6 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         except Exception:
             return "unknown"
 
-    async def route_probe(
-        name: str, route: Route | None, configured: RouteConfig | None
-    ) -> DoctorRoute:
-        if route is None:
-            return DoctorRoute(name=name, state="unknown", detail="", next="")
-        key_env = configured.key_env if configured is not None else None
-        if configured is not None and configured.kind == "gemini-translator" and key_env is None:
-            return DoctorRoute(name=name, state="missing", detail="key_env", next=next_config)
-        if key_env is not None and not ctx.environ.get(key_env):
-            return DoctorRoute(name=name, state="missing", detail=key_env, next=next_config)
-        try:
-            await asyncio.wait_for(route.health(), DOCTOR_PROBE_TIMEOUT_S)
-        except RouteDown:
-            started = render(
-                PromptKey.NEXT_DOCTOR_ROUTE,
-                audience_harness=None,
-                prompts_dir=prompts_dir,
-                route=name,
-            )
-            return DoctorRoute(name=name, state="down", detail="", next=started)
-        except Exception as error:
-            return DoctorRoute(
-                name=name, state="error", detail=type(error).__name__, next=next_config
-            )
-        return DoctorRoute(name=name, state="ok", detail="", next="")
-
-    async def sandbox_probe(worker: WorkerRole | None) -> DoctorSandbox:
-        if worker is None:
-            return DoctorSandbox(state="unknown", binaries=(), missing=())
-        try:
-            requirements = worker.sandbox_requirements(sys.platform)
-        except Exception:
-            return DoctorSandbox(state="unknown", binaries=(), missing=())
-        if not requirements:
-            return DoctorSandbox(state="ok", binaries=(), missing=())
-
-        def resolve() -> tuple[str, ...]:
-            return tuple(
-                binary
-                for binary in requirements
-                if shutil.which(binary, path=ctx.environ.get("PATH")) is None
-            )
-
-        try:
-            missing = await asyncio.wait_for(asyncio.to_thread(resolve), DOCTOR_PROBE_TIMEOUT_S)
-        except Exception:
-            return DoctorSandbox(state="unknown", binaries=tuple(requirements), missing=())
-        return DoctorSandbox(
-            state="missing" if missing else "ok",
-            binaries=tuple(requirements),
-            missing=missing,
-        )
-
     def credential_rows(
         worker: WorkerRole | None,
         target: Target | None,
@@ -1877,8 +1841,8 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return f"{text} detail={route.detail}" if route.detail else text
 
     def sandbox_text(sandbox: DoctorSandbox) -> str:
-        binaries = ", ".join(sandbox.binaries) or "-"
-        return f"state={sandbox.state} binaries={binaries}"
+        text = f"state={sandbox.state}"
+        return f"{text} detail={sandbox.detail}" if sandbox.detail else text
 
     def target_row(
         name: str,
@@ -1908,13 +1872,23 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 problems.append("binary")
             if route.state != "ok":
                 problems.append("route")
-            if sandbox.state == "missing":
+            if sandbox.state == "error":
                 problems.append("sandbox")
             if login == "logged_out" and target.route == NATIVE_ROUTE:
                 problems.append("login")
         status = problems[0] if problems else "ready"
         ready = not problems
-        next_hint = route.next or ("" if ready else next_config)
+        if route.next:
+            next_hint = route.next
+        elif problems == ["sandbox"]:
+            next_hint = render(
+                PromptKey.DOCTOR_SANDBOX_REMEDY,
+                audience_harness=None,
+                prompts_dir=prompts_dir,
+                target=name,
+            )
+        else:
+            next_hint = "" if ready else next_config
         harness_name = target.harness if target is not None else None
         row = {
             "name": name,
@@ -1966,8 +1940,30 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                     configured.key_env if configured is not None else None,
                 )
             )
-            route_task = group.create_task(route_probe(route_name, route, configured))
-            sandbox_task = group.create_task(sandbox_probe(worker))
+            route_task = group.create_task(
+                probe_route(
+                    route_name,
+                    route,
+                    configured,
+                    ctx.environ,
+                    prompts_dir=prompts_dir,
+                )
+            )
+            sandbox_task = group.create_task(
+                probe_sandbox(
+                    worker,
+                    ctx.environ,
+                    mode=effective_mode(
+                        target,
+                        ctx.harnesses,
+                        limits=ctx.config.limits,
+                        owner=None,
+                        parent=None,
+                    )
+                    if target is not None and harness is not None
+                    else None,
+                )
+            )
         binary = binary_task.result()
         login = login_task.result()
         route_result = route_task.result()
@@ -2030,13 +2026,17 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
         for row in harness_rows
     ]
-    route_next = next(
-        (str(row["next"]) for row in targets if row["status"] == "route" and row["next"]),
+    problem_next = next(
+        (
+            str(row["next"])
+            for row in targets
+            if row["status"] in ("route", "sandbox") and row["next"]
+        ),
         "",
     )
     ready = [str(row["name"]) for row in targets if row["ready"]]
-    if route_next:
-        after = route_next
+    if problem_next:
+        after = problem_next
     elif any(not row["ready"] for row in targets):
         after = next_config
     elif ready:

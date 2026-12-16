@@ -32,6 +32,7 @@ from delegate.delegate import (
     orchestrator_caps,
     outstanding,
     parent_modes,
+    probe_targets_readiness,
     send,
     status,
     target_efforts,
@@ -158,6 +159,9 @@ class TargetResult(TypedDict):
     mode: RuntimeMode | None
     effectiveMode: RuntimeMode | None
     modeLimit: RuntimeMode
+    ready: bool
+    reason: str | None
+    next: str | None
     effort: Effort | None
     acceptedEfforts: tuple[Effort, ...] | None
     note: str
@@ -530,8 +534,29 @@ class Tools:
             else None,
         )
         issues = list(config_issues(config, services.harnesses))
+        parent_thread = services.store.thread(owner.parent_thread) if owner.parent_thread else None
+        resolved_targets = [
+            (
+                target,
+                effective_mode(
+                    target,
+                    services.harnesses,
+                    limits=config.limits,
+                    owner=owner,
+                    parent=parent_thread,
+                ),
+            )
+            for target in available_targets(config, services.harnesses)
+        ]
+        readiness_map = await probe_targets_readiness(
+            resolved_targets,
+            config,
+            services.harnesses,
+            services.routes,
+            services.environ,
+        )
         targets = []
-        for target in available_targets(config, services.harnesses):
+        for target, resolved_mode in resolved_targets:
             try:
                 accepted = await asyncio.to_thread(
                     target_efforts, target, services.harnesses, services.routes
@@ -545,6 +570,7 @@ class Tools:
                         detail=error.detail,
                     )
                 )
+            readiness = readiness_map[target.name]
             targets.append(
                 TargetResult(
                     name=target.name,
@@ -552,13 +578,7 @@ class Tools:
                     model=target.model,
                     route=target.route,
                     mode=target.mode,
-                    effectiveMode=effective_mode(
-                        target,
-                        services.harnesses,
-                        limits=config.limits,
-                        owner=owner,
-                        parent=parent,
-                    ),
+                    effectiveMode=resolved_mode,
                     canResume=services.harnesses[target.harness]
                     .worker.capabilities(services.harnesses[target.harness].version())
                     .can_resume,
@@ -570,9 +590,12 @@ class Tools:
                         services.harnesses,
                         limits=config.limits,
                         owner=owner,
-                        parent=parent,
+                        parent=parent_thread,
                     ),
                     modeLimit=target.mode_limit,
+                    ready=readiness.ready,
+                    reason=readiness.reason,
+                    next=readiness.next,
                     effort=target.effort,
                     acceptedEfforts=accepted,
                     note=target.note,

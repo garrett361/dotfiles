@@ -157,9 +157,11 @@ class WorkerRole(ABC):
         """Whether the worker would authenticate locally, where the harness can tell."""
         return "unknown"
 
-    def sandbox_requirements(self, platform: str) -> tuple[str, ...]:
-        """Binaries the sandbox needs on platform, beyond the harness binary."""
-        return ()
+    def sandbox_probe(
+        self, platform: str, environ: Mapping[str, str], timeout_s: float
+    ) -> str | None:
+        """Run a sandbox smoke check on platform, returning the first error line or None."""
+        return None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
