@@ -74,3 +74,22 @@ def test_a_wait_after_a_push_keeps_the_result_marked_pushed() -> None:
     )
     assert after.task.delivery == "pushed"
     assert effects == (Notify(calls=(CallId("c1"),), task=pushed),)
+
+
+@pytest.mark.slow
+def test_cancel_preserves_fifo_and_settled_predecessor(world: World) -> None:
+    owner = world.orchestrator()
+    first = owner.delegate("@gate")
+    world.started(first)
+    second, third = [
+        owner.dg("send", first, input=text).json["task_id"]
+        for text in ("@gate\n@say second", "@say third")
+    ]
+    assert len({first, second, third}) == 3
+    assert owner.dg("cancel", first).code == 0
+    world.started(second)
+    assert owner.dg("cancel", first).code == 0
+    assert world.task(third).status == "starting"
+    world.gate(second)
+    assert world.settled(second).result == "second"
+    assert world.settled(third).result == "third"

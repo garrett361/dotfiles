@@ -646,7 +646,6 @@ class Turn:
     def __init__(self, turn_id: str) -> None:
         self.id = turn_id
         self.owed = {turn_id}
-        self.steers: dict[str, str] = {}
         self.background: set[str] = set()
         self.held: ResultFrame | None = None
         self.stop: Stop | None = None
@@ -769,8 +768,8 @@ class ClaudeSteering(Steering):
         self.session = session
 
     @override
-    async def steer(self, text: str) -> None:
-        await self.session.steer(text)
+    async def steer_turn(self, turn_id: str, text: str) -> None:
+        await self.session.steer_turn(turn_id, text)
 
 
 class ClaudeSession(Session):
@@ -866,23 +865,26 @@ class ClaudeSession(Session):
         await self.emit(TurnStarted(turn_id=turn.id))
         await self.send(content(text), turn.id)
 
-    async def steer(self, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> None:
         """Join the running turn with priority next; a steer refused at once is steer_rejected."""
         turn = self.current()
-        if turn is None:
+        if turn is None or turn.id != turn_id or self.replies:
             raise HarnessError("steer_rejected")
         message_id = new_id()
         ack: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self.acks[message_id] = ack
         turn.owed.add(message_id)
-        turn.steers[message_id] = text
         try:
             await self.send(text, message_id, priority="next")
             state = await asyncio.wait_for(ack, ACK_TIMEOUT_S)
-        except TimeoutError:
-            return
+        except TimeoutError as error:
+            raise HarnessError("steer_rejected") from error
         finally:
             self.acks.pop(message_id, None)
+            if not ack.done() or ack.cancelled():
+                turn.owed.discard(message_id)
+                if not turn.owed and turn.id in self.turns:
+                    await self.finish(turn, turn.held)
         if state in DROPPED:
             raise HarnessError("steer_rejected")
 
@@ -1060,7 +1062,6 @@ class ClaudeSession(Session):
             turn.blocked.pop(kind, None)
 
     async def on_lifecycle(self, frame: LifecycleFrame) -> None:
-        """A steer dropped after Claude queued it goes again as a plain message (T3 11344-11373)."""
         ack = self.acks.get(frame.command_uuid)
         if ack is not None and not ack.done():
             ack.set_result(frame.state)
@@ -1068,13 +1069,7 @@ class ClaudeSession(Session):
         if frame.state not in DROPPED or turn is None:
             return
         turn.owed.discard(frame.command_uuid)
-        text = turn.steers.pop(frame.command_uuid, None)
-        if text is not None and ack is None and turn.stop is None:
-            message_id = new_id()
-            turn.owed.add(message_id)
-            turn.steers[message_id] = text
-            await self.send(text, message_id)
-        elif not turn.owed:
+        if not turn.owed:
             await self.finish(turn, turn.held)
 
     def count(self, result: ResultFrame) -> None:

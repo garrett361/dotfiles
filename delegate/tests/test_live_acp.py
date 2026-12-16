@@ -102,7 +102,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
     second = sent.json["task_id"]
     steered = steer_after_tool(world, orchestrator, second)
     assert steered is not None and steered.code == 0, steered
-    assert steered.json["delivery"] == "steered"
+    assert steered.json["outcome"] == "steered"
     done = world.settled(second, TURN_S)
     assert done.status == "completed", done
     assert "STEERED" in said(world, second)
@@ -214,7 +214,7 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         brief = "Run the shell command `sleep 10`, then reply with the word DONE."
         third = orchestrator.dg("send", second, input=brief).json["task_id"]
         steered = steer_after_tool(world, orchestrator, third)
-        assert steered is not None and steered.json["delivery"] == "steered", steered
+        assert steered is not None and steered.json["outcome"] == "steered", steered
         finished = world.settled(third, TURN_S)
         assert finished.status == "completed", finished
         assert "STEERED" in said(world, third)

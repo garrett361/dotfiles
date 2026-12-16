@@ -899,10 +899,10 @@ class PromptSteering(Steering):
         self.session = session
 
     @override
-    async def steer(self, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> None:
         session = self.session
         turn = session.turn
-        if turn is None or turn.interrupted or session.pending:
+        if turn is None or turn.id != turn_id or turn.interrupted or session.pending:
             raise HarnessError("steer_rejected")
         session.send_prompt(turn, text)
 
@@ -916,11 +916,16 @@ class MethodSteering(Steering):
         self.accepted = accepted
 
     @override
-    async def steer(self, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> None:
         from acp.exceptions import RequestError
 
         session = self.session
-        if session.turn is None or session.turn.interrupted:
+        if (
+            session.turn is None
+            or session.turn.id != turn_id
+            or session.turn.interrupted
+            or session.pending
+        ):
             raise HarnessError("steer_rejected")
         if session.join(session.turn, text):
             return

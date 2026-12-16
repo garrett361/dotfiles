@@ -20,7 +20,9 @@ def test_claude_send_uses_no_id_wait(tmp_path: Path) -> None:
         store=Store(tmp_path),
         harnesses={"claude": ClaudeHarness(tmp_path)},
     )
-    result = reply_outcome(ctx, owner, Sent(delivery="steered", task_id=TaskId("abcd")))
+    result = reply_outcome(
+        ctx, owner, Sent(delivery="steer", outcome="steered", task_id=TaskId("abcd"))
+    )
     assert result.envelope["next"].strip() == "dg wait"
 
 

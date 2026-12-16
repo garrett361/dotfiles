@@ -285,7 +285,7 @@ async def drive_turns(world: World, task_id: str, count: int) -> str:
     path = socket_path(world.store.root, thread_id, world.env)
     current = task_id
     for _ in range(count):
-        sent = await call(path, SendRequest(text="next", mode="auto"))
+        sent = await call(path, SendRequest(task_id=TaskId(current), text="next", delivery="queue"))
         assert sent.sent is not None, sent
         current = sent.sent.task_id
         settled = await call(path, WaitRequest(task_id=TaskId(current)))

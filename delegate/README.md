@@ -95,7 +95,7 @@ dg answer <task_id>              # answer a pending question (text, --brief-file
 
 dg approve <task_id>             # approve from the user's terminal
 dg deny <task_id>                # deny from the user's terminal
-dg cancel [task_id]              # cancel work and nested delegates
+dg cancel [task_id]              # cancel one task, keeping queued follow-ups
 dg close [task_id]               # end a thread and stop its workers
 
 dg ls                            # thread tree and group digests
@@ -114,6 +114,8 @@ dg mcp                           # serve MCP tools over stdio
 `dg watch` follows a task's recorded events live from any shell, and its tmux pane keeps the final status and `dg status ID` pointer visible until dismissed.
 
 ## Examples
+
+Sends queue separate tasks in order. Steering joins only the named running turn and can be refused. Closing a thread cancels its queue.
 
 Delegate a task, steer it while it runs, and answer its question:
 

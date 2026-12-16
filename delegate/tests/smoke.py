@@ -40,7 +40,7 @@ def main() -> int:
         answered = orchestrator.dg("answer", asked, "--option", "yes")
         check("answer", answered.json["ok"], answered.json["task"]["status"])
         steered = orchestrator.dg("send", asked, "--mode", "steer", input="also check the tests")
-        check("steer", steered.json.get("delivery") == "steered", steered.json)
+        check("steer", steered.json.get("outcome") == "steered", steered.json)
         done = orchestrator.dg("wait", asked, "--timeout", "10")
         task = done.json["tasks"][0]
         result = (

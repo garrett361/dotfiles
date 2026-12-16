@@ -123,15 +123,18 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
     store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
 
     second = world.orchestrator()
-    sent = second.dg("send", task_id, input="also check")
+    refused = second.dg("send", task_id, "--mode", "steer", input="also check")
+    assert refused.json["error"]["kind"] == "no_running_turn"
+    assert store.thread(thread.id).owner.proc.pid == dead.pid
+    sent = second.dg("send", task_id, input="@say also check")
     assert sent.code == 0, sent
-    assert (sent.json["delivery"], sent.json["task_id"]) == ("steered", task_id)
+    assert (sent.json["outcome"], sent.json["task_id"] != task_id) == ("queued", True)
 
     world.gate(task_id)
     finished = world.settled(task_id)
     assert finished.status == "completed"
     assert "done" in (finished.result or "")
-    assert "also check" in (finished.result or "")
+    assert world.settled(sent.json["task_id"]).result == "also check"
     assert store.thread(thread.id).owner.proc.pid == second.proc.pid
 
 
@@ -177,7 +180,9 @@ def test_reply_rendering_is_shared() -> None:
     from delegate.machine import Sent
     from delegate.types import TaskId
 
-    envelope, text = answered(Sent(delivery="queued", task_id=TaskId("abcd")), "dg wait abcd")
+    envelope, text = answered(
+        Sent(delivery="queue", outcome="queued", task_id=TaskId("abcd")), "dg wait abcd"
+    )
     assert envelope["task_id"] == "abcd"
     assert text == "queued abcd\nnext: dg wait abcd"
 

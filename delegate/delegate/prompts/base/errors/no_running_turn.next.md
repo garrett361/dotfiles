@@ -1,1 +1,1 @@
-dg send {task_id} --mode auto
+dg send {task_id}

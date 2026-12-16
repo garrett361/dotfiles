@@ -47,13 +47,19 @@ def test_late_usage_is_owned_by_its_task() -> None:
 
     report = usage_report(100)
     state, _ = step(TURN, UsageUpdated(turn_id="t1", usage=report), CAPS)
-    state, _ = step(state, SendCmd(call=None, text="restart", mode="restart", now=2), CAPS)
     state, _ = step(state, TurnStarted(turn_id="t2"), CAPS)
     state, _ = step(state, TurnEnded(turn_id="t2", outcome="completed", usage=None), CAPS)
     first = state
     state, _ = step(
         state,
-        SendCmd(call=None, text="next", mode="queue", now=3, new_task_id=FOLLOW_UP.id),
+        SendCmd(
+            call="send",
+            task_id=state.task.id,
+            text="next",
+            delivery="queue",
+            now=3,
+            new_task_id=FOLLOW_UP.id,
+        ),
         CAPS,
     )
     state, _ = step(state, TurnStarted(turn_id="t3"), CAPS)
@@ -100,7 +106,7 @@ def test_unfinished_usage_is_incomplete_until_final(ending: str) -> None:
     state, _ = step(TURN, UsageUpdated(turn_id="t1", usage=usage), CAPS)
     event = {
         "deadline": Deadline(),
-        "cancel": CancelCmd(call=None),
+        "cancel": CancelCmd(call="cancel", task_id=state.task.id),
         "crash": HarnessFailed(kind="crashed"),
     }[ending]
     state, _ = step(state, event, CAPS)
@@ -167,7 +173,7 @@ def test_price_fetch_does_not_block_shell_input(
 
     from test_failure_paths import in_process
 
-    from delegate.machine import CancelCmd, initial_state
+    from delegate.machine import CloseCmd, initial_state
     from delegate.supervisor import Shell
     from delegate.types import CallId
 
@@ -186,7 +192,7 @@ def test_price_fetch_does_not_block_shell_input(
         async with asyncio.TaskGroup() as group:
             before = time.monotonic()
             shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
-            shell.inputs.put_nowait(CancelCmd(call=CallId("ready")))
+            shell.inputs.put_nowait(CloseCmd(call=CallId("ready")))
             shell.calls[CallId("ready")] = asyncio.get_running_loop().create_future()
             group.create_task(shell.run(initial_state(task)))
             try:
@@ -409,21 +415,29 @@ def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
     from test_live_usage import report
     from test_machine import CAPS
 
-    from delegate.machine import CancelCmd, SendCmd, ThreadState, step
+    from delegate.machine import CloseCmd, SendCmd, ThreadState, step
     from delegate.supervisor import Shell
     from delegate.types import TurnEnded, TurnStarted, UsageUpdated
 
     store, deps, task = in_process(world, "@say done", lambda: 1)
     state = ThreadState(phase="running", task=replace(task, status="running"), turn_id="t1")
     state, _ = step(state, UsageUpdated(turn_id="t1", usage=report(100)), CAPS)
-    state, _ = step(state, SendCmd(call=None, text="restart", mode="restart", now=2), CAPS)
     state, _ = step(state, TurnStarted(turn_id="t2"), CAPS)
     state, _ = step(state, TurnEnded(turn_id="t2", outcome="completed", usage=None), CAPS)
     store.save(state.task)
     store.append_event(task.thread_id, TurnStarted(turn_id="t1"), task.id)
     next_id = store.new_task_id()
     state, _ = step(
-        state, SendCmd(call=None, text="next", mode="queue", now=3, new_task_id=next_id), CAPS
+        state,
+        SendCmd(
+            call="send",
+            task_id=state.task.id,
+            text="next",
+            delivery="queue",
+            now=3,
+            new_task_id=next_id,
+        ),
+        CAPS,
     )
     state, _ = step(state, TurnStarted(turn_id="t3"), CAPS)
     store.save(state.task)
@@ -433,7 +447,7 @@ def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
             shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
             await shell.pricing
             shell.inputs.put_nowait(TurnEnded(turn_id="t1", outcome="completed", usage=report(90)))
-            shell.inputs.put_nowait(CancelCmd(call=None))
+            shell.inputs.put_nowait(CloseCmd(call="close"))
             await shell.run(state)
         assert store.task(task.id).usage.input_tokens == 90
         assert store.task(next_id).usage.input_tokens == 0

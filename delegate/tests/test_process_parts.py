@@ -142,18 +142,18 @@ def test_the_control_socket_is_owner_only_and_names_its_peer(tmp_path: Path) -> 
 
     async def handle(request: object, peer: int | None) -> Response:
         peers.append(peer)
-        return Response(sent=Sent(delivery="queued", task_id=TaskId("a41c")))
+        return Response(sent=Sent(delivery="queue", outcome="queued", task_id=TaskId("a41c")))
 
     async def scenario() -> Response:
         async with serve(path, handle):
             assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-            return await call(path, SendRequest(text="hi", mode="queue"))
+            return await call(path, SendRequest(task_id="a41c", text="hi", delivery="queue"))
 
     try:
         answer = asyncio.run(scenario())
     finally:
         runtime.rmdir()
-    assert answer.sent == Sent(delivery="queued", task_id=TaskId("a41c"))
+    assert answer.sent == Sent(delivery="queue", outcome="queued", task_id=TaskId("a41c"))
     assert peers == [os.getpid()]
     assert len(str(path)) < 104
 

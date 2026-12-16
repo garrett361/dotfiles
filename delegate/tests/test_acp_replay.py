@@ -204,7 +204,7 @@ def test_agy_full_access_answers_permission_itself(tmp_path: Path) -> None:
 
     async def join(session: Session, event: Event) -> None:
         if isinstance(event, ToolCall) and session.steering is not None:
-            await session.steering.steer(steer)
+            await session.steering.steer_turn(event.turn_id, steer)
 
     events = asyncio.run(replay(tmp_path, agy(tmp_path, "steer"), spec, text, join))
     assert not any(isinstance(event, Approval) for event in events)
@@ -275,7 +275,7 @@ def test_prime_agent_steers_through_its_steering_method(tmp_path: Path) -> None:
 
     async def join(session: Session, event: Event) -> None:
         if isinstance(event, ToolCall) and session.steering is not None:
-            await session.steering.steer(steer)
+            await session.steering.steer_turn(event.turn_id, steer)
 
     spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
     text = prompt_texts("prime-agent", "steer")[0]
@@ -318,7 +318,7 @@ def test_a_steer_after_the_turn_ended_is_rejected(
             await turn(session, prompt_texts(harness, "start")[0])
             assert session.steering is not None
             with pytest.raises(HarnessError) as error:
-                await session.steering.steer("late")
+                await session.steering.steer_turn("old", "late")
             assert error.value.kind == "steer_rejected"
 
     asyncio.run(run())
