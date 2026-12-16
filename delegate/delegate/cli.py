@@ -137,10 +137,6 @@ def help_text(command: Command) -> str:
     return render_help(command, audience_harness=None, prompts_dir=None)
 
 
-def summary(command: Command) -> str:
-    return help_text(command).split("\n", 1)[0]
-
-
 def stats_by(value: str) -> tuple[str, ...]:
     from delegate.stats import GROUP_KEYS
 
@@ -170,7 +166,6 @@ def build_parser() -> argparse.ArgumentParser:
     def add(command: Command) -> argparse.ArgumentParser:
         sub = commands.add_parser(
             command,
-            help=summary(command),
             description=help_text(command),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )

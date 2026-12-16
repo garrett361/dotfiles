@@ -41,16 +41,18 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
 def test_top_level_help_omits_subcommand_descriptions(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from delegate.cli import build_parser, main, summary
+    from delegate.cli import build_parser, help_text, main
 
-    top_help = build_parser().format_help()
-    assert summary("delegate") not in top_help
-    assert summary("wait") not in top_help
-    assert "positional arguments:" not in top_help
+    flat_top = " ".join(build_parser().format_help().split())
+    delegate_summary = help_text("delegate").split("\n", 1)[0]
+    wait_summary = help_text("wait").split("\n", 1)[0]
+    assert delegate_summary not in flat_top
+    assert wait_summary not in flat_top
+    assert "positional arguments:" not in flat_top
     with pytest.raises(SystemExit) as exit_info:
         main(["wait", "--help"])
     assert exit_info.value.code == 0
-    assert summary("wait") in capsys.readouterr().out
+    assert wait_summary in capsys.readouterr().out
 
 
 def test_mcp_capabilities_returns_the_same_workflow_guide(world: World) -> None:
