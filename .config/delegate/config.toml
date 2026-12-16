@@ -26,7 +26,7 @@ effort = "max"
 harness = "prime-agent"
 model = "$DG_GLM_MODEL"
 mode = "full-access"
-note = "free: careful reviews and checks with concrete edits; slower than flash"
+note = "free: implementing a narrowly scoped plan, checks with concrete edits; its reviews add findings, but its approval is a weak signal"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
 
 [targets.flash]
@@ -34,5 +34,5 @@ effort = "max"
 harness = "prime-agent"
 model = "$DG_FLASH_MODEL"
 mode = "full-access"
-note = "free and fast: simplification reviews, summaries, mechanical checks"
+note = "free: implementing a narrowly scoped plan, mechanical checks, summaries"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
