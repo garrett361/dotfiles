@@ -727,8 +727,10 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if readme.is_file():
         lines.append(f"readme: {readme}")
     if owner is not None and orchestrator is not None:
-        mode = orchestrator["mode"] or "-"
-        lines.append(f"orchestrator: {owner.harness} session={owner.session} mode={mode}")
+        lines.append(
+            f"orchestrator: {owner.harness} session={owner.session} "
+            f"mode={orchestrator['mode'] or '-'}"
+        )
         lines.append(f"notes: {orchestrator['notes'] or '-'}")
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")

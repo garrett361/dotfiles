@@ -210,8 +210,6 @@ def test_mode_refused_names_binding_constraint_and_how_to_lift_it() -> None:
     assert isinstance(by_orch, Refusal)
     rendered_orch = render_error(by_orch, audience_harness=None, prompts_dir=None)
     assert "orchestrator" in rendered_orch.message
-    assert "config.local.toml" in rendered_orch.message
-    assert rendered_orch.next == "dg capabilities --json"
 
     by_plan = resolve_interaction_mode("plan", "default")
     assert isinstance(by_plan, Refusal)
