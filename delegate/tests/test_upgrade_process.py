@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ import pytest
 from conftest import Orchestrator, Ran, World
 
 import delegate
-from delegate.control import CONTROL_VERSION
+from delegate.control import CONTROL_VERSION, build_id
 from delegate.store import is_running
 from delegate.types import ProcRef
 
@@ -98,10 +99,26 @@ class Builds:
 
 
 PREVIOUS_COMMIT = "b4424aa817aa52e2c5a21ad192daf10b0c452dfa"
+PREVIOUS_ENV = "DG_TEST_PREVIOUS_PROJECT"
+UNAVAILABLE = (
+    "the previous build is unavailable: this checkout has no git history for "
+    f"{PREVIOUS_COMMIT}. Export a copy and point {PREVIOUS_ENV} at the extracted project "
+    "folder, the one containing delegate/__init__.py, for example:\n"
+    "  previous=$(mktemp -d)\n"
+    f'  git archive {PREVIOUS_COMMIT} delegate/delegate | tar -x -C "$previous"\n'
+    f'  export {PREVIOUS_ENV}="$previous/delegate"\n'
+    "snapshot gates export the previous build this way before the slow suite"
+)
 
 
-def previous_project(root: Path) -> Path | None:
-    """The previous build's package extracted from git history, or None without that commit."""
+def previous_project(root: Path) -> Path:
+    """The previous build's project, resolved absolute: DG_TEST_PREVIOUS_PROJECT or git."""
+    found = os.environ.get(PREVIOUS_ENV)
+    if found is not None:
+        project = Path(found).expanduser().resolve()
+        if not (project / "delegate" / "__init__.py").is_file():
+            pytest.fail(f"{PREVIOUS_ENV} has no delegate/__init__.py: {project}", pytrace=False)
+        return previous_build(project)
     try:
         top = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -119,11 +136,18 @@ def previous_project(root: Path) -> Path | None:
             timeout=GIT_TIMEOUT_S,
         )
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        return None
+        pytest.fail(UNAVAILABLE, pytrace=False)
     folder = root / "previous"
     with tarfile.open(fileobj=io.BytesIO(archived.stdout)) as archive:
         archive.extractall(folder, filter="data")
-    return folder / "delegate"
+    return previous_build(folder / "delegate")
+
+
+def previous_build(project: Path) -> Path:
+    """project, refused when it is the installed build rather than the previous one."""
+    if build_id(project / "delegate") == build_id():
+        pytest.fail(f"the previous build at {project} is the installed build", pytrace=False)
+    return project
 
 
 def argv(project: Path, work: Path, *args: str) -> list[str]:
@@ -404,12 +428,54 @@ def test_running_thread_stays_on_the_old_build_when_only_it_differs(world: World
     assert is_running(previous)
 
 
+def test_previous_project_fails_closed_without_the_previous_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(PREVIOUS_ENV, raising=False)
+    gitless = tmp_path / "gitless"
+    gitless.mkdir()
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT", gitless)
+    with pytest.raises(pytest.fail.Exception, match="DG_TEST_PREVIOUS_PROJECT"):
+        previous_project(tmp_path)
+
+
+def test_previous_project_uses_an_exported_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exported = Builds(tmp_path).copy("exported")
+    monkeypatch.setenv(PREVIOUS_ENV, str(exported.project))
+    assert previous_project(tmp_path / "unused") == exported.project
+
+
+def test_previous_project_resolves_a_relative_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exported = Builds(tmp_path).copy("exported")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(PREVIOUS_ENV, "exported")
+    assert previous_project(tmp_path / "unused") == exported.project.resolve()
+
+
+def test_previous_project_refuses_the_installed_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PREVIOUS_ENV, str(PROJECT))
+    with pytest.raises(pytest.fail.Exception, match="installed build"):
+        previous_project(tmp_path)
+
+
+def test_previous_project_refuses_a_folder_without_the_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PREVIOUS_ENV, str(tmp_path))
+    with pytest.raises(pytest.fail.Exception, match=r"delegate/__init__.py"):
+        previous_project(tmp_path)
+
+
 @pytest.mark.slow
 def test_a_previous_cli_reads_records_the_new_build_wrote(world: World) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
-    if previous is None:
-        pytest.skip("git history for the previous build is unavailable")
     owner = world.orchestrator()
     fresh = run(
         owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
@@ -438,8 +504,6 @@ def test_a_previous_cli_reads_records_the_new_build_wrote(world: World) -> None:
 def test_a_previous_supervisor_finishes_beside_new_records(world: World) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
-    if previous is None:
-        pytest.skip("git history for the previous build is unavailable")
     owner = world.orchestrator()
     first = run(
         owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@gate\n@say done"
@@ -469,8 +533,6 @@ def test_a_previous_supervisor_finishes_beside_new_records(world: World) -> None
 def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
-    if previous is None:
-        pytest.skip("git history for the previous build is unavailable")
     owner = world.orchestrator()
     source = run(
         owner,
@@ -515,8 +577,6 @@ def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
 def test_wait_retires_a_previous_supervisor_that_cannot_resume(world: World) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
-    if previous is None:
-        pytest.skip("git history for the previous build is unavailable")
     owner = world.orchestrator()
     first = run(
         owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say done"
@@ -543,8 +603,6 @@ def test_wait_retires_a_previous_supervisor_that_cannot_resume(world: World) -> 
 def test_a_previous_client_gets_a_clean_refusal_from_a_new_supervisor(world: World) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
-    if previous is None:
-        pytest.skip("git history for the previous build is unavailable")
     owner = world.orchestrator()
     fresh = run(
         owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"

@@ -77,7 +77,7 @@ Metrics belong in the private state folder, or a private `metrics_dir` / `DG_MET
 - `live` tests drive real harnesses and skip without their private values; `perf` tests measure time and memory.
 - Process tests run `dg` under the fake harness (`DG_FAKE=1`; `DG_FAKE=<harness>` keeps that real one beside it) and its fake orchestrator through `tests/conftest.py`; a brief's `@` lines script the worker. `uv run python tests/smoke.py` runs end to end.
 - Fix bugs red/green: failing test first, then the fix. A known bug is a `@pytest.mark.xfail(strict=True, reason=...)` test whose reason is a self-contained work item; the fix removes the marker.
-- Working on `dg` with `dg`: the suite runs inside a `dg` worker. Run `dg` from a commit snapshot with its own state and config folders, never a live worktree or the user's config.
+- Working on `dg` with `dg`: the suite runs inside a `dg` worker. Run `dg` from a commit snapshot with its own state and config folders, never a live worktree or the user's config. A snapshot without git history sets `DG_TEST_PREVIOUS_PROJECT` to an exported copy of the previous build, which `tests/test_upgrade_process.py` otherwise reads from git.
 
 ## Conventions
 
