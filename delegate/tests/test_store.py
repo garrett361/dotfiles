@@ -431,3 +431,31 @@ def test_metrics_name_the_group_of_an_owner_scoped_folder(store: Store) -> None:
         store.join_group(by, "neon notes", task.id)
     recorder = Recorder(store.root / "metrics", store, store.thread(task.thread_id), "1", None)
     assert recorder.common(task, 1.0, 2.0)["group"] == "neon notes"
+
+
+def test_v1_thread_codec_round_trips_and_rejects_mixed_or_unknown_fields(tmp_path: Path) -> None:
+    import json
+
+    from delegate.store import Corrupt
+    from delegate.types import ThreadId
+
+    store = Store(tmp_path)
+    fixture = Path(__file__).parent / "fixtures" / "state" / "188c733.json"
+    record = json.loads(fixture.read_text())["thread"]
+    record["target"]["mode_limit"] = "auto-accept-edits"
+    folder = store.thread_dir(ThreadId("abcd"))
+    folder.mkdir()
+    path = folder / "thread.json"
+    path.write_text(json.dumps(record))
+
+    loaded = store.thread(ThreadId("abcd"))
+    assert loaded.limits.max_permissions == "auto-accept-edits"
+    assert loaded.runtime_mode == "auto-accept-edits"
+
+    store.save(loaded)
+    assert store.thread(loaded.id) == loaded
+
+    record["target"]["permissions"] = "auto"
+    path.write_text(json.dumps(record))
+    with pytest.raises(Corrupt):
+        store.thread(ThreadId("abcd"))

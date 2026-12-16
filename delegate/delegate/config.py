@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from delegate.route_kinds import ROUTE_KINDS
-from delegate.types import FORBID, RUNTIME_MODES, ConfigIssueKind, Effort, RuntimeMode
+from delegate.types import FORBID, RUNTIME_MODES, ConfigIssueKind, Effort, Permissions
 
 if TYPE_CHECKING:
     from pydantic import SecretStr, TypeAdapter
@@ -58,8 +58,7 @@ class Target:
     model: str
     options: Mapping[str, str] = field(default_factory=dict)
     effort: Effort | None = None
-    mode: RuntimeMode | None = None
-    mode_limit: RuntimeMode = "full-access"
+    permissions: Permissions | None = None
     note: str = ""
     stall_s: float | None = None
 
@@ -79,8 +78,8 @@ class HarnessDefaults:
 class Limits:
     __pydantic_config__ = FORBID
 
-    max_mode: RuntimeMode = "auto"
-    default_runtime_mode: RuntimeMode = "auto"
+    max_permissions: Permissions = "auto"
+    unknown_parent_permissions: Permissions = "auto"
     max_depth: int = 1
     max_running: int = 8
     idle_close_s: int = 120
@@ -213,12 +212,15 @@ def check_config(
             raw = tomllib.loads(resolved.read_text())
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
             return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
+    issues: list[ConfigIssue] = []
+    issues += retired_key_issues(raw)
     if local_present:
         try:
-            raw = merge_tables(raw, tomllib.loads(local.read_text()))
+            local_raw = tomllib.loads(local.read_text())
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
             return None, (ConfigIssue(kind="unreadable", where=str(local), detail=str(error)),)
-    issues: list[ConfigIssue] = []
+        issues += retired_key_issues(local_raw)
+        raw = merge_tables(raw, local_raw)
     shaped, unavailable = expand_config(raw, env, issues)
     issues += [
         ConfigIssue(kind="unavailable", where=entry, detail=variable)
@@ -492,9 +494,7 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
             ConfigIssue(
                 kind="invalid_value",
                 where=".".join(str(part) for part in problem["loc"]),
-                detail="ignore_mode_ceiling -> mode"
-                if problem["loc"][-1] == "ignore_mode_ceiling"
-                else problem["msg"],
+                detail=problem["msg"],
             )
             for problem in error.errors(include_input=False, include_url=False)
         ]
@@ -513,16 +513,41 @@ def unknown_routes(config: Config) -> list[ConfigIssue]:
     ]
 
 
+RETIRED_LIMIT_KEYS = ("max_mode", "default_runtime_mode")
+RETIRED_TARGET_KEYS = ("mode", "ignore_mode_ceiling", "mode_limit")
+
+
+def retired_key_issues(raw: Mapping[str, object]) -> list[ConfigIssue]:
+    found: list[ConfigIssue] = []
+    limits = raw.get("limits")
+    if isinstance(limits, dict):
+        for key in RETIRED_LIMIT_KEYS:
+            if key in limits:
+                found.append(ConfigIssue(kind="invalid_value", where=f"limits.{key}", detail=key))
+    targets = raw.get("targets")
+    if isinstance(targets, dict):
+        for name, table in targets.items():
+            if not isinstance(table, dict):
+                continue
+            for key in RETIRED_TARGET_KEYS:
+                if key in table:
+                    found.append(
+                        ConfigIssue(kind="invalid_value", where=f"targets.{name}.{key}", detail=key)
+                    )
+    return found
+
+
 def pinned_mode_issues(config: Config) -> list[ConfigIssue]:
     return [
         ConfigIssue(
             kind="invalid_value",
-            where=f"targets.{name}.mode",
-            detail=f"{target.mode} > {target.mode_limit}",
+            where=f"targets.{name}.permissions",
+            detail=f"{target.permissions} > {config.limits.max_permissions}",
         )
         for name, target in config.targets.items()
-        if target.mode is not None
-        and RUNTIME_MODES.index(target.mode) > RUNTIME_MODES.index(target.mode_limit)
+        if target.permissions is not None
+        and RUNTIME_MODES.index(target.permissions)
+        > RUNTIME_MODES.index(config.limits.max_permissions)
     ]
 
 

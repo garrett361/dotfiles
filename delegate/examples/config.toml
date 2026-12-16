@@ -1,6 +1,6 @@
 [limits]
-max_mode = "auto"
-default_runtime_mode = "auto"
+max_permissions = "full-access"
+unknown_parent_permissions = "auto"
 max_depth = 1
 
 [routes.example]
@@ -36,5 +36,5 @@ note = "tests, broad reading"
 [targets.fast]
 harness = "prime-agent"
 model = "example-org/example-model"
-mode = "full-access"
+permissions = "full-access"
 note = "fast and cheap: summaries, log reading"

@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import assert_never
+from typing import assert_never, get_args
 
 from delegate.config import ConfigIssue
 from delegate.model import TERMINAL, Role, Task
@@ -122,10 +122,26 @@ def render_error(
     return ErrorText(message=message, next=next_command)
 
 
+MIGRATIONS: tuple[Migration, ...] = get_args(Migration)
+
+
+def migration_key(text: str) -> Migration | None:
+    for key in MIGRATIONS:
+        if key == text:
+            return key
+    return None
+
+
 def render_issue(
     issue: ConfigIssue, *, audience_harness: str | None, prompts_dir: Path | None
 ) -> str:
-    fields = {"where": issue.where, "detail": issue.detail}
+    key = migration_key(issue.detail) if issue.kind == "invalid_value" else None
+    detail = (
+        render_migration(key, audience_harness=audience_harness, prompts_dir=prompts_dir)
+        if key is not None
+        else issue.detail
+    )
+    fields = {"where": issue.where, "detail": detail}
     return fill(
         issue_template(issue.kind),
         fields,

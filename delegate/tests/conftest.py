@@ -70,8 +70,8 @@ class World:
         folder.mkdir(exist_ok=True)
         (folder / "config.toml").write_text(
             "[limits]\n"
-            'max_mode = "full-access"\n'
-            'default_runtime_mode = "full-access"\n'
+            'max_permissions = "full-access"\n'
+            'unknown_parent_permissions = "full-access"\n'
             f"{limits}\n"
             "[targets.fake]\n"
             'harness = "fake"\n'

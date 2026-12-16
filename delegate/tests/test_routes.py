@@ -77,10 +77,12 @@ def test_a_full_access_only_worker_needs_a_pinned_mode() -> None:
     caps = full_access_only()
     refused = resolve_modes(request, target, ("auto", "default"), Limits(), caps)
     assert refused == Refusal(
-        kind="mode_unsupported", fields={"mode": "approval-required", "supported": "full-access"}
+        kind="permissions_unsupported", fields={"permissions": "auto", "supported": "full-access"}
     )
-    pinned = replace(target, mode="full-access")
-    assert resolve_modes(request, pinned, ("auto", "default"), Limits(), caps) == (
+    pinned = replace(target, permissions="full-access")
+    assert resolve_modes(
+        request, pinned, ("auto", "default"), Limits(max_permissions="full-access"), caps
+    ) == (
         "full-access",
         "default",
     )

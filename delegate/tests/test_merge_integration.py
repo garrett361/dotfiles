@@ -49,7 +49,7 @@ def test_capabilities_effective_mode_respects_inheritance_and_pinning(world: Wor
     path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     path.write_text(
         path.read_text()
-        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\nmode = "full-access"\n'
+        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\npermissions = "full-access"\n'
     )
     owner = world.orchestrator("--mode", "approval-required")
     targets = {target["name"]: target for target in owner.dg("capabilities").json["targets"]}
@@ -60,8 +60,10 @@ def test_capabilities_effective_mode_respects_inheritance_and_pinning(world: Wor
 def test_mcp_effective_mode(world: World) -> None:
     path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     path.write_text(
-        path.read_text().replace('max_mode = "full-access"', 'max_mode = "auto"')
-        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\nmode = "full-access"\n'
+        path.read_text().replace(
+            'unknown_parent_permissions = "full-access"', 'unknown_parent_permissions = "auto"'
+        )
+        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\npermissions = "full-access"\n'
     )
 
     async def scenario() -> dict:
@@ -134,7 +136,8 @@ def test_old_target_defaults_and_migrates_mode_without_rewriting(
     path = folder / "thread.json"
     path.write_text(json.dumps(record))
     before = path.read_bytes()
-    target = store.thread(ThreadId("abcd")).target
-    assert target.effort is None
-    assert target.mode == ("auto-accept-edits" if ignored else None)
+    thread = store.thread(ThreadId("abcd"))
+    assert thread.target.effort is None
+    assert thread.target.permissions == ("auto-accept-edits" if ignored else None)
+    assert thread.limits.max_permissions == "auto-accept-edits"
     assert path.read_bytes() == before

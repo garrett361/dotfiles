@@ -204,7 +204,7 @@ def test_pinned_mode_appears_in_capabilities_status_and_ls(world: World) -> None
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
         config.read_text()
-        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\nmode = "full-access"\n'
+        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\npermissions = "full-access"\n'
     )
     orchestrator = world.orchestrator("--mode", "approval-required")
     caps = orchestrator.dg("capabilities").json["targets"]

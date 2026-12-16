@@ -501,6 +501,7 @@ def test_capabilities_match_the_probes(tmp_path: Path) -> None:
         can_resume=True,
         modes=RUNTIME_MODES,
         can_plan=True,
+        can_steer="yes",
     )
     caps = harness.orchestrator.capabilities("2.1.347")
     assert caps.runs_background_commands

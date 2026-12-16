@@ -217,6 +217,7 @@ class FakeWorker(WorkerRole):
             can_resume=True,
             modes=RUNTIME_MODES,
             can_plan=True,
+            can_steer="yes",
         )
 
     @override

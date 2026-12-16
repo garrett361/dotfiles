@@ -54,16 +54,20 @@ from delegate.machine import Sent, lost, new_task, unseen
 from delegate.model import TERMINAL, Owner, Role, Task, Thread, WatchItem
 from delegate.modes import (
     permission_bound,
-    resolve_interaction_mode,
     resolve_permissions,
     resolve_plan,
-    resolve_runtime_mode,
-    runtime_ceiling,
+    runtime_rank,
 )
 from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import override_issues, render, render_brief, render_issue
+from delegate.prompts.render import (
+    override_issues,
+    render,
+    render_brief,
+    render_error,
+    render_issue,
+)
 from delegate.routes.base import Route, RouteDown, RouteEnv
 from delegate.store import (
     REQUEST,
@@ -424,21 +428,27 @@ def target_policy(
     caps: WorkerCapabilities,
 ) -> TargetPolicy:
     ceiling, bound_by = permission_bound(
-        parent[0], limits.default_runtime_mode, limits.max_mode, target.mode
+        parent[0], limits.unknown_parent_permissions, limits.max_permissions, target.permissions
     )
-    effective = resolve_permissions(request.permissions, ceiling, bound_by, caps.modes)
-    plan = resolve_plan(request.plan, parent[1], caps.can_plan, target.name)
-    refusal = effective if isinstance(effective, Refusal) else plan
+    requested_permissions = request.permissions if request.permissions is not None else request.mode
+    requested_plan = request.plan or request.interaction_mode == "plan"
+    effective = resolve_permissions(requested_permissions, ceiling, bound_by, caps.modes)
+    plan = resolve_plan(requested_plan, parent[1], caps.can_plan, target.name)
+    refusal = (
+        effective
+        if isinstance(effective, Refusal)
+        else (plan if isinstance(plan, Refusal) else None)
+    )
     return TargetPolicy(
         ceiling=ceiling,
         bound_by=bound_by,
         supported=caps.modes,
         effective=None if isinstance(effective, Refusal) else effective,
-        plan=request.plan or parent[1],
+        plan=requested_plan or parent[1],
         can_plan=caps.can_plan,
         can_steer=caps.can_steer,
         can_resume=caps.can_resume,
-        refusal=refusal if isinstance(refusal, Refusal) else None,
+        refusal=refusal,
     )
 
 
@@ -449,26 +459,12 @@ def resolve_modes(
     limits: Limits,
     caps: WorkerCapabilities,
 ) -> tuple[RuntimeMode, InteractionMode] | Refusal:
-    """T3's rules: never broader than the parent, capped by max_mode and the target's limit."""
-    ceiling, cause = runtime_ceiling(
-        parent[0],
-        default=limits.default_runtime_mode,
-        max_mode=limits.max_mode,
-        mode_limit=target.mode_limit,
-        pinned=target.mode,
-    )
-    runtime = resolve_runtime_mode(ceiling, req.mode or target.mode, caps.modes, cause=cause)
-    if isinstance(runtime, Refusal):
-        return runtime
-    if caps.modes and runtime not in caps.modes:
-        supported = ", ".join(caps.modes)
-        return Refusal(kind="mode_unsupported", fields={"mode": runtime, "supported": supported})
-    interaction = resolve_interaction_mode(parent[1], req.interaction_mode)
-    if isinstance(interaction, Refusal):
-        return interaction
-    if interaction == "plan" and not caps.can_plan:
-        return Refusal(kind="mode_unsupported", fields={"mode": "plan", "supported": "default"})
-    return runtime, interaction
+    """Resolve effective permissions and plan mode through target_policy."""
+    policy = target_policy(req, target, (parent[0], parent[1] == "plan"), limits, caps)
+    if policy.refusal is not None:
+        return policy.refusal
+    assert policy.effective is not None
+    return policy.effective, "plan" if policy.plan else "default"
 
 
 def depths(req: DelegateRequest, parent: Thread | None, limits: Limits) -> tuple[int, int]:
@@ -593,8 +589,9 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         return Refusal(kind="bad_arguments", fields={"detail": str(req.max_depth)})
     if req.request_id is not None and not REQUEST.fullmatch(req.request_id):
         return Refusal(kind="bad_arguments", fields={"detail": req.request_id})
-    if req.timeout_s is not None and (not math.isfinite(req.timeout_s) or req.timeout_s <= 0):
-        return Refusal(kind="bad_arguments", fields={"detail": str(req.timeout_s)})
+    deadline_s = req.deadline_s if req.deadline_s is not None else req.timeout_s
+    if deadline_s is not None and (not math.isfinite(deadline_s) or deadline_s <= 0):
+        return Refusal(kind="bad_arguments", fields={"detail": str(deadline_s)})
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):
         return Refusal(kind="bad_arguments", fields={"detail": req.group})
     for task_id in req.after:
@@ -732,7 +729,8 @@ def create_prepared(
     created = new_task(
         task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
     )
-    task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.timeout_s)
+    deadline_s = req.deadline_s if req.deadline_s is not None else req.timeout_s
+    task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=deadline_s)
     prompt = first_prompt(req, owner, target, config)
     store.create(thread, task, req.brief, prompt, req.output_schema)
     if req.group is not None:
@@ -1293,11 +1291,11 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
             running = sum(task.status not in TERMINAL for task in tree(store, root))
             if running >= inherited.max_running:
                 return running_refusal(running, 1, inherited.max_running)
-            ceiling, _ = runtime_ceiling(
+            ceiling, _ = permission_bound(
                 parent.runtime_mode if parent is not None else None,
-                default=inherited.default_runtime_mode,
-                max_mode=inherited.max_mode,
-                mode_limit=current.runtime_mode,
+                inherited.unknown_parent_permissions,
+                inherited.max_permissions,
+                None,
             )
             adopted = replace(
                 current,
@@ -1305,7 +1303,7 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
                 depth=depth,
                 max_depth=max_depth,
                 limits=inherited,
-                runtime_mode=ceiling,
+                runtime_mode=min(current.runtime_mode, ceiling, key=runtime_rank),
                 config_dir=parent.config_dir if parent is not None else current.config_dir,
             )
             if supervisor_alive(store, thread.id):
@@ -2007,7 +2005,7 @@ async def probe_sandbox(
 
 
 async def probe_targets_readiness(
-    targets: Sequence[tuple[Target, RuntimeMode | None]],
+    targets: Sequence[tuple[Target, RuntimeMode | TargetPolicy | None]],
     config: Config,
     harnesses: Harnesses,
     routes: Mapping[str, Route],
@@ -2019,8 +2017,9 @@ async def probe_targets_readiness(
     sandbox_harnesses = tuple(
         dict.fromkeys(
             target.harness
-            for target, mode in targets
-            if mode != "full-access" and target.harness in harnesses
+            for target, item in targets
+            if (item.effective if isinstance(item, TargetPolicy) else item) != "full-access"
+            and target.harness in harnesses
         )
     )
     route_tasks: dict[str, asyncio.Task[DoctorRoute]] = {}
@@ -2046,28 +2045,40 @@ async def probe_targets_readiness(
                 )
             )
     results: dict[str, TargetReadiness] = {}
-    for target, mode in targets:
+    for target, item in targets:
+        policy = item if isinstance(item, TargetPolicy) else None
+        mode = policy.effective if policy is not None else item
         route = route_tasks[target.route].result()
-        reason: str | None = None
+        reasons: list[str] = []
         next_hint: str | None = None
+        if policy is not None and policy.refusal is not None:
+            rendered = render_error(
+                policy.refusal, audience_harness=None, prompts_dir=config.prompts_dir
+            )
+            reasons.append(rendered.message)
+            next_hint = rendered.next or None
         if route.state != "ok":
             if route.state == "error" and route.detail == "timeout":
-                reason = "timeout"
+                reasons.append("timeout")
             else:
-                reason = (
+                reasons.append(
                     f"route:{route.state}:{route.detail}"
                     if route.detail
                     else f"route:{route.state}"
                 )
-                next_hint = route.next or None
+                if next_hint is None:
+                    next_hint = route.next or None
         elif mode != "full-access" and target.harness in sandbox_tasks:
             sandbox = sandbox_tasks[target.harness].result()
             if sandbox.state == "error":
-                reason = "timeout" if sandbox.detail == "timeout" else f"sandbox:{sandbox.detail}"
-        if reason is None:
+                reasons.append(
+                    "timeout" if sandbox.detail == "timeout" else f"sandbox:{sandbox.detail}"
+                )
+        if not reasons:
             results[target.name] = TargetReadiness(ready=True)
             continue
-        if next_hint is None and (route.state == "ok" or reason == "timeout"):
+        reason = "; ".join(reasons)
+        if next_hint is None and (route.state == "ok" or "timeout" in reasons):
             next_hint = render(
                 PromptKey.NEXT_DOCTOR_TARGET,
                 audience_harness=None,

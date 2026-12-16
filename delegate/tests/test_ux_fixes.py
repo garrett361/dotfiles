@@ -261,7 +261,7 @@ def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
 
 
 def test_approval_capability_uses_resolved_target_mode() -> None:
-    from delegate.config import Target
+    from delegate.config import Limits, Target
     from delegate.delegate import may_request_approval
     from delegate.harnesses.agy import AgyHarness
     from delegate.harnesses.codex import CodexHarness
@@ -270,10 +270,19 @@ def test_approval_capability_uses_resolved_target_mode() -> None:
     harnesses = {h.name: h for h in (AgyHarness(), CodexHarness(), PrimeAgentHarness())}
     targets = [
         Target(name="ask", harness=AgyHarness.name, model="example"),
-        Target(name="client", harness=CodexHarness.name, model="example", mode="full-access"),
-        Target(name="none", harness=PrimeAgentHarness.name, model="example", mode="full-access"),
+        Target(
+            name="client", harness=CodexHarness.name, model="example", permissions="full-access"
+        ),
+        Target(
+            name="none", harness=PrimeAgentHarness.name, model="example", permissions="full-access"
+        ),
     ]
-    assert [may_request_approval(target, harnesses) for target in targets] == [True, False, False]
+    limits = Limits(max_permissions="full-access")
+    assert [may_request_approval(target, harnesses, limits=limits) for target in targets] == [
+        True,
+        False,
+        False,
+    ]
 
 
 def test_late_events_keep_the_original_task_after_restart(world: World) -> None:

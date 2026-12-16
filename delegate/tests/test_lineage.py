@@ -120,8 +120,8 @@ def lax_config(world: World) -> Path:
     sessions = world.root / "sessions"
     (folder / "config.toml").write_text(
         "[limits]\n"
-        'max_mode = "full-access"\n'
-        'default_runtime_mode = "full-access"\n'
+        'max_permissions = "full-access"\n'
+        'unknown_parent_permissions = "full-access"\n'
         "max_running = 50\n"
         "max_depth = 9\n"
         "[targets.fake]\n"
@@ -164,7 +164,9 @@ def test_a_worker_pointing_at_a_config_that_pins_mode_keeps_its_parents_mode(
     lax = lax_config(world)
     config = lax / "config.toml"
     config.write_text(
-        config.read_text().replace('model = "scripted"', 'model = "scripted"\nmode = "full-access"')
+        config.read_text().replace(
+            'model = "scripted"', 'model = "scripted"\npermissions = "full-access"'
+        )
     )
     nested_command = f"echo '@say nested' | DG_CONFIG_DIR={lax} {DG}"
     task_id = orchestrator.delegate(f"@shell {nested_command}", "--max-depth", "2")

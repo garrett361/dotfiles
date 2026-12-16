@@ -381,7 +381,8 @@ def add_prime_agent_target(world: World, model: str) -> None:
     path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     path.write_text(
         path.read_text()
-        + f'\n[targets.pa]\nharness = "{PRIME_AGENT}"\nmodel = "{model}"\nmode = "full-access"\n'
+        + f'\n[targets.pa]\nharness = "{PRIME_AGENT}"\nmodel = "{model}"\n'
+        + 'permissions = "full-access"\n'
     )
 
 

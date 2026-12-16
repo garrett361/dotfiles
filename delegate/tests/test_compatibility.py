@@ -117,7 +117,13 @@ def test_commands_accept_previous_state(world: World, version: str) -> None:
     records["thread"].update(
         {
             key: current_thread[key]
-            for key in ("id", "owner", "cwd", "target", "native_id", "created", "config_dir")
+            for key in ("id", "owner", "cwd", "native_id", "created", "config_dir")
+        }
+    )
+    records["thread"]["target"].update(
+        {
+            key: current_thread["target"][key]
+            for key in ("name", "harness", "route", "model", "options")
         }
     )
     records["task"].update(id=task.id, thread_id=task.thread_id, created=task.created)
