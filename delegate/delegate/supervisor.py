@@ -503,15 +503,12 @@ class Shell:
                 self.record(task, item)
             case Push(task=task):
                 await self.push(task)
-            case AddNote(call=call, text=text, note_id=note_id):
-                if note_id is not None and not await asyncio.to_thread(
-                    self.store.append_note, self.thread.id, note_id, text, state.task.id
-                ):
+            case AddNote(call=call, text=text, expires_at=expires_at):
+                if time.monotonic() >= expires_at:
                     if call is not None:
                         self.answer(call, response(Refusal(kind="note_unrecorded", fields={})))
                     return
-                if note_id is None:
-                    self.store.append_event(self.thread.id, Note(text=text), state.task.id)
+                self.store.append_event(self.thread.id, Note(text=text), state.task.id)
                 if call is not None:
                     self.answer(call, response(state.task))
             case AnswerCaller(call=call, answer=answer):
@@ -790,8 +787,8 @@ class Shell:
                 item = WatchCmd(call=call, task_id=task_id)
             case WaitRequest(task_id=task_id):
                 item = WaitCmd(call=call, task_id=task_id, caller=request.caller)
-            case NoteRequest(text=text, note_id=note_id):
-                item = NoteCmd(call=call, text=text, note_id=note_id)
+            case NoteRequest(text=text, expires_at=expires_at):
+                item = NoteCmd(call=call, text=text, expires_at=expires_at)
             case _:
                 assert_never(request)
         future: asyncio.Future[Response] = asyncio.get_running_loop().create_future()

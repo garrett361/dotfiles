@@ -6,7 +6,6 @@ import difflib
 import json
 import math
 import os
-import secrets
 import select
 import shutil
 import signal
@@ -61,7 +60,6 @@ from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import override_issues, render, render_brief, render_issue
 from delegate.routes.base import Route, RouteDown, RouteEnv
 from delegate.store import (
-    NOTE_LOCK_S,
     REQUEST,
     Corrupt,
     NotFound,
@@ -99,6 +97,7 @@ TEARDOWN_TIMEOUT_S = 1.0
 TITLE_CHARS = 60
 PANE_TIMEOUT_S = 5.0
 NOTE_TIMEOUT_S = 3.0
+NOTE_GRACE_S = 0.25
 
 Spawner = Callable[[ThreadId], bool]
 Upgrader = Callable[[], Spawner | None]
@@ -1245,38 +1244,23 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
             return adopted
 
 
-def settle_note(store: Store, thread: Thread, note_id: str) -> Task | Refusal:
-    """The task a recorded note names, else revoke it; uncertain if its writer holds the lock."""
-    try:
-        with store.note_lock(thread.id, timeout_s=NOTE_LOCK_S):
-            recorded = store.note_recorded(thread.id, note_id)
-            if recorded is not None:
-                return store.task(recorded)
-            store.revoke_note(thread.id, note_id)
-            return Refusal(kind="note_unrecorded", fields={})
-    except TimeoutError:
-        recorded = store.note_recorded(thread.id, note_id)
-        if recorded is not None:
-            return store.task(recorded)
-        return Refusal(kind="note_uncertain", fields={})
-
-
 async def note(
     store: Store, thread: Thread, text: str, *, environ: Mapping[str, str]
 ) -> Task | Refusal:
     """Record a worker's progress note on its thread's active task, best effort."""
     path = socket_path(store.root, thread.id, environ)
-    note_id = secrets.token_hex(16)
+    expires_at = time.monotonic() + NOTE_TIMEOUT_S
     try:
-        reply = await call(path, NoteRequest(text=text, note_id=note_id), NOTE_TIMEOUT_S)
+        async with asyncio.timeout_at(expires_at + NOTE_GRACE_S):
+            reply = await call(path, NoteRequest(text=text, expires_at=expires_at))
     except (Unreachable, TimeoutError):
-        return await asyncio.to_thread(settle_note, store, thread, note_id)
+        return Refusal(kind="note_unrecorded", fields={})
     if reply.refusal is not None:
-        if reply.refusal.kind in ("control_version", "note_unrecorded"):
-            return await asyncio.to_thread(settle_note, store, thread, note_id)
+        if reply.refusal.kind == "control_version":
+            return Refusal(kind="note_unrecorded", fields={})
         return reply.refusal
     if reply.task is None:
-        return await asyncio.to_thread(settle_note, store, thread, note_id)
+        return Refusal(kind="note_unrecorded", fields={})
     return reply.task
 
 

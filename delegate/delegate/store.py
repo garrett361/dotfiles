@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, TypeVar
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
 from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
 from delegate.state_version import UnsupportedVersion as UnsupportedVersion
-from delegate.types import Event, Note, PlanWindow, ProcRef, RequestId, Send, TaskId, ThreadId
+from delegate.types import Event, PlanWindow, ProcRef, RequestId, Send, TaskId, ThreadId
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
@@ -46,10 +46,6 @@ BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
 NOTE_SCAN_BYTES = 65536
-NOTE_DIR = "notes"
-NOTE_LOCK_FILE = "notes.lock"
-NOTE_ID = re.compile(r"[0-9a-f]{32}")
-NOTE_LOCK_S = 1.0
 Record = TypeVar("Record")
 
 
@@ -561,62 +557,6 @@ class Store:
                         text = event.get("text")
                         return text if isinstance(text, str) else None
         return None
-
-    def note_revocation(self, thread_id: ThreadId, note_id: str) -> Path:
-        """The marker a timed-out caller leaves so its note is never written later."""
-        if not NOTE_ID.fullmatch(note_id):
-            raise NotFound(note_id)
-        return self.thread_dir(thread_id) / NOTE_DIR / f"{note_id}.revoked"
-
-    @contextlib.contextmanager
-    def note_lock(
-        self, thread_id: ThreadId, timeout_s: float | None = None
-    ) -> Generator[None, None, None]:
-        """Hold the thread's note lock, waiting at most timeout_s when given."""
-        path = self.thread_dir(thread_id) / NOTE_LOCK_FILE
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, OWNER_ONLY)
-        try:
-            if timeout_s is None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            else:
-                deadline = time.monotonic() + timeout_s
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() >= deadline:
-                            raise TimeoutError(path) from None
-                        time.sleep(0.01)
-            yield
-        finally:
-            os.close(fd)
-
-    def note_recorded(self, thread_id: ThreadId, note_id: str) -> TaskId | None:
-        """The task that recorded a note with this id, or None."""
-        self.note_revocation(thread_id, note_id)
-        for event in self.thread_events(thread_id):
-            if event.get("type") == "Note" and event.get("note_id") == note_id:
-                found = event.get("task_id")
-                return TaskId(found) if isinstance(found, str) and ID.fullmatch(found) else None
-        return None
-
-    def revoke_note(self, thread_id: ThreadId, note_id: str) -> None:
-        """Mark a note as revoked so a supervisor that has not written it never will."""
-        path = self.note_revocation(thread_id, note_id)
-        path.parent.mkdir(mode=0o700, exist_ok=True)
-        path.touch(mode=OWNER_ONLY, exist_ok=True)
-
-    def append_note(self, thread_id: ThreadId, note_id: str, text: str, task_id: TaskId) -> bool:
-        """Append the note unless its caller revoked it first; False when it must not be written."""
-        try:
-            with self.note_lock(thread_id, timeout_s=NOTE_LOCK_S):
-                if self.note_revocation(thread_id, note_id).exists():
-                    return False
-                self.append_event(thread_id, Note(text=text, note_id=note_id), task_id)
-                return True
-        except TimeoutError:
-            return False
 
     def thread_events(self, thread_id: ThreadId, *, tail_bytes: int | None = None) -> list[dict]:
         path = self.thread_dir(thread_id) / "events.jsonl"

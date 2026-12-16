@@ -1,1 +1,1 @@
-The note was not recorded and will never be written later. The causes are independent: an older supervisor that does not accept notes, a closed thread, a timeout, or a failed write. The task is unaffected, so keep working.
+The note was not confirmed: the task's supervisor did not acknowledge it before the deadline, or the thread is closed, runs an older build, or the write failed. A note the supervisor accepted just before the deadline may still have been recorded. The task is unaffected, and nothing is retried, so keep working.

@@ -88,7 +88,7 @@ class NoteRequest:
 
     op: Literal["note"] = "note"
     text: str
-    note_id: str
+    expires_at: float
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

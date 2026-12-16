@@ -86,7 +86,6 @@ ErrorKind = Literal[
     "note_too_long",
     "note_no_task",
     "note_unrecorded",
-    "note_uncertain",
 ]
 
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
@@ -141,7 +140,6 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "note_too_long": frozenset({"limit"}),
     "note_no_task": frozenset({"task_id"}),
     "note_unrecorded": frozenset(),
-    "note_uncertain": frozenset(),
 }
 
 ConfigIssueKind = Literal[
@@ -209,7 +207,6 @@ class Message:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Note:
     text: str
-    note_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
