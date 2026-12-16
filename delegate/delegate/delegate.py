@@ -1907,7 +1907,7 @@ async def probe_route(
         return DoctorRoute(name=name, state="down", detail="", next=started)
     except TimeoutError:
         return DoctorRoute(name=name, state="error", detail="timeout", next=next_config)
-    except (OSError, RuntimeError, ValueError, TypeError) as error:
+    except Exception as error:
         return DoctorRoute(name=name, state="error", detail=type(error).__name__, next=next_config)
     return DoctorRoute(name=name, state="ok", detail="", next="")
 

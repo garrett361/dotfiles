@@ -491,3 +491,95 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
     assert result["slowbox"].ready is False
     assert result["slowbox"].reason == "timeout"
     assert result["slowbox"].next == "dg doctor slowbox"
+
+
+def test_route_health_http_exception_reports_route_error(world: World) -> None:
+    import asyncio
+    import http.client
+
+    from delegate import registry
+    from delegate.config import Target, load_config
+    from delegate.delegate import probe_route, probe_targets_readiness
+    from delegate.routes.base import Route, RouteEnv
+
+    class BrokenRoute(Route):
+        async def health(self) -> None:
+            raise http.client.BadStatusLine("broken")
+
+        def env(self, target: Target) -> RouteEnv:
+            return RouteEnv()
+
+    add_config(
+        world,
+        '[routes.broken]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
+        '[targets.broken]\nharness = "fake"\nroute = "broken"\nmodel = "scripted"\n',
+    )
+    config = load_config(environ=world.env)
+    harnesses = registry.harnesses(world.env)
+    broken = BrokenRoute()
+    route_result = asyncio.run(probe_route("broken", broken, config.routes["broken"], world.env))
+    assert route_result.state == "error"
+    assert route_result.detail == "BadStatusLine"
+    assert route_result.next == "dg config check"
+
+    readiness = asyncio.run(
+        probe_targets_readiness(
+            [(config.targets["broken"], "auto")],
+            config,
+            harnesses,
+            {**registry.routes(config, world.env), "broken": broken},
+            world.env,
+        )
+    )
+    assert readiness["broken"].ready is False
+    assert readiness["broken"].reason == "route:error:BadStatusLine"
+    assert readiness["broken"].next == "dg config check"
+
+
+@pytest.mark.linux
+def test_doctor_uses_caller_mode_for_sandbox_probe(world: World) -> None:
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error="bwrap: failed\n")
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    add_config(
+        world,
+        '[targets.inherited]\nharness = "codex"\nmodel = "gpt"\n',
+    )
+    orchestrator = world.orchestrator("--mode", "auto")
+    doc = orchestrator.dg("doctor", "inherited")
+    assert doc.code == 1, doc
+    assert doc.json["targets"][0]["ready"] is False
+    assert doc.json["targets"][0]["sandbox"]["state"] == "error"
+
+    caps = orchestrator.dg("capabilities")
+    assert caps.code == 0, caps
+    caps_targets = {target["name"]: target for target in caps.json["targets"]}
+    assert caps_targets["inherited"]["ready"] is False
+    assert "bwrap: failed" in caps_targets["inherited"]["reason"]
+
+
+@pytest.mark.linux
+def test_passing_sandbox_probe_marks_doctor_and_capabilities_ready(world: World) -> None:
+    bindir = world.root / "bin"
+    bindir.mkdir()
+    write_codex(bindir / "codex", CODEX_LOGGED_IN)
+    world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    world.env["DG_FAKE"] = "codex"
+    add_config(
+        world,
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n',
+    )
+    orchestrator = world.orchestrator()
+    doc = orchestrator.dg("doctor", "boxed")
+    assert doc.code == 0, doc
+    assert doc.json["targets"][0]["ready"] is True
+    assert doc.json["targets"][0]["sandbox"]["state"] == "ok"
+
+    caps = orchestrator.dg("capabilities")
+    assert caps.code == 0, caps
+    caps_targets = {target["name"]: target for target in caps.json["targets"]}
+    assert caps_targets["boxed"]["ready"] is True
+    assert caps_targets["boxed"]["reason"] is None
+    assert caps_targets["boxed"]["next"] is None
