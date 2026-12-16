@@ -10,6 +10,7 @@ from delegate.machine import (
     CORRECTION_CAP,
     PENDING_CAP,
     QUEUE_CAP,
+    AddNote,
     AnswerCaller,
     CancelCmd,
     Caps,
@@ -20,6 +21,7 @@ from delegate.machine import (
     IdleTick,
     Input,
     Interrupt,
+    NoteCmd,
     Notify,
     Open,
     OutputChecked,
@@ -881,6 +883,8 @@ SAMPLE_INPUTS: list[Input] = [
     CancelCmd(call=CALL),
     wait(),
     wait(NEXT_ID),
+    NoteCmd(call=CALL, text="progress"),
+    EffectFailed(effect=AddNote(call=CALL, text="progress"), kind="crashed"),
     EffectFailed(effect=Steer(send=send("steer")), kind="crashed"),
     EffectFailed(effect=Steer(send=send("steer")), kind="steer_rejected"),
 ]
@@ -1348,3 +1352,35 @@ def test_the_earlier_report_notice_needs_a_much_longer_earlier_message(
     state, _ = run(UNSTARTED, TurnStarted(turn_id="t"), *messages, ended("t"))
     assert state.task.result == "x" * last
     assert state.task.earlier_report is flagged
+
+
+@pytest.mark.parametrize("name", list(STATES))
+def test_a_note_is_answered_in_every_phase(name: str) -> None:
+    state = STATES[name]
+    after, effects = step(state, NoteCmd(call=CALL, text="progress"), CAPS)
+    assert after == state
+    if state.task.status in TERMINAL:
+        fields = {"task_id": state.task.id}
+        assert effects == (
+            AnswerCaller(call=CALL, answer=Refusal(kind="note_no_task", fields=fields)),
+        )
+    else:
+        assert effects == (AddNote(call=CALL, text="progress"),)
+
+
+def test_a_failed_note_write_answers_without_failing_the_task() -> None:
+    after, effects = step(
+        TURN, EffectFailed(effect=AddNote(call=CALL, text="progress"), kind="crashed"), CAPS
+    )
+    assert after == TURN
+    assert effects == (AnswerCaller(call=CALL, answer=Refusal(kind="note_unrecorded", fields={})),)
+
+
+def test_a_note_racing_settlement_is_serialized() -> None:
+    _, effects = step(TURN, NoteCmd(call=CALL, text="progress"), CAPS)
+    assert effects == (AddNote(call=CALL, text="progress"),)
+    after, effects = run(TURN, ended(), NoteCmd(call=CALL, text="progress"))
+    assert after.task.status == "completed"
+    assert effects[-1] == AnswerCaller(
+        call=CALL, answer=Refusal(kind="note_no_task", fields={"task_id": TASK_ID})
+    )

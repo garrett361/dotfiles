@@ -113,6 +113,7 @@ class TaskResult(TypedDict):
     output: Mapping[str, object] | None
     failure: Failure | None
     usage: Mapping[str, int | float | str]
+    note: str | None
     silentSince: float | None
     hasPendingQuestion: bool
     questions: tuple[QuestionResult, ...]
@@ -224,6 +225,11 @@ def working_dir(cwd: str | None) -> Path:
     return Path(cwd).expanduser().resolve() if cwd else Path.cwd()
 
 
+def note_visible(task: Task) -> bool:
+    """Whether a delivery for task should carry its latest progress note."""
+    return task.status == "failed" or task.stall_at is not None or bool(task.pending)
+
+
 class Tools:
     """The tools, acting for the server's owner with the session each call's _meta names."""
 
@@ -271,7 +277,9 @@ class Tools:
             command=WAIT_TOOL,
         )
 
-    def task_result(self, owner: Owner, task: Task, timed_out: bool) -> TaskResult:
+    def task_result(
+        self, owner: Owner, task: Task, timed_out: bool, *, note: bool = True
+    ) -> TaskResult:
         questions = tuple(
             QuestionResult(
                 requestId=request.request_id, question=request.text, choices=request.choices
@@ -297,6 +305,7 @@ class Tools:
             output=task.result_json,
             failure=task.failure,
             usage=asdict(task.usage),
+            note=self.services.store.latest_note(task) if note else None,
             silentSince=task.last_event_at
             if task.stall_at is not None and task.status == "running"
             else None,
@@ -387,7 +396,12 @@ class Tools:
                 services=services,
             )
         )
-        return self.task_result(owner, delivered(waited.tasks[0]), timed_out=waited.timed_out)
+        return self.task_result(
+            owner,
+            delivered(waited.tasks[0]),
+            timed_out=waited.timed_out,
+            note=note_visible(waited.tasks[0]),
+        )
 
     @version_errors
     async def task_status(
@@ -490,6 +504,7 @@ class Tools:
                 if fields is not None and task.status in TERMINAL
                 else delivered(task),
                 timed_out=False,
+                note=note_visible(task),
             )
             for task in waited.tasks
         )

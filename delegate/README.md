@@ -11,7 +11,7 @@ orchestrator (codex)
 └── reducer     [codex / gpt-5]          --after a,b      (waiting for inputs)
 ```
 
-Both reviewers run in parallel while you keep working, and the reducer starts automatically with their results once both settle. When a task settles, stalls, or asks a question, `dg` pushes a summary into the orchestrator's session where the harness allows it; otherwise `dg wait` returns it. Only the user can approve a worker's permission request.
+Both reviewers run in parallel while you keep working, and the reducer starts automatically with their results once both settle. When a task settles, stalls, or asks a question, `dg` pushes a summary into the orchestrator's session where the harness allows it; otherwise `dg wait` returns it. Workers can record a one-line progress note with `dg note TEXT`; the latest note appears in `dg ls`, `dg status` and `dg watch`, and rides along on that task's next question, approval, stall or failure notice. Only the user can approve a worker's permission request.
 
 By design `dg` is a **thin delegation layer around the terminal harnesses you already run**: no web UI and no central daemon. Each worker runs under its own supervisor process and records plain JSON and Markdown files in a local state folder. `dg` does not create git worktrees; pass `--cwd` to run a worker in one you prepared. Briefs are stored verbatim, so keep secrets out of them.
 
@@ -89,6 +89,7 @@ dg models                        # available models (only Codex lists them)
 dg delegate [target ...]         # start workers with a self-contained brief
 dg send <task_id>                # follow up or redirect running work
 dg status <task_id>              # task status, pending requests and result
+dg note <text>                   # record worker progress on its current task
 dg watch <task_id>               # follow a task's recorded events live
 dg wait [task_ids ...]           # collect results, questions and notices
 dg answer <task_id>              # answer a pending question (text, --brief-file or --option)

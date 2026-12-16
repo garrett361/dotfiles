@@ -1,0 +1,1 @@
+Record a one-line progress note on your current task from a worker's own shell. dg shows the latest note in dg ls, dg status and dg watch, and attaches it to that task's next question, approval, stall or failure notice. Text is limited to 200 characters and one line; a note never changes the task or wakes a wait.

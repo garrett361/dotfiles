@@ -22,6 +22,7 @@ from delegate.config import Config
 from delegate.control import (
     CancelRequest,
     CloseRequest,
+    NoteRequest,
     ReownRequest,
     ReplyRequest,
     Request,
@@ -39,6 +40,7 @@ from delegate.env import worker_env
 from delegate.harnesses.base import Harnesses, Session, SessionSpec, WorkerRole
 from delegate.machine import (
     BEST_EFFORT,
+    AddNote,
     AnswerCaller,
     CancelCmd,
     Caps,
@@ -52,6 +54,7 @@ from delegate.machine import (
     IdleTick,
     Input,
     Interrupt,
+    NoteCmd,
     Notify,
     Open,
     OutputChecked,
@@ -93,6 +96,7 @@ from delegate.types import (
     Event,
     HarnessError,
     HarnessFailed,
+    Note,
     Refusal,
     Reply,
     Send,
@@ -499,6 +503,10 @@ class Shell:
                 self.record(task, item)
             case Push(task=task):
                 await self.push(task)
+            case AddNote(call=call, text=text):
+                self.store.append_event(self.thread.id, Note(text=text), state.task.id)
+                if call is not None:
+                    self.answer(call, response(state.task))
             case AnswerCaller(call=call, answer=answer):
                 source = sent_command(item)
                 if isinstance(answer, Sent) and source is not None:
@@ -685,6 +693,7 @@ class Shell:
             audience_harness=owner.harness,
             prompts_dir=self.deps.config.prompts_dir,
             waiting=self.waiting_on,
+            notes=self.store.latest_note,
         )
         await harness.orchestrator.push(owner, text)
 
@@ -718,6 +727,7 @@ class Shell:
                 budget_bytes=min(self.thread.limits.result_budget_bytes, 16000),
                 audience_harness=owner.harness,
                 prompts_dir=self.deps.config.prompts_dir,
+                notes=self.store.latest_note,
             )
             await self.deps.harnesses[owner.harness or ""].orchestrator.push(owner, text)
             for candidate in tasks:
@@ -773,6 +783,8 @@ class Shell:
                 item = WatchCmd(call=call, task_id=task_id)
             case WaitRequest(task_id=task_id):
                 item = WaitCmd(call=call, task_id=task_id, caller=request.caller)
+            case NoteRequest(text=text):
+                item = NoteCmd(call=call, text=text)
             case _:
                 assert_never(request)
         future: asyncio.Future[Response] = asyncio.get_running_loop().create_future()
@@ -801,7 +813,15 @@ class Shell:
                     continue
             state, effects = step(state, item, self.caps())
             for effect in effects:
-                if isinstance(effect, AnswerCaller | Notify | Record):
+                if isinstance(effect, AddNote):
+                    try:
+                        await self.carry_out(effect, state, item)
+                    except Exception as error:
+                        self.failure(error)
+                        if effect.call is not None:
+                            refusal = Refusal(kind="note_unrecorded", fields={})
+                            self.answer(effect.call, response(refusal))
+                elif isinstance(effect, AnswerCaller | Notify | Record):
                     with contextlib.suppress(Undelivered):
                         await self.carry_out(effect, state, item)
         return state

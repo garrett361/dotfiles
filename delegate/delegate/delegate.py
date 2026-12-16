@@ -31,6 +31,7 @@ from delegate.config import (
 from delegate.control import (
     CancelRequest,
     CloseRequest,
+    NoteRequest,
     ReownRequest,
     ReplyRequest,
     Request,
@@ -95,6 +96,7 @@ SEPARATOR = "\n\n"
 TEARDOWN_TIMEOUT_S = 1.0
 TITLE_CHARS = 60
 PANE_TIMEOUT_S = 5.0
+NOTE_TIMEOUT_S = 3.0
 
 Spawner = Callable[[ThreadId], bool]
 Upgrader = Callable[[], Spawner | None]
@@ -886,6 +888,8 @@ def watch_item(record: Mapping) -> WatchItem | None:
         )
     if kind == "Message":
         return WatchItem(at=at, kind="message", text=str(record.get("text") or ""))
+    if kind == "Note":
+        return WatchItem(at=at, kind="note", text=str(record.get("text") or ""))
     if kind == "Send":
         delivery = record.get("delivery")
         return WatchItem(
@@ -1237,6 +1241,24 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
                 asyncio.run(end_thread(store, thread.id))
             store.save(adopted)
             return adopted
+
+
+async def note(
+    store: Store, thread: Thread, text: str, *, environ: Mapping[str, str]
+) -> Task | Refusal:
+    """Record a worker's progress note on its thread's active task, best effort."""
+    path = socket_path(store.root, thread.id, environ)
+    try:
+        reply = await call(path, NoteRequest(text=text), NOTE_TIMEOUT_S)
+    except (Unreachable, TimeoutError):
+        return Refusal(kind="note_unrecorded", fields={})
+    if reply.refusal is not None:
+        if reply.refusal.kind == "control_version":
+            return Refusal(kind="note_unrecorded", fields={})
+        return reply.refusal
+    if reply.task is None:
+        return Refusal(kind="note_unrecorded", fields={})
+    return reply.task
 
 
 async def send(

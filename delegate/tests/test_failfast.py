@@ -47,6 +47,7 @@ def local_cli(
     args: tuple[str, ...],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    owner: object | None = None,
 ) -> tuple[int, dict]:
     import io
     import json
@@ -56,8 +57,8 @@ def local_cli(
     from delegate.model import Owner
     from delegate.store import proc_ref
 
-    owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
-    monkeypatch.setattr("delegate.cli.find_owner", lambda _: owner)
+    found = Owner(proc=proc_ref(), harness="fake", parent_thread=None) if owner is None else owner
+    monkeypatch.setattr("delegate.cli.find_owner", lambda _: found)
     for name, value in world.env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "stdin", io.StringIO("@say unused"))
@@ -95,6 +96,10 @@ CLI_GREEN = [
     ),
     *((command, "--group", "missing") for command in ("wait", "cancel", "close", "ls", "usage")),
     ("ls", "--fields", "score"),
+    ("note", ""),
+    ("note", "one\ntwo"),
+    ("note", "x" * 201),
+    ("note", "step"),
     ("wait", "ffff", "--fields", "score,"),
     ("gc", "--older-than", ""),
     ("gc", "--older-than", "-1d"),
