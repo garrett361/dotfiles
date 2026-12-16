@@ -6,7 +6,7 @@ import pytest
 from conftest import World
 
 from delegate.harnesses.claude import parse_auth_status
-from delegate.harnesses.codex import CodexWorker, parse_login_status
+from delegate.harnesses.codex import parse_login_status
 
 CLAUDE_LOGGED_IN = """{
   "loggedIn": true,
@@ -52,12 +52,6 @@ def test_codex_login_status_parses_the_recorded_output() -> None:
     assert parse_login_status("") == "unknown"
 
 
-def test_codex_needs_bwrap_on_linux() -> None:
-    worker = CodexWorker()
-    assert worker.sandbox_requirements("linux") == ("bwrap",)
-    assert worker.sandbox_requirements("darwin") == ()
-
-
 def test_a_route_login_follows_its_key_variable() -> None:
     from delegate.harnesses.agy import AgyWorker
     from delegate.harnesses.prime_agent import PrimeAgentWorker
@@ -85,11 +79,6 @@ def write_claude(path: Path, status: str) -> None:
         "    raise SystemExit(1)\n"
         "raise SystemExit(2)\n"
     )
-    path.chmod(0o755)
-
-
-def write_bwrap(path: Path) -> None:
-    path.write_text("#!/bin/sh\nexit 0\n")
     path.chmod(0o755)
 
 
@@ -209,7 +198,6 @@ def test_doctor_reads_codex_login_status_from_stderr(
 ) -> None:
     bindir = world.root / "bin"
     bindir.mkdir()
-    write_bwrap(bindir / "bwrap")
     write_codex(bindir / "codex", status)
     world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
     world.env["DG_FAKE"] = "codex"
@@ -262,7 +250,6 @@ def test_doctor_reports_target_option_variables_as_passed(world: World) -> None:
 def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
     bindir = world.root / "bin"
     bindir.mkdir()
-    write_bwrap(bindir / "bwrap")
     seen = world.root / "codex-env.json"
     write_codex_recording_env(bindir / "codex", seen)
     world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
@@ -335,7 +322,6 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
     error_line = "bwrap: Failed to make / slave: Permission denied"
     bindir = world.root / "bin"
     bindir.mkdir()
-    write_bwrap(bindir / "bwrap")
     write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error=f"{error_line}\nsecond line\n")
     world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
     world.env["DG_FAKE"] = "codex"
@@ -405,7 +391,6 @@ def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -
     sessions = world.root / "sessions"
     bindir = world.root / "bin"
     bindir.mkdir()
-    write_bwrap(bindir / "bwrap")
     write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error=f"{error_line}\n")
     env = {
         **world.env,

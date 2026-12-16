@@ -66,7 +66,6 @@ from delegate.usage import delta
 T = TypeVar("T")
 NAME = "codex"
 COMMAND = ("codex",)
-BWRAP = "bwrap"
 APP_SERVER = ("app-server",)
 CLIENT = wire.ClientInfo(name="dg", version="1")
 HOME_ENV = "CODEX_HOME"
@@ -975,10 +974,6 @@ class CodexWorker(WorkerRole):
         except (OSError, subprocess.SubprocessError):
             return "unknown"
         return parse_login_status(run.stdout + "\n" + run.stderr)
-
-    @override
-    def sandbox_requirements(self, platform: str) -> tuple[str, ...]:
-        return (BWRAP,) if platform.startswith("linux") else ()
 
     @override
     def sandbox_probe(

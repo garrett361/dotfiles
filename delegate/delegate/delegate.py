@@ -1713,6 +1713,7 @@ def remove_group_scratch(store: Store, task_id: TaskId) -> None:
 
 
 DOCTOR_PROBE_TIMEOUT_S = 15.0
+CAPABILITIES_PROBE_TIMEOUT_S = 2.0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -1726,8 +1727,6 @@ class DoctorRoute:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class DoctorSandbox:
     state: str
-    binaries: tuple[str, ...]
-    missing: tuple[str, ...]
     detail: str = ""
 
 
@@ -1767,7 +1766,9 @@ async def probe_route(
             route=name,
         )
         return DoctorRoute(name=name, state="down", detail="", next=started)
-    except (TimeoutError, OSError, RuntimeError, ValueError, TypeError) as error:
+    except TimeoutError:
+        return DoctorRoute(name=name, state="error", detail="timeout", next=next_config)
+    except (OSError, RuntimeError, ValueError, TypeError) as error:
         return DoctorRoute(name=name, state="error", detail=type(error).__name__, next=next_config)
     return DoctorRoute(name=name, state="ok", detail="", next="")
 
@@ -1780,62 +1781,21 @@ async def probe_sandbox(
     timeout_s: float = DOCTOR_PROBE_TIMEOUT_S,
 ) -> DoctorSandbox:
     if worker is None:
-        return DoctorSandbox(state="unknown", binaries=(), missing=())
+        return DoctorSandbox(state="unknown")
     if mode == "full-access":
-        return DoctorSandbox(state="ok", binaries=(), missing=())
-    requirements = worker.sandbox_requirements(sys.platform)
-
-    def resolve() -> tuple[str, ...]:
-        return tuple(
-            binary
-            for binary in requirements
-            if shutil.which(binary, path=environ.get("PATH")) is None
-        )
-
-    if requirements:
-        try:
-            missing = await asyncio.wait_for(asyncio.to_thread(resolve), timeout_s)
-        except (TimeoutError, OSError):
-            return DoctorSandbox(state="unknown", binaries=tuple(requirements), missing=())
-        if missing:
-            return DoctorSandbox(
-                state="missing",
-                binaries=tuple(requirements),
-                missing=missing,
-            )
+        return DoctorSandbox(state="ok")
     try:
         detail = await asyncio.wait_for(
             asyncio.to_thread(worker.sandbox_probe, sys.platform, environ, timeout_s),
             timeout_s,
         )
     except TimeoutError:
-        return DoctorSandbox(
-            state="error",
-            binaries=tuple(requirements),
-            missing=(),
-            detail="timeout",
-        )
-    except (
-        OSError,
-        UnicodeDecodeError,
-        subprocess.SubprocessError,
-        ValueError,
-        RuntimeError,
-    ) as error:
-        return DoctorSandbox(
-            state="error",
-            binaries=tuple(requirements),
-            missing=(),
-            detail=type(error).__name__,
-        )
+        return DoctorSandbox(state="error", detail="timeout")
+    except (OSError, subprocess.SubprocessError) as error:
+        return DoctorSandbox(state="error", detail=type(error).__name__)
     if detail:
-        return DoctorSandbox(
-            state="error",
-            binaries=tuple(requirements),
-            missing=(),
-            detail=detail,
-        )
-    return DoctorSandbox(state="ok", binaries=tuple(requirements), missing=())
+        return DoctorSandbox(state="error", detail=detail)
+    return DoctorSandbox(state="ok")
 
 
 async def probe_targets_readiness(
@@ -1845,7 +1805,7 @@ async def probe_targets_readiness(
     routes: Mapping[str, Route],
     environ: Mapping[str, str],
     *,
-    timeout_s: float = DOCTOR_PROBE_TIMEOUT_S,
+    timeout_s: float = CAPABILITIES_PROBE_TIMEOUT_S,
 ) -> dict[str, TargetReadiness]:
     route_names = tuple(dict.fromkeys(target.route for target, _ in targets))
     sandbox_harnesses = tuple(
@@ -1879,34 +1839,46 @@ async def probe_targets_readiness(
             )
     results: dict[str, TargetReadiness] = {}
     for target, mode in targets:
+        doctor_next = render(
+            PromptKey.NEXT_DOCTOR_TARGET,
+            audience_harness=None,
+            prompts_dir=config.prompts_dir,
+            target=target.name,
+        )
         route = route_tasks[target.route].result()
         if route.state != "ok":
-            reason = (
-                f"route:{route.state}:{route.detail}" if route.detail else f"route:{route.state}"
-            )
-            results[target.name] = TargetReadiness(
-                ready=False,
-                reason=reason,
-                next=route.next or None,
-            )
-            continue
-        if mode != "full-access" and target.harness in sandbox_tasks:
-            sandbox = sandbox_tasks[target.harness].result()
-            if sandbox.state in ("missing", "error"):
-                detail = ",".join(sandbox.missing) if sandbox.state == "missing" else sandbox.detail
-                reason = (
-                    f"sandbox:{sandbox.state}:{detail}" if detail else f"sandbox:{sandbox.state}"
+            if route.detail == "timeout":
+                results[target.name] = TargetReadiness(
+                    ready=False,
+                    reason="timeout",
+                    next=doctor_next,
                 )
-                next_hint = render(
-                    PromptKey.NEXT_DOCTOR_TARGET,
-                    audience_harness=None,
-                    prompts_dir=config.prompts_dir,
-                    target=target.name,
+            else:
+                reason = (
+                    f"route:{route.state}:{route.detail}"
+                    if route.detail
+                    else f"route:{route.state}"
                 )
                 results[target.name] = TargetReadiness(
                     ready=False,
                     reason=reason,
-                    next=next_hint,
+                    next=route.next or None,
+                )
+            continue
+        if mode != "full-access" and target.harness in sandbox_tasks:
+            sandbox = sandbox_tasks[target.harness].result()
+            if sandbox.state == "error":
+                reason = (
+                    "timeout"
+                    if sandbox.detail == "timeout"
+                    else f"sandbox:{sandbox.detail}"
+                    if sandbox.detail
+                    else "sandbox:error"
+                )
+                results[target.name] = TargetReadiness(
+                    ready=False,
+                    reason=reason,
+                    next=doctor_next,
                 )
                 continue
         results[target.name] = TargetReadiness(ready=True)

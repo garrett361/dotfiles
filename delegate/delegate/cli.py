@@ -1614,8 +1614,7 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return f"{text} detail={route.detail}" if route.detail else text
 
     def sandbox_text(sandbox: DoctorSandbox) -> str:
-        binaries = ", ".join(sandbox.binaries) or "-"
-        text = f"state={sandbox.state} binaries={binaries}"
+        text = f"state={sandbox.state}"
         return f"{text} detail={sandbox.detail}" if sandbox.detail else text
 
     def target_row(
@@ -1646,7 +1645,7 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 problems.append("binary")
             if route.state != "ok":
                 problems.append("route")
-            if sandbox.state in ("missing", "error"):
+            if sandbox.state == "error":
                 problems.append("sandbox")
             if login == "logged_out" and target.route == NATIVE_ROUTE:
                 problems.append("login")
