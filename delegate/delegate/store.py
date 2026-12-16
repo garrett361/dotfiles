@@ -352,12 +352,14 @@ class Store:
         self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
         self.save(task)
 
-    def follow_up(self, task: Task, brief: str) -> None:
+    def follow_up(self, task: Task, brief: str, schema: Mapping[str, object] | None = None) -> None:
         """Create a follow-up task's folder exclusively, then its brief, prompt and record."""
         folder = self.task_dir(task.id)
         folder.mkdir(mode=0o700)
         write_atomic(folder / BRIEF_FILE, brief)
         write_atomic(folder / PROMPT_FILE, brief)
+        if schema is not None:
+            write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
         self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
         self.save(task)
 
@@ -381,6 +383,9 @@ class Store:
     def schema(self, task_id: TaskId) -> Mapping[str, object] | None:
         path = self.task_dir(task_id) / SCHEMA_FILE
         return json.loads(path.read_text()) if path.exists() else None
+
+    def set_schema(self, task_id: TaskId, schema: Mapping[str, object]) -> None:
+        write_atomic(self.task_dir(task_id) / SCHEMA_FILE, json.dumps(schema))
 
     def reject(self, task_id: TaskId, output: str | None, problem: str) -> None:
         """Keep a structured result that failed its schema, and why, for status to show."""

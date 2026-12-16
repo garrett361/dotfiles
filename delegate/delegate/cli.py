@@ -220,6 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
     send = add("send")
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path, action="append")
+    send.add_argument("--output-schema", type=Path)
     send.add_argument("--mode", choices=get_args(SendMode), default="auto")
     answer = add("answer")
     answer.add_argument("task_id")
@@ -1069,8 +1070,18 @@ def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     text = read_text("send", args.brief_file)
     if isinstance(text, Refusal):
         return text
+    schema = load_schema(args.output_schema) if args.output_schema is not None else None
     owner = agent_owner(ctx)
-    reply = run(send(args.task_id, text, args.mode, owner=owner, services=services_for(ctx)))
+    reply = run(
+        send(
+            args.task_id,
+            text,
+            args.mode,
+            owner=owner,
+            services=services_for(ctx),
+            output_schema=schema,
+        )
+    )
     return reply_outcome(ctx, owner, reply)
 
 

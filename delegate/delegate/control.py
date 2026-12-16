@@ -42,6 +42,7 @@ class SendRequest:
     op: Literal["send"] = "send"
     text: str
     mode: SendMode
+    schema: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

@@ -410,11 +410,25 @@ class Tools:
 
     @version_errors
     async def thread_send(
-        self, ctx: Context, taskId: str, message: Text, mode: SendMode = "auto"
+        self,
+        ctx: Context,
+        taskId: str,
+        message: Text,
+        mode: SendMode = "auto",
+        outputSchema: Mapping[str, object] | None = None,
     ) -> SendResult:
         owner = self.caller(ctx)
         services = self.services
-        reply = self.ok(await send(taskId, message, mode, owner=owner, services=services))
+        reply = self.ok(
+            await send(
+                taskId,
+                message,
+                mode,
+                owner=owner,
+                services=services,
+                output_schema=self.checked_schema(outputSchema),
+            )
+        )
         task_ids = (
             ([reply.id] if reply.status in UNSETTLED else [])
             if isinstance(reply, Task)

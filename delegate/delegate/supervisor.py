@@ -428,6 +428,12 @@ class Shell:
             pending.symlink_to(self.store.scratch(task_id).resolve(), target_is_directory=True)
             os.replace(pending, alias)
 
+    def use_schema(self, task_id: TaskId, schema: Mapping[str, object] | None) -> None:
+        if schema is None:
+            return
+        self.store.set_schema(task_id, schema)
+        self.has_schema = True
+
     def check(self, task_id: TaskId, text: str | None) -> None:
         """Validate a schema task's last message and feed step() the verdict."""
         value, problem = check_output(self.store.schema(task_id) or {}, text)
@@ -462,11 +468,14 @@ class Shell:
                 ):
                     await self.close()
                     await self.open(state.task.id)
+                if isinstance(item, SendCmd):
+                    self.use_schema(state.task.id, item.schema)
                 await self.session().prompt(text, self.store.schema(state.task.id))
             case Steer(send=send):
                 steering = self.session().steering
                 if steering is None:
                     raise HarnessError("protocol")
+                self.use_schema(state.task.id, send.schema)
                 await steering.steer(send.text)
             case Interrupt():
                 await self.session().interrupt()
@@ -625,7 +634,10 @@ class Shell:
                 if isinstance(item, EffectFailed) and isinstance(item.effect, Steer)
                 else item
             )
-            self.store.follow_up(task, source.text if isinstance(source, SendCmd) else "")
+            schema = source.schema if isinstance(source, SendCmd) else None
+            self.store.follow_up(task, source.text if isinstance(source, SendCmd) else "", schema)
+            if task.id == self.task_id and schema is not None:
+                self.has_schema = True
         elif self.store.task(task.id).thread_id == task.thread_id:
             self.store.save(task)
         else:
@@ -714,10 +726,15 @@ class Shell:
         call = CallId(str(next(self.ids)))
         item: Input
         match request:
-            case SendRequest(text=text, mode=mode):
+            case SendRequest(text=text, mode=mode, schema=schema):
                 new_task_id = self.store.unused_task_id()
                 item = SendCmd(
-                    call=call, text=text, mode=mode, new_task_id=new_task_id, now=self.deps.clock()
+                    call=call,
+                    text=text,
+                    mode=mode,
+                    new_task_id=new_task_id,
+                    now=self.deps.clock(),
+                    schema=schema,
                 )
             case ReplyRequest():
                 reply = self.reply(request, peer)

@@ -1122,7 +1122,13 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
 
 
 async def send(
-    task_id: str, text: str, mode: SendMode, *, owner: Owner | None, services: Services
+    task_id: str,
+    text: str,
+    mode: SendMode,
+    *,
+    owner: Owner | None,
+    services: Services,
+    output_schema: Mapping[str, object] | None = None,
 ) -> Sent | Task | Refusal:
     """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
     store, config = services.store, services.config
@@ -1136,8 +1142,21 @@ async def send(
     if owner is not None and owner_key(owner) != owner_key(thread.owner) and upgrade is None:
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
     if owner is not None and owner_key(owner) != owner_key(thread.owner):
-        return await asyncio.to_thread(adopt_and_send, task, thread, text, mode, owner, services)
+        return await asyncio.to_thread(
+            adopt_and_send, task, thread, text, mode, owner, services, output_schema
+        )
     task = settle_lost(store, task)
+    if output_schema is not None:
+        text = (
+            text
+            + SEPARATOR
+            + render(
+                PromptKey.OUTPUT_SCHEMA,
+                audience_harness=thread.target.harness,
+                prompts_dir=config.prompts_dir,
+                schema=json.dumps(output_schema, indent=2),
+            )
+        )
     if owner is not None:
         text = render_brief(
             "general",
@@ -1150,7 +1169,7 @@ async def send(
     reply = await ask(
         store,
         task,
-        SendRequest(text=text, mode=mode),
+        SendRequest(text=text, mode=mode, schema=output_schema),
         resume=upgrade,
         upgrade=lambda: upgrade,
     )
@@ -1158,7 +1177,13 @@ async def send(
 
 
 def adopt_and_send(
-    task: Task, thread: Thread, text: str, mode: SendMode, owner: Owner, services: Services
+    task: Task,
+    thread: Thread,
+    text: str,
+    mode: SendMode,
+    owner: Owner,
+    services: Services,
+    output_schema: Mapping[str, object] | None = None,
 ) -> Sent | Task | Refusal:
     store = services.store
     root = root_owner(store, owner)
@@ -1166,7 +1191,9 @@ def adopt_and_send(
         adopted = adopt_locked(store, thread, owner, services.config.limits)
         if isinstance(adopted, Refusal):
             return adopted
-        return asyncio.run(send(task.id, text, mode, owner=owner, services=services))
+        return asyncio.run(
+            send(task.id, text, mode, owner=owner, services=services, output_schema=output_schema)
+        )
 
 
 def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal:
