@@ -1,1 +1,1 @@
-dg status "$DG_TASK_ID"
+dg ls --all

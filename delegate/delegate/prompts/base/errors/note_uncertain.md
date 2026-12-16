@@ -1,1 +1,1 @@
-The note may or may not have been recorded: the task's supervisor did not confirm the write in time. The task is unaffected. Check dg status "$DG_TASK_ID" before sending the note again.
+The note may or may not have been recorded: the task's supervisor did not confirm the write in time. The task is unaffected, so keep working without retrying automatically. Check dg ls --all to see whether it was recorded.
