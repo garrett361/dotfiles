@@ -46,6 +46,7 @@ with open({path!r}, "a") as _TestMarker:
 """
 SETTLE_S = 20.0
 STOP_S = 20.0
+GIT_TIMEOUT_S = 30.0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -108,14 +109,16 @@ def previous_project(root: Path) -> Path | None:
             capture_output=True,
             check=True,
             text=True,
+            timeout=GIT_TIMEOUT_S,
         ).stdout.strip()
         archived = subprocess.run(
             ["git", "archive", PREVIOUS_COMMIT, "delegate/delegate"],
             cwd=top,
             capture_output=True,
             check=True,
+            timeout=GIT_TIMEOUT_S,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
     folder = root / "previous"
     with tarfile.open(fileobj=io.BytesIO(archived.stdout)) as archive:
