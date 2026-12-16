@@ -9,8 +9,6 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Mapping
-from contextlib import AbstractAsyncContextManager
-from dataclasses import replace
 from pathlib import Path
 
 from typing_extensions import override
@@ -39,7 +37,6 @@ from delegate.harnesses.base import (
     OrchestratorCapabilities,
     OrchestratorRole,
     ProcInfo,
-    Session,
     SessionSpec,
     Steering,
     WorkerCapabilities,
@@ -84,7 +81,11 @@ def option_env(options: Mapping[str, str]) -> dict[str, str]:
         SOCKET_ENV: options.get(SOCKET_OPTION),
         SESSION_DIR_ENV: options.get(SESSION_DIR_OPTION),
     }
-    return {name: value for name, value in found.items() if value}
+    values = {name: value for name, value in found.items() if value}
+    folder = values.get(SESSION_DIR_ENV)
+    if folder is not None:
+        values[SESSION_DIR_ENV] = str(Path(folder).expanduser())
+    return values
 
 
 def model_pair(value: str) -> tuple[str, str] | None:
@@ -114,6 +115,7 @@ class PrimeAgentWorker(AcpWorker):
 
     harness = NAME
     hold_limit_s = 30 * 60.0
+    sessions_outlive_client = True
 
     def __init__(self, binary: str = BINARY) -> None:
         super().__init__(binary)
@@ -176,18 +178,6 @@ class PrimeAgentWorker(AcpWorker):
         values = found.get(key) if found else None
         self._probed[key] = values
         return values
-
-    @override
-    def open(self, spec: SessionSpec) -> AbstractAsyncContextManager[Session]:
-        root = spec.target.options.get(SESSION_DIR_OPTION)
-        if root is None:
-            state = Path(spec.env.get("DG_STATE_DIR", str(spec.cwd)))
-            root = str(state / NAME / "sessions")
-        folder = Path(root).expanduser().resolve()
-        folder.mkdir(parents=True, exist_ok=True)
-        owned = tempfile.mkdtemp(prefix="dg-", dir=folder)
-        target = replace(spec.target, options={**spec.target.options, SESSION_DIR_OPTION: owned})
-        return super().open(replace(spec, target=target))
 
     @override
     def argv(self, spec: SessionSpec) -> list[str]:
@@ -282,12 +272,13 @@ class PrimeAgentWorker(AcpWorker):
     async def configure(self, session: AcpSession) -> None:
         """Find the daemon's ids for the new session first, so a failure still stops it."""
         spec = session.spec
-        listed = await self.listed(spec, session.native_id or "")
-        if listed is not None:
-            session.agent_id = text_of(listed.get("id"))
-            worker = listed.get("workerPid")
-            if isinstance(worker, int):
-                session.pids = (*session.pids, worker)
+        if session.native_id:
+            listed = await self.listed(spec, session.native_id)
+            if listed is not None:
+                session.agent_id = text_of(listed.get("id"))
+                worker = listed.get("workerPid")
+                if isinstance(worker, int):
+                    session.pids = (*session.pids, worker)
         options = [as_dict(o) for o in as_list(session.started.get("configOptions"))]
         option = next((o for o in options if o.get("id") == MODEL_CONFIG), None)
         current = model_pair(text_of(option.get("currentValue"))) if option else None
@@ -328,22 +319,22 @@ class PrimeAgentWorker(AcpWorker):
     @override
     async def release(self, session: AcpSession) -> None:
         """Stop the daemon session dg created: sessions outlive their client until stopped."""
+        if not session.native_id:
+            return
         spec = session.spec
         code, stdout = await run_command([self.binary, "list", "--json"], self.env(spec))
         if code != 0:
             raise HarnessError("protocol")
         try:
-            entries = as_list(as_dict(json.loads(stdout)).get("sessions"))
+            payload = as_dict(json.loads(stdout))
         except json.JSONDecodeError as error:
             raise HarnessError("protocol") from error
-        folder = spec.target.options.get(SESSION_DIR_OPTION)
+        entries = payload.get("sessions")
+        if not isinstance(entries, list):
+            raise HarnessError("protocol")
         failed = False
         for entry in map(as_dict, entries):
-            path = text_of(entry.get("sessionFile"))
-            owned = bool(folder and path and Path(path).parent == Path(folder))
-            if not owned and not (
-                session.native_id and entry.get("sessionId") == session.native_id
-            ):
+            if entry.get("sessionId") != session.native_id:
                 continue
             agent_id = text_of(entry.get("id"))
             if not agent_id:

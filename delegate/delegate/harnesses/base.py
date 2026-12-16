@@ -120,6 +120,7 @@ class Session(ABC):
 
 class WorkerRole(ABC):
     scratch_roots_at_open: bool = False
+    sessions_outlive_client: bool = False
     option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
     credential_names: tuple[str, ...] = ()

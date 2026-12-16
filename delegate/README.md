@@ -215,6 +215,8 @@ Linux supervisors adopt orphaned descendants for teardown only: they reap the ad
 | `agy` | `agy agentapi send-message` | Yes (>= 1.5.0) | Yes | All 4 + plan, resume |
 | `prime-agent` | `prime-agent send` | If advertised | No | `full-access` only |
 
+For prime-agent, dg stops the session a worker opened when the worker ends and leaves prime-agent's sessions in its normal store; a failed start can leave a draft, and the task result names prime-agent's own cleanup (`prime-agent list`, then `prime-agent stop ID`).
+
 The four runtime modes are `approval-required`, `auto-accept-edits`, `auto`, and `full-access`. By default a worker inherits its orchestrator's runtime mode capped by `limits.max_mode` and the target's `mode_limit`, unless the target pins `mode` in `config.toml`; check `effective_mode` in `dg capabilities`. For Claude Code orchestrators, the mode hook installed by `dg skills --install` lets `dg` track live permission-mode changes. For `agy` workers, `dg` uses the advertised native mode and forwards permission requests; if a session omits the requested native mode, `dg` falls back to `default` mode with client-side permission handling.
 
 **Background work.** Codex tasks remain running when a native turn ends with background terminals still active. Once those terminals complete, `dg` starts a continuation turn with their results and waits for its answer. Workers using the Agent Client Protocol (ACP) also hold tasks for tracked background work and continuation replies, with bounded inactivity handling: a hold ends once the continuation reply goes quiet or after a bounded silence, and a steer sent during a hold reaches the worker as a new prompt.

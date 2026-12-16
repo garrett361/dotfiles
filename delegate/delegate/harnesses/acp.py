@@ -1057,11 +1057,13 @@ async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[S
                 session.handle, process.stdin, process.stdout, observers=observers
             )
             watcher = group.create_task(session.watch())
+            started = False
             try:
                 try:
                     await asyncio.wait_for(session.start(), START_TIMEOUT_S)
                 except TimeoutError as error:
                     raise HarnessError("protocol") from error
+                started = True
                 yield session
             finally:
                 session.closing = True
@@ -1075,7 +1077,11 @@ async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[S
                         await end(process)
                         await watcher
                 finally:
-                    await worker.release(session)
+                    try:
+                        await worker.release(session)
+                    except Exception:
+                        if started:
+                            raise
 
     finally:
         if process.returncode is None:

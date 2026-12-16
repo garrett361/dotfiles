@@ -36,7 +36,7 @@ from delegate.control import (
     socket_path,
 )
 from delegate.env import worker_env
-from delegate.harnesses.base import Harnesses, Session, SessionSpec
+from delegate.harnesses.base import Harnesses, Session, SessionSpec, WorkerRole
 from delegate.machine import (
     BEST_EFFORT,
     AnswerCaller,
@@ -82,7 +82,7 @@ from delegate.model import TERMINAL, Task, Thread
 from delegate.owner import gone, may_decide
 from delegate.procs import descendants, enable_subreaper, reap, reap_adopted, stop
 from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render, render_delivery
+from delegate.prompts.render import SEPARATOR, render, render_delivery
 from delegate.routes.base import Route
 from delegate.state_version import SCHEMA_VERSION
 from delegate.store import Store, is_running, owner_key, proc_ref, provably_dead, write_atomic
@@ -157,6 +157,20 @@ def unfenced(text: str) -> str:
     if stripped.startswith("```") and stripped.endswith("```"):
         stripped = stripped.split("\n", 1)[-1].rsplit("```", 1)[0]
     return stripped.strip()
+
+
+def open_failure(
+    worker: WorkerRole, harness: str, prompts_dir: Path | None, error: BaseException
+) -> BaseException:
+    """An open failure with the harness's cleanup note when a session may remain."""
+    if (
+        not isinstance(error, HarnessError)
+        or not worker.sessions_outlive_client
+        or error.kind == "not_installed"
+    ):
+        return error
+    note = render(PromptKey.STRAY_SESSION, audience_harness=harness, prompts_dir=prompts_dir)
+    return HarnessError(error.kind, SEPARATOR.join(part for part in (error.detail, note) if part))
 
 
 def check_output(schema: Mapping[str, object], text: str | None) -> tuple[dict | None, str]:
@@ -522,9 +536,14 @@ class Shell:
         stack = AsyncExitStack()
         try:
             session = await stack.enter_async_context(self.worker.open(spec))
-        except BaseException:
+        except BaseException as error:
             await stack.aclose()
-            raise
+            failure = open_failure(
+                self.worker, self.thread.target.harness, self.deps.config.prompts_dir, error
+            )
+            if failure is error:
+                raise
+            raise failure from error
         self.live = Live(
             session=session, stack=stack, pump=self.group.create_task(self.pump(session))
         )

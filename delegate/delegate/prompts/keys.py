@@ -22,6 +22,7 @@ class PromptKey(StrEnum):
     RESULT = "result"
     RESULT_POINTER = "result_pointer"
     RESULT_HEADER = "result_header"
+    STRAY_SESSION = "stray_session"
     QUESTION = "question"
     APPROVAL = "approval"
     WAKE_ADVICE = "wake_advice"
@@ -142,6 +143,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.RESULT_HEADER: RESULT_FIELDS,
+    PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
     PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
