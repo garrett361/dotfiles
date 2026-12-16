@@ -103,7 +103,7 @@ def test_queued_sends_keep_separate_results(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate("@gate\n@say first")
     world.started(first)
-    queued = orchestrator.dg("send", first, "--mode", "queue", input="@say second")
+    queued = orchestrator.dg("send", first, input="@say second")
     second = queued.json["task_id"]
     assert second != first
     assert world.task(second).status == "starting"

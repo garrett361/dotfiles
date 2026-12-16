@@ -10,7 +10,7 @@ def test_queued_wait_attaches_once(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    queued = owner.dg("send", first, "--mode", "queue", input="@say second").json["task_id"]
+    queued = owner.dg("send", first, input="@say second").json["task_id"]
     waiting = owner.background("wait", queued, "--timeout", "0.6")
     world.until(lambda: any(row.get("background") == waiting for row in owner.inbox()))
     assert world.thread_file(first, "supervisor.log").count("input=WaitCmd") <= 1
@@ -42,7 +42,7 @@ def test_cancel_queued_leaves_predecessor_running(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    queued = owner.dg("send", first, "--mode", "queue", input="@say second").json["task_id"]
+    queued = owner.dg("send", first, input="@say second").json["task_id"]
     assert owner.dg("cancel", queued).code == 0
     assert world.task(queued).status == "cancelled"
     assert world.task(first).status == "running"
@@ -95,7 +95,7 @@ def test_close_with_a_queue_cannot_resume(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    queued = owner.dg("send", first, "--mode", "queue", input="@say second").json["task_id"]
+    queued = owner.dg("send", first, input="@say second").json["task_id"]
     assert owner.dg("close", first).code == 0
     result = owner.dg("send", queued, input="@say reopened")
     assert result.json["error"]["kind"] == "thread_ended"
@@ -109,13 +109,13 @@ def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    queued = owner.dg("send", first, "--mode", "queue", input="@say queued").json["task_id"]
+    queued = owner.dg("send", first, input="@say queued").json["task_id"]
     task = world.task(queued)
     assert world.store.prompt(task.id).endswith("@say queued")
     assert task.supervisor is not None
     os.kill(task.supervisor.pid, signal.SIGKILL)
     world.until(lambda: not importlib.import_module("delegate.store").is_running(task.supervisor))
-    sent = owner.dg("send", first, "--mode", "queue", input="@say later")
+    sent = owner.dg("send", first, input="@say later")
     assert sent.code == 0, sent
     assert world.settled(queued).result == "queued"
 

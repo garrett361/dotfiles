@@ -225,7 +225,7 @@ def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
 @pytest.mark.slow
 def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
     owner = world.orchestrator()
-    started = owner.dg("delegate", "fake", "--timeout", "1s", input="@gate")
+    started = owner.dg("delegate", "fake", "--deadline", "1s", input="@gate")
     assert started.code == 0, started
     task_id = started.json["task_id"]
     assert world.settled(task_id).status == "cancelled"
@@ -234,7 +234,7 @@ def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
     assert task_id in {row["task_id"] for row in owner.dg("ls", "--pending").json["tasks"]}
     dependency = owner.delegate("@gate")
     reducer = owner.dg(
-        "delegate", "fake", "--after", dependency, "--timeout", "1s", input="@say late"
+        "delegate", "fake", "--after", dependency, "--deadline", "1s", input="@say late"
     )
     assert reducer.code == 0, reducer
     assert world.settled(reducer.json["task_id"]).status == "cancelled"
@@ -257,7 +257,7 @@ def test_invalid_deadline_is_refused_before_creation(
 
     for duration in ("-1", "0", "nan", "inf", "bad"):
         monkeypatch.setattr(sys, "stdin", io.StringIO("@say no"))
-        assert main(["delegate", "fake", "--timeout", duration, "--json"]) == 2
+        assert main(["delegate", "fake", "--deadline", duration, "--json"]) == 2
         capsys.readouterr()
     assert world.store.tasks().tasks == ()
     assert list(world.store.tasks_dir.iterdir()) == []

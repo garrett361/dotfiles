@@ -123,7 +123,6 @@ def test_mcp_capabilities_and_delegate_task_effort(world: World) -> None:
                 task="@effort",
                 target="smart",
                 effort="low",
-                mode="wait",
             )
             numeric = await call(
                 client,
@@ -132,8 +131,9 @@ def test_mcp_capabilities_and_delegate_task_effort(world: World) -> None:
                 task="@effort",
                 target="numeric",
                 effort=2,
-                mode="wait",
             )
+            for task in (overridden, numeric):
+                await call(client, "wait", meta, taskIds=[task["taskId"]])
             return caps, overridden, numeric
 
     caps, overridden, numeric = asyncio.run(scenario())
@@ -141,8 +141,8 @@ def test_mcp_capabilities_and_delegate_task_effort(world: World) -> None:
     assert by_name["smart"]["effort"] == "high"
     assert by_name["smart"]["acceptedEfforts"] == ["low", "medium", "high"]
     assert by_name["numeric"]["acceptedEfforts"] == [1, 2, 3]
-    assert overridden["summary"] == '"low"'
-    assert numeric["summary"] == "2"
+    assert world.settled(overridden["taskId"]).result == '"low"'
+    assert world.settled(numeric["taskId"]).result == "2"
 
 
 def test_claude_worker_advertises_sdk_efforts_and_passes_flag(tmp_path: Path) -> None:

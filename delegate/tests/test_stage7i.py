@@ -118,8 +118,8 @@ def test_mcp_read_tools_and_refusal_hints(world: World, feature: str) -> None:
                 target="fake",
                 task="@say done",
                 group="example",
-                mode="wait",
             )
+            await call(client, "wait", taskIds=[task["taskId"]])
             if feature == "digest":
                 digest = await call(client, "group_digest", group="example")
                 assert digest["tasks"][0]["taskId"] == task["taskId"]
@@ -480,13 +480,11 @@ def test_reducer_consumes_source_delivery(world: World, closed: bool) -> None:
     assert {task["id"] for task in result.json["tasks"]} == {reducer}
 
 
-def test_waited_fanout_keeps_target_pairs(world: World) -> None:
+def test_fanout_keeps_target_pairs(world: World) -> None:
     owner = world.orchestrator()
-    result = owner.dg("delegate", "fake", "rigid", "--wait", input="@say done")
-    assert [(task["target"], task["task_id"]) for task in result.json["tasks"]] == [
-        (target, task["id"])
-        for target, task in zip(("fake", "rigid"), result.json["tasks"], strict=True)
-    ]
+    result = owner.dg("delegate", "fake", "rigid", input="@say done")
+    pairs = [(task["target"], task["task_id"]) for task in result.json["tasks"]]
+    assert pairs == list(zip(("fake", "rigid"), result.json["task_ids"], strict=True))
 
 
 def test_local_task_status_omits_hostname(world: World) -> None:

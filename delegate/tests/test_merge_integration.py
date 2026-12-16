@@ -53,8 +53,8 @@ def test_capabilities_effective_mode_respects_inheritance_and_pinning(world: Wor
     )
     owner = world.orchestrator("--mode", "approval-required")
     targets = {target["name"]: target for target in owner.dg("capabilities").json["targets"]}
-    assert targets["fake"]["effective_mode"] == "approval-required"
-    assert targets["pinned"]["effective_mode"] == "full-access"
+    assert targets["fake"]["permissions"]["effective"] == "approval-required"
+    assert targets["pinned"]["permissions"]["effective"] == "full-access"
 
 
 def test_mcp_effective_mode(world: World) -> None:
@@ -72,8 +72,8 @@ def test_mcp_effective_mode(world: World) -> None:
 
     caps = asyncio.run(scenario())
     targets = {target["name"]: target for target in caps["targets"]}
-    assert targets["fake"]["effectiveMode"] == "auto"
-    assert targets["pinned"]["effectiveMode"] == "full-access"
+    assert targets["fake"]["permissions"]["effective"] == "auto"
+    assert targets["pinned"]["permissions"]["effective"] == "full-access"
 
 
 def test_agy_missing_model_options_refuses_unchecked(tmp_path: Path) -> None:

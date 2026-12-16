@@ -123,7 +123,7 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
     store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
 
     second = world.orchestrator()
-    refused = second.dg("send", task_id, "--mode", "steer", input="also check")
+    refused = second.dg("send", task_id, "--delivery", "steer", input="also check")
     assert refused.json["error"]["kind"] == "no_running_turn"
     assert store.thread(thread.id).owner.proc.pid == dead.pid
     sent = second.dg("send", task_id, input="@say also check")

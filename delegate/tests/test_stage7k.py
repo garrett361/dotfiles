@@ -106,8 +106,8 @@ def test_mcp_digest_selects_fields(world: World) -> None:
                 target="fake",
                 group="g",
                 outputSchema={"type": "object"},
-                mode="wait",
             )
+            await call(client, "wait", group="g")
             digest = await call(client, "group_digest", group="g", fields=["score"])
             assert digest["tasks"][0]["output"] == {"score": 7}
 
