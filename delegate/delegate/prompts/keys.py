@@ -31,6 +31,7 @@ class PromptKey(StrEnum):
     WATCH_LOST = "watch_lost"
     WATCH_UNKNOWN = "watch_unknown"
     WATCH_ELLIPSIS = "watch_ellipsis"
+    WATCH_HOLD = "watch_hold"
     SENT_BY = "sent_by"
     ROLE = "role"
     RESULT = "result"
@@ -167,6 +168,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WATCH_LOST: frozenset({"next"}),
     PromptKey.WATCH_UNKNOWN: frozenset(),
     PromptKey.WATCH_ELLIPSIS: frozenset(),
+    PromptKey.WATCH_HOLD: frozenset(),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},

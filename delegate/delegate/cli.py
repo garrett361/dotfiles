@@ -221,6 +221,7 @@ def build_parser() -> argparse.ArgumentParser:
     watch = add("watch")
     watch.add_argument("task_id")
     watch.add_argument("--pane", action="store_true")
+    watch.add_argument("--pane-child", action="store_true", help=argparse.SUPPRESS)
     wait = add("wait")
     wait.add_argument("task_ids", nargs="*")
     waiting = wait.add_mutually_exclusive_group()
@@ -1180,6 +1181,16 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             envelope={"ok": True, "type": "final", "task_id": task.id, "interrupted": True},
             text="",
         )
+
+
+def watch_hold(ctx: Context, as_json: bool) -> None:
+    try:
+        sys.stdout.flush()
+        stream = sys.stderr if as_json else sys.stdout
+        print(say(ctx, PromptKey.WATCH_HOLD), file=stream, flush=True)
+        sys.stdin.readline()
+    except KeyboardInterrupt:
+        pass
 
 
 def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...] | Refusal | None:
@@ -2240,4 +2251,12 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(result, Refusal):
         wake = result.kind == "running_limit" and wakes(ctx, agent_owner(ctx))
         return emit(error_outcome(result, ctx.config.prompts_dir, None, wake=wake), as_json)
-    return emit(result, as_json)
+    code = emit(result, as_json)
+    if (
+        args.command == "watch"
+        and getattr(args, "pane_child", False)
+        and result.envelope.get("type") == "final"
+        and "status" in result.envelope
+    ):
+        watch_hold(ctx, as_json)
+    return code

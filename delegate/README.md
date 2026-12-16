@@ -111,6 +111,8 @@ dg hook <harness> <event>        # receive a harness hook payload
 dg mcp                           # serve MCP tools over stdio
 ```
 
+`dg watch` follows a task's recorded events live from any shell, and its tmux pane keeps the final status and `dg status ID` pointer visible until dismissed.
+
 ## Examples
 
 Delegate a task, steer it while it runs, and answer its question:

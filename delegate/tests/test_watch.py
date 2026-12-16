@@ -118,6 +118,24 @@ def read_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
     return line.decode()
 
 
+def read_stderr_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
+    assert proc.stderr is not None
+    ready, _, _ = select.select([proc.stderr], [], [], timeout)
+    assert ready, "watch printed no hint"
+    line = proc.stderr.readline()
+    assert line, "watch exited"
+    return line.decode()
+
+
+def pane_child_command(argv: list[str]) -> list[str]:
+    module = next(
+        index
+        for index in range(len(argv) - 1)
+        if argv[index] == "-m" and argv[index + 1] == "delegate"
+    )
+    return argv[module - 1 :]
+
+
 def watching(world: World, task_id: TaskId) -> subprocess.Popen[bytes]:
     env = dict(world.env)
     env.pop("TMUX", None)
@@ -263,6 +281,64 @@ def test_watch_pane_forwards_the_resolved_config_dir(world: World) -> None:
     assert ran.code == 0, ran
     argv = recorded.read_text().splitlines()
     assert f"DG_CONFIG_DIR={config}" in argv
+
+
+@pytest.mark.parametrize("json_output", [True, False])
+@pytest.mark.parametrize("dismiss", ["enter", "ctrl_c"])
+def test_watch_pane_holds_the_final_status_until_dismissed(
+    world: World, json_output: bool, dismiss: str
+) -> None:
+    recorded = install_tmux_stub(world)
+    world.env["TMUX"] = "/tmp/tmux,1,0"
+    world.env["TMUX_PANE"] = "%3"
+    task_id = finished(world)
+    record(world, task_id, TurnStarted(turn_id="t1"))
+    ran = world.shell().dg("watch", task_id, "--pane", json_output=json_output)
+    assert ran.code == 0, ran
+    command = pane_child_command(recorded.read_text().splitlines())
+    env = dict(world.env)
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    child = subprocess.Popen(
+        command,
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    )
+    try:
+        if json_output:
+            while True:
+                final = json.loads(read_line(child))
+                if final["type"] == "final":
+                    break
+            assert (final["status"], final["next"]) == ("completed", f"dg status {task_id}")
+            assert read_stderr_line(child) == "press Enter to dismiss this pane\n"
+        else:
+            while not (line := read_line(child)).startswith("final: "):
+                assert not line.startswith("Traceback")
+            assert line.strip() == "final: completed"
+            assert read_line(child).strip() == f"next: dg status {task_id}"
+            assert read_line(child) == "press Enter to dismiss this pane\n"
+        assert child.poll() is None
+        if dismiss == "enter":
+            assert child.stdin is not None
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+        else:
+            child.send_signal(signal.SIGINT)
+        assert child.wait(timeout=10) == 0
+        out = child.stdout.read().decode() if child.stdout is not None else ""
+        err = child.stderr.read().decode() if child.stderr is not None else ""
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    assert out == ""
+    assert err == ""
+    assert "--pane-child" in command
 
 
 def test_watch_shows_only_the_named_task_in_a_shared_thread(world: World) -> None:

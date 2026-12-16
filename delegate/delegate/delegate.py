@@ -890,7 +890,7 @@ def watch_pane(
     argv = [sys.executable, "-m", "delegate"]
     if config_dir is not None:
         argv += ["--config-dir", str(config_dir.expanduser().resolve())]
-    argv += ["watch", task_id]
+    argv += ["watch", task_id, "--pane-child"]
     if json_output:
         argv.append("--json")
     command = ["tmux", "split-window", "-h"]
