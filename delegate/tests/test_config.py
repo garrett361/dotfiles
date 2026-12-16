@@ -480,6 +480,8 @@ def test_local_config_overlay_deep_merges_over_base(tmp_path: Path) -> None:
 
 
 def test_bad_local_config_reports_against_local_file(tmp_path: Path) -> None:
+    from delegate import cli
+
     write(tmp_path, '[targets.astra]\nharness = "h"\nmodel = "m"\n')
     local = tmp_path / "config.local.toml"
     local.write_text("[targets.astra\n")
@@ -489,10 +491,11 @@ def test_bad_local_config_reports_against_local_file(tmp_path: Path) -> None:
     assert unreadable.value.issues[0].where == str(local)
 
     local.write_text('[targets.astra]\nmode = "bogus"\n')
-    with pytest.raises(ConfigError) as invalid:
-        load_config(environ={CONFIG_DIR_ENV: str(tmp_path)})
-    assert invalid.value.path == local
-    assert invalid.value.issues[0].where == "config.local.toml:targets.astra.mode"
+    refused = cli.context({CONFIG_DIR_ENV: str(tmp_path)})
+    assert isinstance(refused, cli.Refusal)
+    assert refused.kind == "config_invalid"
+    assert "config.local.toml" in refused.fields["path"]
+    assert "config.toml" in refused.fields["path"]
 
 
 def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:

@@ -19,7 +19,7 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Literal
 
-from delegate.config import NATIVE_ROUTE, Config, ConfigIssue, Limits, Target, config_path
+from delegate.config import NATIVE_ROUTE, Config, ConfigIssue, Limits, Target, config_label
 from delegate.control import (
     CancelRequest,
     CloseRequest,
@@ -43,12 +43,7 @@ from delegate.harnesses.base import (
 )
 from delegate.machine import Sent, lost, new_task, unseen
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
-from delegate.modes import (
-    resolve_interaction_mode,
-    resolve_runtime_mode,
-    runtime_ceiling,
-    runtime_ceiling_cause,
-)
+from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
@@ -298,7 +293,7 @@ def unavailable(config: Config, entry: str, environ: Mapping[str, str]) -> Refus
         return None
     issue = ConfigIssue(kind="unavailable", where=entry, detail=variable)
     problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
-    fields = {"path": str(config_path(environ)), "problem": problem}
+    fields = {"path": config_label(environ=environ), "problem": problem}
     return Refusal(kind="config_invalid", fields=fields)
 
 
@@ -324,7 +319,7 @@ def resolve_target(
         if target.harness not in harnesses:
             issue = ConfigIssue(kind="unknown_harness", where=entry, detail=target.harness)
             problem = render_issue(issue, audience_harness=None, prompts_dir=config.prompts_dir)
-            fields = {"path": str(config_path(environ)), "problem": problem}
+            fields = {"path": config_label(environ=environ), "problem": problem}
             return Refusal(kind="config_invalid", fields=fields)
         return target
     name = req.harness or ""
@@ -376,15 +371,7 @@ def resolve_modes(
     caps: WorkerCapabilities,
 ) -> tuple[RuntimeMode, InteractionMode] | Refusal:
     """T3's rules: never broader than the parent, capped by max_mode and the target's limit."""
-    ceiling = runtime_ceiling(
-        parent[0],
-        default=limits.default_runtime_mode,
-        max_mode=limits.max_mode,
-        mode_limit=target.mode_limit,
-        pinned=target.mode,
-    )
-    cause = runtime_ceiling_cause(
-        ceiling,
+    ceiling, cause = runtime_ceiling(
         parent[0],
         default=limits.default_runtime_mode,
         max_mode=limits.max_mode,
@@ -505,7 +492,7 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     if problems:
         problem = render_issue(problems[0], audience_harness=None, prompts_dir=None)
         return Refusal(
-            kind="config_invalid", fields={"path": str(config_path(environ)), "problem": problem}
+            kind="config_invalid", fields={"path": config_label(environ=environ), "problem": problem}
         )
     if not req.title.strip():
         return Refusal(kind="bad_arguments", fields={"detail": f"--title={req.title!r}"})
@@ -548,7 +535,7 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
             option_issues[0], audience_harness=None, prompts_dir=config.prompts_dir
         )
         return Refusal(
-            kind="config_invalid", fields={"path": str(config_path(environ)), "problem": problem}
+            kind="config_invalid", fields={"path": config_label(environ=environ), "problem": problem}
         )
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
@@ -1108,7 +1095,7 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
             running = sum(task.status not in TERMINAL for task in tree(store, root))
             if running >= inherited.max_running:
                 return running_refusal(running, 1, inherited.max_running)
-            ceiling = runtime_ceiling(
+            ceiling, _ = runtime_ceiling(
                 parent.runtime_mode if parent is not None else None,
                 default=inherited.default_runtime_mode,
                 max_mode=inherited.max_mode,

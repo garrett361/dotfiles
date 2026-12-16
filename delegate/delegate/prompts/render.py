@@ -105,10 +105,15 @@ def render_error(
     wake: bool = False,
 ) -> ErrorText:
     """A refusal's message and its next step; wake is whether completion wakes the caller."""
+    template = (
+        "errors/mode_refused.interaction.md"
+        if refusal.kind == "mode_refused" and refusal.fields.get("axis") == "interaction"
+        else error_template(refusal.kind)
+    )
     message, next_command = (
         fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
         for name in (
-            error_template(refusal.kind),
+            template,
             next_template(refusal.kind, wake=wake and refusal.kind == "running_limit"),
         )
     )

@@ -1,1 +1,1 @@
-dg config check
+dg capabilities --json

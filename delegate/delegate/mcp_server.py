@@ -537,9 +537,7 @@ class Tools:
                         services.harnesses,
                         limits=config.limits,
                         owner=owner,
-                        parent=services.store.thread(owner.parent_thread)
-                        if owner.parent_thread
-                        else None,
+                        parent=parent,
                     ),
                     canResume=services.harnesses[target.harness]
                     .worker.capabilities(services.harnesses[target.harness].version())
@@ -552,9 +550,7 @@ class Tools:
                         services.harnesses,
                         limits=config.limits,
                         owner=owner,
-                        parent=services.store.thread(owner.parent_thread)
-                        if owner.parent_thread
-                        else None,
+                        parent=parent,
                     ),
                     modeLimit=target.mode_limit,
                     effort=target.effort,

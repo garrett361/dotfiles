@@ -20,36 +20,20 @@ def runtime_ceiling(
     max_mode: RuntimeMode,
     mode_limit: RuntimeMode,
     pinned: RuntimeMode | None = None,
-) -> RuntimeMode:
-    """The broadest runtime mode allowed: pinned, or parent capped by max_mode and mode_limit."""
+) -> tuple[RuntimeMode, str]:
+    """The broadest runtime mode allowed and which constraint(s) bind it."""
     if pinned is not None:
-        return pinned
-    return min(parent or default, max_mode, mode_limit, key=runtime_rank)
-
-
-def runtime_ceiling_cause(
-    ceiling: RuntimeMode,
-    parent: RuntimeMode | None,
-    *,
-    default: RuntimeMode,
-    max_mode: RuntimeMode,
-    mode_limit: RuntimeMode,
-    pinned: RuntimeMode | None = None,
-) -> str:
-    """Which constraint(s) bind runtime_ceiling."""
-    if pinned is not None:
-        return "target.mode"
+        return pinned, "target.mode"
+    candidates = (
+        (parent, "orchestrator")
+        if parent is not None
+        else (default, "limits.default_runtime_mode"),
+        (max_mode, "limits.max_mode"),
+        (mode_limit, "target.mode_limit"),
+    )
+    ceiling = min((mode for mode, _ in candidates), key=runtime_rank)
     rank = runtime_rank(ceiling)
-    causes: list[str] = []
-    if parent is not None and runtime_rank(parent) == rank:
-        causes.append("orchestrator")
-    elif parent is None and runtime_rank(default) == rank:
-        causes.append("limits.default_runtime_mode")
-    if runtime_rank(max_mode) == rank:
-        causes.append("limits.max_mode")
-    if runtime_rank(mode_limit) == rank:
-        causes.append("target.mode_limit")
-    return ", ".join(causes)
+    return ceiling, ", ".join(name for mode, name in candidates if runtime_rank(mode) == rank)
 
 
 def resolve_runtime_mode(

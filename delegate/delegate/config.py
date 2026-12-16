@@ -158,8 +158,19 @@ def load_config(path: Path | None = None, environ: Mapping[str, str] | None = No
     config, issues = check_config(path, environ)
     if config is None:
         refusing = tuple(issue for issue in issues if issue.refuses)
-        raise ConfigError(issue_path(resolved, refusing), refusing)
+        local = resolved.parent / LOCAL_CONFIG_FILE
+        failed = local if len(refusing) == 1 and refusing[0].where == str(local) else resolved
+        raise ConfigError(failed, refusing)
     return config
+
+
+def config_label(path: Path | None = None, environ: Mapping[str, str] | None = None) -> str:
+    """The config path, or both paths when config.local.toml is present."""
+    resolved = path or config_path(environ)
+    local = resolved.parent / LOCAL_CONFIG_FILE
+    if local.exists() or local.is_symlink():
+        return f"{resolved} + {LOCAL_CONFIG_FILE}"
+    return str(resolved)
 
 
 def merge_tables(base: Mapping[str, object], overlay: Mapping[str, object]) -> dict[str, object]:
@@ -174,28 +185,6 @@ def merge_tables(base: Mapping[str, object], overlay: Mapping[str, object]) -> d
     return merged
 
 
-def in_table(table: Mapping[str, object], where: str) -> bool:
-    """Whether a dotted issue location exists in the given raw TOML table."""
-    current: object = table
-    for part in where.split("."):
-        if not isinstance(current, dict) or part not in current:
-            return False
-        current = current[part]
-    return True
-
-
-def issue_path(base: Path, issues: tuple[ConfigIssue, ...]) -> Path:
-    """The local overlay path when every refusing issue comes from it, else base."""
-    local = base.parent / LOCAL_CONFIG_FILE
-    refusing = [issue for issue in issues if issue.refuses]
-    if refusing and all(
-        issue.where == str(local) or issue.where.startswith(f"{LOCAL_CONFIG_FILE}:")
-        for issue in refusing
-    ):
-        return local
-    return base
-
-
 def check_config(
     path: Path | None = None, environ: Mapping[str, str] | None = None
 ) -> tuple[Config | None, tuple[ConfigIssue, ...]]:
@@ -206,23 +195,21 @@ def check_config(
     local = folder / LOCAL_CONFIG_FILE
     folder_missing = not folder.is_dir() and (bool(env.get(CONFIG_DIR_ENV)) or folder.is_symlink())
     file_missing = not resolved.exists() and not resolved.is_symlink()
-    local_present = local != resolved and (local.exists() or local.is_symlink())
-    if path is None and not folder_missing and file_missing and not local_present:
-        return Config(), ()
+    local_present = local.exists() or local.is_symlink()
     if path is None and not folder_missing and file_missing:
+        if not local_present:
+            return Config(), ()
         raw: dict[str, object] = {}
     else:
         try:
             raw = tomllib.loads(resolved.read_text())
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
             return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
-    local_raw: dict[str, object] | None = None
     if local_present:
         try:
-            local_raw = tomllib.loads(local.read_text())
+            raw = merge_tables(raw, tomllib.loads(local.read_text()))
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
             return None, (ConfigIssue(kind="unreadable", where=str(local), detail=str(error)),)
-        raw = merge_tables(raw, local_raw)
     issues: list[ConfigIssue] = []
     shaped, unavailable = expand_config(raw, env, issues)
     issues += [
@@ -230,7 +217,7 @@ def check_config(
         for entry, variable in unavailable.items()
     ]
     if any(issue.refuses for issue in issues):
-        return None, tuple(attribute_issues(issues, local_raw))
+        return None, tuple(issues)
     config = build(shaped, issues)
     if config is not None:
         config = replace(
@@ -300,20 +287,7 @@ def check_config(
         ]
         issues += pinned_mode_issues(config)
     refused = any(issue.refuses for issue in issues)
-    return (None if refused else config), tuple(attribute_issues(issues, local_raw))
-
-
-def attribute_issues(
-    issues: list[ConfigIssue], local_raw: Mapping[str, object] | None
-) -> list[ConfigIssue]:
-    if not local_raw:
-        return issues
-    return [
-        replace(issue, where=f"{LOCAL_CONFIG_FILE}:{issue.where}")
-        if in_table(local_raw, issue.where)
-        else issue
-        for issue in issues
-    ]
+    return (None if refused else config), tuple(issues)
 
 
 def valid_endpoint(endpoint: str | None) -> bool:

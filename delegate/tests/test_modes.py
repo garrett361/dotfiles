@@ -135,7 +135,7 @@ def test_runtime_ceiling_applies_max_mode_mode_limit_and_pinned_mode(
     pinned: RuntimeMode | None,
     expected: RuntimeMode,
 ) -> None:
-    ceiling = runtime_ceiling(
+    ceiling, _ = runtime_ceiling(
         parent, default=default, max_mode=max_mode, mode_limit=mode_limit, pinned=pinned
     )
     assert ceiling == expected
@@ -204,11 +204,18 @@ def test_mode_refused_names_binding_constraint_and_how_to_lift_it() -> None:
     rendered_max = render_error(by_max, audience_harness=None, prompts_dir=None)
     assert "limits.max_mode" in rendered_max.message
     assert "config.local.toml" in rendered_max.message
-    assert rendered_max.next == "dg config check"
+    assert rendered_max.next == "dg capabilities --json"
 
     by_orch = resolve_modes(req, target, (AUTO, "default"), Limits(max_mode=FULL), caps)
     assert isinstance(by_orch, Refusal)
     rendered_orch = render_error(by_orch, audience_harness=None, prompts_dir=None)
     assert "orchestrator" in rendered_orch.message
     assert "config.local.toml" in rendered_orch.message
-    assert rendered_orch.next == "dg config check"
+    assert rendered_orch.next == "dg capabilities --json"
+
+    by_plan = resolve_interaction_mode("plan", "default")
+    assert isinstance(by_plan, Refusal)
+    rendered_plan = render_error(by_plan, audience_harness=None, prompts_dir=None)
+    assert "orchestrator" in rendered_plan.message
+    assert "config.local.toml" not in rendered_plan.message
+    assert rendered_plan.next == "dg capabilities --json"

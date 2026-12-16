@@ -283,7 +283,7 @@ def environment(flag: Path | None) -> dict[str, str]:
 
 def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
-    from delegate.config import ConfigError, config_path, load_config
+    from delegate.config import ConfigError, config_label, config_path, load_config
     from delegate.prompts.render import override_issues, render_issue
 
     try:
@@ -295,7 +295,12 @@ def context(environ: dict[str, str]) -> Context | Refusal:
         problem = "; ".join(
             render_issue(issue, audience_harness=None, prompts_dir=None) for issue in error.issues
         )
-        fields = {"path": str(error.path), "problem": problem}
+        failed = (
+            error.issues[0].where
+            if len(error.issues) == 1 and error.issues[0].kind == "unreadable"
+            else config_label(environ=environ)
+        )
+        fields = {"path": failed, "problem": problem}
         return Refusal(kind="config_invalid", fields=fields)
     return Context(
         environ=environ,
@@ -599,10 +604,10 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     scratch = ctx.store.orchestrator_scratch(owner) if owner is not None else None
     folder = config_dir(ctx.environ)
     readme = folder / README
+    parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES
-        parent = ctx.store.thread(owner.parent_thread) if owner.parent_thread else None
         runtime_mode, _ = parent_modes(owner, parent, ctx.harnesses)
         orchestrator = {
             "harness": owner.harness,
@@ -651,7 +656,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             ctx.harnesses,
             limits=ctx.config.limits,
             owner=owner,
-            parent=ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None,
+            parent=parent,
         )
         targets.append(
             {
@@ -673,9 +678,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                     ctx.harnesses,
                     limits=ctx.config.limits,
                     owner=owner,
-                    parent=ctx.store.thread(owner.parent_thread)
-                    if owner and owner.parent_thread
-                    else None,
+                    parent=parent,
                 ),
                 "effort": target.effort,
                 "accepted_efforts": None if accepted is None else list(accepted),
@@ -1437,7 +1440,7 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
-    from delegate.config import check_config, config_path, issue_path
+    from delegate.config import check_config, config_label
     from delegate.delegate import config_issues, target_effort_issues
     from delegate.prompts.render import override_issues, render_issue
 
@@ -1470,7 +1473,12 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
     if config is not None:
         return Outcome(envelope={"ok": True, "issues": found}, text=text)
     problem = "; ".join(str(issue["message"]) for issue in found)
-    fields = {"path": str(issue_path(config_path(environ), issues)), "problem": problem}
+    failed = (
+        issues[0].where
+        if len(issues) == 1 and issues[0].kind == "unreadable"
+        else config_label(environ=environ)
+    )
+    fields = {"path": failed, "problem": problem}
     next_command = render(PromptKey.NEXT_CONFIG_HELP, audience_harness=None, prompts_dir=None)
     failed = error_outcome(Refusal(kind="config_invalid", fields=fields), None, next_command)
     return replace(failed, envelope={**failed.envelope, "issues": found})
