@@ -186,6 +186,10 @@ class OrchestratorRole(ABC):
     @abstractmethod
     def is_me(self, proc: ProcInfo) -> bool: ...
 
+    def daemon(self, argv: Sequence[str]) -> bool:
+        """Whether argv starts this harness's shared service, which outlives its client."""
+        return False
+
     @abstractmethod
     def modes(
         self, proc: ProcInfo, session: str | None

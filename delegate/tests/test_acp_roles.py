@@ -96,6 +96,14 @@ def test_orchestrators_know_their_own_processes() -> None:
     assert PRIME_AGENT.orchestrator.session_env == session
 
 
+def test_prime_agent_names_the_shared_daemon() -> None:
+    daemon = proc("/opt/prime-agent", "--mode", "daemon", "--daemon-socket", "/tmp/d.sock")
+    client = proc("/opt/prime-agent", "--mode", "acp", "--model", "m")
+    assert PRIME_AGENT.orchestrator.daemon(daemon.argv)
+    assert not PRIME_AGENT.orchestrator.daemon(client.argv)
+    assert not PRIME_AGENT.orchestrator.daemon(proc("/opt/bin/agyx").argv)
+
+
 def test_an_agy_mcp_call_names_its_conversation_in_meta() -> None:
     conversation = "4d1524eb-0000-4000-8000-000000000000"
     meta = {

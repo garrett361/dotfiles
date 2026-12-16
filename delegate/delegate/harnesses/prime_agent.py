@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from typing_extensions import override
@@ -346,6 +346,13 @@ class PrimeAgentWorker(AcpWorker):
             raise HarnessError("protocol")
 
 
+def is_daemon(argv: Sequence[str]) -> bool:
+    """Whether argv starts the shared daemon rather than a client or session worker."""
+    return (
+        bool(argv) and Path(argv[0]).name == BINARY and option_value(argv, "--mode") == DAEMON_MODE
+    )
+
+
 class PrimeAgentOrchestrator(OrchestratorRole):
     skill_directories = (".agents/skills",)
     setup_advice = True
@@ -363,9 +370,11 @@ class PrimeAgentOrchestrator(OrchestratorRole):
     @override
     def is_me(self, proc: ProcInfo) -> bool:
         """The session's worker under the daemon: the nearest prime-agent that is not the daemon."""
-        if not proc.argv or Path(proc.argv[0]).name != BINARY:
-            return False
-        return option_value(proc.argv, "--mode") != DAEMON_MODE
+        return bool(proc.argv) and Path(proc.argv[0]).name == BINARY and not is_daemon(proc.argv)
+
+    @override
+    def daemon(self, argv: Sequence[str]) -> bool:
+        return is_daemon(argv)
 
     @override
     def modes(
