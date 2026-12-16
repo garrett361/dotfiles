@@ -1,1 +1,1 @@
-Task {task_id} has no running turn to steer or restart. Send with `mode` 'auto' or 'queue' instead.
+Task {task_id} has no running turn to steer. Use thread_send with delivery queue.

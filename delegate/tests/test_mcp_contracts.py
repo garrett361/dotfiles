@@ -6,16 +6,14 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 
 from delegate import cli, mcp_server
-from delegate import delegate as operations
 from delegate import owner as ownership
 from delegate.cli import Context
 from delegate.config import load_config
 from delegate.delegate import Services
 from delegate.harnesses.fake import FakeHarness
-from delegate.mcp_server import Tools, seconds
+from delegate.mcp_server import Tools
 from delegate.model import Owner
 from delegate.routes.native import NativeRoute
 from delegate.store import Store, proc_ref
@@ -24,7 +22,7 @@ from delegate.store import Store, proc_ref
 @pytest.fixture
 def services(tmp_path: Path) -> Services:
     return Services(
-        config=load_config(environ={}),
+        config=load_config(environ={"XDG_CONFIG_HOME": str(tmp_path)}),
         store=Store(tmp_path / "state"),
         harnesses={"fake": FakeHarness()},
         routes={"native": NativeRoute()},
@@ -55,33 +53,29 @@ def test_mcp_preserves_a_detected_owner_above_a_wrapper(
     assert ownership.server_owner(services.harnesses, services.store, {}) == owner
 
 
-@pytest.mark.parametrize("mode", [None, "inherit", "plan", "default"])
-def test_explicit_interaction_mode_reaches_the_resolver(
-    services: Services, monkeypatch: pytest.MonkeyPatch, mode: str | None
+def test_launch_records_permissions_plan_and_deadline(
+    services: Services, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
-    tools = Tools(services, owner)
     monkeypatch.setattr(Tools, "caller", lambda self, ctx: owner)
-    monkeypatch.setattr(operations, "parent_modes", lambda *args: ("auto", "plan"))
-    original = operations.resolve_interaction_mode
-    resolver = Mock(wraps=original)
-    monkeypatch.setattr(operations, "resolve_interaction_mode", resolver)
-    kwargs = {} if mode is None else {"interactionMode": mode}
-    if mode == "default":
-        with pytest.raises(ToolError, match="mode_refused"):
-            asyncio.run(
-                tools.delegate_task(Mock(), task="work", harness="fake", model="scripted", **kwargs)
-            )
-    else:
-        asyncio.run(
-            tools.delegate_task(Mock(), task="work", harness="fake", model="scripted", **kwargs)
+    result = asyncio.run(
+        Tools(services, owner).delegate_task(
+            Mock(),
+            task="work",
+            harness="fake",
+            model="scripted",
+            permissions="approval-required",
+            plan=True,
+            deadlineMs=1500,
         )
-    assert resolver.call_args.args == ("plan", None if mode in (None, "inherit") else mode)
-
-
-def test_zero_timeout_uses_the_minimum_wait() -> None:
-    assert seconds(0) == 0.001
-    assert seconds(None) == 30
+    )
+    task = services.store.task(result["taskId"])
+    thread = services.store.thread(task.thread_id)
+    assert (thread.runtime_mode, thread.interaction_mode, task.timeout_s) == (
+        "approval-required",
+        "plan",
+        1.5,
+    )
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])

@@ -342,6 +342,11 @@ def resolve_target(
     environ: Mapping[str, str],
 ) -> Target | Refusal:
     """The configured target, or an ad hoc one from --harness and --model with its defaults."""
+    if (req.target is None) == (req.harness is None) or (
+        req.model is not None and req.harness is None
+    ):
+        detail = render(PromptKey.TARGET_REQUIRED, audience_harness=None, prompts_dir=None)
+        return Refusal(kind="bad_arguments", fields={"detail": detail})
     entry = f"targets.{req.target}" if req.target is not None else f"harnesses.{req.harness}"
     missing = unavailable(config, entry, environ)
     if missing is not None:
@@ -440,6 +445,24 @@ def target_policy(
         can_resume=caps.can_resume,
         refusal=refusal if isinstance(refusal, Refusal) else None,
     )
+
+
+def target_policies(
+    config: Config,
+    harnesses: Harnesses,
+    parent: tuple[Permissions | None, InteractionMode],
+    limits: Limits,
+    name: str | None = None,
+) -> list[tuple[Target, TargetPolicy]]:
+    request = DelegateRequest(brief="", title="", cwd=Path("."))
+    live = (parent[0], parent[1] == "plan")
+    targets = []
+    for target in available_targets(config, harnesses):
+        if name is None or target.name == name:
+            harness = harnesses[target.harness]
+            caps = harness.worker.capabilities(harness.version())
+            targets.append((target, target_policy(request, target, live, limits, caps)))
+    return targets
 
 
 def resolve_modes(

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from conftest import World
 from test_store import created
 
 from delegate import delegate as operations
@@ -81,7 +82,7 @@ def test_failed_spawn_clears_the_callers_supervisor_stamp(tmp_path: Path) -> Non
             ),
             owner=owner,
             services=Services(
-                config=load_config(environ={}),
+                config=load_config(environ={"XDG_CONFIG_HOME": str(tmp_path)}),
                 store=store,
                 harnesses={"fake": FakeHarness()},
                 routes={"native": NativeRoute()},
@@ -139,3 +140,17 @@ def test_ready_supervisors_are_reaped_while_the_caller_stays_alive(
     finally:
         for process in processes:
             process.wait()
+
+
+@pytest.mark.slow
+def test_launch_deadline_cancels_the_task(world: World) -> None:
+    from test_mcp import call, connected
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            start = await call(client, "delegate_task", task="@gate", target="fake", deadlineMs=500)
+            result = await call(client, "wait", taskIds=[start["taskId"]])
+            [task] = result["tasks"]
+            assert (task["status"], task["failure"]) == ("cancelled", "deadline")
+
+    asyncio.run(scenario())
