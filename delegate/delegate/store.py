@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, TypeVar
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
 from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
 from delegate.state_version import UnsupportedVersion as UnsupportedVersion
-from delegate.types import Event, PlanWindow, ProcRef, RequestId, TaskId, ThreadId
+from delegate.types import Event, PlanWindow, ProcRef, RequestId, Send, TaskId, ThreadId
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
@@ -171,10 +171,10 @@ def proc_adapter() -> "TypeAdapter[ProcRef]":
 
 
 @cache
-def event_adapter() -> "TypeAdapter[Event]":
+def event_adapter() -> "TypeAdapter[Event | Send]":
     from pydantic import TypeAdapter
 
-    return TypeAdapter(Event)
+    return TypeAdapter(Event | Send)
 
 
 class Store:
@@ -488,7 +488,7 @@ class Store:
         )
 
     def append_event(
-        self, thread_id: ThreadId, event: Event, task_id: TaskId | None = None
+        self, thread_id: ThreadId, event: Event | Send, task_id: TaskId | None = None
     ) -> None:
         record = {
             "type": type(event).__name__,
@@ -639,6 +639,103 @@ class Store:
                 return None
             write_atomic(self.task_dir(task_id) / READ_FILE, task_id)
             return replace(task, delivery="read")
+
+
+class EventTail:
+    """A task's recorded events: its recent tail, then each record appended later."""
+
+    def __init__(
+        self,
+        store: Store,
+        task: Task,
+        *,
+        recent: int = 20,
+        window: int = 65536,
+        displayable: Callable[[Mapping], bool] | None = None,
+    ) -> None:
+        self.store = store
+        self.task = task
+        self.recent_count = recent
+        self.window = window
+        self.displayable = displayable if displayable is not None else lambda record: True
+        self.path = store.thread_dir(task.thread_id) / "events.jsonl"
+        self.offset = 0
+        self.pending = b""
+        self.boundary: float | None = None
+
+    def belongs(self, event: Mapping) -> bool:
+        if event.get("task_id") == self.task.id:
+            return True
+        if "task_id" in event:
+            return False
+        boundary = self.boundary
+        if boundary is None:
+            boundary = min(
+                (
+                    other.created
+                    for other in self.store.tasks().tasks
+                    if other.thread_id == self.task.thread_id and other.created > self.task.created
+                ),
+                default=float("inf"),
+            )
+            self.boundary = boundary
+        return self.task.created <= event.get("at", 0) < boundary
+
+    def recent(self) -> tuple[dict, ...]:
+        try:
+            size = self.path.stat().st_size
+        except FileNotFoundError:
+            self.offset = 0
+            self.pending = b""
+            return ()
+        window = self.window
+        with self.path.open("rb") as file:
+            while True:
+                start = max(0, size - window)
+                file.seek(start)
+                data = file.read(size - start)
+                cut = data.rfind(b"\n")
+                complete = data[: cut + 1] if cut >= 0 else b""
+                self.pending = data[cut + 1 :]
+                if start:
+                    complete = complete[complete.find(b"\n") + 1 :]
+                found = [
+                    record
+                    for line in complete.split(b"\n")
+                    if line and (record := self._record(line)) is not None
+                ]
+                if len(found) >= self.recent_count or start == 0:
+                    self.offset = size
+                    return tuple(found[-self.recent_count :])
+                window *= 2
+
+    def appended(self) -> tuple[dict, ...]:
+        try:
+            with self.path.open("rb") as file:
+                file.seek(0, os.SEEK_END)
+                size = file.tell()
+                if size < self.offset:
+                    self.offset = 0
+                    self.pending = b""
+                if size == self.offset:
+                    return ()
+                file.seek(self.offset)
+                data = self.pending + file.read(size - self.offset)
+        except FileNotFoundError:
+            return ()
+        self.offset = size
+        lines = data.split(b"\n")
+        self.pending = lines.pop()
+        return tuple(
+            record for line in lines if line and (record := self._record(line)) is not None
+        )
+
+    def _record(self, line: bytes) -> dict | None:
+        try:
+            record = unversioned(line)
+        except ValueError:
+            return None
+        return record if self.belongs(record) and self.displayable(record) else None
 
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:

@@ -15,7 +15,7 @@ A target's effort is its default; --effort overrides it while keeping the target
 
 For isolated work, make a git worktree or archive yourself and pass `--cwd`. For fan-out, use `dg delegate T1 T2 --group G --output-schema SCHEMA`, then a reducer with `dg delegate TARGET --after ID1,ID2`, which receives its inputs' results. Group scratch lives at `groups/OWNER/G/ID/` under the state directory, one group folder per orchestrator, with its parent available for shared files; `dg ls --group G` prints that folder. Read the digest with `dg ls --group G --fields F`; `--fields F` picks fields of the output schema.
 
-`dg status ID` shows a task; `dg cancel ID` stops it.
+`dg status ID` shows a task; `dg cancel ID` stops it. `dg watch ID` follows a task's recorded events live from any shell without collecting its result, and `dg watch ID --pane` opens that view in a tmux pane beside yours and holds the final status until you press Enter.
 
 Improving dg: when this guide, a harness's NOTES.md, a prompt template under delegate/delegate/prompts/, or dg itself turns out wrong, missing or awkward, suggest a concrete change to the user with proposed wording or code and what exposed the gap. Edit only after the user approves, following delegate/AGENTS.md.
 

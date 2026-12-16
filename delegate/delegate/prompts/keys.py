@@ -20,6 +20,21 @@ class PromptKey(StrEnum):
     SILENT = "silent"
     ACTIVITY = "activity"
     ACTIVITY_NONE = "activity_none"
+    WATCH_HEADER = "watch_header"
+    WATCH_TURN_STARTED = "watch_turn_started"
+    WATCH_TURN_ENDED = "watch_turn_ended"
+    WATCH_TOOL = "watch_tool"
+    WATCH_MESSAGE = "watch_message"
+    WATCH_STEER = "watch_steer"
+    WATCH_FOLLOWUP = "watch_followup"
+    WATCH_QUESTION = "watch_question"
+    WATCH_APPROVAL = "watch_approval"
+    WATCH_FAILED = "watch_failed"
+    WATCH_FINAL = "watch_final"
+    WATCH_LOST = "watch_lost"
+    WATCH_UNKNOWN = "watch_unknown"
+    WATCH_ELLIPSIS = "watch_ellipsis"
+    WATCH_HOLD = "watch_hold"
     SENT_BY = "sent_by"
     ROLE = "role"
     RESULT = "result"
@@ -71,6 +86,7 @@ Command = Literal[
     "models",
     "delegate",
     "status",
+    "watch",
     "wait",
     "send",
     "route",
@@ -145,6 +161,21 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.SILENT: frozenset({"duration"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),
     PromptKey.ACTIVITY_NONE: frozenset(),
+    PromptKey.WATCH_HEADER: frozenset({"task_id", "target", "harness"}),
+    PromptKey.WATCH_TURN_STARTED: frozenset({"time"}),
+    PromptKey.WATCH_TURN_ENDED: frozenset({"time", "outcome"}),
+    PromptKey.WATCH_TOOL: frozenset({"time", "name", "summary"}),
+    PromptKey.WATCH_MESSAGE: frozenset({"time", "text"}),
+    PromptKey.WATCH_STEER: frozenset({"time", "text"}),
+    PromptKey.WATCH_FOLLOWUP: frozenset({"time", "text"}),
+    PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
+    PromptKey.WATCH_APPROVAL: frozenset({"time", "action", "detail"}),
+    PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
+    PromptKey.WATCH_FINAL: frozenset({"status", "next"}),
+    PromptKey.WATCH_LOST: frozenset({"next"}),
+    PromptKey.WATCH_UNKNOWN: frozenset(),
+    PromptKey.WATCH_ELLIPSIS: frozenset(),
+    PromptKey.WATCH_HOLD: frozenset(),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},

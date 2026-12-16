@@ -89,6 +89,7 @@ dg models                        # available models (only Codex lists them)
 dg delegate [target ...]         # start workers with a self-contained brief
 dg send <task_id>                # follow up or redirect running work
 dg status <task_id>              # task status, pending requests and result
+dg watch <task_id>               # follow a task's recorded events live
 dg wait [task_ids ...]           # collect results, questions and notices
 dg answer <task_id>              # answer a pending question (text, --brief-file or --option)
 
@@ -109,6 +110,8 @@ dg skills                        # preview skill installation and setup
 dg hook <harness> <event>        # receive a harness hook payload
 dg mcp                           # serve MCP tools over stdio
 ```
+
+`dg watch` follows a task's recorded events live from any shell, and its tmux pane keeps the final status and `dg status ID` pointer visible until dismissed.
 
 ## Examples
 
