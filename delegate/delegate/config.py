@@ -154,13 +154,10 @@ def config_path(environ: Mapping[str, str] | None = None) -> Path:
 
 def load_config(path: Path | None = None, environ: Mapping[str, str] | None = None) -> Config:
     """Parse and validate the config, raising ConfigError if any issue refuses it."""
-    resolved = path or config_path(environ)
     config, issues = check_config(path, environ)
     if config is None:
         refusing = tuple(issue for issue in issues if issue.refuses)
-        local = resolved.parent / LOCAL_CONFIG_FILE
-        failed = local if len(refusing) == 1 and refusing[0].where == str(local) else resolved
-        raise ConfigError(failed, refusing)
+        raise ConfigError(Path(failed_config_path(refusing, path, environ)), refusing)
     return config
 
 
@@ -171,6 +168,17 @@ def config_label(path: Path | None = None, environ: Mapping[str, str] | None = N
     if local.exists() or local.is_symlink():
         return f"{resolved} + {LOCAL_CONFIG_FILE}"
     return str(resolved)
+
+
+def failed_config_path(
+    issues: tuple[ConfigIssue, ...],
+    path: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """The unreadable file when that is the only issue, else config_label."""
+    if len(issues) == 1 and issues[0].kind == "unreadable":
+        return issues[0].where
+    return config_label(path, environ)
 
 
 def merge_tables(base: Mapping[str, object], overlay: Mapping[str, object]) -> dict[str, object]:

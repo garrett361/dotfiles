@@ -283,24 +283,19 @@ def environment(flag: Path | None) -> dict[str, str]:
 
 def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
-    from delegate.config import ConfigError, config_label, config_path, load_config
+    from delegate.config import ConfigError, failed_config_path, load_config
     from delegate.prompts.render import override_issues, render_issue
 
     try:
         config = load_config(environ=environ)
         issues = override_issues(config.prompts_dir)
         if issues:
-            raise ConfigError(config_path(environ), issues)
+            raise ConfigError(Path(failed_config_path(issues, environ=environ)), issues)
     except ConfigError as error:
         problem = "; ".join(
             render_issue(issue, audience_harness=None, prompts_dir=None) for issue in error.issues
         )
-        failed = (
-            error.issues[0].where
-            if len(error.issues) == 1 and error.issues[0].kind == "unreadable"
-            else config_label(environ=environ)
-        )
-        fields = {"path": failed, "problem": problem}
+        fields = {"path": str(error.path), "problem": problem}
         return Refusal(kind="config_invalid", fields=fields)
     return Context(
         environ=environ,
@@ -1442,7 +1437,7 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
-    from delegate.config import check_config, config_label
+    from delegate.config import check_config, failed_config_path
     from delegate.delegate import config_issues, target_effort_issues
     from delegate.prompts.render import override_issues, render_issue
 
@@ -1475,12 +1470,7 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
     if config is not None:
         return Outcome(envelope={"ok": True, "issues": found}, text=text)
     problem = "; ".join(str(issue["message"]) for issue in found)
-    failed = (
-        issues[0].where
-        if len(issues) == 1 and issues[0].kind == "unreadable"
-        else config_label(environ=environ)
-    )
-    fields = {"path": failed, "problem": problem}
+    fields = {"path": failed_config_path(issues, environ=environ), "problem": problem}
     next_command = render(PromptKey.NEXT_CONFIG_HELP, audience_harness=None, prompts_dir=None)
     failed = error_outcome(Refusal(kind="config_invalid", fields=fields), None, next_command)
     return replace(failed, envelope={**failed.envelope, "issues": found})
