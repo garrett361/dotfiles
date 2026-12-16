@@ -10,7 +10,7 @@ import stat
 import struct
 import sys
 from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -204,7 +204,8 @@ def encode(record: Request | Response) -> bytes:
     if isinstance(record, Response):
         data = response_adapter().dump_json(record, exclude_none=True)
     else:
-        data = request_adapter().dump_json(record, exclude_none=True)
+        absent = {item.name for item in fields(record) if getattr(record, item.name) is None}
+        data = request_adapter().dump_json(record, exclude=absent)
     prefix = f'{{"protocol_version":{CONTROL_VERSION}'.encode()
     return prefix + (b"," + data[1:] if data != b"{}" else b"}") + b"\n"
 

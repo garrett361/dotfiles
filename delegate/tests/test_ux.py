@@ -110,6 +110,31 @@ def test_send_adopts_only_after_owner_exits(world: World) -> None:
     )["owner_gone"]
 
 
+@pytest.mark.slow
+def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: World) -> None:
+    from dataclasses import replace
+
+    first = world.orchestrator()
+    task_id = first.delegate("@gate\n@say done")
+    world.started(task_id)
+    store = world.store
+    thread = store.thread(world.task(task_id).thread_id)
+    dead = replace(thread.owner.proc, pid=99999999, start_key="gone")
+    store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
+
+    second = world.orchestrator()
+    sent = second.dg("send", task_id, input="also check")
+    assert sent.code == 0, sent
+    assert (sent.json["delivery"], sent.json["task_id"]) == ("steered", task_id)
+
+    world.gate(task_id)
+    finished = world.settled(task_id)
+    assert finished.status == "completed"
+    assert "done" in (finished.result or "")
+    assert "also check" in (finished.result or "")
+    assert store.thread(thread.id).owner.proc.pid == second.proc.pid
+
+
 def test_send_reads_a_brief_file(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first")
