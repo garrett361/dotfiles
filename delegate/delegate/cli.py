@@ -15,15 +15,16 @@ from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, assert_never, get_
 
 from typing_extensions import override
 
-from delegate.prompts.keys import SETTINGS_OPTION, Command, PromptKey
+from delegate.prompts.keys import SETTINGS_OPTION, Command, Migration, PromptKey
 from delegate.prompts.render import (
     render,
     render_error,
     render_guide,
     render_help,
+    render_migration,
     sender_note_pattern,
 )
-from delegate.types import RUNTIME_MODES, Refusal, SendDelivery, ThreadId
+from delegate.types import Permissions, Refusal, SendDelivery, ThreadId
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -155,13 +156,15 @@ def add_output_options(parser: argparse.ArgumentParser, command: Command) -> Non
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = Parser(prog=PROG)
+    parser = Parser(prog=PROG, allow_abbrev=False)
     parser.add_argument("--config-dir", type=Path)
+    parser.add_argument("--verbose", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
     def add(command: Command) -> argparse.ArgumentParser:
         sub = commands.add_parser(
             command,
+            allow_abbrev=False,
             description=help_text(command),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
@@ -186,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("--after")
     delegate.add_argument("--role", choices=ROLES, default="general")
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
-    delegate.add_argument("--mode", choices=RUNTIME_MODES)
+    delegate.add_argument("--permissions", choices=get_args(Permissions))
     delegate.add_argument("--plan", action="store_true")
     delegate.add_argument("--effort")
     delegate.add_argument("--max-depth", type=int)
@@ -196,28 +199,26 @@ def build_parser() -> argparse.ArgumentParser:
     delegate.add_argument("--output-schema", type=Path)
     delegate.add_argument("--request-id")
     delegate.add_argument("--brief-file", type=Path, action="append")
-    delegate.add_argument("--wait", action="store_true")
-    delegate.add_argument("--timeout")
+    delegate.add_argument("--deadline", type=task_duration)
     status = add("status")
     status.add_argument("task_id")
     status.add_argument("--messages")
+    status.add_argument("--fields")
     watch = add("watch")
     watch.add_argument("task_id")
     watch.add_argument("--pane", action="store_true")
     watch.add_argument("--pane-child", action="store_true", help=argparse.SUPPRESS)
     wait = add("wait")
     wait.add_argument("task_ids", nargs="*")
-    waiting = wait.add_mutually_exclusive_group()
-    waiting.add_argument("--any", action="store_true")
-    waiting.add_argument("--all", action="store_true")
-    wait.add_argument("--timeout", type=float)
+    wait.add_argument("--all", action="store_true")
+    wait.add_argument("--timeout", type=task_duration)
     wait.add_argument("--group")
     wait.add_argument("--fields")
     send = add("send")
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path, action="append")
     send.add_argument("--output-schema", type=Path)
-    send.add_argument("--mode", choices=get_args(SendDelivery), default="queue")
+    send.add_argument("--delivery", choices=get_args(SendDelivery), default="queue")
     answer = add("answer")
     answer.add_argument("task_id")
     answer.add_argument("--request")
@@ -594,15 +595,14 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate import registry
     from delegate.config import ConfigIssue, config_dir
     from delegate.delegate import (
-        available_targets,
         config_issues,
-        effective_mode,
         may_request_approval,
         orchestrator_caps,
         parent_modes,
         probe_targets_readiness,
         resolve_effort,
         target_efforts,
+        target_policies,
     )
     from delegate.harnesses.base import EffortDiscoveryError
     from delegate.prompts.render import render_issue
@@ -617,14 +617,14 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     folder = config_dir(ctx.environ)
     readme = folder / README
     parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
+    live = parent_modes(owner, parent, ctx.harnesses) if owner else (None, "default")
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES
-        runtime_mode, _ = parent_modes(owner, parent, ctx.harnesses)
         orchestrator = {
             "harness": owner.harness,
             "session": owner.session,
-            "mode": runtime_mode,
+            "permissions": live[0],
             "notes": str(notes) if notes.exists() else None,
             "push": bool(caps and caps.can_receive_push),
             "wait_command": ""
@@ -636,20 +636,9 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         }
     issues = list(config_issues(ctx.config, ctx.harnesses))
     route_map = registry.routes(ctx.config, ctx.environ)
-    parent_thread = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
-    resolved_targets = [
-        (
-            target,
-            effective_mode(
-                target,
-                ctx.harnesses,
-                limits=ctx.config.limits,
-                owner=owner,
-                parent=parent_thread,
-            ),
-        )
-        for target in available_targets(ctx.config, ctx.harnesses)
-    ]
+    resolved_targets = target_policies(
+        ctx.config, ctx.harnesses, live, parent.limits if parent else ctx.config.limits
+    )
     readiness_map = run(
         probe_targets_readiness(
             resolved_targets,
@@ -661,7 +650,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     )
     targets = []
     target_lines: list[str] = []
-    for target, resolved_mode in resolved_targets:
+    for target, policy in resolved_targets:
         effort_error: str | None = None
         try:
             accepted = target_efforts(target, ctx.harnesses, route_map)
@@ -693,15 +682,18 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "harness": target.harness,
                 "model": target.model,
                 "route": target.route,
-                "mode": target.permissions,
-                "mode_limit": ctx.config.limits.max_permissions,
-                "effective_mode": resolved_mode,
+                "permissions": {
+                    "effective": policy.effective,
+                    "ceiling": policy.ceiling,
+                    "bound_by": policy.bound_by,
+                    "supported": policy.supported,
+                },
+                "can_plan": policy.can_plan,
+                "can_steer": policy.can_steer,
                 "ready": readiness.ready,
                 "reason": readiness.reason,
                 "next": readiness.next,
-                "can_resume": ctx.harnesses[target.harness]
-                .worker.capabilities(ctx.harnesses[target.harness].version())
-                .can_resume,
+                "can_resume": policy.can_resume,
                 "asks_questions": ctx.harnesses[target.harness]
                 .worker.capabilities(ctx.harnesses[target.harness].version())
                 .can_ask_questions,
@@ -710,7 +702,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                     ctx.harnesses,
                     limits=ctx.config.limits,
                     owner=owner,
-                    parent=parent_thread,
+                    parent=parent,
                 ),
                 "effort": target.effort,
                 "accepted_efforts": None if accepted is None else list(accepted),
@@ -719,7 +711,9 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             }
         )
         parts = [target.name, target.harness, target.model]
-        parts.append(f"mode={resolved_mode}")
+        parts.append(f"permissions={policy.effective}")
+        parts.append(f"can_plan={policy.can_plan}")
+        parts.append(f"can_steer={policy.can_steer}")
         parts.append(f"approvals={targets[-1]['may_request_approval']}")
         parts.append(f"questions={targets[-1]['asks_questions']}")
         parts.append(f"can_resume={targets[-1]['can_resume']}")
@@ -767,7 +761,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if owner is not None and orchestrator is not None:
         lines.append(
             f"orchestrator: {owner.harness} session={owner.session} "
-            f"mode={orchestrator['mode'] or '-'}"
+            f"permissions={orchestrator['permissions'] or '-'}"
         )
         lines.append(f"notes: {orchestrator['notes'] or '-'}")
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
@@ -852,7 +846,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import DelegateRequest, advice, delegate, delegate_many, title_of, wait
+    from delegate.delegate import DelegateRequest, advice, delegate, delegate_many, title_of
     from delegate.types import RequestId, TaskId
 
     owner = find_owner(ctx)
@@ -862,8 +856,6 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(found, Refusal):
         return found
     ctx = found
-    if not args.target and args.harness is None:
-        raise BadArguments(PROG)
     if args.after == "":
         raise BadArguments(args.after)
     brief = read_text("delegate", args.brief_file)
@@ -875,15 +867,15 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         brief=brief,
         title=title,
         group=args.group,
-        timeout_s=task_duration(args.timeout) if args.timeout is not None else None,
+        deadline_s=args.deadline,
         after=tuple(TaskId(value) for value in args.after.split(",")) if args.after else (),
         cwd=args.cwd.resolve(),
         target=args.target[0] if args.target else None,
         harness=args.harness,
         model=args.model,
         role=args.role,
-        mode=args.mode,
-        interaction_mode="plan" if args.plan else None,
+        permissions=args.permissions,
+        plan=args.plan,
         effort=parse_effort(args.effort),
         max_depth=args.max_depth,
         skills=tuple(args.skill),
@@ -899,16 +891,6 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         if isinstance(tasks, Refusal):
             return tasks
         ids = [task.id for task in tasks]
-        if args.wait:
-            result = run(wait(ctx.store, ids, any_=False, timeout_s=None))
-            if isinstance(result, Refusal):
-                return result
-            outcome = tasks_outcome(ctx, owner, result.tasks, result.timed_out)
-            named = [
-                {**task_json(task), "target": target, "task_id": task.id}
-                for target, task in zip(args.target, result.tasks, strict=True)
-            ]
-            return replace(outcome, envelope={**outcome.envelope, "tasks": named})
         threads = [ctx.store.thread(task.thread_id) for task in tasks]
         line = advice(owner, ctx.harnesses, ids, ctx.config)
         return Outcome(
@@ -941,11 +923,6 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     task = run(delegate(request, owner=owner, services=services_for(ctx)))
     if isinstance(task, Refusal):
         return task
-    if args.wait:
-        result = run(wait(ctx.store, [task.id], any_=False, timeout_s=None))
-        if isinstance(result, Refusal):
-            return result
-        return tasks_outcome(ctx, owner, result.tasks, result.timed_out)
     if task.status == "failed":
         return tasks_outcome(ctx, owner, [task], False)
     line = advice(owner, ctx.harnesses, [task.id], ctx.config)
@@ -1292,7 +1269,11 @@ def reply_outcome(
 
 
 def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import send
+    from delegate.delegate import send, validate_send
+
+    refusal = validate_send(args.delivery, {} if args.output_schema is not None else None)
+    if refusal is not None:
+        return refusal
 
     text = read_text("send", args.brief_file)
     if isinstance(text, Refusal):
@@ -1303,7 +1284,7 @@ def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         send(
             args.task_id,
             text,
-            args.mode,
+            args.delivery,
             owner=owner,
             services=services_for(ctx),
             output_schema=schema,
@@ -1641,7 +1622,7 @@ def task_duration(text: str) -> float:
         value = float(text[:-1] if text[-1:] in DURATION_UNITS else text) * scale
     except ValueError as error:
         raise BadArguments(text) from error
-    if not math.isfinite(value) or value <= 0:
+    if not math.isfinite(value):
         raise BadArguments(text)
     return value
 
@@ -2253,7 +2234,43 @@ def dispatch(args_list: list[str]) -> int:
     try:
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
+        command = 0
+        while command < len(args_list) and args_list[command].partition("=")[0] in (
+            "--config-dir",
+            "--verbose",
+        ):
+            command += 2 if args_list[command] == "--config-dir" else 1
+        retired: dict[tuple[str, str], Migration] = {
+            ("delegate", "--mode"): "delegate_mode",
+            ("delegate", "--wait"): "delegate_wait",
+            ("delegate", "--timeout"): "delegate_timeout",
+            ("send", "--mode"): "send_mode",
+            ("wait", "--any"): "wait_any",
+        }
+        for index in range(command + 1, len(args_list)):
+            flag, equals, value = args_list[index].partition("=")
+            if flag == "--":
+                break
+            verb = args_list[command]
+            key = retired.get((verb, flag))
+            if not equals and index + 1 < len(args_list):
+                value = args_list[index + 1]
+            if verb == "send" and flag in ("--mode", "--delivery") and value in ("auto", "restart"):
+                key = "auto" if value == "auto" else "restart"
+            if verb == "delegate" and flag == "--permissions" and value == "inherit":
+                key = "inherit"
+            if key is not None:
+                raise BadArguments(render_migration(key))
         args = build_parser().parse_args(args_list)
+        if args.command == "delegate" and args.deadline is not None and args.deadline <= 0:
+            raise BadArguments(str(args.deadline))
+        if args.command == "delegate" and (
+            bool(args.target) == (args.harness is not None)
+            or (args.model is not None and args.harness is None)
+        ):
+            raise BadArguments(
+                render(PromptKey.TARGET_REQUIRED, audience_harness=None, prompts_dir=None)
+            )
         if args.command == "config" and args.action is None:
             return emit(
                 error_outcome(

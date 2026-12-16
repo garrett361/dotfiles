@@ -68,6 +68,7 @@ class PromptKey(StrEnum):
     TASK_USAGE = "task_usage"
     PLAN_CAPTURED = "plan_captured"
     STEER_SCHEMA = "steer_schema"
+    TARGET_REQUIRED = "target_required"
     WAIT_RANGE = "wait_range"
     TOOL_ERROR = "tool_error"
     TOOL_WAIT_ADVICE = "tool_wait_advice"
@@ -146,7 +147,7 @@ Tool = Literal[
     "usage",
     "models",
 ]
-TOOLS: tuple[Tool, ...] = tuple(tool for tool in get_args(Tool) if tool != "thread_close")
+TOOLS: tuple[Tool, ...] = get_args(Tool)
 TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
     "steer_unsupported",
     "steer_rejected",
@@ -239,6 +240,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
     PromptKey.PLAN_CAPTURED: frozenset(),
     PromptKey.STEER_SCHEMA: frozenset(),
+    PromptKey.TARGET_REQUIRED: frozenset(),
     PromptKey.WAIT_RANGE: frozenset(),
     PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),

@@ -1,1 +1,1 @@
-dg send --help
+dg send {task_id}

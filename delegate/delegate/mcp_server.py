@@ -19,13 +19,12 @@ from delegate.delegate import (
     DelegateRequest,
     Services,
     advice,
-    available_targets,
     caller_key,
     cancel,
+    close_thread,
     config_issues,
     delegate,
     delivered,
-    effective_mode,
     group_members,
     listed,
     may_request_approval,
@@ -36,20 +35,24 @@ from delegate.delegate import (
     send,
     status,
     target_efforts,
+    target_policies,
     teardown,
     title_of,
     usage,
+    validate_send,
+    wait_seconds,
 )
 from delegate.delegate import answer as answer_task
 from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
 from delegate.harnesses.base import EffortDiscoveryError
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
-from delegate.prompts.keys import PromptKey, Tool
+from delegate.prompts.keys import Migration, PromptKey, Tool
 from delegate.prompts.render import (
     render,
     render_guide,
     render_issue,
+    render_migration,
     render_tool,
     render_tool_error,
     selected_fields,
@@ -58,25 +61,23 @@ from delegate.routes.base import RouteDown, RouteEnv
 from delegate.state_version import UnsupportedVersion
 from delegate.types import (
     Approval,
+    BoundBy,
     Effort,
-    InteractionMode,
+    Permissions,
     Question,
-    RecordedSendOutcome,
     Refusal,
     RequestId,
-    RuntimeMode,
     SendDelivery,
+    SendOutcome,
+    SteeringAvailability,
     TaskId,
 )
 
 NAME = "dg"
 NOTES_ROOT = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 LOG_LEVEL = "WARNING"
-WAIT_DEFAULT_MS = 30_000.0
-WAIT_MAX_MS = 45_000.0
 MS_PER_S = 1000.0
 UNSETTLED: frozenset[Status] = frozenset({"starting", "running"})
-INHERIT = "inherit"
 WAIT_TOOL: Tool = "wait"
 SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 Value = TypeVar("Value")
@@ -117,7 +118,6 @@ class TaskResult(TypedDict):
     hasPendingQuestion: bool
     questions: tuple[QuestionResult, ...]
     pendingApproval: ApprovalResult | None
-    waitTimedOut: bool
     notice: str | None
     next: str | None
 
@@ -129,8 +129,8 @@ class CancelResult(TypedDict):
 
 class SendResult(TypedDict):
     taskId: str
-    delivery: RecordedSendOutcome | None
-    status: Status | None
+    delivery: SendDelivery
+    outcome: SendOutcome
     next: str | None
 
 
@@ -143,9 +143,16 @@ class WaitResult(TypedDict):
 class OrchestratorResult(TypedDict):
     harness: str | None
     session: str | None
-    mode: RuntimeMode | None
+    permissions: Permissions | None
     push: bool
     notes: str | None
+
+
+class PermissionResult(TypedDict):
+    effective: Permissions | None
+    ceiling: Permissions
+    boundBy: BoundBy
+    supported: tuple[Permissions, ...]
 
 
 class TargetResult(TypedDict):
@@ -156,9 +163,9 @@ class TargetResult(TypedDict):
     route: str
     asksQuestions: bool
     mayRequestApproval: bool
-    mode: RuntimeMode | None
-    effectiveMode: RuntimeMode | None
-    modeLimit: RuntimeMode
+    permissions: PermissionResult
+    canPlan: bool
+    canSteer: SteeringAvailability
     ready: bool
     reason: str | None
     next: str | None
@@ -213,13 +220,6 @@ def version_errors(
     return checked
 
 
-def seconds(timeout_ms: float | None) -> float:
-    """T3's wait bound: 30 s by default, never under 1 ms or over 45 s."""
-    return (
-        min(max(WAIT_DEFAULT_MS if timeout_ms is None else timeout_ms, 1.0), WAIT_MAX_MS) / MS_PER_S
-    )
-
-
 def working_dir(cwd: str | None) -> Path:
     return Path(cwd).expanduser().resolve() if cwd else Path.cwd()
 
@@ -271,7 +271,7 @@ class Tools:
             command=WAIT_TOOL,
         )
 
-    def task_result(self, owner: Owner, task: Task, timed_out: bool) -> TaskResult:
+    def task_result(self, owner: Owner, task: Task) -> TaskResult:
         questions = tuple(
             QuestionResult(
                 requestId=request.request_id, question=request.text, choices=request.choices
@@ -303,7 +303,6 @@ class Tools:
             hasPendingQuestion=bool(questions),
             questions=questions,
             pendingApproval=next(approvals, None),
-            waitTimedOut=timed_out,
             notice=render(
                 PromptKey.EARLIER_REPORT_TOOL,
                 audience_harness=owner.harness,
@@ -338,10 +337,8 @@ class Tools:
         model: str | None = None,
         title: Text | None = None,
         role: Role = "general",
-        mode: Literal["async", "wait"] = "async",
-        timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
-        runtimeMode: RuntimeMode | Literal["inherit"] | None = None,
-        interactionMode: InteractionMode | Literal["inherit"] | None = None,
+        permissions: Permissions | None = None,
+        plan: bool = False,
         effort: Effort | None = None,
         cwd: Text | None = None,
         maxDepth: Annotated[int, Field(ge=1)] | None = None,
@@ -350,7 +347,7 @@ class Tools:
         clientRequestId: ClientRequestId | None = None,
         group: str | None = None,
         after: tuple[str, ...] = (),
-        taskTimeoutMs: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None,
+        deadlineMs: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None,
     ) -> TaskResult:
         if isinstance(effort, bool) or (isinstance(effort, str) and not effort.strip()):
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "effort"}))
@@ -358,16 +355,16 @@ class Tools:
         request = DelegateRequest(
             brief=task,
             group=group,
-            timeout_s=taskTimeoutMs / MS_PER_S if taskTimeoutMs is not None else None,
+            deadline_s=deadlineMs / MS_PER_S if deadlineMs is not None else None,
             after=tuple(TaskId(task_id) for task_id in after),
             title=title or title_of(task),
             cwd=working_dir(cwd),
             target=target,
-            harness=owner.harness if target is None and harness is None else harness,
+            harness=harness,
             model=model,
             role=role,
-            mode=None if runtimeMode is None or runtimeMode == INHERIT else runtimeMode,
-            interaction_mode=None if interactionMode in (None, INHERIT) else interactionMode,
+            permissions=permissions,
+            plan=plan,
             effort=effort,
             max_depth=maxDepth,
             skills=skills,
@@ -376,27 +373,21 @@ class Tools:
         )
         services = self.services
         started = self.ok(await delegate(request, owner=owner, services=services))
-        if mode == "async" or started.status in TERMINAL:
-            return self.task_result(owner, started, timed_out=False)
-        waited = self.ok(
-            await wait_tasks(
-                services.store,
-                [started.id],
-                any_=False,
-                timeout_s=seconds(timeoutMs),
-                services=services,
-            )
-        )
-        return self.task_result(owner, delivered(waited.tasks[0]), timed_out=waited.timed_out)
+        return self.task_result(owner, started)
 
     @version_errors
     async def task_status(
-        self, ctx: Context, taskId: str, messages: str | None = None
+        self,
+        ctx: Context,
+        taskId: str,
+        messages: str | None = None,
+        fields: tuple[Text, ...] | None = None,
+        verbose: bool = False,
     ) -> TaskResult:
         if messages is not None:
             self.ok(task_messages((), messages))
         task = self.ok(status(self.services.store, taskId))
-        result = self.task_result(self.caller(ctx), task, timed_out=False)
+        result = self.task_result(self.caller(ctx), task)
         if messages is not None:
             result["messages"] = self.ok(
                 task_messages(self.services.store.task_events(task), messages)
@@ -411,44 +402,39 @@ class Tools:
         return CancelResult(taskId=reply.task_id, status="cancel_requested")
 
     @version_errors
+    async def thread_close(self, ctx: Context, taskId: str) -> CancelResult:
+        task = self.ok(await close_thread(self.services.store, taskId, services=self.services))
+        return CancelResult(taskId=task.id, status=task.status)
+
+    @version_errors
     async def thread_send(
         self,
         ctx: Context,
         taskId: str,
         message: Text,
-        mode: SendDelivery = "queue",
+        delivery: SendDelivery = "queue",
         outputSchema: Mapping[str, object] | None = None,
     ) -> SendResult:
+        self.ok(validate_send(delivery, outputSchema))
         owner = self.caller(ctx)
         services = self.services
         reply = self.ok(
             await send(
                 taskId,
                 message,
-                mode,
+                delivery,
                 owner=owner,
                 services=services,
                 output_schema=self.checked_schema(outputSchema),
             )
         )
-        task_ids = (
-            ([reply.id] if reply.status in UNSETTLED else [])
-            if isinstance(reply, Task)
-            else [reply.task_id]
-        )
-        after = self.advice(owner, task_ids)
         if isinstance(reply, Task):
-            return SendResult(
-                taskId=reply.id,
-                delivery=None,
-                status=reply.status,
-                next=after,
-            )
+            raise self.refused(Refusal(kind="internal", fields={"error": "thread_send"}))
         return SendResult(
             taskId=reply.task_id,
-            delivery=reply.outcome,
-            status=None,
-            next=after,
+            delivery=reply.delivery,
+            outcome=reply.outcome,
+            next=self.advice(owner, [reply.task_id]),
         )
 
     @version_errors
@@ -456,20 +442,29 @@ class Tools:
         self,
         ctx: Context,
         taskIds: tuple[str, ...] = (),
-        any: bool | None = None,
-        timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
+        group: Text | None = None,
+        all: bool = False,
+        timeoutMs: float = 30000,
         fields: tuple[Text, ...] | None = None,
+        verbose: bool = False,
     ) -> WaitResult:
-        if fields is not None and not all(fields):
-            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
+        timeout = self.ok(wait_seconds(timeoutMs))
+        if group is not None and taskIds:
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "taskIds, group"}))
         owner = self.caller(ctx)
+        store = self.services.store
+        ids = (
+            self.ok(group_members(store, owner, group))
+            if group is not None
+            else taskIds or outstanding(store, owner)
+        )
         waited = self.ok(
             await wait_tasks(
-                self.services.store,
-                taskIds or outstanding(self.services.store, owner),
+                store,
+                ids,
                 caller=caller_key(owner) if not taskIds else None,
-                any_=True if any is None else any,
-                timeout_s=seconds(timeoutMs),
+                any_=not all,
+                timeout_s=timeout,
                 services=self.services,
             )
         )
@@ -485,7 +480,6 @@ class Tools:
                 )
                 if fields is not None and task.status in TERMINAL
                 else delivered(task),
-                timed_out=False,
             )
             for task in waited.tasks
         )
@@ -510,40 +504,35 @@ class Tools:
             await answer_task(store, taskId, requestId, text, option, services=self.services)
         )
         task = reply if isinstance(reply, Task) else self.ok(status(store, reply.task_id))
-        return self.task_result(self.caller(ctx), task, timed_out=False)
+        return self.task_result(self.caller(ctx), task)
 
     @version_errors
-    async def capabilities(self, ctx: Context) -> CapabilitiesResult:
+    async def capabilities(
+        self,
+        ctx: Context,
+        target: Text | None = None,
+        fields: tuple[Text, ...] | None = None,
+        verbose: bool = False,
+    ) -> CapabilitiesResult:
         owner = self.caller(ctx)
         services = self.services
         config = services.config
         caps = orchestrator_caps(owner, services.harnesses)
         parent = services.store.thread(owner.parent_thread) if owner.parent_thread else None
-        runtime_mode, _ = parent_modes(owner, parent, services.harnesses)
+        live = parent_modes(owner, parent, services.harnesses)
         orchestrator = OrchestratorResult(
             harness=owner.harness,
             session=owner.session,
-            mode=runtime_mode,
+            permissions=live[0],
             push=caps is not None and caps.can_receive_push,
             notes=str(notes)
             if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()
             else None,
         )
         issues = list(config_issues(config, services.harnesses))
-        parent_thread = services.store.thread(owner.parent_thread) if owner.parent_thread else None
-        resolved_targets = [
-            (
-                target,
-                effective_mode(
-                    target,
-                    services.harnesses,
-                    limits=config.limits,
-                    owner=owner,
-                    parent=parent_thread,
-                ),
-            )
-            for target in available_targets(config, services.harnesses)
-        ]
+        resolved_targets = target_policies(
+            config, services.harnesses, live, parent.limits if parent else config.limits, target
+        )
         readiness_map = await probe_targets_readiness(
             resolved_targets,
             config,
@@ -552,49 +541,52 @@ class Tools:
             services.environ,
         )
         targets = []
-        for target, resolved_mode in resolved_targets:
+        for candidate, policy in resolved_targets:
             try:
                 accepted = await asyncio.to_thread(
-                    target_efforts, target, services.harnesses, services.routes
+                    target_efforts, candidate, services.harnesses, services.routes
                 )
             except EffortDiscoveryError as error:
                 accepted = None
                 issues.append(
                     ConfigIssue(
                         kind="invalid_value",
-                        where=f"targets.{target.name}.effort",
+                        where=f"targets.{candidate.name}.effort",
                         detail=error.detail,
                     )
                 )
-            readiness = readiness_map[target.name]
+            readiness = readiness_map[candidate.name]
             targets.append(
                 TargetResult(
-                    name=target.name,
-                    harness=target.harness,
-                    model=target.model,
-                    route=target.route,
-                    mode=target.permissions,
-                    effectiveMode=resolved_mode,
-                    canResume=services.harnesses[target.harness]
-                    .worker.capabilities(services.harnesses[target.harness].version())
-                    .can_resume,
-                    asksQuestions=services.harnesses[target.harness]
-                    .worker.capabilities(services.harnesses[target.harness].version())
+                    name=candidate.name,
+                    harness=candidate.harness,
+                    model=candidate.model,
+                    route=candidate.route,
+                    permissions=PermissionResult(
+                        effective=policy.effective,
+                        ceiling=policy.ceiling,
+                        boundBy=policy.bound_by,
+                        supported=policy.supported,
+                    ),
+                    canPlan=policy.can_plan,
+                    canSteer=policy.can_steer,
+                    canResume=policy.can_resume,
+                    asksQuestions=services.harnesses[candidate.harness]
+                    .worker.capabilities(services.harnesses[candidate.harness].version())
                     .can_ask_questions,
                     mayRequestApproval=may_request_approval(
-                        target,
+                        candidate,
                         services.harnesses,
                         limits=config.limits,
                         owner=owner,
-                        parent=parent_thread,
+                        parent=parent,
                     ),
-                    modeLimit=config.limits.max_permissions,
                     ready=readiness.ready,
                     reason=readiness.reason,
                     next=readiness.next,
-                    effort=target.effort,
+                    effort=candidate.effort,
                     acceptedEfforts=accepted,
-                    note=target.note,
+                    note=candidate.note,
                 )
             )
         return CapabilitiesResult(
@@ -637,7 +629,7 @@ class Tools:
                 )
         results = []
         for task, _ in entries:
-            result = self.task_result(owner, task, False)
+            result = self.task_result(owner, task)
             if fields is not None:
                 result["output"] = {
                     key: bounded_field((task.result_json or {}).get(key)) for key in fields
@@ -712,6 +704,27 @@ class Server(MCPServer):
         from jsonschema import Draft202012Validator
         from jsonschema.exceptions import ValidationError
 
+        retired: dict[str, dict[str, Migration]] = {
+            "delegate_task": {
+                "runtimeMode": "runtimeMode",
+                "interactionMode": "interactionMode",
+                "mode": "launch_mode",
+                "taskTimeoutMs": "taskTimeoutMs",
+                "timeoutMs": "timeoutMs",
+            },
+            "thread_send": {"mode": "thread_send_mode"},
+            "wait": {"any": "any"},
+        }
+        key = next((key for arg, key in retired.get(name, {}).items() if arg in arguments), None)
+        if key is None and name == "delegate_task" and arguments.get("permissions") == "inherit":
+            key = "inherit"
+        if name == "thread_send":
+            delivery = arguments.get("mode", arguments.get("delivery"))
+            if delivery in ("auto", "restart"):
+                key = "auto" if delivery == "auto" else "restart"
+        if key is not None:
+            refusal = Refusal(kind="bad_arguments", fields={"detail": render_migration(key)})
+            raise ToolError(render_tool_error(refusal, audience_harness=None, prompts_dir=None))
         if self.refresh is not None:
             self.refresh()
         registered = next((tool for tool in await self.list_tools() if tool.name == name), None)
@@ -744,6 +757,7 @@ def build(
         ("delegate_task", tools.delegate_task, OPEN_WORLD),
         ("task_status", tools.task_status, READ_ONLY),
         ("task_cancel", tools.task_cancel, DESTRUCTIVE),
+        ("thread_close", tools.thread_close, DESTRUCTIVE),
         ("thread_send", tools.thread_send, OPEN_WORLD),
         ("wait", tools.wait, READ_ONLY),
         ("answer", tools.answer, OPEN_WORLD),

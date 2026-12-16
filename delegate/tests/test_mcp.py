@@ -57,6 +57,14 @@ async def call(
     return result.structured_content
 
 
+async def completed(client: Client, task: str, meta: dict | None = None) -> dict:
+    started = await call(client, "delegate_task", meta, task=task, target="fake")
+    waited = await call(client, "wait", meta, taskIds=[started["taskId"]])
+    [result] = waited["tasks"]
+    assert result["status"] == "completed"
+    return started
+
+
 def text(result: CallToolResult) -> str:
     return "\n".join(block.text for block in result.content if isinstance(block, TextContent))
 
@@ -72,6 +80,15 @@ def test_each_tool_is_listed_with_its_description_from_prompts(world: World) -> 
     async def scenario() -> dict[str, str]:
         async with connection as client:
             listed = await client.list_tools()
+            tools = {tool.name: tool for tool in listed.tools}
+            assert tools["thread_close"].annotations.destructive_hint
+            assert tools["thread_send"].input_schema["properties"]["delivery"]["default"] == "queue"
+            assert tools["wait"].input_schema["properties"]["all"]["default"] is False
+            launch = tools["delegate_task"].input_schema["properties"]
+            assert (
+                not {"mode", "timeoutMs", "runtimeMode", "interactionMode", "taskTimeoutMs"}
+                & launch.keys()
+            )
             return {tool.name: tool.description or "" for tool in listed.tools}
 
     expected = {
@@ -94,9 +111,11 @@ def test_capabilities_names_the_parent_as_orchestrator_with_the_meta_session(wor
     assert plain["orchestrator"]["session"] not in (None, SESSION)
     assert refined["orchestrator"]["session"] == SESSION
     assert [target["name"] for target in plain["targets"]] == ["fake", "rigid"]
-    assert all(
-        "mode" in target and "ignoreModeCeiling" not in target for target in plain["targets"]
-    )
+    for target in plain["targets"]:
+        policy = target["permissions"]
+        assert policy["effective"] == policy["ceiling"] == "full-access"
+        assert policy["effective"] in policy["supported"]
+        assert policy["boundBy"] == "orchestrator"
 
 
 def pushed(world: World, text: str) -> list[dict]:
@@ -108,16 +127,15 @@ def test_a_delegation_runs_to_its_result_and_pushes_to_the_meta_session(world: W
     async def scenario() -> tuple[dict, dict, dict]:
         async with connected(world) as client:
             meta = {META_SESSION: SESSION}
-            waited = await call(
-                client, "delegate_task", meta, task="@say done", target="fake", mode="wait"
-            )
+            first = await completed(client, "@say done", meta)
+            waited = await call(client, "task_status", meta, taskId=first["taskId"])
             started = await call(client, "delegate_task", meta, task="@say later", target="fake")
             world.until(lambda: pushed(world, "later"))
             read = await call(client, "wait", taskIds=[started["taskId"]])
             return waited, started, read
 
     waited, started, read = asyncio.run(scenario())
-    assert (waited["status"], waited["summary"], waited["next"]) == ("completed", "done", None)
+    assert (waited["status"], waited["summary"]) == ("completed", "done")
     assert started["status"] in ("starting", "running")
     assert started["next"] and "wakes" in started["next"]
     assert [(task["status"], task["summary"]) for task in read["tasks"]] == [("completed", None)]
@@ -155,13 +173,13 @@ def test_a_question_is_answered_through_the_answer_tool(world: World) -> None:
 def test_a_send_starts_a_follow_up_task_and_status_reads_it(world: World) -> None:
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
-            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            first = await completed(client, "@say one")
             sent = await call(client, "thread_send", taskId=first["taskId"], message="@say two")
             await call(client, "wait", taskIds=[sent["taskId"]])
             return sent, await call(client, "task_status", taskId=sent["taskId"])
 
     sent, read = asyncio.run(scenario())
-    assert sent["delivery"] == "started"
+    assert (sent["delivery"], sent["outcome"]) == ("queue", "started")
     assert (read["status"], read["summary"]) == ("completed", "two")
 
 
@@ -171,7 +189,7 @@ def test_thread_send_takes_an_output_schema(world: World) -> None:
 
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
-            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            first = await completed(client, "@say one")
             sent = await call(
                 client,
                 "thread_send",
@@ -183,7 +201,7 @@ def test_thread_send_takes_an_output_schema(world: World) -> None:
             return sent, read
 
     sent, read = asyncio.run(scenario())
-    assert sent["delivery"] == "started"
+    assert (sent["delivery"], sent["outcome"]) == ("queue", "started")
     assert read["tasks"][0]["output"] == {"x": 3}
 
 
@@ -206,9 +224,7 @@ def test_thread_send_refuses_a_bad_schema_before_sending(world: World) -> None:
 def test_wait_with_fields_without_a_structured_result_has_no_output(world: World) -> None:
     async def scenario() -> dict:
         async with connected(world) as client:
-            started = await call(
-                client, "delegate_task", task="@say plain", target="fake", mode="wait"
-            )
+            started = await call(client, "delegate_task", task="@say plain", target="fake")
             return await call(client, "wait", taskIds=[started["taskId"]], fields=["score"])
 
     read = asyncio.run(scenario())
@@ -244,7 +260,7 @@ def test_closing_the_pipe_tears_down_every_thread_the_owner_started(world: World
     async def scenario() -> tuple[str, str]:
         async with connected(world) as client:
             running = await call(client, "delegate_task", task="@child\n@sleep 60", target="fake")
-            idle = await call(client, "delegate_task", task="@say idle", target="fake", mode="wait")
+            idle = await completed(client, "@say idle")
             world.until(lambda: world.store.procs(world.task(running["taskId"]).thread_id))
             assert world.running()
             return running["taskId"], idle["taskId"]
@@ -263,7 +279,7 @@ def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
 
     async def scenario() -> dict:
         async with connected(world) as client:
-            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            first = await completed(client, "@say one")
             supervisor = world.task(first["taskId"]).supervisor
             assert supervisor is not None
             world.until(lambda: exited(supervisor))
@@ -275,23 +291,23 @@ def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
 
 
 @pytest.mark.slow
-def test_cancelling_a_finished_task_preserves_its_follow_up_and_result(world: World) -> None:
+def test_only_close_stops_a_finished_tasks_follow_up(world: World) -> None:
     async def scenario() -> tuple[dict, dict, dict]:
         async with connected(world) as client:
-            first = await call(
-                client, "delegate_task", task="@say first", target="fake", mode="wait"
-            )
+            first = await completed(client, "@say first")
             sent = await call(client, "thread_send", taskId=first["taskId"], message="@sleep 60")
             cancelled = await call(client, "task_cancel", taskId=first["taskId"])
             following = await call(client, "task_status", taskId=sent["taskId"])
             original = await call(client, "task_status", taskId=first["taskId"])
-            return cancelled, following, original
+            assert following["status"] in ("starting", "running")
+            await call(client, "thread_close", taskId=first["taskId"])
+            return cancelled, await call(client, "task_status", taskId=sent["taskId"]), original
 
     cancelled, following, original = asyncio.run(scenario())
     assert cancelled["taskId"] == original["taskId"]
     assert cancelled["status"] == "completed"
     assert original["summary"] == "first"
-    assert following["status"] == "running"
+    assert following["status"] == "cancelled"
 
 
 @pytest.mark.parametrize("brief", ["@ask Pick one | red | blue", "@approve write"])
@@ -306,7 +322,7 @@ def test_waiting_for_two_tasks_returns_when_either_needs_input(world: World, bri
                 "wait",
                 taskIds=[running["taskId"], asking["taskId"]],
                 timeoutMs=500,
-                any=False,
+                all=True,
             )
 
     result = asyncio.run(scenario())
@@ -323,9 +339,7 @@ def test_waiting_for_two_tasks_requires_both_to_finish(world: World) -> None:
             second = await call(
                 client, "delegate_task", task="@sleep 0.2\n@say second", target="fake"
             )
-            return await call(
-                client, "wait", taskIds=[first["taskId"], second["taskId"]], any=False
-            )
+            return await call(client, "wait", taskIds=[first["taskId"], second["taskId"]], all=True)
 
     result = asyncio.run(scenario())
     assert result["timedOut"] is False
@@ -378,7 +392,7 @@ def test_task_status_returns_the_earlier_report_notice_as_data(world: World) -> 
 
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
-            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            first = await completed(client, "@say one")
             plain = await call(client, "task_status", taskId=first["taskId"])
             world.store.save(replace(world.task(first["taskId"]), earlier_report=True))
             return plain, await call(client, "task_status", taskId=first["taskId"])
@@ -406,3 +420,43 @@ def test_wait_with_fields_returns_only_the_selected_output(world: World) -> None
     [task] = read["tasks"]
     assert (task["status"], task["output"], task["summary"]) == ("completed", {"score": 7}, None)
     assert "LONG_REPORT_TEXT" not in json.dumps(read)
+
+
+@pytest.mark.slow
+def test_group_wait_timeout_leaves_the_task_collectible(world: World) -> None:
+    async def scenario() -> None:
+        async with connected(world) as client:
+            start = await call(client, "delegate_task", task="@gate", target="fake", group="g")
+            assert (await call(client, "wait", group="g", timeoutMs=1))["timedOut"]
+            world.started(start["taskId"])
+            world.gate(start["taskId"])
+            result = await call(client, "wait", group="g", timeoutMs=45000)
+            assert [(t["taskId"], t["status"]) for t in result["tasks"]] == [
+                (start["taskId"], "completed")
+            ]
+
+    asyncio.run(scenario())
+
+
+def test_unsupported_default_retains_the_permission_bound(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from delegate.harnesses.fake import FakeWorker
+
+    connection = memory_client(world)
+    caps = replace(FakeWorker().capabilities("1"), modes=("approval-required",))
+    monkeypatch.setattr(FakeWorker, "capabilities", lambda self, version: caps)
+
+    async def scenario() -> None:
+        async with connection as client:
+            [target] = (await call(client, "capabilities", target="fake"))["targets"]
+            assert not target["ready"] and target["next"]
+            assert "full-access" in target["reason"]
+            assert target["permissions"]["ceiling"] == "full-access"
+            assert target["permissions"]["supported"] == ["approval-required"]
+            refused = await client.call_tool("delegate_task", {"target": "fake", "task": "work"})
+            assert refused.is_error and "permissions_unsupported" in text(refused)
+
+    asyncio.run(scenario())

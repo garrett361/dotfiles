@@ -47,6 +47,9 @@ def test_cancel_acts_on_the_named_task_not_the_threads_newer_one(world: World) -
     old = orchestrator.delegate("@say first")
     world.settled(old)
     newer = orchestrator.dg("send", old, input="@sleep 30").json["task_id"]
+    refused = orchestrator.dg("send", old, "--delivery", "steer", input="wrong task")
+    assert refused.json["error"]["kind"] == "no_running_turn"
+    assert refused.json["error"]["next"] == f"dg send {old}"
     ran = orchestrator.dg("cancel", old)
     assert (ran.code, ran.json["task"]["id"], ran.json["task"]["status"]) == (0, old, "completed")
     assert world.task(newer).status == "running"
@@ -126,6 +129,7 @@ def test_a_follow_up_can_require_a_structured_result(world: World) -> None:
         "send", first, "--output-schema", str(schema_file(world)), input='@json {"x": 3}'
     )
     assert followed.code == 0, followed
+    assert (followed.json["delivery"], followed.json["outcome"]) == ("queue", "started")
     second = followed.json["task_id"]
     assert world.settled(second).result_json == {"x": 3}
     waited = orchestrator.dg("wait", second, "--fields", "x")
@@ -168,6 +172,25 @@ def test_a_queued_schema_is_isolated_from_the_running_task(world: World) -> None
     assert waited.json["tasks"][0]["fields"] == {"x": 3}
 
 
+def test_steer_refuses_a_schema_before_reading_it(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
+    world.started(task_id)
+    sent = orchestrator.dg(
+        "send",
+        task_id,
+        "--delivery",
+        "steer",
+        "--output-schema",
+        "missing",
+    )
+    assert sent.code == 2
+    assert "queue" in sent.json["error"]["message"]
+    assert len(world.store.tasks().tasks) == 1
+    world.gate(task_id)
+    assert world.settled(task_id).result == "first"
+
+
 def test_a_malformed_schema_on_send_is_refused_before_anything_starts(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate("@say first")
@@ -198,7 +221,7 @@ def test_capabilities_text_names_the_config_folder_and_its_readme(world: World) 
 
 
 @pytest.mark.slow
-def test_pinned_mode_appears_in_capabilities_status_and_ls(world: World) -> None:
+def test_pinned_permissions_predict_launch(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
         config.read_text()
@@ -207,17 +230,11 @@ def test_pinned_mode_appears_in_capabilities_status_and_ls(world: World) -> None
     orchestrator = world.orchestrator("--mode", "approval-required")
     caps = orchestrator.dg("capabilities").json["targets"]
     pinned = next(target for target in caps if target["name"] == "pinned")
-    assert pinned["mode"] == "full-access"
-    assert "ignore_mode_ceiling" not in pinned
+    policy = pinned["permissions"]
+    assert policy["bound_by"] == "pinned"
+    assert policy["effective"] == policy["ceiling"] == "full-access"
     task_id = orchestrator.delegate("@say hi", target="pinned")
-    world.settled(task_id)
-    assert world.store.thread(world.task(task_id).thread_id).runtime_mode == "full-access"
-    status_json = orchestrator.dg("status", task_id).json
-    assert status_json["pinned_mode"] == "full-access"
-    assert "mode_ceiling_ignored" not in status_json
-    row = next(r for r in orchestrator.dg("ls").json["tasks"] if r["task_id"] == task_id)
-    assert row["pinned_mode"] == "full-access"
-    assert "mode_ceiling_ignored" not in row
+    assert world.store.thread(world.settled(task_id).thread_id).runtime_mode == policy["effective"]
 
 
 def test_a_failed_config_check_does_not_point_at_itself(world: World) -> None:
@@ -324,7 +341,7 @@ def test_a_client_refuses_a_socket_served_by_another_user(
 ) -> None:
     from delegate import control
     from delegate.control import SendRequest, Unreachable, call, socket_path
-    from delegate.types import ThreadId
+    from delegate.types import TaskId, ThreadId
 
     runtime = Path(f"/tmp/dgt-{os.getpid()}-uid")
     path = socket_path(tmp_path, ThreadId("b7e2"), {"DG_RUNTIME_DIR": str(runtime)})
@@ -334,12 +351,16 @@ def test_a_client_refuses_a_socket_served_by_another_user(
     try:
         assert server.stdout is not None and server.stdout.readline().strip() == "ready"
         assert (
-            asyncio.run(call(path, SendRequest(task_id="a41c", text="hi", delivery="queue"))).sent
+            asyncio.run(
+                call(path, SendRequest(task_id=TaskId("a41c"), text="hi", delivery="queue"))
+            ).sent
             is None
         )
         monkeypatch.setattr(control, "peer", lambda sock: (server.pid, os.getuid() + 1))
         with pytest.raises(Unreachable):
-            asyncio.run(call(path, SendRequest(task_id="a41c", text="hi", delivery="queue")))
+            asyncio.run(
+                call(path, SendRequest(task_id=TaskId("a41c"), text="hi", delivery="queue"))
+            )
     finally:
         server.kill()
         server.wait()

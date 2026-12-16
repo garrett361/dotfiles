@@ -64,3 +64,16 @@ def test_a_repeated_request_id_yields_one_task(world: World) -> None:
     assert len({found["task_id"] for found in envelopes}) == 1
     assert len(world.store.tasks().tasks) == 1
     assert len(list(world.store.threads_dir.iterdir())) == 1
+
+
+@pytest.mark.slow
+def test_group_launch_returns_both_ids_before_either_finishes(world: World) -> None:
+    owner = world.orchestrator()
+    launched = owner.dg("delegate", "fake", "fake", "--group", "pair", input="@gate")
+    first, second = launched.json["task_ids"]
+    assert first != second
+    assert owner.dg("wait", "--group", "pair", "--timeout", "0.01s").code == 4
+    for task_id in (first, second):
+        world.started(task_id)
+        world.gate(task_id)
+    assert owner.dg("wait", "--group", "pair", "--all").code == 0

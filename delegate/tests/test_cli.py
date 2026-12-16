@@ -59,7 +59,7 @@ def test_an_unknown_task_is_refused_with_its_kind_and_next(
 def test_bad_arguments_exit_two_with_an_envelope(
     plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    code, envelope = run_main(["send", "a41c", "--mode", "sideways"], capsys, monkeypatch)
+    code, envelope = run_main(["send", "a41c", "--delivery", "sideways"], capsys, monkeypatch)
     assert code == 2
     assert envelope["error"]["kind"] == "bad_arguments"
     assert envelope["error"]["next"] == "dg --help"
@@ -109,7 +109,7 @@ def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, stat
 def test_push_wait_timeout_exits_four_without_pull_advice(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@sleep 30")
-    ran = orchestrator.dg("wait", task_id, "--timeout", "0.01")
+    ran = orchestrator.dg("wait", task_id, "--timeout", "0.01s")
     assert ran.code == 4
     assert ran.json["timed_out"] is True
     assert ran.json["next"] == ""
