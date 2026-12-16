@@ -508,9 +508,8 @@ def test_close_leaves_a_shared_daemon_and_its_sessions_alone(
         "from pathlib import Path\n"
         "\n"
         "daemon = subprocess.Popen(\n"
-        "    ['prime-agent', sys.argv[1], '--mode', 'daemon', '--daemon-socket', sys.argv[2],"
+        "    [sys.argv[7], sys.argv[1], '--mode', 'daemon', '--daemon-socket', sys.argv[2],"
         " sys.argv[4], sys.argv[5], sys.argv[6]],\n"
-        "    executable=sys.executable,\n"
         "    start_new_session=True,\n"
         "    stdin=subprocess.DEVNULL,\n"
         "    stdout=subprocess.DEVNULL,\n"
@@ -526,6 +525,8 @@ def test_close_leaves_a_shared_daemon_and_its_sessions_alone(
         "Path(sys.argv[3]).write_text(f'{daemon.pid} {ordinary.pid}')\n"
         "time.sleep(600)\n"
     )
+    launcher = tmp_path / "prime-agent"
+    launcher.symlink_to(sys.executable)
     pids = tmp_path / "pids"
     workers = tmp_path / "workers"
     own_child = tmp_path / "own-child"
@@ -539,6 +540,7 @@ def test_close_leaves_a_shared_daemon_and_its_sessions_alone(
             str(workers),
             str(worker_script),
             str(own_child),
+            str(launcher),
         ],
         start_new_session=True,
         stdin=subprocess.DEVNULL,
