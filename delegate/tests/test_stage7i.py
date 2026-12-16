@@ -388,7 +388,7 @@ def test_agy_inactivity_fails_unanswered_steer(
     async def scenario() -> list:
         async def steer(session: Session, event: Event) -> None:
             if isinstance(event, TurnStarted):
-                await session.steering.steer("continue")
+                await session.steering.steer_turn(event.turn_id, "continue")
 
         return await asyncio.wait_for(
             replay(

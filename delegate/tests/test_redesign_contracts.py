@@ -2,7 +2,6 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from typing_extensions import override
 
 from delegate.config import Limits, Target
 from delegate.delegate import DelegateRequest, target_policy, validate_send, wait_seconds
@@ -74,12 +73,7 @@ def test_policy_keeps_capabilities_when_both_requests_fail() -> None:
     assert policy.can_steer == "session" and policy.can_resume and not policy.can_plan
 
 
-def test_turn_bound_steering_never_falls_back_to_unbound_steer() -> None:
-    class Unbound(Steering):
-        @override
-        async def steer(self, text: str) -> None:
-            pytest.fail(text)
-
+def test_steering_refuses_by_default() -> None:
     with pytest.raises(HarnessError) as error:
-        asyncio.run(Unbound().steer_turn("turn", "next"))
+        asyncio.run(Steering().steer_turn("turn", "next"))
     assert error.value.kind == "steer_rejected"

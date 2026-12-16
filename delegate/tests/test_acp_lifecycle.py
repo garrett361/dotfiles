@@ -72,7 +72,7 @@ def test_method_steering_preserves_a_crashed_connection(tmp_path: Path) -> None:
         session.turn = acp.Turn("t", None)
         session.conn = SimpleNamespace(send_request=AsyncMock(side_effect=ConnectionError))
         with pytest.raises(HarnessError) as error:
-            await acp.MethodSteering(session, "steer", "injected").steer("next")
+            await acp.MethodSteering(session, "steer", "injected").steer_turn("t", "next")
         assert error.value.kind == "crashed"
 
     asyncio.run(run())
@@ -783,3 +783,16 @@ def test_recorded_executor_error_fails_before_schema_correction(tmp_path: Path) 
             assert not any(isinstance(effect, Check) for effect in effects)
 
     asyncio.run(run())
+
+
+def test_stale_steering_never_writes_to_the_replacement_turn(tmp_path: Path) -> None:
+    session = session_for(tmp_path)
+    session.turn = acp.Turn("new", None)
+    sent = AsyncMock()
+    session.conn = SimpleNamespace(send_request=sent)
+    for steering in (acp.PromptSteering(session), acp.MethodSteering(session, "steer", "injected")):
+        with pytest.raises(HarnessError) as error:
+            asyncio.run(steering.steer_turn("old", "next"))
+        assert error.value.kind == "steer_rejected"
+    assert session.turn.open == 0
+    sent.assert_not_awaited()

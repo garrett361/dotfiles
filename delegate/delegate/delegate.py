@@ -93,7 +93,6 @@ from delegate.types import (
     RequestId,
     RuntimeMode,
     SendDelivery,
-    SendMode,
     SteeringAvailability,
     TaskId,
     ThreadId,
@@ -1162,6 +1161,11 @@ async def ask(
     if supervisor is not None and supervisor.host != hostname():
         return Refusal(kind="remote_host", fields={"task_id": task.id, "host": supervisor.host})
     own = own_build_id()
+    if isinstance(message, SendRequest) and message.delivery == "steer":
+        try:
+            return await call(socket_path(store.root, task.thread_id), message, timeout_s)
+        except Unreachable:
+            return Refusal(kind="no_running_turn", fields={"task_id": task.id})
     stale_one = retirable(store, records, own)
     if stale_one is not None and not isinstance(message, ReownRequest):
         spawn = await resolve_upgrade(upgrade)
@@ -1320,13 +1324,15 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
 async def send(
     task_id: str,
     text: str,
-    mode: SendMode,
+    delivery: SendDelivery,
     *,
     owner: Owner | None,
     services: Services,
     output_schema: Mapping[str, object] | None = None,
 ) -> Sent | Task | Refusal:
     """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
+    if refusal := validate_send(delivery, output_schema):
+        return refusal
     store, config = services.store, services.config
     task = find_task(store, task_id)
     if isinstance(task, Refusal):
@@ -1334,12 +1340,15 @@ async def send(
     thread = store.thread(task.thread_id)
     if store.latest(thread.id).thread_phase == "ended":
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
-    upgrade = upgrade_spawn(services, thread)
-    if owner is not None and owner_key(owner) != owner_key(thread.owner) and upgrade is None:
-        return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
-    if owner is not None and owner_key(owner) != owner_key(thread.owner):
+    adopting = owner is not None and owner_key(owner) != owner_key(thread.owner)
+    if delivery == "steer" and (task.status in TERMINAL or adopting):
+        return Refusal(kind="no_running_turn", fields={"task_id": task.id})
+    upgrade = upgrade_spawn(services, thread) if delivery == "queue" else None
+    if adopting and owner is not None:
+        if upgrade is None:
+            return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
         return await asyncio.to_thread(
-            adopt_and_send, task, thread, text, mode, owner, services, output_schema
+            adopt_and_send, task, thread, text, owner, services, output_schema
         )
     task = settle_lost(store, task)
     text = append_schema(
@@ -1357,7 +1366,7 @@ async def send(
     reply = await ask(
         store,
         task,
-        SendRequest(text=text, mode=mode, schema=output_schema),
+        SendRequest(task_id=task.id, text=text, delivery=delivery, schema=output_schema),
         resume=upgrade,
         upgrade=lambda: upgrade,
     )
@@ -1368,7 +1377,6 @@ def adopt_and_send(
     task: Task,
     thread: Thread,
     text: str,
-    mode: SendMode,
     owner: Owner,
     services: Services,
     output_schema: Mapping[str, object] | None = None,
@@ -1380,7 +1388,9 @@ def adopt_and_send(
         if isinstance(adopted, Refusal):
             return adopted
         return asyncio.run(
-            send(task.id, text, mode, owner=owner, services=services, output_schema=output_schema)
+            send(
+                task.id, text, "queue", owner=owner, services=services, output_schema=output_schema
+            )
         )
 
 
@@ -1401,8 +1411,14 @@ def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal
 def answered(reply: Sent | Task, after: str) -> tuple[dict[str, object], str]:
     envelope: dict[str, object]
     if isinstance(reply, Sent):
-        envelope = {"ok": True, "delivery": reply.delivery, "task_id": reply.task_id, "next": after}
-        text = f"{reply.delivery} {reply.task_id}"
+        envelope = {
+            "ok": True,
+            "delivery": reply.delivery,
+            "outcome": reply.outcome,
+            "task_id": reply.task_id,
+            "next": after,
+        }
+        text = f"{reply.outcome} {reply.task_id}"
     else:
         envelope = {
             "ok": True,
@@ -1512,30 +1528,23 @@ async def cancel(
     store: Store,
     task_id: str,
     *,
-    include_followups: bool = False,
     services: Services | None = None,
 ) -> Sent | Task | Refusal:
-    """Stop a running task, optionally including follow-ups, preserving any settled result."""
+    """Cancel only the named task, preserving any settled result."""
     task = status(store, task_id)
     if isinstance(task, Refusal):
         return task
-    if task.status in TERMINAL and (
-        not include_followups or not supervisor_alive(store, task.thread_id)
-    ):
+    if task.status in TERMINAL:
         return task
     upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
     reply = await ask(
         store,
         task,
-        CancelRequest(task_id=None if include_followups and task.status in TERMINAL else task.id),
+        CancelRequest(task_id=task.id),
         upgrade=upgrade,
     )
-    if version_mismatch(reply):
-        await end_thread(store, task.thread_id)
-        current = status(store, task_id)
-        return current if isinstance(current, Refusal) else settle_lost(store, current)
-    if task.status in TERMINAL:
-        return reply if isinstance(reply, Refusal) else task
+    if isinstance(reply, Response) and reply.refusal and reply.refusal.kind == "task_settled":
+        return status(store, task_id)
     if reply is None:
         current = status(store, task_id)
         if isinstance(current, Refusal) or current.status in TERMINAL:
@@ -1551,12 +1560,10 @@ async def close_thread(
         return task
     upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
     reply = await ask(store, task, CloseRequest(), upgrade=upgrade)
-    if isinstance(reply, Refusal) and not version_mismatch(reply):
+    if isinstance(reply, Refusal):
         return reply
-    if version_mismatch(reply):
-        await end_thread(store, task.thread_id)
-        await asyncio.to_thread(close_dead, store, task.thread_id)
-        return store.task(task.id)
+    if reply is not None and reply.refusal is not None:
+        return reply.refusal
     if reply is None:
         await asyncio.to_thread(close_dead, store, task.thread_id)
     await end_thread(store, task.thread_id)
@@ -1589,7 +1596,7 @@ async def end_thread(
         if is_running(supervisor):
             path = socket_path(store.root, thread_id, environ)
             with contextlib.suppress(Unreachable, TimeoutError):
-                await call(path, CancelRequest(), TEARDOWN_TIMEOUT_S)
+                await call(path, CloseRequest(), TEARDOWN_TIMEOUT_S)
                 await asyncio.to_thread(wait_gone, procs, TEARDOWN_TIMEOUT_S)
     await asyncio.to_thread(stop, procs)
 

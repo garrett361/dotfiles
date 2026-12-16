@@ -146,21 +146,19 @@ def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None
     )
 
 
-def test_a_rejected_steer_applies_the_schema_to_the_queued_follow_up(world: World) -> None:
+def test_a_queued_schema_is_isolated_from_the_running_task(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
     sent = orchestrator.dg(
         "send",
         task_id,
-        "--mode",
-        "steer",
         "--output-schema",
         str(schema_file(world)),
         input='@json {"x": 3}',
     )
     assert sent.code == 0, sent
-    assert sent.json["delivery"] == "queued"
+    assert sent.json["outcome"] == "queued"
     world.gate(task_id)
     first = world.settled(task_id)
     assert (first.status, first.result, first.result_json) == ("completed", "first", None)
@@ -335,10 +333,13 @@ def test_a_client_refuses_a_socket_served_by_another_user(
     )
     try:
         assert server.stdout is not None and server.stdout.readline().strip() == "ready"
-        assert asyncio.run(call(path, SendRequest(text="hi", mode="queue"))).sent is None
+        assert (
+            asyncio.run(call(path, SendRequest(task_id="a41c", text="hi", delivery="queue"))).sent
+            is None
+        )
         monkeypatch.setattr(control, "peer", lambda sock: (server.pid, os.getuid() + 1))
         with pytest.raises(Unreachable):
-            asyncio.run(call(path, SendRequest(text="hi", mode="queue")))
+            asyncio.run(call(path, SendRequest(task_id="a41c", text="hi", delivery="queue")))
     finally:
         server.kill()
         server.wait()

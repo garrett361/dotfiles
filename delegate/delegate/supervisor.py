@@ -153,15 +153,6 @@ def response(answer: Sent | Task | Refusal) -> Response:
             assert_never(answer)
 
 
-def sent_command(item: Input) -> SendCmd | None:
-    """The send this input carries, including a steer that failed and was re-queued."""
-    if isinstance(item, SendCmd):
-        return item
-    if isinstance(item, EffectFailed) and isinstance(item.effect, Steer):
-        return item.effect.send
-    return None
-
-
 def daemons(deps: Deps) -> Callable[[Sequence[str]], bool]:
     """A predicate for a shared service a harness's orchestrator keeps outside its client."""
     return lambda argv: any(
@@ -233,6 +224,7 @@ class Shell:
         self.finished_turns = 0
         self.plan_state = ()
         self.live: Live | None = None
+        self.dependencies: asyncio.Task[None] | None = None
         self.task_id: TaskId = TaskId("")
         self.scratch_task_id: TaskId | None = None
         self.group_scratch = False
@@ -332,7 +324,7 @@ class Shell:
             remaining = None
             if state.task.status not in TERMINAL and state.task.timeout_s is not None:
                 remaining = max(0, state.task.created + state.task.timeout_s - self.deps.clock())
-            if remaining == 0:
+            if remaining == 0 and not (self.backlog and isinstance(self.backlog[0], EffectFailed)):
                 item = Deadline()
             elif self.backlog:
                 item = self.backlog.popleft()
@@ -379,8 +371,15 @@ class Shell:
                         self.store.save(reconciled.task)
                     self.measure_settled(reconciled.task)
                     continue
+            if isinstance(item, SendCmd) and item.delivery == "queue":
+                if state.phase == "closed" or self.grouped or self.worker.scratch_roots_at_open:
+                    await self.resuming
+                item = replace(item, new_task_id=self.store.unused_task_id())
+            previous = state
             state, effects = step(state, item, self.caps())
-            self.follow(state.task.id)
+            if self.dependencies is not None and state.phase != "dependencies":
+                self.dependencies.cancel()
+                self.dependencies = None
             self.note(
                 "step",
                 input=type(item).__name__,
@@ -394,7 +393,19 @@ class Shell:
                 try:
                     async with asyncio.timeout(budget):
                         await self.carry_out(effect, state, item)
+                        if isinstance(effect, Interrupt) and state.phase != "ended":
+                            await self.drain_turn(previous)
                 except Exception as error:
+                    if isinstance(effect, Interrupt) and state.phase != "ended":
+                        try:
+                            async with asyncio.timeout(EFFECT_TIMEOUT_S):
+                                await self.close()
+                        except Exception as close_error:
+                            self.failure(close_error)
+                        while not self.inputs.empty():
+                            pending = self.inputs.get_nowait()
+                            if not isinstance(pending, Event):
+                                self.backlog.append(pending)
                     self.failure(error)
                     failures.append(EffectFailed.from_error(effect, error))
                     if not isinstance(effect, BEST_EFFORT):
@@ -438,12 +449,6 @@ class Shell:
             pending.symlink_to(self.store.scratch(task_id).resolve(), target_is_directory=True)
             os.replace(pending, alias)
 
-    def use_schema(self, task_id: TaskId, schema: Mapping[str, object] | None) -> None:
-        if schema is None:
-            return
-        self.store.set_schema(task_id, schema)
-        self.has_schema = True
-
     def check(self, task_id: TaskId, text: str | None) -> None:
         """Validate a schema task's last message and feed step() the verdict."""
         value, problem = check_output(self.store.schema(task_id) or {}, text)
@@ -470,24 +475,23 @@ class Shell:
                 self.thread = replace(thread, native_id=self.thread.native_id)
                 self.store.save(self.thread)
                 self.can_push = self.owner_can_push()
-            case Open():
+            case Open(text=text):
                 await self.open(state.task.id)
+                self.backlog.append(SessionOpened(text=text))
             case Prompt(text=text):
-                if (self.group_scratch or self.worker.scratch_roots_at_open) and (
-                    self.scratch_task_id != state.task.id
+                if self.live is None or (
+                    (self.group_scratch or self.worker.scratch_roots_at_open)
+                    and (self.scratch_task_id != state.task.id)
                 ):
                     await self.close()
                     await self.open(state.task.id)
-                if isinstance(item, SendCmd):
-                    self.use_schema(state.task.id, item.schema)
                 await self.session().prompt(text, self.store.schema(state.task.id))
                 self.metrics.record_brief(state.task.id, len(text))
-            case Steer(send=send):
+            case Steer(send=send, turn_id=turn_id):
                 steering = self.session().steering
                 if steering is None:
-                    raise HarnessError("protocol")
-                await steering.steer(send.text)
-                self.use_schema(state.task.id, send.schema)
+                    raise HarnessError("steer_rejected")
+                await steering.steer_turn(turn_id, send.text)
             case Interrupt():
                 await self.session().interrupt()
             case Respond(reply=reply):
@@ -498,14 +502,15 @@ class Shell:
                 await self.close()
             case Record(task=task):
                 self.record(task, item)
+                if task.id == state.task.id:
+                    self.follow(task.id)
             case Push(task=task):
                 await self.push(task)
             case AnswerCaller(call=call, answer=answer):
-                source = sent_command(item)
-                if isinstance(answer, Sent) and source is not None:
+                if isinstance(answer, Sent) and isinstance(item, SendCmd):
                     self.store.append_event(
                         self.thread.id,
-                        Send(text=source.text, delivery=answer.delivery),
+                        Send(text=item.text, delivery=answer.outcome),
                         answer.task_id,
                     )
                 self.answer(call, response(answer))
@@ -590,7 +595,6 @@ class Shell:
         finally:
             self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
         self.note("opened", pids=",".join(str(pid) for pid in session.pids))
-        self.backlog.append(SessionOpened())
 
     def group_folder(self, task_id: TaskId) -> Path | None:
         task_scratch = self.store.scratch(task_id)
@@ -647,15 +651,8 @@ class Shell:
     def record(self, task: Task, item: Input) -> None:
         """Save the task; a follow-up's folder is created exclusively, never over another task."""
         if not self.store.exists(task.id):
-            source = (
-                item.effect.send
-                if isinstance(item, EffectFailed) and isinstance(item.effect, Steer)
-                else item
-            )
-            schema = source.schema if isinstance(source, SendCmd) else None
-            self.store.follow_up(task, source.text if isinstance(source, SendCmd) else "", schema)
-            if task.id == self.task_id and schema is not None:
-                self.has_schema = True
+            assert isinstance(item, SendCmd)
+            self.store.follow_up(task, item.text, item.schema)
         elif self.store.task(task.id).thread_id == task.thread_id:
             self.store.save(task)
         else:
@@ -748,15 +745,14 @@ class Shell:
         call = CallId(str(next(self.ids)))
         item: Input
         match request:
-            case SendRequest(text=text, mode=mode, schema=schema):
-                new_task_id = self.store.unused_task_id()
+            case SendRequest():
                 item = SendCmd(
                     call=call,
-                    text=text,
-                    mode=mode,
-                    new_task_id=new_task_id,
+                    task_id=request.task_id,
+                    text=request.text,
+                    delivery=request.delivery,
                     now=self.deps.clock(),
-                    schema=schema,
+                    schema=request.schema,
                 )
             case ReplyRequest():
                 reply = self.reply(request, peer)
@@ -785,6 +781,25 @@ class Shell:
             self.calls.pop(call, None)
             if isinstance(request, (WaitRequest, WatchRequest)):
                 self.inputs.put_nowait(WaitGone(call=call))
+
+    async def drain_turn(self, previous: ThreadState) -> None:
+        turn = previous.turn_id
+        while True:
+            item = await self.inputs.get()
+            if not isinstance(item, Event):
+                self.backlog.append(item)
+                continue
+            if isinstance(item, HarnessFailed):
+                raise HarnessError(item.kind)
+            if isinstance(item, TurnStarted):
+                turn = item.turn_id
+                self.turn_tasks[turn] = previous.task.id
+            if isinstance(item, TurnEnded):
+                self.backlog.append(item)
+                if item.turn_id == turn:
+                    return
+            else:
+                self.store.append_event(self.thread.id, item, previous.task.id)
 
     async def drain(self, state: ThreadState) -> ThreadState:
         """Answer the inputs still queued once the thread has ended, as step() decides."""
@@ -885,7 +900,6 @@ class Shell:
             DependenciesReady(
                 task_id=task.id,
                 text=text,
-                now=self.deps.clock(),
                 unsuccessful_inputs=tuple(
                     source.id for source in inputs if source.status != "completed"
                 ),
@@ -1003,14 +1017,13 @@ async def shell_up(
                     ready()
                     if state.task.status == "starting":
                         if state.task.after:
-                            background = (*background, group.create_task(shell.begin(state.task)))
+                            shell.dependencies = group.create_task(shell.begin(state.task))
+                            background = (*background, shell.dependencies)
                         else:
                             shell.backlog.append(
-                                SendCmd(
-                                    call=None,
+                                DependenciesReady(
+                                    task_id=state.task.id,
                                     text=store.prompt(state.task.id),
-                                    mode="queue",
-                                    now=deps.clock(),
                                 )
                             )
                     state = await shell.run(state)

@@ -99,8 +99,9 @@ class Scenario:
 async def steer_once(session: Session, event: Event) -> None:
     if isinstance(event, TurnStarted) and session.steering is not None:
         await asyncio.sleep(STEER_DELAY_S)
-        await session.steering.steer(
-            "Change of plan: skip the command and reply with exactly the word STEERED."
+        await session.steering.steer_turn(
+            event.turn_id,
+            "Change of plan: skip the command and reply with exactly the word STEERED.",
         )
 
 

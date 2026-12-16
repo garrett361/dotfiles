@@ -65,7 +65,7 @@ from delegate.types import (
     Refusal,
     RequestId,
     RuntimeMode,
-    SendMode,
+    SendDelivery,
     TaskId,
 )
 
@@ -405,11 +405,7 @@ class Tools:
 
     @version_errors
     async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
-        reply = self.ok(
-            await cancel(
-                self.services.store, taskId, include_followups=True, services=self.services
-            )
-        )
+        reply = self.ok(await cancel(self.services.store, taskId, services=self.services))
         if isinstance(reply, Task):
             return CancelResult(taskId=reply.id, status=reply.status)
         return CancelResult(taskId=reply.task_id, status="cancel_requested")
@@ -420,7 +416,7 @@ class Tools:
         ctx: Context,
         taskId: str,
         message: Text,
-        mode: SendMode = "auto",
+        mode: SendDelivery = "queue",
         outputSchema: Mapping[str, object] | None = None,
     ) -> SendResult:
         owner = self.caller(ctx)
@@ -450,7 +446,7 @@ class Tools:
             )
         return SendResult(
             taskId=reply.task_id,
-            delivery=reply.delivery,
+            delivery=reply.outcome,
             status=None,
             next=after,
         )

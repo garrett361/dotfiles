@@ -148,6 +148,7 @@ def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
     assert (ran.code, ran.json["task"]["status"]) == (0, "cancelled")
     again = orchestrator.dg("cancel", task_id)
     assert (again.code, again.json["task"]["status"]) == (0, "cancelled")
+    assert orchestrator.dg("close", task_id).code == 0
     assert world.all_gone()
 
 

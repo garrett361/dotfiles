@@ -338,7 +338,7 @@ def test_a_steer_on_a_held_turn_reaches_the_worker_as_a_prompt(
                 if method
                 else acp.PromptSteering(session)
             )
-            await steering.steer("next")
+            await steering.steer_turn(turn.id, "next")
             await asyncio.sleep(0)
             assert [name for name, _ in sent] == ["session/prompt"]
             assert sent[0][1]["prompt"] == [{"type": "text", "text": "next"}]

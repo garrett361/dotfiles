@@ -23,7 +23,7 @@ from delegate.prompts.render import (
     render_help,
     sender_note_pattern,
 )
-from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
+from delegate.types import RUNTIME_MODES, Refusal, SendDelivery, ThreadId
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -217,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path, action="append")
     send.add_argument("--output-schema", type=Path)
-    send.add_argument("--mode", choices=get_args(SendMode), default="auto")
+    send.add_argument("--mode", choices=get_args(SendDelivery), default="queue")
     answer = add("answer")
     answer.add_argument("task_id")
     answer.add_argument("--request")

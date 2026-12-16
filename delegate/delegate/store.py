@@ -540,9 +540,6 @@ class Store:
         path = self.task_dir(task_id) / SCHEMA_FILE
         return json.loads(path.read_text()) if path.exists() else None
 
-    def set_schema(self, task_id: TaskId, schema: Mapping[str, object]) -> None:
-        write_atomic(self.task_dir(task_id) / SCHEMA_FILE, json.dumps(schema))
-
     def reject(self, task_id: TaskId, output: str | None, problem: str) -> None:
         """Keep a structured result that failed its schema, and why, for status to show."""
         record = {"output": output, "problem": problem, "schema_version": SCHEMA_VERSION}

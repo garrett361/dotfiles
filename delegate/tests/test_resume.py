@@ -43,7 +43,7 @@ def test_a_send_after_an_idle_close_resumes_the_session(world: World) -> None:
     task_id = orchestrator.delegate("@say one")
     idle_closed(world, task_id)
     ran = orchestrator.dg("send", task_id, input="no directives")
-    assert ran.json["delivery"] == "started", ran
+    assert ran.json["outcome"] == "started", ran
     follow_up = world.settled(ran.json["task_id"])
     assert follow_up.result == "turns=2"
 
@@ -68,7 +68,7 @@ def test_a_send_racing_an_idle_close_resumes_the_session(world: World) -> None:
     finally:
         ending.wait(timeout=10)
     assert ran.code == 0, ran
-    assert ran.json["delivery"] == "started"
+    assert ran.json["outcome"] == "started"
     assert world.settled(ran.json["task_id"]).result == "turns=2"
 
 

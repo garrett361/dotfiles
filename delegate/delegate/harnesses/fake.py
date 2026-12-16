@@ -123,10 +123,12 @@ class FakeSteering(Steering):
         self.session = session
 
     @override
-    async def steer(self, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> None:
+        if self.session.turn_id != turn_id:
+            raise HarnessError("steer_rejected")
         taken = asyncio.get_running_loop().create_future()
         self.session.steers.append(taken)
-        await self.session.send({"op": "steer", "text": text})
+        await self.session.send({"op": "steer", "turn_id": turn_id, "text": text})
         try:
             accepted = await asyncio.wait_for(taken, STEER_TIMEOUT_S)
         except TimeoutError as error:
@@ -144,6 +146,7 @@ class FakeSession(Session):
         self.pids = (process.pid,)
         self.steering = FakeSteering(self) if steerable else None
         self.steers: list[asyncio.Future[bool]] = []
+        self.turn_id: str | None = None
 
     async def send(self, op: Mapping[str, object]) -> None:
         stdin = self.process.stdin
@@ -178,7 +181,12 @@ class FakeSession(Session):
                     self.steers[0].set_result(record[STEERED])
                 self.steers = self.steers[1:]
                 continue
-            yield decode_event(line)
+            event = decode_event(line)
+            if isinstance(event, TurnStarted):
+                self.turn_id = event.turn_id
+            elif isinstance(event, TurnEnded):
+                self.turn_id = None
+            yield event
 
 
 def sessions_dir(options: Mapping[str, str]) -> Path:
@@ -521,7 +529,12 @@ async def serve_worker(worker: FakeWorkerProcess) -> int:
             if op["op"] == "prompt":
                 prompts.put_nowait(op["text"])
             elif op["op"] == "steer":
-                taken = worker.current is not None and not worker.rejecting
+                taken = (
+                    worker.current is not None
+                    and not worker.current.done()
+                    and not worker.rejecting
+                    and op["turn_id"] == f"{worker.native}-{worker.turns - 1}"
+                )
                 if taken:
                     worker.steers.append(op["text"])
                 emit({STEERED: taken})

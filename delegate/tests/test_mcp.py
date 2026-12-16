@@ -275,7 +275,7 @@ def test_a_send_resumes_a_thread_whose_supervisor_exited_while_the_server_runs(
 
 
 @pytest.mark.slow
-def test_cancelling_a_finished_task_stops_its_follow_up_and_keeps_its_result(world: World) -> None:
+def test_cancelling_a_finished_task_preserves_its_follow_up_and_result(world: World) -> None:
     async def scenario() -> tuple[dict, dict, dict]:
         async with connected(world) as client:
             first = await call(
@@ -291,7 +291,7 @@ def test_cancelling_a_finished_task_stops_its_follow_up_and_keeps_its_result(wor
     assert cancelled["taskId"] == original["taskId"]
     assert cancelled["status"] == "completed"
     assert original["summary"] == "first"
-    assert following["status"] == "cancelled"
+    assert following["status"] == "running"
 
 
 @pytest.mark.parametrize("brief", ["@ask Pick one | red | blue", "@approve write"])

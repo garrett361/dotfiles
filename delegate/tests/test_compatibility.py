@@ -193,12 +193,12 @@ def test_future_version_is_a_clear_cli_refusal(world: World) -> None:
 def test_encoded_requests_omit_absent_fields() -> None:
     from delegate.control import CancelRequest, ReplyRequest, SendRequest, WaitRequest, encode
 
-    send = encode(SendRequest(text="hello", mode="auto"))
+    send = encode(SendRequest(task_id="a41c", text="hello", delivery="queue"))
     assert b'"schema"' not in send
     lines = [
         send,
         encode(ReplyRequest(request_id=RequestId("r1"))),
-        encode(CancelRequest()),
+        encode(CancelRequest(task_id="a41c")),
         encode(WaitRequest(task_id=TaskId("1234"))),
     ]
     assert all(b":null" not in line for line in lines)
@@ -223,10 +223,10 @@ def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -
     thread = store.thread(created(store).thread_id)
     assert thread.owner.parent_thread is None
     requests = [
-        SendRequest(text="hello", mode="auto"),
-        SendRequest(text="hello", mode="auto", schema={"type": "object"}),
+        SendRequest(task_id="a41c", text="hello", delivery="queue"),
+        SendRequest(task_id="a41c", text="hello", delivery="queue", schema={"type": "object"}),
         ReplyRequest(request_id=RequestId("r1")),
-        CancelRequest(),
+        CancelRequest(task_id="a41c"),
         WaitRequest(task_id=TaskId("1234")),
         CloseRequest(),
         ReownRequest(thread=thread),

@@ -25,6 +25,7 @@ from delegate.delegate import (
     Upgrader,
     ask,
     cancel,
+    close_thread,
     outstanding,
     start_supervisor,
     upgrade_supervisor,
@@ -203,7 +204,7 @@ def test_an_idle_thread_moves_to_the_installed_build(
         return await ask(
             world.store,
             world.task(task_id),
-            SendRequest(text="@say again", mode="auto"),
+            SendRequest(task_id=TaskId(task_id), text="@say again", delivery="queue"),
             upgrade=world_upgrader(world),
         )
 
@@ -234,7 +235,7 @@ def test_two_callers_upgrading_one_thread_start_one_supervisor(
             reply = await ask(
                 Store(world.store.root),
                 world.task(task_id),
-                SendRequest(text="@say again", mode="auto"),
+                SendRequest(task_id=TaskId(task_id), text="@say again", delivery="queue"),
                 resume=spawn,
                 upgrade=lambda: spawn,
             )
@@ -309,8 +310,12 @@ def test_wait_returns_a_waiting_task_from_the_record(
     assert [item.text for item in result.pending] == ["pick one"]
 
 
-def test_cancel_stops_an_old_protocol_supervisor(
-    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("operation", [cancel, close_thread])
+def test_busy_old_protocol_supervisor_is_left_running(
+    operation: Callable,
+    world: World,
+    old_protocol_supervisor: OldSupervisor,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator()
@@ -320,13 +325,12 @@ def test_cancel_stops_an_old_protocol_supervisor(
     world.store.save(replace(world.task(task_id), status="running", result=None))
 
     async def scenario() -> object:
-        return await cancel(world.store, task_id)
+        return await operation(world.store, task_id)
 
     result = asyncio.run(scenario())
-    assert isinstance(result, Task)
-    assert result.status == "failed"
-    assert result.failure == "supervisor_lost"
-    world.until(lambda: server.poll() is not None)
+    assert isinstance(result, Refusal) and result.kind == "control_version"
+    assert server.poll() is None
+    assert world.task(task_id).status == "running"
 
 
 def test_answer_on_an_old_protocol_task_is_refused_with_the_new_wording(
@@ -339,7 +343,7 @@ def test_answer_on_an_old_protocol_task_is_refused_with_the_new_wording(
     ran = owner.dg("answer", task_id, "--option", "yes")
     assert ran.code != 0
     assert ran.json["error"]["kind"] == "control_version"
-    assert "older dg build" in ran.json["error"]["message"]
+    assert "different control protocol" in ran.json["error"]["message"]
 
 
 def test_wait_collects_a_settled_task_from_an_unresumable_old_protocol_thread(
@@ -451,8 +455,9 @@ def test_a_replacement_supervisor_never_redelivers_a_consumed_result(
 
     cancelled = owner.dg("cancel", follow)
 
-    assert cancelled.code == 0, cancelled
-    world.until(lambda: server.poll() is not None)
+    assert cancelled.json["error"]["kind"] == "control_version"
+    server.terminate()
+    server.wait(timeout=STOP_S)
     assert world.task(task_id).delivery == "read"
 
     third = owner.dg("wait", task_id)
@@ -496,7 +501,11 @@ def test_an_idle_thread_that_cannot_resume_is_refused(
     world.store.save(replace(thread, native_id=None))
 
     async def scenario() -> tuple[object, object]:
-        sent = await ask(world.store, settled, SendRequest(text="again", mode="auto"))
+        sent = await ask(
+            world.store,
+            settled,
+            SendRequest(task_id=TaskId(task_id), text="again", delivery="queue"),
+        )
         waited = await wait_one(world.store, TaskId(task_id))
         return sent, waited
 
@@ -519,7 +528,7 @@ def test_a_running_task_keeps_its_stale_supervisor(
         return await ask(
             world.store,
             task,
-            SendRequest(text="@say done", mode="queue"),
+            SendRequest(task_id=TaskId(task_id), text="@say done", delivery="queue"),
             upgrade=world_upgrader(world),
         )
 
@@ -547,7 +556,10 @@ def test_a_running_task_on_a_thread_that_cannot_resume_keeps_working(
 
     async def scenario() -> Response:
         return await ask(
-            world.store, task, SendRequest(text="@say done", mode="queue"), upgrade=lambda: None
+            world.store,
+            task,
+            SendRequest(task_id=TaskId(task_id), text="@say done", delivery="queue"),
+            upgrade=lambda: None,
         )
 
     reply = asyncio.run(scenario())
@@ -639,7 +651,7 @@ def test_a_losing_upgrade_racer_retries_the_winners_replacement(
         return await ask(
             world.store,
             world.task(task_id),
-            SendRequest(text="@say again", mode="auto"),
+            SendRequest(task_id=TaskId(task_id), text="@say again", delivery="queue"),
             upgrade=lagging_upgrader(world, task_id, refuser),
         )
 

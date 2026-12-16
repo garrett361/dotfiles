@@ -239,11 +239,6 @@ def starts_new_task(error: dict) -> bool:
     return "delegate" in str(error["next"]).lower()
 
 
-def waits_or_cancels(error: dict) -> bool:
-    after = str(error["next"]).lower()
-    return "wait" in after or "cancel" in after
-
-
 @pytest.mark.slow
 def test_idle_resumable_thread_upgrades_under_a_new_protocol(world: World) -> None:
     builds = Builds(world.root / "builds")
@@ -359,16 +354,16 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
 
     error = refusal(ran)
     assert error["kind"] == "control_version", error
-    assert waits_or_cancels(error), error
+    assert "wait" in error["next"], error
     assert is_running(previous)
     assert world.task(task_id).status in ("running", "waiting")
 
 
 @pytest.mark.parametrize("action", ["cancel", "close"])
 @pytest.mark.slow
-def test_cancel_and_close_stop_a_new_protocol_supervisor(world: World, action: str) -> None:
+def test_cancel_and_close_refuse_a_busy_mismatched_supervisor(world: World, action: str) -> None:
     builds = Builds(world.root / "builds")
-    old = builds.copy("old-protocol", protocol=CONTROL_VERSION + 1)
+    old = builds.copy("old-protocol", protocol=3)
     owner = world.orchestrator()
     first = run(owner, old, builds.work, "delegate", "fake", "--title", action, input="@gate")
     assert first.code == 0, first
@@ -378,10 +373,12 @@ def test_cancel_and_close_stop_a_new_protocol_supervisor(world: World, action: s
 
     ran = run(owner, PROJECT, builds.work, action, task_id)
 
-    assert ran.code == 0, ran
-    assert world.task(task_id).status not in ("starting", "running", "waiting")
-    world.until(lambda: not is_running(previous), timeout_s=STOP_S)
-    assert world.all_gone(timeout_s=STOP_S)
+    error = refusal(ran)
+    assert error["kind"] == "control_version" and "wait" in error["next"]
+    assert world.task(task_id).status == "running"
+    assert is_running(previous)
+    world.gate(task_id)
+    assert world.settled(task_id).status == "completed"
 
 
 @pytest.mark.slow
@@ -487,9 +484,9 @@ def test_previous_project_refuses_a_folder_without_the_package(
 
 
 @pytest.mark.slow
-def test_a_plain_send_request_parses_in_the_previous_build(world: World) -> None:
+def test_a_v4_send_is_not_a_valid_previous_request(world: World) -> None:
     previous = previous_project(world.root)
-    line = encode(SendRequest(text="hello", mode="auto")).decode()
+    line = encode(SendRequest(task_id="a41c", text="hello", delivery="queue")).decode()
     parsed = subprocess.run(
         [sys.executable, "-c", PARSE_REQUEST, str(previous), line],
         cwd=world.root,
@@ -497,7 +494,7 @@ def test_a_plain_send_request_parses_in_the_previous_build(world: World) -> None
         text=True,
         timeout=GIT_TIMEOUT_S,
     )
-    assert parsed.returncode == 0, parsed.stderr
+    assert parsed.returncode != 0 and "ValidationError" in parsed.stderr
 
 
 @pytest.mark.slow

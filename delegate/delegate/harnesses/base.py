@@ -93,13 +93,9 @@ class SessionSpec:
     scratch_group: Path | None = None
 
 
-class Steering(ABC):
+class Steering:
     async def steer_turn(self, turn_id: str, text: str) -> None:
         raise HarnessError("steer_rejected")
-
-    @abstractmethod
-    async def steer(self, text: str) -> None:
-        """Join the running turn, raising HarnessError(steer_rejected) if it no longer takes one."""
 
 
 class Session(ABC):

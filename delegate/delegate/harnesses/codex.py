@@ -392,13 +392,13 @@ class CodexSteering(Steering):
         self.session = session
 
     @override
-    async def steer(self, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> None:
         session = self.session
         turn = session.turn
-        if turn is None or session.native_id is None:
+        if turn != turn_id or session.native_id is None or session.turn_state(turn_id).requests:
             raise HarnessError("steer_rejected")
         params = wire.TurnSteerParams(
-            threadId=session.native_id, expectedTurnId=turn, input=(wire.TextInput(text=text),)
+            threadId=session.native_id, expectedTurnId=turn_id, input=(wire.TextInput(text=text),)
         )
         try:
             await session.request("turn/steer", params, wire.SteerResult)

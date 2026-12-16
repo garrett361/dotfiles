@@ -223,7 +223,9 @@ async def steer(run: Drive, spec: SessionSpec) -> None:
 
         async def react(event: Event) -> None:
             if isinstance(event, ToolCall):
-                await steering.steer("Also include the word STEERED in your final reply.")
+                await steering.steer_turn(
+                    event.turn_id, "Also include the word STEERED in your final reply."
+                )
 
         await session.prompt(
             "Use the Bash tool to run exactly `sleep 6`, then reply with the single word DONE.",
@@ -676,16 +678,16 @@ async def fed_turn(session: ClaudeSession, client: FakeClient, *frames: dict[str
     return turn_id
 
 
-def test_a_steer_claude_drops_after_queuing_is_sent_again_and_owed(tmp_path: Path) -> None:
+def test_a_steer_claude_drops_after_queuing_is_never_replayed(tmp_path: Path) -> None:
     session, client = fed(tmp_path)
 
-    async def run() -> tuple[list[Event], dict[str, Any]]:
+    async def run() -> list[Event]:
         turn_id = await fed_turn(session, client)
         steering = session.steering
         assert steering is not None
         client.wrote.clear()
         async with asyncio.TaskGroup() as group:
-            group.create_task(steering.steer("also this"))
+            group.create_task(steering.steer_turn(turn_id, "also this"))
             await client.wrote.wait()
             steer_id = client.sent[1]["uuid"]
             await session.observe(
@@ -694,16 +696,11 @@ def test_a_steer_claude_drops_after_queuing_is_sent_again_and_owed(tmp_path: Pat
         await session.observe(
             {"type": "command_lifecycle", "command_uuid": steer_id, "state": "discarded"}
         )
-        assert len(client.sent) == 3
-        resent = client.sent[2]
+        assert len(client.sent) == 2
         await session.observe(result(turn_id))
-        assert session.queue.qsize() == 1
-        await session.observe(result(resent["uuid"]))
-        return await drained(session), resent
+        return await drained(session)
 
-    events, resent = asyncio.run(run())
-    assert resent["message"]["content"] == "also this"
-    assert "priority" not in resent
+    events = asyncio.run(run())
     assert [type(event) for event in events] == [TurnStarted, TurnEnded]
 
 
@@ -993,3 +990,22 @@ def test_closing_an_exited_claude_signals_no_process_group(
 
     asyncio.run(run())
     assert signalled == []
+
+
+def test_unacknowledged_steer_does_not_hold_the_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.harnesses import claude
+
+    monkeypatch.setattr(claude, "ACK_TIMEOUT_S", 0.001)
+    session, client = fed(tmp_path)
+
+    async def run() -> list[Event]:
+        turn_id = await fed_turn(session, client)
+        with pytest.raises(HarnessError) as error:
+            await session.steering.steer_turn(turn_id, "also this")
+        assert error.value.kind == "steer_rejected"
+        await session.observe(result(turn_id))
+        return await drained(session)
+
+    assert [type(event) for event in asyncio.run(run())] == [TurnStarted, TurnEnded]

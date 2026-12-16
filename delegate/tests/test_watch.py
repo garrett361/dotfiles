@@ -417,7 +417,7 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     first = owner.delegate("@gate\n@say first")
     world.started(first)
     steered = owner.dg("send", first, "--mode", "steer", input="also check shutdown")
-    assert (steered.code, steered.json["delivery"]) == (0, "steered")
+    assert (steered.code, steered.json["outcome"]) == (0, "steered")
     world.until(
         lambda: any(
             event.get("type") == "Send" for event in world.store.task_events(world.task(first))
@@ -448,41 +448,6 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     assert "also check shutdown" not in second_view
     assert all(
         event.get("text") != "@say second" for event in world.store.task_events(world.task(first))
-    )
-
-
-def test_a_rejected_steer_records_its_queued_follow_up(world: World) -> None:
-    import asyncio
-    import io
-
-    from test_failure_paths import in_process
-
-    from delegate.machine import AnswerCaller, EffectFailed, SendCmd, Sent, Steer, initial_state
-    from delegate.supervisor import Shell
-    from delegate.types import CallId
-
-    store, deps, task = in_process(world, "unused", lambda: 1.0)
-    queued = replace(task, id=TaskId("abcd"))
-    command = SendCmd(
-        call=None, text="also check shutdown", mode="steer", now=2.0, new_task_id=queued.id
-    )
-    failed = EffectFailed(effect=Steer(send=command), kind="steer_rejected")
-
-    async def scenario() -> None:
-        async with asyncio.TaskGroup() as group:
-            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
-            await shell.carry_out(
-                AnswerCaller(call=CallId("1"), answer=Sent(delivery="queued", task_id=queued.id)),
-                initial_state(queued),
-                failed,
-            )
-
-    asyncio.run(scenario())
-    [send] = [event for event in store.thread_events(task.thread_id) if event.get("type") == "Send"]
-    assert (send["text"], send["delivery"], send["task_id"]) == (
-        "also check shutdown",
-        "queued",
-        queued.id,
     )
 
 

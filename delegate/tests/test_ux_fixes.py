@@ -375,34 +375,11 @@ def test_nonresumable_adoption_refuses_without_writes(
         spawn=lambda _: False,
         environ=world.env,
     )
-    result = asyncio.run(send(task.id, "resume", "auto", owner=adopter, services=services))
+    result = asyncio.run(send(task.id, "resume", "queue", owner=adopter, services=services))
     assert isinstance(result, Refusal)
     assert result.kind == "thread_ended"
     assert store.thread(thread.id) == old
     assert store.task(task.id) == task
-
-
-def test_rejected_steer_persists_queued_prompt(world: World) -> None:
-    import io
-    from dataclasses import replace
-
-    from test_failure_paths import in_process
-
-    from delegate.machine import EffectFailed, SendCmd, Steer
-    from delegate.supervisor import Shell
-    from delegate.types import TaskId
-
-    store, deps, task = in_process(world, "first", lambda: 1.0)
-    queued = replace(task, id=TaskId("abcd"))
-    command = SendCmd(call=None, text="@say queued", mode="auto", now=2, new_task_id=queued.id)
-
-    async def scenario() -> None:
-        async with asyncio.TaskGroup() as group:
-            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
-            shell.record(queued, EffectFailed(effect=Steer(send=command), kind="steer_rejected"))
-
-    asyncio.run(scenario())
-    assert store.prompt(queued.id) == command.text
 
 
 @pytest.mark.slow
@@ -424,7 +401,7 @@ def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
     results = [
         json.loads(row["stdout"]) for row in second.inbox() if row.get("background") in calls
     ]
-    assert sum(result.get("delivery") == "started" for result in results) == 1, results
+    assert sum(result.get("outcome") == "started" for result in results) == 1, results
     assert sum(result.get("error", {}).get("kind") == "running_limit" for result in results) == 1, (
         results
     )

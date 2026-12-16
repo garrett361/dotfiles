@@ -24,24 +24,19 @@ def test_previous_supervisor_refuses_with_upgrade_guidance() -> None:
     asyncio.run(scenario())
 
 
-def test_staged_control_requires_an_addressed_task() -> None:
+def test_control_requires_an_addressed_task() -> None:
     import pytest
-    from pydantic import TypeAdapter, ValidationError
+    from pydantic import ValidationError
 
-    from delegate.control import V4Request, V4Response, request_adapter, response_adapter
+    from delegate.control import request_adapter, response_adapter
 
-    requests = TypeAdapter(V4Request)
+    requests = request_adapter()
     for body in ({"op": "send", "delivery": "queue", "text": "next"}, {"op": "cancel"}):
         with pytest.raises(ValidationError):
             requests.validate_python(body)
         assert requests.validate_python(dict(body, task_id="a")).task_id == "a"
     receipt = {"sent": {"task_id": "b", "delivery": "queue", "outcome": "started"}}
-    responses = TypeAdapter(V4Response)
+    responses = response_adapter()
     assert responses.dump_python(responses.validate_python(receipt), exclude_none=True) == receipt
-    assert request_adapter().validate_python({"op": "cancel"}).task_id is None
-    assert (
-        response_adapter()
-        .validate_python({"sent": {"task_id": "a", "delivery": "restarted"}})
-        .sent.delivery
-        == "restarted"
-    )
+    with pytest.raises(ValidationError):
+        responses.validate_python({"sent": {"task_id": "a", "delivery": "restarted"}})
