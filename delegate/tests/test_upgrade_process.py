@@ -574,6 +574,73 @@ def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
 
 
 @pytest.mark.slow
+def test_the_new_build_upgrades_a_previous_supervisor_and_both_builds_read_the_records(
+    world: World,
+) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    first = run(
+        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say done"
+    )
+    assert first.code == 0, first
+    old_id = first.json["task_id"]
+    assert world.settled(old_id).result == "done"
+    running = supervisor(world, old_id)
+    thread_id = world.task(old_id).thread_id
+    assert world.store.build_of(thread_id, running) is None
+    recorded = len(world.store.procs(thread_id))
+
+    fresh = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    )
+    assert fresh.code == 0, fresh
+    assert world.settled(fresh.json["task_id"]).result == "fresh"
+    assert is_running(running)
+
+    sent = run(owner, PROJECT, builds.work, "send", old_id, input="@say second")
+    assert sent.code == 0, sent
+    follow = sent.json["task_id"]
+    assert world.settled(follow).result == "second"
+    current = upgraded(world, follow, running)
+    assert current.pid != running.pid
+    assert world.store.build_of(thread_id, current) == build_id()
+    world.until(lambda: not is_running(running), timeout_s=STOP_S)
+    assert len(world.store.procs(thread_id)) > recorded
+
+    after = run(
+        owner,
+        PROJECT,
+        builds.work,
+        "delegate",
+        "fake",
+        "--title",
+        "reduced",
+        "--after",
+        old_id,
+        input="@say built",
+    )
+    assert after.code == 0, after
+    assert world.settled(after.json["task_id"]).result == "built"
+
+    listed = run(owner, previous, builds.work, "ls")
+    assert listed.code == 0, listed
+    ids = {row["task_id"] for row in listed.json["tasks"]}
+    assert {old_id, fresh.json["task_id"], follow, after.json["task_id"]} <= ids
+    assert not listed.json["unreadable"]
+    for task_id in (old_id, follow):
+        shown = run(owner, previous, builds.work, "status", task_id)
+        assert shown.code == 0, shown
+        assert shown.json["task"]["status"] == "completed"
+    errors = [
+        line
+        for line in world.thread_file(old_id, "supervisor.log").splitlines()
+        if "error type=" in line
+    ]
+    assert all("CancelledError" in line for line in errors)
+
+
+@pytest.mark.slow
 def test_wait_retires_a_previous_supervisor_that_cannot_resume(world: World) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
