@@ -1,1 +1,1 @@
-List targets (harness, model, mode limit, readiness, note) and harnesses for `delegate_task`, and the detected orchestrator: your harness, your session, and whether completions wake you. Unavailable entries say what is missing.
+List targets (harness, model, mode limit, readiness from route health and sandbox probe only, note) and harnesses for `delegate_task`, and the detected orchestrator: your harness, your session, and whether completions wake you. Unavailable entries say what is missing.

@@ -115,8 +115,6 @@ def write_codex_recording_env(path: Path, seen: Path) -> None:
         f"    open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))\n"
         "    sys.stderr.write('Logged in using ChatGPT\\n')\n"
         "    raise SystemExit(0)\n"
-        "elif sys.argv[1:4] == ['sandbox', '--', 'true']:\n"
-        "    raise SystemExit(0)\n"
         "raise SystemExit(2)\n"
     )
     path.chmod(0o755)
@@ -338,6 +336,9 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
     assert doc_targets["boxed"]["status"] == "sandbox"
     assert doc_targets["boxed"]["sandbox"]["state"] == "error"
     assert doc_targets["boxed"]["sandbox"]["detail"] == error_line
+    assert doc_targets["boxed"]["next"] != "dg config check"
+    assert 'mode = "full-access"' in doc_targets["boxed"]["next"]
+    assert doc.json["next"] == doc_targets["boxed"]["next"]
     assert doc_targets["unboxed"]["ready"] is True
 
     caps = orchestrator.dg("capabilities")
@@ -453,6 +454,7 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
 
     add_config(
         world,
+        '[routes.slow]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
         '[targets.slowroute]\nharness = "fake"\nroute = "slow"\nmodel = "scripted"\n'
         '[targets.slowbox]\nharness = "fake"\nmodel = "scripted"\nmode = "auto"\n',
     )

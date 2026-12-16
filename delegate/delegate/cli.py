@@ -1651,7 +1651,17 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 problems.append("login")
         status = problems[0] if problems else "ready"
         ready = not problems
-        next_hint = route.next or ("" if ready or problems == ["sandbox"] else next_config)
+        if route.next:
+            next_hint = route.next
+        elif problems == ["sandbox"]:
+            next_hint = render(
+                PromptKey.NEXT_DOCTOR_SANDBOX,
+                audience_harness=None,
+                prompts_dir=prompts_dir,
+                target=name,
+            )
+        else:
+            next_hint = "" if ready else next_config
         harness_name = target.harness if target is not None else None
         row = {
             "name": name,
@@ -1789,13 +1799,17 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
         for row in harness_rows
     ]
-    route_next = next(
-        (str(row["next"]) for row in targets if row["status"] == "route" and row["next"]),
+    problem_next = next(
+        (
+            str(row["next"])
+            for row in targets
+            if row["status"] in ("route", "sandbox") and row["next"]
+        ),
         "",
     )
     ready = [str(row["name"]) for row in targets if row["ready"]]
-    if route_next:
-        after = route_next
+    if problem_next:
+        after = problem_next
     elif any(not row["ready"] for row in targets):
         after = next_config
     elif ready:
