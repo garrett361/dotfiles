@@ -146,6 +146,30 @@ def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None
     )
 
 
+def test_a_rejected_steer_applies_the_schema_to_the_queued_follow_up(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
+    world.started(task_id)
+    sent = orchestrator.dg(
+        "send",
+        task_id,
+        "--mode",
+        "steer",
+        "--output-schema",
+        str(schema_file(world)),
+        input='@json {"x": 3}',
+    )
+    assert sent.code == 0, sent
+    assert sent.json["delivery"] == "queued"
+    world.gate(task_id)
+    first = world.settled(task_id)
+    assert (first.status, first.result, first.result_json) == ("completed", "first", None)
+    second = world.settled(sent.json["task_id"])
+    assert (second.status, second.result_json) == ("completed", {"x": 3})
+    waited = orchestrator.dg("wait", second.id, "--fields", "x")
+    assert waited.json["tasks"][0]["fields"] == {"x": 3}
+
+
 def test_a_malformed_schema_on_send_is_refused_before_anything_starts(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate("@say first")

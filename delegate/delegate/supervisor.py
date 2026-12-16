@@ -485,8 +485,8 @@ class Shell:
                 steering = self.session().steering
                 if steering is None:
                     raise HarnessError("protocol")
-                self.use_schema(state.task.id, send.schema)
                 await steering.steer(send.text)
+                self.use_schema(state.task.id, send.schema)
             case Interrupt():
                 await self.session().interrupt()
             case Respond(reply=reply):
