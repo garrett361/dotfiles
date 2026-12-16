@@ -41,6 +41,7 @@ These govern your replies to me, prose, and docs alike.
 - Hard rule: on any cluster (usually SLURM), never run CPU- or memory-heavy work on a login node, and never let a subagent do so. That covers builds and compiles, tests, training or eval, data processing, and profiler post-processing. Run it inside an allocation (e.g. `srun --jobid=<id> --overlap`); if none exists, stop and ask me rather than falling back to the login node. Light commands (git, editing, reading files, `squeue`, `uv sync`) are fine on the login node.
 
 ## Git
+- Before planning changes, run `git fetch` and check remote branches for work in flight on the same paths.
 - Never run `git push` (or otherwise publish commits/branches to a remote) without my explicit verbal approval in the conversation first, every time, even if a push was approved earlier in the same session or for a similar task.
 - Never add a file to `.gitignore` or `.git/info/exclude` just to keep it out of a commit. Ignore rules hide files from search tooling that respects them, which I rely on. Scratch markdown (plans, PR drafts, handoffs, notes) stays visible and untracked: simply don't `git add` it. The exception is a remote handoff's `PLAN.md`, which the git-tree-plan skill commits so another machine can pull it.
 - Worktree paths: put each branch's worktree beside the repo's main worktree, named `<main-worktree-dir>-<branch with each `/` replaced by `-`>`, e.g. `../prime-pt-feat-perf-baseline` for `feat/perf-baseline` next to `prime-pt`. Create it with `git tree branch <path> <branch> --parent <parent>`.
