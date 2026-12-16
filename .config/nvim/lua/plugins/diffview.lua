@@ -260,7 +260,7 @@ local function diffview_pr()
 		vim.notify("diffview_pr: couldn't determine merge-base against " .. base_ref, vim.log.levels.ERROR)
 		return
 	end
-	vim.cmd("DiffviewOpen " .. merge_base)
+	vim.cmd("DiffviewOpen -C" .. vim.fn.fnameescape(vim.uv.cwd()) .. " " .. merge_base)
 end
 
 ---Copy the GitHub URL of the PR associated with the file history entry under the cursor.
