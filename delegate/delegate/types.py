@@ -69,6 +69,7 @@ ErrorKind = Literal[
     "unresumable",
     "group_unknown",
     "fields_unknown",
+    "runtime_path",
 ]
 
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
@@ -113,6 +114,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "unresumable": frozenset({"thread_id", "task_id"}),
     "group_unknown": frozenset({"group"}),
     "fields_unknown": frozenset({"group", "fields", "accepted"}),
+    "runtime_path": frozenset({"length", "limit", "runtime_dir", "folder"}),
 }
 
 ConfigIssueKind = Literal[
