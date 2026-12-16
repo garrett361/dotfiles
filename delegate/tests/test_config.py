@@ -463,3 +463,76 @@ def test_an_unset_key_variable_is_a_missing_variable(tmp_path: Path) -> None:
     assert refused.value.issues == (
         ConfigIssue(kind="missing_variable", where="EXAMPLE_API_KEY", detail="EXAMPLE_API_KEY"),
     )
+
+
+def test_local_config_overlay_deep_merges_over_base(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        '[targets.astra]\nharness = "h"\nmodel = "m"\nnote = "base"\n'
+        '[targets.other]\nharness = "h"\nmodel = "m2"\n',
+    )
+    (tmp_path / "config.local.toml").write_text('[targets.astra]\nmode = "full-access"\n')
+    config = load_config(environ={CONFIG_DIR_ENV: str(tmp_path)})
+    assert config.targets["astra"] == Target(
+        name="astra", harness="h", model="m", note="base", mode="full-access"
+    )
+    assert config.targets["other"] == Target(name="other", harness="h", model="m2")
+
+
+def test_bad_local_config_reports_against_local_file(tmp_path: Path) -> None:
+    from delegate import cli
+
+    write(tmp_path, '[targets.astra]\nharness = "h"\nmodel = "m"\n')
+    local = tmp_path / "config.local.toml"
+    local.write_text("[targets.astra\n")
+    with pytest.raises(ConfigError) as unreadable:
+        load_config(environ={CONFIG_DIR_ENV: str(tmp_path)})
+    assert unreadable.value.path == local
+    assert unreadable.value.issues[0].where == str(local)
+
+    local.write_text('[targets.astra]\nmode = "bogus"\n')
+    refused = cli.context({CONFIG_DIR_ENV: str(tmp_path)})
+    assert isinstance(refused, cli.Refusal)
+    assert refused.kind == "config_invalid"
+    assert "config.local.toml" in refused.fields["path"]
+    assert "config.toml" in refused.fields["path"]
+
+
+def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
+    from delegate import cli
+    from delegate.model import Owner, Thread
+    from delegate.types import ProcRef, ThreadId
+
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    write(cfg, '[targets.astra]\nharness = "h"\nmodel = "m"\n')
+    (cfg / "config.local.toml").write_text('[targets.astra]\nmode = "full-access"\n')
+    state = tmp_path / "state"
+    env = {"DG_STATE_DIR": str(state), CONFIG_DIR_ENV: str(cfg)}
+    ctx = cli.context(env)
+    assert not isinstance(ctx, cli.Refusal)
+    proc = ProcRef(pid=1, start_key="1", host="h", started=0.0)
+    owner = Owner(proc=proc, harness="h", session="s", parent_thread=None)
+    parent = Thread(
+        id=ThreadId("a1b2"),
+        target=ctx.config.targets["astra"],
+        owner=owner,
+        cwd=tmp_path,
+        runtime_mode="auto",
+        interaction_mode="default",
+        depth=1,
+        max_depth=2,
+        created=0.0,
+        limits=ctx.config.limits,
+        config_dir=cfg,
+    )
+    ctx.store.thread_dir(parent.id).mkdir(parents=True)
+    ctx.store.save(parent)
+    child_owner = Owner(proc=proc, harness="h", session="s", parent_thread=parent.id)
+    other_cfg = tmp_path / "other-cfg"
+    other_cfg.mkdir()
+    inner = cli.context({"DG_STATE_DIR": str(state), CONFIG_DIR_ENV: str(other_cfg)})
+    assert not isinstance(inner, cli.Refusal)
+    nested = cli.rooted(inner, child_owner)
+    assert not isinstance(nested, cli.Refusal)
+    assert nested.config.targets["astra"].mode == "full-access"

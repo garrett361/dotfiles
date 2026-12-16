@@ -22,6 +22,7 @@ CONFIG_HOME_ENV = "XDG_CONFIG_HOME"
 DEFAULT_CONFIG_HOME = Path("~/.config")
 CONFIG_DIR_NAME = "delegate"
 CONFIG_FILE = "config.toml"
+LOCAL_CONFIG_FILE = "config.local.toml"
 NATIVE_ROUTE = "native"
 ENTRY_SECTIONS = ("targets", "routes", "harnesses")
 NAMED_SECTIONS = ("targets", "routes")
@@ -156,8 +157,40 @@ def load_config(path: Path | None = None, environ: Mapping[str, str] | None = No
     config, issues = check_config(path, environ)
     if config is None:
         refusing = tuple(issue for issue in issues if issue.refuses)
-        raise ConfigError(path or config_path(environ), refusing)
+        raise ConfigError(Path(failed_config_path(refusing, path, environ)), refusing)
     return config
+
+
+def config_label(path: Path | None = None, environ: Mapping[str, str] | None = None) -> str:
+    """The config path, or both paths when config.local.toml is present."""
+    resolved = path or config_path(environ)
+    local = resolved.parent / LOCAL_CONFIG_FILE
+    if local.exists() or local.is_symlink():
+        return f"{resolved} + {LOCAL_CONFIG_FILE}"
+    return str(resolved)
+
+
+def failed_config_path(
+    issues: tuple[ConfigIssue, ...],
+    path: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """The unreadable file when that is the only issue, else config_label."""
+    if len(issues) == 1 and issues[0].kind == "unreadable":
+        return issues[0].where
+    return config_label(path, environ)
+
+
+def merge_tables(base: Mapping[str, object], overlay: Mapping[str, object]) -> dict[str, object]:
+    """Deep-merge TOML tables; non-table values in overlay replace base."""
+    merged = dict(base)
+    for key, value in overlay.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged[key] = merge_tables(existing, value)
+        else:
+            merged[key] = value
+    return merged
 
 
 def check_config(
@@ -167,14 +200,24 @@ def check_config(
     env = os.environ if environ is None else environ
     resolved = path or config_path(env)
     folder = resolved.parent
+    local = folder / LOCAL_CONFIG_FILE
     folder_missing = not folder.is_dir() and (bool(env.get(CONFIG_DIR_ENV)) or folder.is_symlink())
     file_missing = not resolved.exists() and not resolved.is_symlink()
+    local_present = local.exists() or local.is_symlink()
     if path is None and not folder_missing and file_missing:
-        return Config(), ()
-    try:
-        raw = tomllib.loads(resolved.read_text())
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
-        return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
+        if not local_present:
+            return Config(), ()
+        raw: dict[str, object] = {}
+    else:
+        try:
+            raw = tomllib.loads(resolved.read_text())
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+            return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
+    if local_present:
+        try:
+            raw = merge_tables(raw, tomllib.loads(local.read_text()))
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+            return None, (ConfigIssue(kind="unreadable", where=str(local), detail=str(error)),)
     issues: list[ConfigIssue] = []
     shaped, unavailable = expand_config(raw, env, issues)
     issues += [

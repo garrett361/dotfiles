@@ -293,7 +293,7 @@ def environment(flag: Path | None) -> dict[str, str]:
 
 def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
-    from delegate.config import ConfigError, config_path, load_config
+    from delegate.config import ConfigError, failed_config_path, load_config
     from delegate.control import runtime_refusal
     from delegate.prompts.render import override_issues, render_issue
 
@@ -301,12 +301,12 @@ def context(environ: dict[str, str]) -> Context | Refusal:
         config = load_config(environ=environ)
         issues = override_issues(config.prompts_dir)
         if issues:
-            raise ConfigError(config_path(environ), issues)
+            raise ConfigError(Path(failed_config_path(issues, environ=environ)), issues)
     except ConfigError as error:
         problem = "; ".join(
             render_issue(issue, audience_harness=None, prompts_dir=None) for issue in error.issues
         )
-        fields = {"path": str(config_path(environ)), "problem": problem}
+        fields = {"path": str(error.path), "problem": problem}
         return Refusal(kind="config_invalid", fields=fields)
     store = registry.store(environ)
     blocked = runtime_refusal(store.root, environ)
@@ -612,6 +612,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         effective_mode,
         may_request_approval,
         orchestrator_caps,
+        parent_modes,
         resolve_effort,
         target_efforts,
     )
@@ -627,12 +628,15 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     scratch = ctx.store.orchestrator_scratch(owner) if owner is not None else None
     folder = config_dir(ctx.environ)
     readme = folder / README
+    parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES
+        runtime_mode, _ = parent_modes(owner, parent, ctx.harnesses)
         orchestrator = {
             "harness": owner.harness,
             "session": owner.session,
+            "mode": runtime_mode,
             "notes": str(notes) if notes.exists() else None,
             "push": bool(caps and caps.can_receive_push),
             "wait_command": ""
@@ -676,7 +680,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             ctx.harnesses,
             limits=ctx.config.limits,
             owner=owner,
-            parent=ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None,
+            parent=parent,
         )
         targets.append(
             {
@@ -698,9 +702,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                     ctx.harnesses,
                     limits=ctx.config.limits,
                     owner=owner,
-                    parent=ctx.store.thread(owner.parent_thread)
-                    if owner and owner.parent_thread
-                    else None,
+                    parent=parent,
                 ),
                 "effort": target.effort,
                 "accepted_efforts": None if accepted is None else list(accepted),
@@ -749,7 +751,10 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if readme.is_file():
         lines.append(f"readme: {readme}")
     if owner is not None and orchestrator is not None:
-        lines.append(f"orchestrator: {owner.harness} session={owner.session}")
+        lines.append(
+            f"orchestrator: {owner.harness} session={owner.session} "
+            f"mode={orchestrator['mode'] or '-'}"
+        )
         lines.append(f"notes: {orchestrator['notes'] or '-'}")
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")
@@ -1651,7 +1656,7 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
-    from delegate.config import check_config, config_path
+    from delegate.config import check_config, failed_config_path
     from delegate.delegate import config_issues, target_effort_issues
     from delegate.prompts.render import override_issues, render_issue
 
@@ -1684,7 +1689,7 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
     if config is not None:
         return Outcome(envelope={"ok": True, "issues": found}, text=text)
     problem = "; ".join(str(issue["message"]) for issue in found)
-    fields = {"path": str(config_path(environ)), "problem": problem}
+    fields = {"path": failed_config_path(issues, environ=environ), "problem": problem}
     next_command = render(PromptKey.NEXT_CONFIG_HELP, audience_harness=None, prompts_dir=None)
     failed = error_outcome(Refusal(kind="config_invalid", fields=fields), None, next_command)
     return replace(failed, envelope={**failed.envelope, "issues": found})

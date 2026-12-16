@@ -97,6 +97,12 @@ def render(
     return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
 
 
+def refusal_template(refusal: Refusal) -> str:
+    if refusal.kind == "mode_refused" and refusal.fields.get("axis") == "interaction":
+        return "errors/mode_refused.interaction"
+    return error_template(refusal.kind)
+
+
 def render_error(
     refusal: Refusal,
     *,
@@ -108,7 +114,7 @@ def render_error(
     message, next_command = (
         fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
         for name in (
-            error_template(refusal.kind),
+            refusal_template(refusal),
             next_template(refusal.kind, wake=wake and refusal.kind == "running_limit"),
         )
     )
@@ -151,7 +157,7 @@ def render_tool_error(
 ) -> str:
     """A refusal as an MCP tool's error, worded for tools where the command wording differs."""
     kind = refusal.kind
-    name = tool_error_template(kind) if kind in TOOL_ERROR_KINDS else error_template(kind)
+    name = tool_error_template(kind) if kind in TOOL_ERROR_KINDS else refusal_template(refusal)
     message = fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
     fields = {
         "kind": kind,
