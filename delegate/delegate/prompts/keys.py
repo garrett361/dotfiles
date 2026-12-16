@@ -17,6 +17,17 @@ class PromptKey(StrEnum):
     STALL = "stall"
     SILENT = "silent"
     ACTIVITY = "activity"
+    WATCH_HEADER = "watch_header"
+    WATCH_TURN_STARTED = "watch_turn_started"
+    WATCH_TURN_ENDED = "watch_turn_ended"
+    WATCH_TOOL = "watch_tool"
+    WATCH_MESSAGE = "watch_message"
+    WATCH_STEER = "watch_steer"
+    WATCH_FOLLOWUP = "watch_followup"
+    WATCH_QUESTION = "watch_question"
+    WATCH_APPROVAL = "watch_approval"
+    WATCH_FAILED = "watch_failed"
+    WATCH_FINAL = "watch_final"
     SENT_BY = "sent_by"
     ROLE = "role"
     RESULT = "result"
@@ -67,6 +78,7 @@ Command = Literal[
     "models",
     "delegate",
     "status",
+    "watch",
     "wait",
     "send",
     "route",
@@ -138,6 +150,17 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.STALL: frozenset({"task_id", "duration"}),
     PromptKey.SILENT: frozenset({"duration"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),
+    PromptKey.WATCH_HEADER: frozenset({"task_id", "target", "harness"}),
+    PromptKey.WATCH_TURN_STARTED: frozenset({"time"}),
+    PromptKey.WATCH_TURN_ENDED: frozenset({"time", "outcome"}),
+    PromptKey.WATCH_TOOL: frozenset({"time", "name", "summary"}),
+    PromptKey.WATCH_MESSAGE: frozenset({"time", "text"}),
+    PromptKey.WATCH_STEER: frozenset({"time", "text"}),
+    PromptKey.WATCH_FOLLOWUP: frozenset({"time", "text"}),
+    PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
+    PromptKey.WATCH_APPROVAL: frozenset({"time", "action"}),
+    PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
+    PromptKey.WATCH_FINAL: frozenset({"status"}),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},

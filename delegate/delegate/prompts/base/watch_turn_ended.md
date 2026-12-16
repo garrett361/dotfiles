@@ -1,0 +1,1 @@
+{time} turn ended {outcome}

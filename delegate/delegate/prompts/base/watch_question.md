@@ -1,0 +1,1 @@
+{time} asks  {text}

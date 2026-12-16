@@ -42,7 +42,7 @@ from delegate.harnesses.base import (
     WorkerCapabilities,
 )
 from delegate.machine import Sent, lost, new_task, unseen
-from delegate.model import TERMINAL, Owner, Role, Task, Thread
+from delegate.model import TERMINAL, Owner, Role, Task, Thread, WatchItem
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
@@ -85,6 +85,7 @@ CANDIDATES = 5
 SEPARATOR = "\n\n"
 TEARDOWN_TIMEOUT_S = 1.0
 TITLE_CHARS = 60
+PANE_TIMEOUT_S = 5.0
 
 Spawner = Callable[[ThreadId], bool]
 Upgrader = Callable[[], Spawner | None]
@@ -833,6 +834,71 @@ def messages(events: Sequence[Mapping], selection: str) -> tuple[str, ...] | Ref
         return texts[slice(*(int(part) if part else None for part in parts))]
     except ValueError:
         return Refusal(kind="bad_arguments", fields={"detail": selection})
+
+
+def watch_item(record: Mapping) -> WatchItem | None:
+    """One recorded event as the live view shows it, or None for an event it skips."""
+    at = record.get("at")
+    if not isinstance(at, (int, float)) or isinstance(at, bool):
+        return None
+    kind = record.get("type")
+    if kind == "TurnStarted":
+        return WatchItem(at=at, kind="turn_started")
+    if kind == "TurnEnded":
+        return WatchItem(at=at, kind="turn_ended", text=str(record.get("outcome") or ""))
+    if kind == "ToolCall":
+        return WatchItem(
+            at=at,
+            kind="tool",
+            name=str(record.get("name") or ""),
+            text=str(record.get("summary") or ""),
+        )
+    if kind == "Message":
+        return WatchItem(at=at, kind="message", text=str(record.get("text") or ""))
+    if kind == "Send":
+        delivery = record.get("delivery")
+        return WatchItem(
+            at=at,
+            kind="steer" if delivery in ("steered", "restarted") else "followup",
+            text=str(record.get("text") or ""),
+        )
+    if kind == "Question":
+        return WatchItem(at=at, kind="question", text=str(record.get("text") or ""))
+    if kind == "Approval":
+        return WatchItem(at=at, kind="approval", text=str(record.get("action") or ""))
+    if kind == "HarnessFailed":
+        return WatchItem(at=at, kind="failed", text=str(record.get("kind") or ""))
+    return None
+
+
+def watch_pane(
+    task_id: TaskId,
+    *,
+    environ: Mapping[str, str],
+    config_dir: Path | None,
+    json_output: bool,
+) -> Refusal | None:
+    """Open the same view in a tmux pane split beside this one, or refuse outside tmux."""
+    refused = Refusal(kind="pane_unavailable", fields={"task_id": task_id})
+    if not environ.get("TMUX"):
+        return refused
+    argv = [sys.executable, "-m", "delegate"]
+    if config_dir is not None:
+        argv += ["--config-dir", str(config_dir)]
+    argv += ["watch", task_id]
+    if json_output:
+        argv.append("--json")
+    try:
+        subprocess.run(
+            ["tmux", "split-window", "-h", *argv],
+            check=True,
+            timeout=PANE_TIMEOUT_S,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return refused
+    return None
 
 
 def delivered(task: Task) -> Task:

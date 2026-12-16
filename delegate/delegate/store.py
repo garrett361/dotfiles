@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, TypeVar
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
 from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
 from delegate.state_version import UnsupportedVersion as UnsupportedVersion
-from delegate.types import Event, PlanWindow, ProcRef, RequestId, TaskId, ThreadId
+from delegate.types import Event, PlanWindow, ProcRef, RequestId, Send, TaskId, ThreadId
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
@@ -171,10 +171,10 @@ def proc_adapter() -> "TypeAdapter[ProcRef]":
 
 
 @cache
-def event_adapter() -> "TypeAdapter[Event]":
+def event_adapter() -> "TypeAdapter[Event | Send]":
     from pydantic import TypeAdapter
 
-    return TypeAdapter(Event)
+    return TypeAdapter(Event | Send)
 
 
 class Store:
@@ -475,7 +475,7 @@ class Store:
         return max(tasks, key=lambda task: task.created)
 
     def append_event(
-        self, thread_id: ThreadId, event: Event, task_id: TaskId | None = None
+        self, thread_id: ThreadId, event: Event | Send, task_id: TaskId | None = None
     ) -> None:
         record = {
             "type": type(event).__name__,
@@ -626,6 +626,76 @@ class Store:
                 return None
             write_atomic(self.task_dir(task_id) / READ_FILE, task_id)
             return replace(task, delivery="read")
+
+
+class EventTail:
+    """A task's recorded events: its recent tail, then each record appended later."""
+
+    def __init__(self, store: Store, task: Task, *, recent: int = 20, window: int = 65536) -> None:
+        self.store = store
+        self.task = task
+        self.recent_count = recent
+        self.window = window
+        self.path = store.thread_dir(task.thread_id) / "events.jsonl"
+        self.offset = 0
+        self.boundary = min(
+            (
+                other.created
+                for other in store.tasks().tasks
+                if other.thread_id == task.thread_id and other.created > task.created
+            ),
+            default=float("inf"),
+        )
+
+    def belongs(self, event: Mapping) -> bool:
+        return event.get("task_id") == self.task.id or (
+            "task_id" not in event and self.task.created <= event.get("at", 0) < self.boundary
+        )
+
+    def recent(self) -> tuple[dict, ...]:
+        try:
+            size = self.path.stat().st_size
+        except FileNotFoundError:
+            return ()
+        start = max(0, size - self.window)
+        with self.path.open("rb") as file:
+            file.seek(start)
+            data = file.read()
+        if start:
+            cut = data.find(b"\n")
+            if cut < 0:
+                self.offset = size
+                return ()
+            data = data[cut + 1 :]
+            start += cut + 1
+        records = self._records(data, start)
+        return tuple(records[-self.recent_count :])
+
+    def appended(self) -> tuple[dict, ...]:
+        try:
+            with self.path.open("rb") as file:
+                file.seek(0, os.SEEK_END)
+                if file.tell() < self.offset:
+                    self.offset = 0
+                file.seek(self.offset)
+                data = file.read()
+        except FileNotFoundError:
+            return ()
+        return self._records(data, self.offset)
+
+    def _records(self, data: bytes, start: int) -> tuple[dict, ...]:
+        lines = data.split(b"\n")
+        remainder = lines.pop()
+        self.offset = start + len(data) - len(remainder)
+        records = []
+        for line in lines:
+            try:
+                record = unversioned(line)
+            except ValueError:
+                continue
+            if self.belongs(record):
+                records.append(record)
+        return tuple(records)
 
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:

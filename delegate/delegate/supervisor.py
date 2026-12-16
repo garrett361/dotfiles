@@ -95,6 +95,7 @@ from delegate.types import (
     HarnessFailed,
     Refusal,
     Reply,
+    Send,
     TaskId,
     ThreadId,
     TurnEnded,
@@ -150,6 +151,15 @@ def response(answer: Sent | Task | Refusal) -> Response:
             return Response(refusal=answer)
         case _:
             assert_never(answer)
+
+
+def sent_command(item: Input) -> SendCmd | None:
+    """The send this input carries, including a steer that failed and was re-queued."""
+    if isinstance(item, SendCmd):
+        return item
+    if isinstance(item, EffectFailed) and isinstance(item.effect, Steer):
+        return item.effect.send
+    return None
 
 
 def daemons(deps: Deps) -> Callable[[Sequence[str]], bool]:
@@ -481,6 +491,13 @@ class Shell:
             case Push(task=task):
                 await self.push(task)
             case AnswerCaller(call=call, answer=answer):
+                source = sent_command(item)
+                if isinstance(answer, Sent) and source is not None:
+                    self.store.append_event(
+                        self.thread.id,
+                        Send(text=source.text, delivery=answer.delivery),
+                        answer.task_id,
+                    )
                 self.answer(call, response(answer))
             case Notify(calls=calls, task=task):
                 delivered = [self.answer(call, Response(task=task)) for call in calls]
