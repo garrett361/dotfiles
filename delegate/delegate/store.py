@@ -14,15 +14,30 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
+from delegate.config import NATIVE_ROUTE, Limits, Target
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
+from delegate.modes import runtime_rank
 from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
 from delegate.state_version import UnsupportedVersion as UnsupportedVersion
-from delegate.types import Event, PlanWindow, ProcRef, RequestId, Send, TaskId, ThreadId
+from delegate.types import (
+    FORBID,
+    Effort,
+    Event,
+    InteractionMode,
+    NativeSessionId,
+    Permissions,
+    PlanWindow,
+    ProcRef,
+    RequestId,
+    Send,
+    TaskId,
+    ThreadId,
+)
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
@@ -142,11 +157,152 @@ def write_atomic(path: Path, data: str) -> None:
         raise
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class StoredTargetV1:
+    __pydantic_config__ = FORBID
+
+    name: str
+    harness: str
+    route: str = NATIVE_ROUTE
+    model: str
+    options: Mapping[str, str] = field(default_factory=dict)
+    effort: Effort | None = None
+    mode: Permissions | None = None
+    mode_limit: Permissions = "full-access"
+    ignore_mode_ceiling: bool = False
+    note: str = ""
+    stall_s: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class StoredLimitsV1:
+    __pydantic_config__ = FORBID
+
+    max_mode: Permissions = "auto"
+    default_runtime_mode: Permissions = "auto"
+    max_depth: int = 1
+    max_running: int = 8
+    idle_close_s: int = 120
+    stall_s: float = 600
+    result_budget_bytes: int = 16_000
+    max_cost_usd: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class StoredThreadV1:
+    __pydantic_config__ = FORBID
+
+    id: ThreadId
+    target: StoredTargetV1
+    cwd: Path
+    owner: Owner
+    runtime_mode: Permissions
+    interaction_mode: InteractionMode
+    depth: int
+    max_depth: int
+    created: float
+    native_id: NativeSessionId | None = None
+    usage_model: str | None = None
+    limits: StoredLimitsV1 = field(default_factory=StoredLimitsV1)
+    config_dir: Path | None = None
+
+
+def thread_from_v1(stored: StoredThreadV1) -> Thread:
+    cap = stored.target.mode_limit
+    pinned = stored.target.mode
+    if pinned is None and stored.target.ignore_mode_ceiling is True:
+        pinned = cap
+    if pinned is not None:
+        pinned = min(pinned, cap, key=runtime_rank)
+    target = Target(
+        name=stored.target.name,
+        harness=stored.target.harness,
+        route=stored.target.route,
+        model=stored.target.model,
+        options=stored.target.options,
+        effort=stored.target.effort,
+        permissions=pinned,
+        note=stored.target.note,
+        stall_s=stored.target.stall_s,
+    )
+    limits = Limits(
+        max_permissions=min(stored.limits.max_mode, cap, key=runtime_rank),
+        unknown_parent_permissions=stored.limits.default_runtime_mode,
+        max_depth=stored.limits.max_depth,
+        max_running=stored.limits.max_running,
+        idle_close_s=stored.limits.idle_close_s,
+        stall_s=stored.limits.stall_s,
+        result_budget_bytes=stored.limits.result_budget_bytes,
+        max_cost_usd=stored.limits.max_cost_usd,
+    )
+    return Thread(
+        id=stored.id,
+        target=target,
+        cwd=stored.cwd,
+        owner=stored.owner,
+        runtime_mode=min(stored.runtime_mode, cap, key=runtime_rank),
+        interaction_mode=stored.interaction_mode,
+        depth=stored.depth,
+        max_depth=stored.max_depth,
+        created=stored.created,
+        native_id=stored.native_id,
+        usage_model=stored.usage_model,
+        limits=limits,
+        config_dir=stored.config_dir,
+    )
+
+
+def thread_to_v1(thread: Thread) -> StoredThreadV1:
+    target = StoredTargetV1(
+        name=thread.target.name,
+        harness=thread.target.harness,
+        route=thread.target.route,
+        model=thread.target.model,
+        options=thread.target.options,
+        effort=thread.target.effort,
+        mode=thread.target.permissions,
+        note=thread.target.note,
+        stall_s=thread.target.stall_s,
+    )
+    limits = StoredLimitsV1(
+        max_mode=thread.limits.max_permissions,
+        default_runtime_mode=thread.limits.unknown_parent_permissions,
+        max_depth=thread.limits.max_depth,
+        max_running=thread.limits.max_running,
+        idle_close_s=thread.limits.idle_close_s,
+        stall_s=thread.limits.stall_s,
+        result_budget_bytes=thread.limits.result_budget_bytes,
+        max_cost_usd=thread.limits.max_cost_usd,
+    )
+    return StoredThreadV1(
+        id=thread.id,
+        target=target,
+        cwd=thread.cwd,
+        owner=thread.owner,
+        runtime_mode=thread.runtime_mode,
+        interaction_mode=thread.interaction_mode,
+        depth=thread.depth,
+        max_depth=thread.max_depth,
+        created=thread.created,
+        native_id=thread.native_id,
+        usage_model=thread.usage_model,
+        limits=limits,
+        config_dir=thread.config_dir,
+    )
+
+
 @cache
 def thread_adapter() -> "TypeAdapter[Thread]":
     from pydantic import TypeAdapter
 
     return TypeAdapter(Thread)
+
+
+@cache
+def thread_v1_adapter() -> "TypeAdapter[StoredThreadV1]":
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(StoredThreadV1)
 
 
 @cache
@@ -400,7 +556,7 @@ class Store:
         """Write the record's file through a temporary file and os.replace."""
         if isinstance(record, Thread):
             path = self.thread_dir(record.id) / "thread.json"
-            data = thread_adapter().dump_json(record, indent=2)
+            data = thread_v1_adapter().dump_json(thread_to_v1(record), indent=2)
         else:
             path = self.task_dir(record.id) / TASK_FILE
             data = task_adapter().dump_json(record, indent=2)
@@ -428,7 +584,24 @@ class Store:
         return tuple(found)
 
     def thread(self, thread_id: ThreadId) -> Thread:
-        return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)
+        path = self.thread_dir(thread_id) / "thread.json"
+        try:
+            record = unversioned(path.read_text())
+        except FileNotFoundError as error:
+            raise NotFound(thread_id) from error
+        except ValueError as error:
+            raise Corrupt(thread_id) from error
+        target = record.get("target")
+        if (
+            isinstance(target, dict)
+            and "ignore_mode_ceiling" in target
+            and type(target["ignore_mode_ceiling"]) is not bool
+        ):
+            raise Corrupt(thread_id)
+        try:
+            return thread_from_v1(thread_v1_adapter().validate_python(record))
+        except ValueError as error:
+            raise Corrupt(thread_id) from error
 
     def task(self, task_id: TaskId) -> Task:
         task = read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
@@ -741,15 +914,6 @@ class EventTail:
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
     try:
         record = unversioned(path.read_text())
-        if adapter is thread_adapter():
-            target = record.get("target")
-            if isinstance(target, dict) and "ignore_mode_ceiling" in target:
-                ignored = target.pop("ignore_mode_ceiling")
-                if type(ignored) is not bool:
-                    raise ValueError("ignore_mode_ceiling")
-                target.setdefault(
-                    "mode", target.get("mode_limit", "full-access") if ignored else None
-                )
         return adapter.validate_python(record)
     except FileNotFoundError as error:
         raise NotFound(record_id) from error

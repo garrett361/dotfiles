@@ -81,7 +81,7 @@ def test_failed_spawn_clears_the_callers_supervisor_stamp(tmp_path: Path) -> Non
             ),
             owner=owner,
             services=Services(
-                config=load_config(environ={}),
+                config=load_config(environ={"XDG_CONFIG_HOME": str(tmp_path)}),
                 store=store,
                 harnesses={"fake": FakeHarness()},
                 routes={"native": NativeRoute()},

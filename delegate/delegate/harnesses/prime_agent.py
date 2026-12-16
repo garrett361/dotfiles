@@ -245,6 +245,7 @@ class PrimeAgentWorker(AcpWorker):
             can_resume=False,
             modes=("full-access",),
             can_plan=False,
+            can_steer="session",
         )
 
     @override

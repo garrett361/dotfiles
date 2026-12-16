@@ -325,8 +325,8 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
     world.env["DG_FAKE"] = "codex"
     add_config(
         world,
-        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n'
-        '[targets.unboxed]\nharness = "codex"\nmodel = "gpt"\nmode = "full-access"\n',
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\npermissions = "auto"\n'
+        '[targets.unboxed]\nharness = "codex"\nmodel = "gpt"\npermissions = "full-access"\n',
     )
     orchestrator = world.orchestrator()
     doc = orchestrator.dg("doctor")
@@ -405,7 +405,7 @@ def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -
         'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
         '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
         f'options = {{ sessions = "{sessions}" }}\n'
-        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n',
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\npermissions = "auto"\n',
     )
     config = load_config(environ=env)
     services = Services(
@@ -456,7 +456,7 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
         world,
         '[routes.slow]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
         '[targets.slowroute]\nharness = "fake"\nroute = "slow"\nmodel = "scripted"\n'
-        '[targets.slowbox]\nharness = "fake"\nmodel = "scripted"\nmode = "auto"\n',
+        '[targets.slowbox]\nharness = "fake"\nmodel = "scripted"\npermissions = "auto"\n',
     )
     config = load_config(environ=world.env)
     harnesses = registry.harnesses(world.env)
@@ -569,7 +569,7 @@ def test_passing_sandbox_probe_marks_doctor_and_capabilities_ready(world: World)
     world.env["DG_FAKE"] = "codex"
     add_config(
         world,
-        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\nmode = "auto"\n',
+        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\npermissions = "auto"\n',
     )
     orchestrator = world.orchestrator()
     doc = orchestrator.dg("doctor", "boxed")

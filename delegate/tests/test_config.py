@@ -100,9 +100,9 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
     )
     assert config.targets["astra"].effort == "high"
     assert config.targets["astra"].options == {}
-    assert config.targets["fast"].mode == "full-access"
+    assert config.targets["fast"].permissions == "full-access"
     assert config.harnesses["agy"].route == "example"
-    assert config.limits == Limits()
+    assert config.limits == Limits(max_permissions="full-access")
 
 
 EXPANSIONS = {
@@ -291,25 +291,25 @@ REFUSALS = {
         ConfigIssue(kind="invalid_value", where="unavailable", detail="reserved"),
     ),
     "an unknown field": (
-        '[limits]\nmax_mode = "auto"\nmax_moed = "auto"\n',
+        '[limits]\nmax_permissions = "auto"\nmax_moed = "auto"\n',
         ConfigIssue(
             kind="invalid_value", where="limits.max_moed", detail="Unexpected keyword argument"
         ),
     ),
-    "an unknown mode": (
-        '[targets.t]\nharness = "h"\nmodel = "m"\nmode_limit = "yolo"\n',
+    "an unknown permissions value": (
+        '[limits]\nmax_permissions = "yolo"\n',
         ConfigIssue(
             kind="invalid_value",
-            where="targets.t.mode_limit",
+            where="limits.max_permissions",
             detail="Input should be 'approval-required', 'auto-accept-edits', 'auto' "
             "or 'full-access'",
         ),
     ),
-    "an unknown pinned mode": (
-        '[targets.t]\nharness = "h"\nmodel = "m"\nmode = "yolo"\n',
+    "an unknown pinned permissions": (
+        '[targets.t]\nharness = "h"\nmodel = "m"\npermissions = "yolo"\n',
         ConfigIssue(
             kind="invalid_value",
-            where="targets.t.mode",
+            where="targets.t.permissions",
             detail="Input should be 'approval-required', 'auto-accept-edits', 'auto' "
             "or 'full-access'",
         ),
@@ -319,7 +319,27 @@ REFUSALS = {
         ConfigIssue(
             kind="invalid_value",
             where="targets.t.ignore_mode_ceiling",
-            detail="ignore_mode_ceiling -> mode",
+            detail="ignore_mode_ceiling",
+        ),
+    ),
+    "removed target mode": (
+        '[targets.t]\nharness = "h"\nmodel = "m"\nmode = "auto"\n',
+        ConfigIssue(kind="invalid_value", where="targets.t.mode", detail="mode"),
+    ),
+    "removed mode_limit": (
+        '[targets.t]\nharness = "h"\nmodel = "m"\nmode_limit = "auto"\n',
+        ConfigIssue(kind="invalid_value", where="targets.t.mode_limit", detail="mode_limit"),
+    ),
+    "removed max_mode": (
+        '[limits]\nmax_mode = "auto"\n',
+        ConfigIssue(kind="invalid_value", where="limits.max_mode", detail="max_mode"),
+    ),
+    "removed default_runtime_mode": (
+        '[limits]\ndefault_runtime_mode = "auto"\n',
+        ConfigIssue(
+            kind="invalid_value",
+            where="limits.default_runtime_mode",
+            detail="default_runtime_mode",
         ),
     ),
     "a route no table defines": (
@@ -471,10 +491,12 @@ def test_local_config_overlay_deep_merges_over_base(tmp_path: Path) -> None:
         '[targets.astra]\nharness = "h"\nmodel = "m"\nnote = "base"\n'
         '[targets.other]\nharness = "h"\nmodel = "m2"\n',
     )
-    (tmp_path / "config.local.toml").write_text('[targets.astra]\nmode = "full-access"\n')
+    (tmp_path / "config.local.toml").write_text(
+        '[limits]\nmax_permissions = "full-access"\n[targets.astra]\npermissions = "full-access"\n'
+    )
     config = load_config(environ={CONFIG_DIR_ENV: str(tmp_path)})
     assert config.targets["astra"] == Target(
-        name="astra", harness="h", model="m", note="base", mode="full-access"
+        name="astra", harness="h", model="m", note="base", permissions="full-access"
     )
     assert config.targets["other"] == Target(name="other", harness="h", model="m2")
 
@@ -506,7 +528,9 @@ def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
     cfg = tmp_path / "cfg"
     cfg.mkdir()
     write(cfg, '[targets.astra]\nharness = "h"\nmodel = "m"\n')
-    (cfg / "config.local.toml").write_text('[targets.astra]\nmode = "full-access"\n')
+    (cfg / "config.local.toml").write_text(
+        '[limits]\nmax_permissions = "full-access"\n[targets.astra]\npermissions = "full-access"\n'
+    )
     state = tmp_path / "state"
     env = {"DG_STATE_DIR": str(state), CONFIG_DIR_ENV: str(cfg)}
     ctx = cli.context(env)
@@ -535,4 +559,33 @@ def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
     assert not isinstance(inner, cli.Refusal)
     nested = cli.rooted(inner, child_owner)
     assert not isinstance(nested, cli.Refusal)
-    assert nested.config.targets["astra"].mode == "full-access"
+    assert nested.config.targets["astra"].permissions == "full-access"
+
+
+def test_retired_keys_are_checked_per_layer_and_render_migration_text(tmp_path: Path) -> None:
+    from delegate.prompts.render import render_issue
+
+    write(tmp_path, '[limits]\nmax_mode = "auto"\n[targets.a]\nharness = "h"\nmodel = "m"\n')
+    (tmp_path / "config.local.toml").write_text('[targets.a]\nmode_limit = "auto"\n')
+    config, issues = check_config(environ={CONFIG_DIR_ENV: str(tmp_path)})
+    assert config is None
+    rendered = {
+        issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
+        for issue in issues
+    }
+    assert "max_permissions" in rendered["limits.max_mode"]
+    assert "max_permissions" in rendered["targets.a.mode_limit"]
+
+
+def test_merged_pin_above_max_permissions_is_refused(tmp_path: Path) -> None:
+    write(tmp_path, '[limits]\nmax_permissions = "auto"\n[targets.a]\nharness = "h"\nmodel = "m"\n')
+    (tmp_path / "config.local.toml").write_text('[targets.a]\npermissions = "full-access"\n')
+    config, issues = check_config(environ={CONFIG_DIR_ENV: str(tmp_path)})
+    assert config is None
+    assert issues == (
+        ConfigIssue(
+            kind="invalid_value",
+            where="targets.a.permissions",
+            detail="full-access > auto",
+        ),
+    )

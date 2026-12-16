@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 
 from delegate import cli, mcp_server
 from delegate import delegate as operations
@@ -24,7 +23,7 @@ from delegate.store import Store, proc_ref
 @pytest.fixture
 def services(tmp_path: Path) -> Services:
     return Services(
-        config=load_config(environ={}),
+        config=load_config(environ={"XDG_CONFIG_HOME": str(tmp_path)}),
         store=Store(tmp_path / "state"),
         harnesses={"fake": FakeHarness()},
         routes={"native": NativeRoute()},
@@ -63,20 +62,14 @@ def test_explicit_interaction_mode_reaches_the_resolver(
     tools = Tools(services, owner)
     monkeypatch.setattr(Tools, "caller", lambda self, ctx: owner)
     monkeypatch.setattr(operations, "parent_modes", lambda *args: ("auto", "plan"))
-    original = operations.resolve_interaction_mode
+    original = operations.resolve_plan
     resolver = Mock(wraps=original)
-    monkeypatch.setattr(operations, "resolve_interaction_mode", resolver)
+    monkeypatch.setattr(operations, "resolve_plan", resolver)
     kwargs = {} if mode is None else {"interactionMode": mode}
-    if mode == "default":
-        with pytest.raises(ToolError, match="mode_refused"):
-            asyncio.run(
-                tools.delegate_task(Mock(), task="work", harness="fake", model="scripted", **kwargs)
-            )
-    else:
-        asyncio.run(
-            tools.delegate_task(Mock(), task="work", harness="fake", model="scripted", **kwargs)
-        )
-    assert resolver.call_args.args == ("plan", None if mode in (None, "inherit") else mode)
+    asyncio.run(
+        tools.delegate_task(Mock(), task="work", harness="fake", model="scripted", **kwargs)
+    )
+    assert resolver.call_args.args == (mode == "plan", True, True, "fake")
 
 
 def test_zero_timeout_uses_the_minimum_wait() -> None:

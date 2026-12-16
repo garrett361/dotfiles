@@ -274,6 +274,6 @@ def test_agy_inherits_every_runtime_mode_when_the_ceiling_allows_it(
         request,
         target,
         (mode, "default"),
-        Limits(max_mode="full-access"),
+        Limits(max_permissions="full-access"),
         AGY.worker.capabilities("1.5.31"),
     ) == (mode, "default")

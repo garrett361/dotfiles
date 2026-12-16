@@ -577,7 +577,7 @@ class Tools:
                     harness=target.harness,
                     model=target.model,
                     route=target.route,
-                    mode=target.mode,
+                    mode=target.permissions,
                     effectiveMode=resolved_mode,
                     canResume=services.harnesses[target.harness]
                     .worker.capabilities(services.harnesses[target.harness].version())
@@ -592,7 +592,7 @@ class Tools:
                         owner=owner,
                         parent=parent_thread,
                     ),
-                    modeLimit=target.mode_limit,
+                    modeLimit=config.limits.max_permissions,
                     ready=readiness.ready,
                     reason=readiness.reason,
                     next=readiness.next,

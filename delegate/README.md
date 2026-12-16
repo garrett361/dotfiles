@@ -45,8 +45,8 @@ Start from [examples/config.toml](examples/config.toml). A minimal version:
 
 ```toml
 [limits]
-max_mode = "auto"
-default_runtime_mode = "auto"
+max_permissions = "auto"
+unknown_parent_permissions = "auto"
 max_depth = 1
 
 [routes.example]
@@ -171,11 +171,11 @@ For layer boundaries, invariants, and how to add a harness, see [AGENTS.md](AGEN
 
 For prime-agent, dg stops the session a worker opened when the worker ends and leaves prime-agent's sessions in its normal store; after a failed start, the task result names `prime-agent list` and `prime-agent stop ID`.
 
-The four runtime modes are `approval-required`, `auto-accept-edits`, `auto`, and `full-access`. A worker inherits its orchestrator's mode, capped by `limits.max_mode` and the target's `mode_limit`, unless the target pins `mode`; `dg capabilities` shows the `effective_mode`.
+The four permission levels are `approval-required`, `auto-accept-edits`, `auto`, and `full-access`. A worker inherits its orchestrator's permissions (or `limits.unknown_parent_permissions` when unknown), capped by `limits.max_permissions`; a target's `permissions` pin replaces the parent bound while still respecting `limits.max_permissions`. `dg capabilities` shows the effective permissions.
 
 Codex and ACP workers keep a task running while their background commands finish, then report in a continuation turn.
 
-On Linux, Codex's sandbox requires `bwrap` (bubblewrap); on Ubuntu 24.04, install `apparmor-profiles`, copy `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`, and load it with `apparmor_parser -r` so unprivileged user namespaces are allowed. Inside containers where user namespaces are restricted, the sandbox cannot run, so pin the target to `mode = "full-access"` in `config.local.toml` on that host.
+On Linux, Codex's sandbox requires `bwrap` (bubblewrap); on Ubuntu 24.04, install `apparmor-profiles`, copy `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`, and load it with `apparmor_parser -r` so unprivileged user namespaces are allowed. Inside containers where user namespaces are restricted, the sandbox cannot run, so pin the target to `permissions = "full-access"` in `config.local.toml` on that host (with `limits.max_permissions = "full-access"`).
 
 ## Development
 
