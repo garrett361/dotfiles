@@ -98,7 +98,7 @@ dg deny <task_id>                # deny from the user's terminal
 dg cancel [task_id]              # cancel work and nested delegates
 dg close [task_id]               # end a thread and stop its workers
 
-dg ls                            # thread tree and group digests
+dg ls                            # thread tree, per-thread totals and group digests
 dg usage                         # tokens and real versus notional cost
 dg stats                         # aggregate settled task metrics on this machine
 dg gc                            # remove settled records or scratch files
