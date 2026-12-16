@@ -1699,7 +1699,7 @@ async def wait(
                             unseen(task := store.task(task_id), caller)
                             and (task.pending or task.stall_at is not None)
                         )
-                        or (task.status in TERMINAL and task.delivery == "pending")
+                        or task.status in TERMINAL
                     )
                 }
                 if ready:
