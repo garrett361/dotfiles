@@ -127,15 +127,12 @@ class DelegateRequest:
     permissions: Permissions | None = None
     plan: bool = False
     deadline_s: float | None = None
-    mode: RuntimeMode | None = None
-    interaction_mode: InteractionMode | None = None
     effort: Effort | None = None
     max_depth: int | None = None
     skills: tuple[str, ...] = ()
     output_schema: Mapping[str, object] | None = None
     request_id: RequestId | None = None
     group: str | None = None
-    timeout_s: float | None = None
     after: tuple[TaskId, ...] = ()
 
 
@@ -434,10 +431,8 @@ def target_policy(
     ceiling, bound_by = permission_bound(
         parent[0], limits.unknown_parent_permissions, limits.max_permissions, target.permissions
     )
-    requested_permissions = request.permissions if request.permissions is not None else request.mode
-    requested_plan = request.plan or request.interaction_mode == "plan"
-    effective = resolve_permissions(requested_permissions, ceiling, bound_by, caps.modes)
-    plan = resolve_plan(requested_plan, parent[1], caps.can_plan, target.name)
+    effective = resolve_permissions(request.permissions, ceiling, bound_by, caps.modes)
+    plan = resolve_plan(request.plan, parent[1], caps.can_plan, target.name)
     refusal = (
         effective
         if isinstance(effective, Refusal)
@@ -448,7 +443,7 @@ def target_policy(
         bound_by=bound_by,
         supported=caps.modes,
         effective=None if isinstance(effective, Refusal) else effective,
-        plan=requested_plan or parent[1],
+        plan=request.plan or parent[1],
         can_plan=caps.can_plan,
         can_steer=caps.can_steer,
         can_resume=caps.can_resume,
@@ -611,9 +606,8 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         return Refusal(kind="bad_arguments", fields={"detail": str(req.max_depth)})
     if req.request_id is not None and not REQUEST.fullmatch(req.request_id):
         return Refusal(kind="bad_arguments", fields={"detail": req.request_id})
-    deadline_s = req.deadline_s if req.deadline_s is not None else req.timeout_s
-    if deadline_s is not None and (not math.isfinite(deadline_s) or deadline_s <= 0):
-        return Refusal(kind="bad_arguments", fields={"detail": str(deadline_s)})
+    if req.deadline_s is not None and (not math.isfinite(req.deadline_s) or req.deadline_s <= 0):
+        return Refusal(kind="bad_arguments", fields={"detail": str(req.deadline_s)})
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):
         return Refusal(kind="bad_arguments", fields={"detail": req.group})
     for task_id in req.after:
@@ -751,8 +745,7 @@ def create_prepared(
     created = new_task(
         task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
     )
-    deadline_s = req.deadline_s if req.deadline_s is not None else req.timeout_s
-    task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=deadline_s)
+    task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.deadline_s)
     prompt = first_prompt(req, owner, target, config)
     store.create(thread, task, req.brief, prompt, req.output_schema)
     if req.group is not None:
