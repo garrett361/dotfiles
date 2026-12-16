@@ -64,6 +64,28 @@ curl --proto '=https' --proto-redir '=https' -fsSL \
         PRIME_AGENT_BOOTSTRAP_KERNEL_ON_INSTALL=0 \
         sh
 
+# Antigravity CLI (agy), run through .local/scripts/agy-prime. Its install.sh ends with `agy
+# install`, which appends to ~/.zshrc and purges aliases, so fetch and verify the release it would
+# have fetched instead. agy updates itself in place after this.
+case "$arch" in
+    x86_64) agy_platform="$(echo "$os" | tr '[:upper:]' '[:lower:]')_amd64" ;;
+    *) agy_platform="$(echo "$os" | tr '[:upper:]' '[:lower:]')_arm64" ;;
+esac
+agy_manifest=$(curl -fsSL \
+    "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/$agy_platform.json")
+agy_url=$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$agy_manifest")
+agy_sha512=$(sed -n 's/.*"sha512"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$agy_manifest")
+if [ "$os" = Darwin ]; then agy_sum="shasum -a 512"; else agy_sum=sha512sum; fi
+rm -rf "$bin_dir/agy.tmp"
+if ! { mkdir -p "$bin_dir/agy.tmp" \
+    && curl -fsSL -o "$bin_dir/agy.tmp/agy.tar.gz" "$agy_url" \
+    && [ "$($agy_sum "$bin_dir/agy.tmp/agy.tar.gz" | cut -d' ' -f1)" = "$agy_sha512" ] \
+    && tar -xzf "$bin_dir/agy.tmp/agy.tar.gz" -C "$bin_dir/agy.tmp" antigravity \
+    && mv "$bin_dir/agy.tmp/antigravity" "$bin_dir/agy"; }; then
+    echo "agy: download or checksum failed, left $bin_dir/agy as it was" >&2
+fi
+rm -rf "$bin_dir/agy.tmp"
+
 # uv
 if [ "$os" = Linux ]; then
     curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$bin_dir" UV_NO_MODIFY_PATH=1 sh

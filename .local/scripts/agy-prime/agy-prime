@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/agy-prime
+port=${AGY_PRIME_PORT:-47100}
+
+uv run --no-project --python '>=3.10' -- \
+    python -I "$here/gemini_shim.py" ensure --port "$port" --state-dir "$state_dir"
+GEMINI_API_KEY=$(<"$state_dir/local_key") GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:$port" \
+    exec agy --settings '{"modelProvider":"gemini"}' "$@"

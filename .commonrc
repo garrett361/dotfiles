@@ -74,6 +74,7 @@ alias ts="tmux-sessionizer"
 alias c="claude"
 alias x="codex"
 alias p="prime-agent"
+alias a="$HOME/.local/scripts/agy-prime/agy-prime"
 
 # tail/follow from beginnin
 alias tf="tail -n +1 -F"

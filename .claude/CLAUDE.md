@@ -59,6 +59,12 @@ and grow by adding a name to their `REPOS` array. The first gives each PrimeInte
 detached clone plus a `<repo>-main` worktree holding `main`, the `git tree` stack root; a root
 needs no registration, only a worktree and `branch.main.remote`.
 
+`a` runs `.local/scripts/agy-prime/agy-prime`: Antigravity's CLI (`agy`) on Prime Inference, with
+no Google account. `agy` speaks only Gemini's `generateContent` API, so the launcher first runs
+`gemini_shim.py ensure`, which keeps a localhost translator to Prime's OpenAI-format API running and
+restarts it when its source, Prime key, team or `AGY_PRIME_DUMP_DIR` changes. `modelProvider` goes
+to `agy` through `--settings`, which is never saved. Key and log: `~/.local/state/agy-prime/`.
+
 ## Skills
 
 `agents_global/skills/` is the one skill tree for Claude Code, Codex and prime-agent. Claude reads
