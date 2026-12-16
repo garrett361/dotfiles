@@ -667,8 +667,12 @@ class Shell:
             budget_bytes=self.thread.limits.result_budget_bytes,
             audience_harness=owner.harness,
             prompts_dir=self.deps.config.prompts_dir,
+            waiting=self.waiting_on,
         )
         await harness.orchestrator.push(owner, text)
+
+    def waiting_on(self, task: Task) -> tuple[Task, ...]:
+        return self.store.delegated_running(task.thread_id)
 
     async def push_batch(self, task: Task) -> None:
         owner = self.thread.owner
