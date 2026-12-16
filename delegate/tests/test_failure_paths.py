@@ -448,6 +448,171 @@ def test_open_records_procs_even_when_native_id_save_fails(
     assert all(exited(proc) for proc in store.procs(task.thread_id))
 
 
+def test_close_leaves_a_shared_daemon_and_its_sessions_alone(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import io
+    import subprocess
+    from contextlib import AsyncExitStack
+    from types import SimpleNamespace
+
+    import psutil
+    from conftest import exited
+
+    from delegate.harnesses.prime_agent import PrimeAgentHarness
+
+    daemon_script = tmp_path / "daemon.py"
+    daemon_script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "\n"
+        "def child():\n"
+        "    return subprocess.Popen(\n"
+        "        [sys.executable, '-c', 'import time; time.sleep(600)'],\n"
+        "        start_new_session=True,\n"
+        "        stdin=subprocess.DEVNULL,\n"
+        "        stdout=subprocess.DEVNULL,\n"
+        "        stderr=subprocess.DEVNULL,\n"
+        "    )\n"
+        "\n"
+        "own = subprocess.Popen(\n"
+        "    [sys.executable, sys.argv[-2], sys.argv[-1]],\n"
+        "    start_new_session=True,\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        "independent = child()\n"
+        "Path(sys.argv[-3]).write_text(f'{own.pid} {independent.pid}')\n"
+        "time.sleep(600)\n"
+    )
+    worker_script = tmp_path / "worker.py"
+    worker_script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "\n"
+        "child = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(600)'],\n"
+        "    start_new_session=True,\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        "Path(sys.argv[1]).write_text(str(child.pid))\n"
+        "time.sleep(600)\n"
+    )
+    client_script = tmp_path / "client.py"
+    client_script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "\n"
+        "daemon = subprocess.Popen(\n"
+        "    [sys.argv[7], sys.argv[1], '--mode', 'daemon', '--daemon-socket', sys.argv[2],"
+        " sys.argv[4], sys.argv[5], sys.argv[6]],\n"
+        "    start_new_session=True,\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        "ordinary = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(600)'],\n"
+        "    start_new_session=True,\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        "Path(sys.argv[3]).write_text(f'{daemon.pid} {ordinary.pid}')\n"
+        "time.sleep(600)\n"
+    )
+    launcher = tmp_path / "prime-agent"
+    launcher.symlink_to(sys.executable)
+    pids = tmp_path / "pids"
+    workers = tmp_path / "workers"
+    own_child = tmp_path / "own-child"
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            str(client_script),
+            str(daemon_script),
+            str(tmp_path / "d.sock"),
+            str(pids),
+            str(workers),
+            str(worker_script),
+            str(own_child),
+            str(launcher),
+        ],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    store, deps, task = in_process(world, "@gate", time.time)
+    deps = replace(deps, harnesses={**deps.harnesses, PrimeAgentHarness.name: PrimeAgentHarness()})
+    spawned = [process.pid]
+    try:
+        world.until(
+            lambda: (
+                pids.exists()
+                and workers.exists()
+                and own_child.exists()
+                and pids.read_text().strip()
+                and workers.read_text().strip()
+                and own_child.read_text().strip()
+            )
+        )
+        daemon_pid, ordinary_pid = map(int, pids.read_text().split())
+        own_pid, independent_pid = map(int, workers.read_text().split())
+        child_pid = int(own_child.read_text())
+        spawned += [daemon_pid, own_pid, independent_pid, ordinary_pid, child_pid]
+        session = SimpleNamespace(pids=(process.pid, own_pid), native_id=None, plan_state=())
+        store.record_procs(task.thread_id, [proc_ref(process.pid), proc_ref(own_pid)])
+
+        class ClientPid:
+            def getpid(self) -> int:
+                return process.pid
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(os, name)
+
+        monkeypatch.setattr(supervisor_module, "os", ClientPid())
+
+        async def scenario() -> None:
+            async with asyncio.TaskGroup() as group:
+                shell = supervisor_module.Shell(
+                    store.thread(task.thread_id), deps, group, io.StringIO(), own_process=True
+                )
+                shell.live = supervisor_module.Live(
+                    session=session,
+                    stack=AsyncExitStack(),
+                    pump=group.create_task(asyncio.sleep(3600)),
+                )
+                await shell.close()
+
+        asyncio.run(scenario())
+
+        def gone(pid: int) -> bool:
+            try:
+                return exited(proc_ref(pid))
+            except ProcessLookupError:
+                return True
+
+        recorded = {proc.pid for proc in store.procs(task.thread_id)}
+        assert not gone(daemon_pid)
+        assert not gone(independent_pid)
+        assert gone(child_pid)
+        assert gone(ordinary_pid)
+        assert not {daemon_pid, independent_pid} & recorded
+        assert {process.pid, own_pid, child_pid, ordinary_pid} <= recorded
+    finally:
+        with contextlib.suppress(psutil.Error):
+            spawned += [proc.pid for proc in psutil.Process(process.pid).children(recursive=True)]
+        for pid in spawned:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+
 def test_owner_exit_notification_waits_for_process_death(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

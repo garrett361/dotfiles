@@ -166,6 +166,8 @@ For layer boundaries, invariants, and how to add a harness, see [AGENTS.md](AGEN
 | `agy` | `agy agentapi send-message` | Yes (>= 1.5.0) | Yes | All 4 + plan, resume |
 | `prime-agent` | `prime-agent send` | If advertised | No | `full-access` only |
 
+For prime-agent, dg stops the session a worker opened when the worker ends and leaves prime-agent's sessions in its normal store; after a failed start, the task result names `prime-agent list` and `prime-agent stop ID`.
+
 The four runtime modes are `approval-required`, `auto-accept-edits`, `auto`, and `full-access`. A worker inherits its orchestrator's mode, capped by `limits.max_mode` and the target's `mode_limit`, unless the target pins `mode`; `dg capabilities` shows the `effective_mode`.
 
 Codex and ACP workers keep a task running while their background commands finish, then report in a continuation turn.

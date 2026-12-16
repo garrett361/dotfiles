@@ -12,7 +12,7 @@ import time
 import traceback
 import tracemalloc
 from collections import deque
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -36,7 +36,7 @@ from delegate.control import (
     socket_path,
 )
 from delegate.env import worker_env
-from delegate.harnesses.base import Harnesses, Session, SessionSpec
+from delegate.harnesses.base import Harnesses, Session, SessionSpec, WorkerRole
 from delegate.machine import (
     BEST_EFFORT,
     AnswerCaller,
@@ -82,7 +82,7 @@ from delegate.model import TERMINAL, Task, Thread
 from delegate.owner import gone, may_decide
 from delegate.procs import descendants, enable_subreaper, reap, reap_adopted, stop
 from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render, render_delivery
+from delegate.prompts.render import SEPARATOR, render, render_delivery
 from delegate.routes.base import Route
 from delegate.state_version import SCHEMA_VERSION
 from delegate.store import Store, is_running, owner_key, proc_ref, provably_dead, write_atomic
@@ -152,11 +152,32 @@ def response(answer: Sent | Task | Refusal) -> Response:
             assert_never(answer)
 
 
+def daemons(deps: Deps) -> Callable[[Sequence[str]], bool]:
+    """A predicate for a shared service a harness's orchestrator keeps outside its client."""
+    return lambda argv: any(
+        harness.orchestrator.daemon(argv) for harness in deps.harnesses.values()
+    )
+
+
 def unfenced(text: str) -> str:
     stripped = text.strip()
     if stripped.startswith("```") and stripped.endswith("```"):
         stripped = stripped.split("\n", 1)[-1].rsplit("```", 1)[0]
     return stripped.strip()
+
+
+def open_failure(
+    worker: WorkerRole, harness: str, prompts_dir: Path | None, error: BaseException
+) -> BaseException:
+    """An open failure with the harness's cleanup note when a session may remain."""
+    if (
+        not isinstance(error, HarnessError)
+        or not worker.sessions_outlive_client
+        or error.kind == "not_installed"
+    ):
+        return error
+    note = render(PromptKey.STRAY_SESSION, audience_harness=harness, prompts_dir=prompts_dir)
+    return HarnessError(error.kind, SEPARATOR.join(part for part in (error.detail, note) if part))
 
 
 def check_output(schema: Mapping[str, object], text: str | None) -> tuple[dict | None, str]:
@@ -522,9 +543,14 @@ class Shell:
         stack = AsyncExitStack()
         try:
             session = await stack.enter_async_context(self.worker.open(spec))
-        except BaseException:
+        except BaseException as error:
             await stack.aclose()
-            raise
+            failure = open_failure(
+                self.worker, self.thread.target.harness, self.deps.config.prompts_dir, error
+            )
+            if failure is error:
+                raise
+            raise failure from error
         self.live = Live(
             session=session, stack=stack, pump=self.group.create_task(self.pump(session))
         )
@@ -574,14 +600,19 @@ class Shell:
         live, self.live = self.live, None
         if live is None:
             return
-        roots = (os.getpid(),) if self.own_process else live.session.pids
-        children = descendants(roots)
+        shared = daemons(self.deps)
+        roots = (os.getpid(), *live.session.pids) if self.own_process else live.session.pids
+        children = descendants(roots, prune=shared)
         self.store.record_procs(self.thread.id, children)
         live.pump.cancel()
         try:
             await live.stack.aclose()
         finally:
-            adopted = descendants((os.getpid(),)) if self.own_process else []
+            adopted = (
+                descendants((os.getpid(), *live.session.pids), prune=shared)
+                if self.own_process
+                else []
+            )
             self.store.record_procs(self.thread.id, adopted)
             await asyncio.to_thread(stop, [*children, *adopted])
             reap([*children, *adopted])
@@ -881,7 +912,9 @@ async def supervise(
         return await shell_up(thread_id, deps, ready, own_process=own_process)
     finally:
         if own_process:
-            store.record_procs(thread_id, descendants((os.getpid(),)))
+            roots = [os.getpid()]
+            roots += [proc.pid for proc in store.procs(thread_id) if is_running(proc)]
+            store.record_procs(thread_id, descendants(roots, prune=daemons(deps)))
         recorded = store.procs(thread_id)
         stop(recorded)
         reap(recorded)
