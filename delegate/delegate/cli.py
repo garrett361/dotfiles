@@ -295,7 +295,7 @@ def context(environ: dict[str, str]) -> Context | Refusal:
         problem = "; ".join(
             render_issue(issue, audience_harness=None, prompts_dir=None) for issue in error.issues
         )
-        fields = {"path": str(config_path(environ)), "problem": problem}
+        fields = {"path": str(error.path), "problem": problem}
         return Refusal(kind="config_invalid", fields=fields)
     return Context(
         environ=environ,
@@ -583,6 +583,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         effective_mode,
         may_request_approval,
         orchestrator_caps,
+        parent_modes,
         resolve_effort,
         target_efforts,
     )
@@ -601,9 +602,12 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES
+        parent = ctx.store.thread(owner.parent_thread) if owner.parent_thread else None
+        runtime_mode, _ = parent_modes(owner, parent, ctx.harnesses)
         orchestrator = {
             "harness": owner.harness,
             "session": owner.session,
+            "mode": runtime_mode,
             "notes": str(notes) if notes.exists() else None,
             "push": bool(caps and caps.can_receive_push),
             "wait_command": ""
@@ -720,7 +724,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if readme.is_file():
         lines.append(f"readme: {readme}")
     if owner is not None and orchestrator is not None:
-        lines.append(f"orchestrator: {owner.harness} session={owner.session}")
+        mode = orchestrator["mode"] or "-"
+        lines.append(f"orchestrator: {owner.harness} session={owner.session} mode={mode}")
         lines.append(f"notes: {orchestrator['notes'] or '-'}")
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
         lines.append(f"wait: {orchestrator['wait_command']}")
@@ -1432,7 +1437,7 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
-    from delegate.config import check_config, config_path
+    from delegate.config import check_config, config_path, issue_path
     from delegate.delegate import config_issues, target_effort_issues
     from delegate.prompts.render import override_issues, render_issue
 
@@ -1465,7 +1470,7 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
     if config is not None:
         return Outcome(envelope={"ok": True, "issues": found}, text=text)
     problem = "; ".join(str(issue["message"]) for issue in found)
-    fields = {"path": str(config_path(environ)), "problem": problem}
+    fields = {"path": str(issue_path(config_path(environ), issues)), "problem": problem}
     next_command = render(PromptKey.NEXT_CONFIG_HELP, audience_harness=None, prompts_dir=None)
     failed = error_outcome(Refusal(kind="config_invalid", fields=fields), None, next_command)
     return replace(failed, envelope={**failed.envelope, "issues": found})

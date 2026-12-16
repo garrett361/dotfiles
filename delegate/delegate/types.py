@@ -85,7 +85,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "depth_limit": frozenset({"depth", "max_depth"}),
     "budget_exceeded": frozenset({"spent", "limit"}),
     "budget_unpriced": frozenset({"model", "limit"}),
-    "mode_refused": frozenset({"axis", "mode", "limit"}),
+    "mode_refused": frozenset({"axis", "mode", "limit", "cause"}),
     "mode_unsupported": frozenset({"mode", "supported"}),
     "effort_unsupported": frozenset({"effort", "target", "accepted"}),
     "effort_unchecked": frozenset({"target", "detail"}),

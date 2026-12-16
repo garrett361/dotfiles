@@ -31,6 +31,7 @@ from delegate.delegate import (
     may_request_approval,
     orchestrator_caps,
     outstanding,
+    parent_modes,
     send,
     status,
     target_efforts,
@@ -141,6 +142,7 @@ class WaitResult(TypedDict):
 class OrchestratorResult(TypedDict):
     harness: str | None
     session: str | None
+    mode: RuntimeMode | None
     push: bool
     notes: str | None
 
@@ -496,9 +498,12 @@ class Tools:
         services = self.services
         config = services.config
         caps = orchestrator_caps(owner, services.harnesses)
+        parent = services.store.thread(owner.parent_thread) if owner.parent_thread else None
+        runtime_mode, _ = parent_modes(owner, parent, services.harnesses)
         orchestrator = OrchestratorResult(
             harness=owner.harness,
             session=owner.session,
+            mode=runtime_mode,
             push=caps is not None and caps.can_receive_push,
             notes=str(notes)
             if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()

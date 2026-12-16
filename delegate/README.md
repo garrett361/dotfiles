@@ -39,7 +39,7 @@ This links the skill into `~/.claude/skills` and `~/.agents/skills`, merges Clau
 
 ## Configure
 
-Targets, routes, harness defaults, and limits live in `config.toml` in `${XDG_CONFIG_HOME:-~/.config}/delegate/`, or `DG_CONFIG_DIR`, or `dg --config-dir DIR` (the flag wins). The folder may also hold a `README.md` of delegation preferences that orchestrators read before their first delegation; `dg capabilities` prints its path.
+Targets, routes, harness defaults, and limits live in `config.toml` in `${XDG_CONFIG_HOME:-~/.config}/delegate/`, or `DG_CONFIG_DIR`, or `dg --config-dir DIR` (the flag wins). An optional `config.local.toml` in the same folder is deep-merged over `config.toml` before variable expansion and validation for per-host overrides. The folder may also hold a `README.md` of delegation preferences that orchestrators read before their first delegation; `dg capabilities` prints its path.
 
 Start from [examples/config.toml](examples/config.toml). A minimal version:
 

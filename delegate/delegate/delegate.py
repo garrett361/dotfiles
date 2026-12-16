@@ -43,7 +43,12 @@ from delegate.harnesses.base import (
 )
 from delegate.machine import Sent, lost, new_task, unseen
 from delegate.model import TERMINAL, Owner, Role, Task, Thread
-from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
+from delegate.modes import (
+    resolve_interaction_mode,
+    resolve_runtime_mode,
+    runtime_ceiling,
+    runtime_ceiling_cause,
+)
 from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
@@ -378,7 +383,15 @@ def resolve_modes(
         mode_limit=target.mode_limit,
         pinned=target.mode,
     )
-    runtime = resolve_runtime_mode(ceiling, req.mode or target.mode, caps.modes)
+    cause = runtime_ceiling_cause(
+        ceiling,
+        parent[0],
+        default=limits.default_runtime_mode,
+        max_mode=limits.max_mode,
+        mode_limit=target.mode_limit,
+        pinned=target.mode,
+    )
+    runtime = resolve_runtime_mode(ceiling, req.mode or target.mode, caps.modes, cause=cause)
     if isinstance(runtime, Refusal):
         return runtime
     if caps.modes and runtime not in caps.modes:
