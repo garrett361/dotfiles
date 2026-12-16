@@ -1536,11 +1536,32 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         for (task, thread), cell in zip(entries, cells, strict=True):
             by_thread.setdefault(thread.id, []).append((task, cell))
             threads[thread.id] = thread
+        parent_of: dict[ThreadId, ThreadId | None] = {}
+        for thread in threads.values():
+            parent = thread.owner.parent_thread
+            parent_of[thread.id] = parent if parent in threads and parent != thread.id else None
+        verified: set[ThreadId] = set()
+        for start in threads:
+            if start in verified:
+                continue
+            path: list[ThreadId] = []
+            index: dict[ThreadId, int] = {}
+            node: ThreadId | None = start
+            while node is not None and node not in verified:
+                if node in index:
+                    cycle = path[index[node] :]
+                    newest = max(cycle, key=lambda member: (threads[member].created, member))
+                    parent_of[newest] = None
+                    break
+                index[node] = len(path)
+                path.append(node)
+                node = parent_of[node]
+            verified.update(path)
         children: dict[ThreadId, list[Thread]] = {}
         roots: list[Thread] = []
         for thread in threads.values():
-            parent = thread.owner.parent_thread
-            if parent is not None and parent != thread.id and parent in threads:
+            parent = parent_of[thread.id]
+            if parent is not None:
                 children.setdefault(parent, []).append(thread)
             else:
                 roots.append(thread)

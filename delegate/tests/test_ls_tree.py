@@ -220,6 +220,67 @@ def test_a_thread_whose_parent_is_not_listed_becomes_a_root(
     assert totals_lines(lines) == []
 
 
+def test_a_parent_cycle_breaks_at_its_newest_member_and_lists_every_task_once(
+    world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = world.store
+    by = owner(40012)
+    older = thread(store, by, NOW - 500)
+    newer = thread(store, replace(by, parent_thread=older.id), NOW - 400, depth=2)
+    older = replace(older, owner=replace(older.owner, parent_thread=newer.id))
+    descendant = thread(store, replace(by, parent_thread=older.id), NOW - 300, depth=3)
+    other = thread(store, by, NOW - 200)
+    older_task = add(store, older, NOW - 490, "completed", tokens=(1, 1), finished_at=NOW - 480)
+    newer_task = add(store, newer, NOW - 390, "completed", tokens=(2, 2), finished_at=NOW - 380)
+    descendant_task = add(
+        store, descendant, NOW - 290, "completed", tokens=(3, 3), finished_at=NOW - 280
+    )
+    other_task = add(store, other, NOW - 190, "completed", tokens=(4, 4), finished_at=NOW - 180)
+
+    result = listing(world, monkeypatch, "--all")
+    lines = result.text.splitlines()
+    ids = {older_task.id, newer_task.id, descendant_task.id, other_task.id}
+    rows = task_rows(lines, ids)
+    assert [line.split()[0] for line in rows] == [
+        other_task.id,
+        newer_task.id,
+        older_task.id,
+        descendant_task.id,
+    ]
+    assert rows[0].startswith(other_task.id)
+    assert rows[1].startswith(newer_task.id)
+    assert rows[2].startswith("  " + older_task.id)
+    assert rows[3].startswith("    " + descendant_task.id)
+    assert totals_lines(lines) == [
+        "  totals: 8 tokens, 0 unsettled, latest 4m",
+        "totals: 12 tokens, 0 unsettled, latest 4m",
+    ]
+    assert result.envelope["total"]["tasks"] == 4
+    assert lines[-1].startswith("total")
+
+
+def test_a_task_missing_an_ancestor_record_is_unreadable_and_skipped(
+    world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = world.store
+    by = owner(40013)
+    orphan = thread(store, by, NOW - 300, depth=2)
+    orphan_task = add(store, orphan, NOW - 250, "running", tokens=(5, 5), last_event_at=NOW - 10)
+    visible = thread(store, by, NOW - 200)
+    visible_task = add(store, visible, NOW - 100, "completed", tokens=(1, 2), finished_at=NOW - 50)
+    absent = store.new_thread_id()
+    store.save(replace(orphan, owner=replace(orphan.owner, parent_thread=absent)))
+
+    result = listing(world, monkeypatch, "--all")
+    lines = result.text.splitlines()
+    assert result.envelope["unreadable"] == [orphan_task.id]
+    assert orphan_task.id not in {line.split()[0] for line in lines}
+    assert [line.split()[0] for line in task_rows(lines, {visible_task.id})] == [visible_task.id]
+    assert totals_lines(lines) == []
+    assert result.envelope["total"]["tasks"] == 1
+    assert lines[-1].startswith("total")
+
+
 def test_all_roots_follow_thread_creation_and_children_follow_start_order(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
