@@ -123,6 +123,12 @@ Runs, host and compiler:
 - What is allocated at a run's peak, by allocation site, and which buffers differ between two arms' peaks? Record with `scripts/memory_history/` on PYTHONPATH (no project edit), or in prime-pt with its in-tree recorder (`PRL_MEMORY_RECORD=<dir>`, `PRL_MEMORY_SNAPSHOT_STEP=<n>`), whose pickled snapshot `scripts/memory_peak.py` reads directly; then `scripts/memory_peak.py` (`--diff`, `--blocks`).
 - How much host RAM did a run or one phase of it take (pinned buffers, offloaded tensors, page cache), against the
   node's idle level? Log `/proc/meminfo` during the run, then `scripts/host_memory.py` (logger in its docstring).
+- Is each rank's pinned or offloaded host memory on its GPU's NUMA node (socket), and is one node short of memory
+  while the host total looks fine? `scripts/numa_check.py` on every host of the live job (read only, `srun --overlap`),
+  then `--summarize`; one node's memory over time: `host_memory.py --log`. What does a copy from the other socket cost
+  on this node? `node_check.py --checks gpu` (`d2h_remote_all` against `d2h_local_all`).
+- One host finishes forward last in its group in every sample of a synchronous job? Rule out heat and clocks first
+  (`gpu_clocks.py`, `reporting/bad-nodes.md`), then host memory placement with `scripts/numa_check.py`.
 - What did one Python function receive on each call, per rank (e.g. each micro-batch's document lengths), with no
   project edit and no host sync? `scripts/arg_log/` on PYTHONPATH (a custom op too, e.g. one called from compiled
   code; tensor strides, offsets, bases and storage aliasing: `ARG_LOG_TENSOR_LAYOUT=1`). When did each rank first reach it, and how long did the earliest rank of each group wait (startup skew at a
@@ -278,6 +284,16 @@ An op-level win that disappears end to end is a finding, not noise: go to layer 
   Measured 2026-11-24 on 8x H100: replacing one such copy with a pinned `non_blocking` copy cut a 2.0 ms gap
   to 0.4 ms. Test the mechanism by removing the sync, not with a pre-step host spin: the spin also idles the GPUs and
   lowers power-cap throttling, so it moves the control arm too.
+- Host memory placement differs per launch. Pinning a rank's CPUs to its GPU's NUMA node places its host memory there
+  only by first touch and only while that node has free memory; the kernel falls back to the other node silently, and
+  `cudaHostRegister` pins pages wherever they already are, so bind a buffer (`mbind`) before registering it and check
+  with `scripts/numa_check.py`. The cost shows only under contention: on 8x H100 one GPU alone copied as fast from
+  either socket (55 GB/s), but with all 8 copying at once, device-to-host into the far socket ran 18.9 GB/s per GPU
+  against 27.8 local (host-to-device 27.9 both), so a one-GPU bench hides it. A relaunch re-places memory, so a
+  before/after comparison across a restart cannot separate a placement fix from the restart: A/B the policy on the
+  same hosts. On a 128-node run with unbound offload buffers, 30 hosts had pages on the far socket and one had 87% of
+  four GPUs' pinned pages there; that host finished forward last in its replica in every sample, and the relaunch that
+  bound the buffers came with +3.2 points of MFU.
 - Write down the decision metric before measuring (which number, which node and session, arm order such as ABBA),
   especially when the arms cannot run at the same clock (fused vs unfused under a power cap: `tools/do-bench.md`).
 - Splitting an investigation across subagents (implementers, timers, tuners on a cluster)? `tools/agents.md`.
