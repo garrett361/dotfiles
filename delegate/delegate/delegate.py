@@ -895,9 +895,8 @@ def retirable(
 def upgrade_supervisor(
     store: Store, thread_id: ThreadId, spawn: Spawner, own: str, *, observed: ProcRef | None = None
 ) -> bool:
-    """Retire a settled thread's stale supervisor under the owner's lock, then start a new one;
-    the replacement takes that lock to publish, so the spawn follows its release. An observed
-    refuser is the only process a protocol mismatch may retire, never a fresh replacement."""
+    """Retire the observed stale supervisor of a settled thread under the owner's lock, then
+    spawn its replacement only after releasing the lock."""
     owner = store.thread(thread_id).owner
     if store.held.get(owner_key(owner)) == threading.get_ident():
         return False
