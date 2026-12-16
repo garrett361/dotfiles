@@ -498,3 +498,22 @@ def test_wait_and_status_explain_a_task_that_settled_without_a_final_message(
         assert f"dg status {task_id} --messages=-3:" in shown
     assert owner.dg("wait", task_id).json["next"] == f"dg status {task_id} --messages=-3:"
     assert owner.dg("status", task_id).json["next"] == f"dg status {task_id} --messages=-3:"
+
+
+@pytest.mark.slow
+def test_an_empty_result_names_only_the_last_message_or_tool_call(world: World) -> None:
+    from test_live_usage import report
+
+    from delegate.types import ToolCall, UsageUpdated
+
+    owner = world.orchestrator()
+    task_id = owner.delegate("@quiet")
+    done = world.settled(task_id)
+    world.store.append_event(
+        done.thread_id, ToolCall(turn_id="t1", name="search", summary="scanning"), task_id
+    )
+    world.store.append_event(done.thread_id, UsageUpdated(turn_id="t1", usage=report(5)), task_id)
+    for args in [("wait", task_id), ("status", task_id)]:
+        shown = owner.dg(*args, json_output=False).stdout
+        assert "Last activity: search: scanning" in shown
+        assert "Last activity: usage" not in shown

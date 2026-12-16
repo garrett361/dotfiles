@@ -799,15 +799,18 @@ class Activity:
     age_s: float
 
 
-def last_activity(events: Sequence[Mapping]) -> Activity | None:
-    kinds = {
-        "TurnStarted": "started",
-        "Message": "message",
-        "ToolCall": "tool",
-        "UsageUpdated": "usage",
-        "Question": "question",
-        "Approval": "approval",
-    }
+ACTIVITY_KINDS = {
+    "TurnStarted": "started",
+    "Message": "message",
+    "ToolCall": "tool",
+    "UsageUpdated": "usage",
+    "Question": "question",
+    "Approval": "approval",
+}
+MESSAGE_OR_TOOL_KINDS = {"Message": "message", "ToolCall": "tool"}
+
+
+def event_activity(events: Sequence[Mapping], kinds: Mapping[str, str]) -> Activity | None:
     for event in reversed(events):
         kind = kinds.get(event["type"])
         if kind is not None:
@@ -818,6 +821,14 @@ def last_activity(events: Sequence[Mapping]) -> Activity | None:
             )
             return Activity(kind=kind, text=text[:240], age_s=max(0, time.time() - event["at"]))
     return None
+
+
+def last_activity(events: Sequence[Mapping]) -> Activity | None:
+    return event_activity(events, ACTIVITY_KINDS)
+
+
+def last_message_or_tool(events: Sequence[Mapping]) -> Activity | None:
+    return event_activity(events, MESSAGE_OR_TOOL_KINDS)
 
 
 def activity(events: Sequence[Mapping], task: Task) -> Activity | None:

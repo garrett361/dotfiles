@@ -525,7 +525,7 @@ def explained(
     fields: Sequence[str] | None = None,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
-    from delegate.delegate import delivered, empty_result, last_activity
+    from delegate.delegate import delivered, empty_result, last_message_or_tool
     from delegate.prompts.render import render_delivery
 
     ready = [
@@ -535,7 +535,7 @@ def explained(
     ]
     empty: dict[str, str] = {
         task.id: say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s))
-        if (latest := last_activity(ctx.store.task_events(task))) is not None
+        if (latest := last_message_or_tool(ctx.store.task_events(task))) is not None
         else say(ctx, PromptKey.ACTIVITY_NONE)
         for task in ready
         if empty_result(ctx.store, task)
