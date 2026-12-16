@@ -1,1 +1,1 @@
-The note was not recorded: the task's supervisor did not accept it, or its write failed, because of an older build or a timeout. The task is unaffected, so keep working.
+The note was not recorded and will never be written later. The causes are independent: an older supervisor that does not accept notes, a closed thread, a timeout, or a failed write. The task is unaffected, so keep working.
