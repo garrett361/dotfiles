@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from delegate.harnesses.base import Harness, Harnesses, WorkerRole
     from delegate.machine import Sent
     from delegate.model import Owner, Task, Thread, WatchItem
-    from delegate.routes.base import Route
     from delegate.store import Store
     from delegate.types import Approval, Question, TaskId
     from delegate.usage import UsageTotals

@@ -27,7 +27,6 @@ from delegate.config import (
     RouteConfig,
     Target,
     config_label,
-    config_path,
 )
 from delegate.control import (
     CancelRequest,
