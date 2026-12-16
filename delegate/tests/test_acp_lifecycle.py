@@ -6,9 +6,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from delegate.harnesses import acp
-from delegate.harnesses.agy import AgyWorker
+from delegate.harnesses.agy import NATIVE_MODES, AgyWorker
 from delegate.routes.base import RouteEnv
-from delegate.types import HarnessError, HarnessFailed, Message, NativeSessionId, TurnEnded
+from delegate.types import (
+    HarnessError,
+    HarnessFailed,
+    Message,
+    NativeSessionId,
+    RuntimeMode,
+    TurnEnded,
+)
 from tests.test_acp_replay import AGY_MODEL, spec_for
 
 
@@ -221,7 +228,7 @@ def test_agy_default_mode_answers_permissions_from_the_live_runtime_mode(
         ("approval-required", "default"),
     ],
 )
-def test_agy_advertised_native_modes_never_auto_answer_permissions(
+def test_agy_advertised_native_modes_forward_permissions_except_full_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, native: str
 ) -> None:
     from dataclasses import replace
@@ -264,8 +271,56 @@ def test_agy_advertised_native_modes_never_auto_answer_permissions(
                 ],
             }
         )
-        asked.assert_awaited_once()
-        assert result == {"outcome": {"outcome": "selected", "optionId": "no"}}
+        allows = mode == "full-access"
+        assert asked.await_count == (0 if allows else 1)
+        assert result == {"outcome": {"outcome": "selected", "optionId": "yes" if allows else "no"}}
+        if not allows:
+            assert asked.await_args.args[0].turn_id == "t"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["full-access", "approval-required", "auto-accept-edits", "auto"])
+def test_agy_recorded_outside_read_permission_forwards_except_in_full_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RuntimeMode
+) -> None:
+    import json
+    from dataclasses import replace
+
+    from delegate.types import Decision
+    from tests.test_acp_replay import TRANSLATED
+
+    recording = Path(__file__).parent / "fixtures/agy/permission_outside_read.jsonl"
+    frames = [json.loads(line)["frame"] for line in recording.read_text().splitlines()[1:]]
+    body = next(
+        frame["params"] for frame in frames if frame.get("method") == "session/request_permission"
+    )
+
+    async def run() -> None:
+        session = session_for(tmp_path)
+        session.spec = replace(session.spec, runtime_mode=mode, route=TRANSLATED)
+        session.turn = acp.Turn("t", None)
+        session.started = {
+            "modes": {
+                "currentModeId": "default",
+                "availableModes": [{"id": "default"}, {"id": NATIVE_MODES[mode]}],
+            },
+            "configOptions": [{"id": "model", "currentValue": AGY_MODEL}],
+        }
+        request = AsyncMock()
+        monkeypatch.setattr(session, "request", request)
+        await session.worker.configure(session)
+        asked = AsyncMock(return_value=Decision(request_id="r1", verdict="deny"))
+        monkeypatch.setattr(session, "ask", asked)
+        result = await session.permission(body)
+        allows = mode == "full-access"
+        assert asked.await_count == (0 if allows else 1)
+        expected = "allow" if allows else "deny"
+        assert result == {"outcome": {"outcome": "selected", "optionId": expected}}
+        if not allows:
+            approval = asked.await_args.args[0]
+            assert approval.turn_id == "t"
+            assert approval.action == "File ../../../../../private/etc/hosts"
 
     asyncio.run(run())
 

@@ -281,7 +281,7 @@ class AgyWorker(AcpWorker):
 
     @override
     def disposition(self, spec: SessionSpec, tool: Json) -> Disposition:
-        return "ask"
+        return "allow" if spec.runtime_mode == "full-access" else "ask"
 
     def missing_native_mode_permission(self, spec: SessionSpec, tool: Json) -> Disposition:
         """Remove once API-key agy sessions advertise and implement yolo, auto_edit and auto."""
