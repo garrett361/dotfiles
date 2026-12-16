@@ -38,6 +38,21 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
     assert "dg send ID" in help_text
 
 
+def test_top_level_help_omits_subcommand_descriptions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from delegate.cli import build_parser, main, summary
+
+    top_help = build_parser().format_help()
+    assert summary("delegate") not in top_help
+    assert summary("wait") not in top_help
+    assert "positional arguments:" not in top_help
+    with pytest.raises(SystemExit) as exit_info:
+        main(["wait", "--help"])
+    assert exit_info.value.code == 0
+    assert summary("wait") in capsys.readouterr().out
+
+
 def test_mcp_capabilities_returns_the_same_workflow_guide(world: World) -> None:
     import asyncio
 

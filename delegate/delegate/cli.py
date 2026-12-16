@@ -78,8 +78,9 @@ class BadArguments(Exception):
 class Parser(argparse.ArgumentParser):
     @override
     def format_help(self) -> str:
-        text = super().format_help()
-        return f"{render_guide()}\n\n{text}" if self.prog == PROG else text
+        if self.prog == PROG:
+            return f"{render_guide()}\n\n{self.format_usage()}"
+        return super().format_help()
 
     @override
     def error(self, message: str) -> NoReturn:
