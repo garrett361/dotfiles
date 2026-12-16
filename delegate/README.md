@@ -175,7 +175,7 @@ The four runtime modes are `approval-required`, `auto-accept-edits`, `auto`, and
 
 Codex and ACP workers keep a task running while their background commands finish, then report in a continuation turn.
 
-On Linux, Codex's sandbox requires `bwrap` (bubblewrap); on Ubuntu 24.04, install `apparmor-profiles`, copy `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`, and load it with `apparmor_parser -r` so unprivileged user namespaces are allowed. Inside containers where user namespaces are restricted, the sandbox cannot run, so pin the target to `mode = "full-access"`.
+On Linux, Codex's sandbox requires `bwrap` (bubblewrap); on Ubuntu 24.04, install `apparmor-profiles`, copy `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`, and load it with `apparmor_parser -r` so unprivileged user namespaces are allowed. Inside containers where user namespaces are restricted, the sandbox cannot run, so pin the target to `mode = "full-access"` in `config.local.toml` on that host.
 
 ## Development
 
