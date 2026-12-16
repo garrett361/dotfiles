@@ -884,13 +884,17 @@ def watch_pane(
         return refused
     argv = [sys.executable, "-m", "delegate"]
     if config_dir is not None:
-        argv += ["--config-dir", str(config_dir)]
+        argv += ["--config-dir", str(config_dir.expanduser().resolve())]
     argv += ["watch", task_id]
     if json_output:
         argv.append("--json")
+    command = ["tmux", "split-window", "-h"]
+    state = environ.get("DG_STATE_DIR")
+    if state:
+        command += ["-e", f"DG_STATE_DIR={Path(state).expanduser().resolve()}"]
     try:
         subprocess.run(
-            ["tmux", "split-window", "-h", *argv],
+            [*command, *argv],
             check=True,
             timeout=PANE_TIMEOUT_S,
             stdout=subprocess.DEVNULL,

@@ -1,1 +1,2 @@
 final: {status}
+next: {next}

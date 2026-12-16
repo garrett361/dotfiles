@@ -1015,6 +1015,11 @@ def watch_brief(text: str) -> str:
     return line if len(line) <= WATCH_CHARS else line[: WATCH_CHARS - 3].rstrip() + "..."
 
 
+def watch_shaped(item: WatchItem) -> WatchItem:
+    """One bounded line for each field, so text and --json show the same summary."""
+    return replace(item, name=watch_brief(item.name), text=watch_brief(item.text))
+
+
 def watch_text(ctx: Context, item: WatchItem) -> str:
     moment = watch_clock(item.at)
     match item.kind:
@@ -1023,23 +1028,17 @@ def watch_text(ctx: Context, item: WatchItem) -> str:
         case "turn_ended":
             line = say(ctx, PromptKey.WATCH_TURN_ENDED, time=moment, outcome=item.text or "unknown")
         case "tool":
-            line = say(
-                ctx,
-                PromptKey.WATCH_TOOL,
-                time=moment,
-                name=item.name,
-                summary=watch_brief(item.text),
-            )
+            line = say(ctx, PromptKey.WATCH_TOOL, time=moment, name=item.name, summary=item.text)
         case "message":
-            line = say(ctx, PromptKey.WATCH_MESSAGE, time=moment, text=watch_brief(item.text))
+            line = say(ctx, PromptKey.WATCH_MESSAGE, time=moment, text=item.text)
         case "steer":
-            line = say(ctx, PromptKey.WATCH_STEER, time=moment, text=watch_brief(item.text))
+            line = say(ctx, PromptKey.WATCH_STEER, time=moment, text=item.text)
         case "followup":
-            line = say(ctx, PromptKey.WATCH_FOLLOWUP, time=moment, text=watch_brief(item.text))
+            line = say(ctx, PromptKey.WATCH_FOLLOWUP, time=moment, text=item.text)
         case "question":
-            line = say(ctx, PromptKey.WATCH_QUESTION, time=moment, text=watch_brief(item.text))
+            line = say(ctx, PromptKey.WATCH_QUESTION, time=moment, text=item.text)
         case "approval":
-            line = say(ctx, PromptKey.WATCH_APPROVAL, time=moment, action=watch_brief(item.text))
+            line = say(ctx, PromptKey.WATCH_APPROVAL, time=moment, action=item.text)
         case "failed":
             line = say(ctx, PromptKey.WATCH_FAILED, time=moment, kind=item.text or "unknown")
         case _:
@@ -1106,11 +1105,16 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             item = watch_item(record)
             if item is None:
                 continue
-            item = watch_display(ctx, thread, item)
+            item = watch_shaped(watch_display(ctx, thread, item))
             print(json.dumps(watch_json(item)) if args.json else watch_text(ctx, item), flush=True)
 
     try:
-        tail = EventTail(ctx.store, task, recent=WATCH_RECENT)
+        tail = EventTail(
+            ctx.store,
+            task,
+            recent=WATCH_RECENT,
+            displayable=lambda record: watch_item(record) is not None,
+        )
         emit(tail.recent())
         while True:
             emit(tail.appended())
@@ -1120,8 +1124,10 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                     emit(records)
                 after = say(ctx, PromptKey.NEXT_STATUS, task_id=current.id)
                 if not args.json:
-                    print(say(ctx, PromptKey.WATCH_FINAL, status=current.status), flush=True)
-                    print(f"next: {after}", flush=True)
+                    print(
+                        say(ctx, PromptKey.WATCH_FINAL, status=current.status, next=after),
+                        flush=True,
+                    )
                 return Outcome(
                     envelope={
                         "ok": True,

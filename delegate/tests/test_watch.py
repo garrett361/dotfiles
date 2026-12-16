@@ -14,6 +14,8 @@ import pytest
 from conftest import World
 from test_store import created, fresh_task, thread
 
+from delegate.delegate import watch_item
+from delegate.store import EventTail, Store
 from delegate.types import (
     Approval,
     Event,
@@ -25,6 +27,8 @@ from delegate.types import (
     ToolCall,
     TurnEnded,
     TurnStarted,
+    Usage,
+    UsageUpdated,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,16 +57,38 @@ def install_tmux_stub(world: World) -> Path:
     return recorded
 
 
-def read_line(proc: subprocess.Popen[str], timeout: float = 10.0) -> str:
+def usage_update(turn: str = "t1") -> UsageUpdated:
+    return UsageUpdated(
+        turn_id=turn,
+        usage=Usage(
+            harness="fake",
+            model="scripted",
+            billing="unknown",
+            status="complete",
+            input_tokens=1,
+            cache_read_tokens=0,
+            cache_write_tokens=0,
+            output_tokens=1,
+            reasoning_tokens=None,
+            reported_cost_usd=None,
+        ),
+    )
+
+
+def shown(record: dict) -> bool:
+    return watch_item(record) is not None
+
+
+def read_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
     assert proc.stdout is not None
     ready, _, _ = select.select([proc.stdout], [], [], timeout)
     assert ready, "watch printed no line"
     line = proc.stdout.readline()
     assert line, "watch exited"
-    return line
+    return line.decode()
 
 
-def watching(world: World, task_id: TaskId) -> subprocess.Popen[str]:
+def watching(world: World, task_id: TaskId) -> subprocess.Popen[bytes]:
     env = dict(world.env)
     env.pop("TMUX", None)
     return subprocess.Popen(
@@ -71,7 +97,7 @@ def watching(world: World, task_id: TaskId) -> subprocess.Popen[str]:
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        bufsize=0,
     )
 
 
@@ -213,8 +239,8 @@ def test_watch_exits_quietly_on_ctrl_c(world: World) -> None:
         assert read_line(proc) == f"dg watch {task.id} (astra in codex)\n"
         proc.send_signal(signal.SIGINT)
         assert proc.wait(timeout=10) == 0
-        out = proc.stdout.read() if proc.stdout is not None else ""
-        err = proc.stderr.read() if proc.stderr is not None else ""
+        out = proc.stdout.read().decode() if proc.stdout is not None else ""
+        err = proc.stderr.read().decode() if proc.stderr is not None else ""
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -326,3 +352,143 @@ def test_a_rejected_steer_records_its_queued_follow_up(world: World) -> None:
         "queued",
         queued.id,
     )
+
+
+def test_recent_keeps_the_tasks_events_when_a_later_task_fills_the_window(world: World) -> None:
+    parent = thread(world.store)
+    first = replace(
+        fresh_task(world.store.new_task_id(), parent.id), status="completed", finished_at=2.5
+    )
+    second = replace(
+        fresh_task(world.store.new_task_id(), parent.id),
+        status="completed",
+        created=3.0,
+        finished_at=3.5,
+    )
+    world.store.create(parent, first, "first", "first")
+    world.store.create(parent, second, "second", "second")
+    world.store.append_event(parent.id, Message(turn_id="one", text="first report"), first.id)
+    for index in range(40):
+        world.store.append_event(
+            parent.id, Message(turn_id="two", text=f"later {index} " + "x" * 4000), second.id
+        )
+    tail = EventTail(world.store, first, displayable=shown)
+    assert [event["text"] for event in tail.recent()] == ["first report"]
+
+
+def test_recent_finds_a_record_longer_than_the_window(world: World) -> None:
+    task = created(world.store)
+    world.store.append_event(
+        task.thread_id, Message(turn_id="t1", text="head " + "x" * 70000), task.id
+    )
+    tail = EventTail(world.store, task, displayable=shown)
+    [found] = tail.recent()
+    assert found["text"].startswith("head ")
+
+
+def test_recent_skips_usage_updates_when_counting_the_tail(world: World) -> None:
+    task = created(world.store)
+    for index in range(20):
+        world.store.append_event(
+            task.thread_id, Message(turn_id="t1", text=f"report {index}"), task.id
+        )
+    for _ in range(40):
+        world.store.append_event(task.thread_id, usage_update(), task.id)
+    tail = EventTail(world.store, task, displayable=shown)
+    assert [event["text"] for event in tail.recent()] == [f"report {index}" for index in range(20)]
+
+
+def test_appended_keeps_a_partial_final_line_for_the_next_read(world: World) -> None:
+    task = created(world.store)
+    path = world.store.thread_dir(task.thread_id) / "events.jsonl"
+    tail = EventTail(world.store, task, displayable=shown)
+    assert tail.recent() == ()
+    line = json.dumps(
+        {
+            "type": "Message",
+            "at": 2.5,
+            "task_id": task.id,
+            "turn_id": "t1",
+            "text": "late",
+            "schema_version": 1,
+        }
+    )
+    path.write_bytes(line.encode())
+    assert tail.appended() == ()
+    assert (tail.offset, tail.pending) == (len(line), line.encode())
+    path.write_bytes((line + "\n").encode())
+    [found] = tail.appended()
+    assert found["text"] == "late"
+    assert tail.appended() == ()
+
+
+def test_current_records_do_not_scan_every_task(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = created(world.store)
+    world.store.append_event(task.thread_id, Message(turn_id="t1", text="report"), task.id)
+
+    def scan(*args: object) -> None:
+        pytest.fail("every task was scanned for a current record")
+
+    monkeypatch.setattr(Store, "tasks", scan)
+    tail = EventTail(world.store, task, displayable=shown)
+    assert [event["text"] for event in tail.recent()] == ["report"]
+
+
+def test_recent_bounds_legacy_records_to_their_task(world: World) -> None:
+    parent = thread(world.store)
+    first = replace(
+        fresh_task(world.store.new_task_id(), parent.id), status="completed", finished_at=2.5
+    )
+    second = replace(
+        fresh_task(world.store.new_task_id(), parent.id),
+        status="completed",
+        created=3.0,
+        finished_at=3.5,
+    )
+    world.store.create(parent, first, "first", "first")
+    world.store.create(parent, second, "second", "second")
+    rows = [
+        {"type": "Message", "at": 2.5, "turn_id": "one", "text": "first legacy"},
+        {"type": "Message", "at": 3.5, "turn_id": "two", "text": "second legacy"},
+    ]
+    path = world.store.thread_dir(parent.id) / "events.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    tail = EventTail(world.store, first, displayable=shown)
+    assert [event["text"] for event in tail.recent()] == ["first legacy"]
+
+
+def test_watch_json_uses_the_same_bounded_lines_as_text(world: World) -> None:
+    task_id = finished(world)
+    record(world, task_id, ToolCall(turn_id="t1", name="run\nshell", summary="a " + "y" * 300))
+    record(world, task_id, Message(turn_id="t1", text="first\nsecond " + "x" * 300))
+    shell = world.shell()
+    plain = shell.dg("watch", task_id, json_output=False)
+    structured = shell.dg("watch", task_id)
+    assert plain.code == structured.code == 0
+    events = [
+        json.loads(line)
+        for line in structured.stdout.splitlines()
+        if json.loads(line)["type"] == "event"
+    ]
+    tool, message = events
+    assert tool["name"] == "run shell"
+    assert "\n" not in tool["text"] and len(tool["text"]) <= 160
+    assert "\n" not in message["text"] and len(message["text"]) <= 160
+    assert f"tool  run shell {tool['text']}" in plain.stdout
+    assert f"says  {message['text']}" in plain.stdout
+
+
+def test_watch_pane_passes_the_state_dir_and_absolute_config(world: World) -> None:
+    recorded = install_tmux_stub(world)
+    world.env["TMUX"] = "/tmp/tmux,1,0"
+    task_id = finished(world)
+    config = world.env["DG_CONFIG_DIR"]
+    relative = os.path.relpath(config, Path.cwd())
+    ran = world.shell().dg("--config-dir", relative, "watch", task_id, "--pane")
+    assert ran.code == 0, ran
+    argv = recorded.read_text().splitlines()
+    assert "-e" in argv
+    assert f"DG_STATE_DIR={Path(world.env['DG_STATE_DIR']).resolve()}" in argv
+    assert argv[argv.index("--config-dir") + 1] == str(Path(config).resolve())

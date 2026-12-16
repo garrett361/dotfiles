@@ -160,7 +160,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
     PromptKey.WATCH_APPROVAL: frozenset({"time", "action"}),
     PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
-    PromptKey.WATCH_FINAL: frozenset({"status"}),
+    PromptKey.WATCH_FINAL: frozenset({"status", "next"}),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},

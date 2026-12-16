@@ -631,71 +631,98 @@ class Store:
 class EventTail:
     """A task's recorded events: its recent tail, then each record appended later."""
 
-    def __init__(self, store: Store, task: Task, *, recent: int = 20, window: int = 65536) -> None:
+    def __init__(
+        self,
+        store: Store,
+        task: Task,
+        *,
+        recent: int = 20,
+        window: int = 65536,
+        displayable: Callable[[Mapping], bool] | None = None,
+    ) -> None:
         self.store = store
         self.task = task
         self.recent_count = recent
         self.window = window
+        self.displayable = displayable if displayable is not None else lambda record: True
         self.path = store.thread_dir(task.thread_id) / "events.jsonl"
         self.offset = 0
-        self.boundary = min(
-            (
-                other.created
-                for other in store.tasks().tasks
-                if other.thread_id == task.thread_id and other.created > task.created
-            ),
-            default=float("inf"),
-        )
+        self.pending = b""
+        self.boundary: float | None = None
 
     def belongs(self, event: Mapping) -> bool:
-        return event.get("task_id") == self.task.id or (
-            "task_id" not in event and self.task.created <= event.get("at", 0) < self.boundary
-        )
+        if event.get("task_id") == self.task.id:
+            return True
+        if "task_id" in event:
+            return False
+        boundary = self.boundary
+        if boundary is None:
+            boundary = min(
+                (
+                    other.created
+                    for other in self.store.tasks().tasks
+                    if other.thread_id == self.task.thread_id and other.created > self.task.created
+                ),
+                default=float("inf"),
+            )
+            self.boundary = boundary
+        return self.task.created <= event.get("at", 0) < boundary
 
     def recent(self) -> tuple[dict, ...]:
         try:
             size = self.path.stat().st_size
         except FileNotFoundError:
+            self.offset = 0
+            self.pending = b""
             return ()
-        start = max(0, size - self.window)
+        window = self.window
         with self.path.open("rb") as file:
-            file.seek(start)
-            data = file.read()
-        if start:
-            cut = data.find(b"\n")
-            if cut < 0:
-                self.offset = size
-                return ()
-            data = data[cut + 1 :]
-            start += cut + 1
-        records = self._records(data, start)
-        return tuple(records[-self.recent_count :])
+            while True:
+                start = max(0, size - window)
+                file.seek(start)
+                data = file.read(size - start)
+                cut = data.rfind(b"\n")
+                complete = data[: cut + 1] if cut >= 0 else b""
+                self.pending = data[cut + 1 :]
+                if start:
+                    complete = complete[complete.find(b"\n") + 1 :]
+                found = [
+                    record
+                    for line in complete.split(b"\n")
+                    if line and (record := self._record(line)) is not None
+                ]
+                if len(found) >= self.recent_count or start == 0:
+                    self.offset = size
+                    return tuple(found[-self.recent_count :])
+                window *= 2
 
     def appended(self) -> tuple[dict, ...]:
         try:
             with self.path.open("rb") as file:
                 file.seek(0, os.SEEK_END)
-                if file.tell() < self.offset:
+                size = file.tell()
+                if size < self.offset:
                     self.offset = 0
+                    self.pending = b""
+                if size == self.offset:
+                    return ()
                 file.seek(self.offset)
-                data = file.read()
+                data = self.pending + file.read(size - self.offset)
         except FileNotFoundError:
             return ()
-        return self._records(data, self.offset)
-
-    def _records(self, data: bytes, start: int) -> tuple[dict, ...]:
+        self.offset = size
         lines = data.split(b"\n")
-        remainder = lines.pop()
-        self.offset = start + len(data) - len(remainder)
-        records = []
-        for line in lines:
-            try:
-                record = unversioned(line)
-            except ValueError:
-                continue
-            if self.belongs(record):
-                records.append(record)
-        return tuple(records)
+        self.pending = lines.pop()
+        return tuple(
+            record for line in lines if line and (record := self._record(line)) is not None
+        )
+
+    def _record(self, line: bytes) -> dict | None:
+        try:
+            record = unversioned(line)
+        except ValueError:
+            return None
+        return record if self.belongs(record) and self.displayable(record) else None
 
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
