@@ -284,6 +284,7 @@ def environment(flag: Path | None) -> dict[str, str]:
 def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
     from delegate.config import ConfigError, config_path, load_config
+    from delegate.control import runtime_refusal
     from delegate.prompts.render import override_issues, render_issue
 
     try:
@@ -297,10 +298,14 @@ def context(environ: dict[str, str]) -> Context | Refusal:
         )
         fields = {"path": str(config_path(environ)), "problem": problem}
         return Refusal(kind="config_invalid", fields=fields)
+    store = registry.store(environ)
+    blocked = runtime_refusal(store.root, environ)
+    if blocked is not None:
+        return blocked
     return Context(
         environ=environ,
         config=config,
-        store=registry.store(environ),
+        store=store,
         harnesses=registry.harnesses(environ),
     )
 

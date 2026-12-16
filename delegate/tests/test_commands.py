@@ -166,6 +166,8 @@ def test_a_failed_config_check_does_not_point_at_itself(world: World) -> None:
 
 def parses(command: str) -> None:
     argv = shlex.split(command)
+    while argv and "=" in argv[0]:
+        argv = argv[1:]
     assert argv[0] == "dg", command
     try:
         build_parser().parse_args(argv[1:])

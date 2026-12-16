@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
+LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
 CONTROL_VERSION = 3
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
@@ -147,6 +148,26 @@ def socket_path(
     """A short path on local disk, unique per state folder and thread."""
     digest = hashlib.sha256(str(state_root.resolve()).encode()).hexdigest()[:8]
     return runtime_dir(environ) / f"{digest}-{thread_id}.sock"
+
+
+def socket_limit() -> int:
+    return 104 if sys.platform == "darwin" else 108
+
+
+def runtime_refusal(state_root: Path, environ: Mapping[str, str] | None = None) -> Refusal | None:
+    """A refusal when the longest control socket path under the runtime folder cannot bind."""
+    path = socket_path(state_root, LONGEST_THREAD_ID, environ)
+    length = len(os.fsencode(path))
+    limit = socket_limit()
+    if length < limit:
+        return None
+    fields = {
+        "length": str(length),
+        "limit": str(limit),
+        "runtime_dir": str(runtime_dir(environ)),
+        "folder": str(RUNTIME_ROOT / f"dg-{os.getuid()}"),
+    }
+    return Refusal(kind="runtime_path", fields=fields)
 
 
 def prepare(path: Path) -> None:
