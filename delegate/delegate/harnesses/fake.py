@@ -86,6 +86,7 @@ SKILLS = frozenset({"review"})
 DIRECTIVE = "@"
 SEPARATOR = "|"
 STEERED = "steered"
+QUIET = "quiet"
 STEER_TIMEOUT_S = 10.0
 SLEEPER = (sys.executable, "-c", "import time; time.sleep(600)")
 OPEN_TIMEOUT_S = 10.0
@@ -446,6 +447,7 @@ class FakeWorkerProcess:
         emit(TurnStarted(turn_id=turn_id))
         steps = script(text)
         final = f"turns={self.turns}"
+        quiet = any(verb == QUIET for verb, _ in steps)
         turn_usage = usage(self.model, DEFAULT_USAGE)
         try:
             for verb, arg in steps:
@@ -458,7 +460,8 @@ class FakeWorkerProcess:
             raise
         if self.steers:
             final = f"{final} steered={SEPARATOR.join(self.steers)}"
-        emit(Message(turn_id=turn_id, text=final))
+        if not quiet:
+            emit(Message(turn_id=turn_id, text=final))
         failed = any(verb in ("fail", "limit") for verb, _ in steps)
         emit(
             TurnEnded(

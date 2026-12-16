@@ -42,7 +42,7 @@ from delegate.harnesses.base import (
     WorkerCapabilities,
 )
 from delegate.machine import Sent, lost, new_task, unseen
-from delegate.model import TERMINAL, Owner, Role, Task, Thread
+from delegate.model import TERMINAL, Owner, Role, Task, Thread, WatchItem
 from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
 from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
@@ -85,6 +85,7 @@ CANDIDATES = 5
 SEPARATOR = "\n\n"
 TEARDOWN_TIMEOUT_S = 1.0
 TITLE_CHARS = 60
+PANE_TIMEOUT_S = 5.0
 
 Spawner = Callable[[ThreadId], bool]
 Upgrader = Callable[[], Spawner | None]
@@ -798,17 +799,18 @@ class Activity:
     age_s: float
 
 
-def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
-    if task.status in TERMINAL:
-        return None
-    kinds = {
-        "TurnStarted": "started",
-        "Message": "message",
-        "ToolCall": "tool",
-        "UsageUpdated": "usage",
-        "Question": "question",
-        "Approval": "approval",
-    }
+ACTIVITY_KINDS = {
+    "TurnStarted": "started",
+    "Message": "message",
+    "ToolCall": "tool",
+    "UsageUpdated": "usage",
+    "Question": "question",
+    "Approval": "approval",
+}
+MESSAGE_OR_TOOL_KINDS = {"Message": "message", "ToolCall": "tool"}
+
+
+def event_activity(events: Sequence[Mapping], kinds: Mapping[str, str]) -> Activity | None:
     for event in reversed(events):
         kind = kinds.get(event["type"])
         if kind is not None:
@@ -819,6 +821,25 @@ def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
             )
             return Activity(kind=kind, text=text[:240], age_s=max(0, time.time() - event["at"]))
     return None
+
+
+def last_activity(events: Sequence[Mapping]) -> Activity | None:
+    return event_activity(events, ACTIVITY_KINDS)
+
+
+def last_message_or_tool(events: Sequence[Mapping]) -> Activity | None:
+    return event_activity(events, MESSAGE_OR_TOOL_KINDS)
+
+
+def activity(events: Sequence[Mapping], task: Task) -> Activity | None:
+    if task.status in TERMINAL:
+        return None
+    return last_activity(events)
+
+
+def empty_result(store: Store, task: Task) -> bool:
+    """Whether a settled task kept no final message, read from its record."""
+    return task.status in TERMINAL and store.task(task.id).result is None
 
 
 def messages(events: Sequence[Mapping], selection: str) -> tuple[str, ...] | Refusal:
@@ -833,6 +854,92 @@ def messages(events: Sequence[Mapping], selection: str) -> tuple[str, ...] | Ref
         return texts[slice(*(int(part) if part else None for part in parts))]
     except ValueError:
         return Refusal(kind="bad_arguments", fields={"detail": selection})
+
+
+def watch_item(record: Mapping) -> WatchItem | None:
+    """One recorded event as the live view shows it, or None for an event it skips."""
+    at = record.get("at")
+    if not isinstance(at, (int, float)) or isinstance(at, bool):
+        return None
+    kind = record.get("type")
+    if kind == "TurnStarted":
+        return WatchItem(at=at, kind="turn_started")
+    if kind == "TurnEnded":
+        return WatchItem(at=at, kind="turn_ended", text=str(record.get("outcome") or ""))
+    if kind == "ToolCall":
+        return WatchItem(
+            at=at,
+            kind="tool",
+            name=str(record.get("name") or ""),
+            text=str(record.get("summary") or ""),
+        )
+    if kind == "Message":
+        return WatchItem(at=at, kind="message", text=str(record.get("text") or ""))
+    if kind == "Send":
+        delivery = record.get("delivery")
+        return WatchItem(
+            at=at,
+            kind="steer" if delivery in ("steered", "restarted") else "followup",
+            text=str(record.get("text") or ""),
+        )
+    if kind == "Question":
+        return WatchItem(at=at, kind="question", text=str(record.get("text") or ""))
+    if kind == "Approval":
+        return WatchItem(
+            at=at,
+            kind="approval",
+            name=str(record.get("action") or ""),
+            text=str(record.get("detail") or ""),
+        )
+    if kind == "HarnessFailed":
+        return WatchItem(at=at, kind="failed", text=str(record.get("kind") or ""))
+    return None
+
+
+def watch_pane(
+    task_id: TaskId,
+    *,
+    environ: Mapping[str, str],
+    config_dir: Path | None,
+    json_output: bool,
+) -> Refusal | None:
+    """Open the same view in a tmux pane split beside this one, or refuse outside tmux."""
+    refused = Refusal(kind="pane_unavailable", fields={"task_id": task_id})
+    if not environ.get("TMUX"):
+        return refused
+    argv = [sys.executable, "-m", "delegate"]
+    if config_dir is not None:
+        argv += ["--config-dir", str(config_dir.expanduser().resolve())]
+    argv += ["watch", task_id, "--pane-child"]
+    if json_output:
+        argv.append("--json")
+    command = ["tmux", "split-window", "-h"]
+    pane = environ.get("TMUX_PANE")
+    if pane:
+        command += ["-t", pane]
+    for name in ("DG_STATE_DIR", "DG_CONFIG_DIR"):
+        value = environ.get(name)
+        if value:
+            command += ["-e", f"{name}={Path(value).expanduser().resolve()}"]
+    try:
+        subprocess.run(
+            [*command, *argv],
+            check=True,
+            timeout=PANE_TIMEOUT_S,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return refused
+    return None
+
+
+def watch_lost(store: Store, task: Task) -> bool:
+    """Whether the task's thread is provably lost here, without status's writes or cleanup."""
+    if task.status in TERMINAL or not provably_dead(task.supervisor):
+        return False
+    latest = store.latest(task.thread_id)
+    return latest.supervisor is None or provably_dead(latest.supervisor)
 
 
 def delivered(task: Task) -> Task:
@@ -1122,7 +1229,13 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
 
 
 async def send(
-    task_id: str, text: str, mode: SendMode, *, owner: Owner | None, services: Services
+    task_id: str,
+    text: str,
+    mode: SendMode,
+    *,
+    owner: Owner | None,
+    services: Services,
+    output_schema: Mapping[str, object] | None = None,
 ) -> Sent | Task | Refusal:
     """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
     store, config = services.store, services.config
@@ -1136,8 +1249,21 @@ async def send(
     if owner is not None and owner_key(owner) != owner_key(thread.owner) and upgrade is None:
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
     if owner is not None and owner_key(owner) != owner_key(thread.owner):
-        return await asyncio.to_thread(adopt_and_send, task, thread, text, mode, owner, services)
+        return await asyncio.to_thread(
+            adopt_and_send, task, thread, text, mode, owner, services, output_schema
+        )
     task = settle_lost(store, task)
+    if output_schema is not None:
+        text = (
+            text
+            + SEPARATOR
+            + render(
+                PromptKey.OUTPUT_SCHEMA,
+                audience_harness=thread.target.harness,
+                prompts_dir=config.prompts_dir,
+                schema=json.dumps(output_schema, indent=2),
+            )
+        )
     if owner is not None:
         text = render_brief(
             "general",
@@ -1150,7 +1276,7 @@ async def send(
     reply = await ask(
         store,
         task,
-        SendRequest(text=text, mode=mode),
+        SendRequest(text=text, mode=mode, schema=output_schema),
         resume=upgrade,
         upgrade=lambda: upgrade,
     )
@@ -1158,7 +1284,13 @@ async def send(
 
 
 def adopt_and_send(
-    task: Task, thread: Thread, text: str, mode: SendMode, owner: Owner, services: Services
+    task: Task,
+    thread: Thread,
+    text: str,
+    mode: SendMode,
+    owner: Owner,
+    services: Services,
+    output_schema: Mapping[str, object] | None = None,
 ) -> Sent | Task | Refusal:
     store = services.store
     root = root_owner(store, owner)
@@ -1166,7 +1298,9 @@ def adopt_and_send(
         adopted = adopt_locked(store, thread, owner, services.config.limits)
         if isinstance(adopted, Refusal):
             return adopted
-        return asyncio.run(send(task.id, text, mode, owner=owner, services=services))
+        return asyncio.run(
+            send(task.id, text, mode, owner=owner, services=services, output_schema=output_schema)
+        )
 
 
 def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal:

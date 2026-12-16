@@ -104,6 +104,18 @@ def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     assert len(world.store.tasks().tasks) == 2
 
 
+def test_wait_fields_without_a_structured_result_prints_only_the_pointer(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say plain")
+    world.settled(task_id)
+    waited = owner.dg("wait", task_id, "--fields", "score", json_output=False)
+    assert waited.code == 0, waited
+    assert "score=" not in waited.stdout
+    assert f"dg status {task_id}" in waited.stdout
+    enveloped = owner.dg("wait", task_id, "--fields", "score")
+    assert enveloped.json["tasks"][0]["fields"] is None
+
+
 @pytest.mark.slow
 def test_reducer_waits_for_settled_inputs_and_writes_manifest(world: World) -> None:
     import json

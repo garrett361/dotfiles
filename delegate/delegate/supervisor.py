@@ -95,6 +95,7 @@ from delegate.types import (
     HarnessFailed,
     Refusal,
     Reply,
+    Send,
     TaskId,
     ThreadId,
     TurnEnded,
@@ -150,6 +151,15 @@ def response(answer: Sent | Task | Refusal) -> Response:
             return Response(refusal=answer)
         case _:
             assert_never(answer)
+
+
+def sent_command(item: Input) -> SendCmd | None:
+    """The send this input carries, including a steer that failed and was re-queued."""
+    if isinstance(item, SendCmd):
+        return item
+    if isinstance(item, EffectFailed) and isinstance(item.effect, Steer):
+        return item.effect.send
+    return None
 
 
 def daemons(deps: Deps) -> Callable[[Sequence[str]], bool]:
@@ -428,6 +438,12 @@ class Shell:
             pending.symlink_to(self.store.scratch(task_id).resolve(), target_is_directory=True)
             os.replace(pending, alias)
 
+    def use_schema(self, task_id: TaskId, schema: Mapping[str, object] | None) -> None:
+        if schema is None:
+            return
+        self.store.set_schema(task_id, schema)
+        self.has_schema = True
+
     def check(self, task_id: TaskId, text: str | None) -> None:
         """Validate a schema task's last message and feed step() the verdict."""
         value, problem = check_output(self.store.schema(task_id) or {}, text)
@@ -462,12 +478,15 @@ class Shell:
                 ):
                     await self.close()
                     await self.open(state.task.id)
+                if isinstance(item, SendCmd):
+                    self.use_schema(state.task.id, item.schema)
                 await self.session().prompt(text, self.store.schema(state.task.id))
             case Steer(send=send):
                 steering = self.session().steering
                 if steering is None:
                     raise HarnessError("protocol")
                 await steering.steer(send.text)
+                self.use_schema(state.task.id, send.schema)
             case Interrupt():
                 await self.session().interrupt()
             case Respond(reply=reply):
@@ -481,6 +500,13 @@ class Shell:
             case Push(task=task):
                 await self.push(task)
             case AnswerCaller(call=call, answer=answer):
+                source = sent_command(item)
+                if isinstance(answer, Sent) and source is not None:
+                    self.store.append_event(
+                        self.thread.id,
+                        Send(text=source.text, delivery=answer.delivery),
+                        answer.task_id,
+                    )
                 self.answer(call, response(answer))
             case Notify(calls=calls, task=task):
                 delivered = [self.answer(call, Response(task=task)) for call in calls]
@@ -625,7 +651,10 @@ class Shell:
                 if isinstance(item, EffectFailed) and isinstance(item.effect, Steer)
                 else item
             )
-            self.store.follow_up(task, source.text if isinstance(source, SendCmd) else "")
+            schema = source.schema if isinstance(source, SendCmd) else None
+            self.store.follow_up(task, source.text if isinstance(source, SendCmd) else "", schema)
+            if task.id == self.task_id and schema is not None:
+                self.has_schema = True
         elif self.store.task(task.id).thread_id == task.thread_id:
             self.store.save(task)
         else:
@@ -655,8 +684,12 @@ class Shell:
             budget_bytes=self.thread.limits.result_budget_bytes,
             audience_harness=owner.harness,
             prompts_dir=self.deps.config.prompts_dir,
+            waiting=self.waiting_on,
         )
         await harness.orchestrator.push(owner, text)
+
+    def waiting_on(self, task: Task) -> tuple[Task, ...]:
+        return self.store.delegated_running(task.thread_id)
 
     async def push_batch(self, task: Task) -> None:
         owner = self.thread.owner
@@ -714,10 +747,15 @@ class Shell:
         call = CallId(str(next(self.ids)))
         item: Input
         match request:
-            case SendRequest(text=text, mode=mode):
+            case SendRequest(text=text, mode=mode, schema=schema):
                 new_task_id = self.store.unused_task_id()
                 item = SendCmd(
-                    call=call, text=text, mode=mode, new_task_id=new_task_id, now=self.deps.clock()
+                    call=call,
+                    text=text,
+                    mode=mode,
+                    new_task_id=new_task_id,
+                    now=self.deps.clock(),
+                    schema=schema,
                 )
             case ReplyRequest():
                 reply = self.reply(request, peer)

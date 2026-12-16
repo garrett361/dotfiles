@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
+LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
 CONTROL_VERSION = 3
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
@@ -42,6 +43,7 @@ class SendRequest:
     op: Literal["send"] = "send"
     text: str
     mode: SendMode
+    schema: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -149,6 +151,26 @@ def socket_path(
     return runtime_dir(environ) / f"{digest}-{thread_id}.sock"
 
 
+def socket_limit() -> int:
+    return 104 if sys.platform == "darwin" else 108
+
+
+def runtime_refusal(state_root: Path, environ: Mapping[str, str] | None = None) -> Refusal | None:
+    """A refusal when the longest control socket path under the runtime folder cannot bind."""
+    path = socket_path(state_root, LONGEST_THREAD_ID, environ)
+    length = len(os.fsencode(path))
+    limit = socket_limit()
+    if length < limit:
+        return None
+    fields = {
+        "length": str(length),
+        "limit": str(limit),
+        "runtime_dir": str(runtime_dir(environ)),
+        "folder": str(RUNTIME_ROOT / f"dg-{os.getuid()}"),
+    }
+    return Refusal(kind="runtime_path", fields=fields)
+
+
 def prepare(path: Path) -> None:
     """Make the socket's folder owner-only and ours, refusing a symlink or another user's."""
     folder = path.parent
@@ -182,7 +204,7 @@ def encode(record: Request | Response) -> bytes:
     if isinstance(record, Response):
         data = response_adapter().dump_json(record, exclude_none=True)
     else:
-        data = request_adapter().dump_json(record)
+        data = request_adapter().dump_json(record, exclude_none=True)
     prefix = f'{{"protocol_version":{CONTROL_VERSION}'.encode()
     return prefix + (b"," + data[1:] if data != b"{}" else b"}") + b"\n"
 

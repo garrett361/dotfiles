@@ -15,13 +15,32 @@ class PromptKey(StrEnum):
     SKILLS = "skills"
     SETUP = "setup"
     STALL = "stall"
+    STALL_WAITING = "stall_waiting"
+    STALL_WAITING_TASK = "stall_waiting_task"
     SILENT = "silent"
     ACTIVITY = "activity"
+    ACTIVITY_NONE = "activity_none"
+    WATCH_HEADER = "watch_header"
+    WATCH_TURN_STARTED = "watch_turn_started"
+    WATCH_TURN_ENDED = "watch_turn_ended"
+    WATCH_TOOL = "watch_tool"
+    WATCH_MESSAGE = "watch_message"
+    WATCH_STEER = "watch_steer"
+    WATCH_FOLLOWUP = "watch_followup"
+    WATCH_QUESTION = "watch_question"
+    WATCH_APPROVAL = "watch_approval"
+    WATCH_FAILED = "watch_failed"
+    WATCH_FINAL = "watch_final"
+    WATCH_LOST = "watch_lost"
+    WATCH_UNKNOWN = "watch_unknown"
+    WATCH_ELLIPSIS = "watch_ellipsis"
+    WATCH_HOLD = "watch_hold"
     SENT_BY = "sent_by"
     ROLE = "role"
     RESULT = "result"
     RESULT_POINTER = "result_pointer"
     RESULT_HEADER = "result_header"
+    RESULT_EMPTY = "result_empty"
     STRAY_SESSION = "stray_session"
     QUESTION = "question"
     APPROVAL = "approval"
@@ -67,6 +86,7 @@ Command = Literal[
     "models",
     "delegate",
     "status",
+    "watch",
     "wait",
     "send",
     "route",
@@ -135,14 +155,33 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.BACKGROUND_COMPLETED: frozenset({"exit", "command", "output"}),
     PromptKey.SKILLS: frozenset({"source", "destinations", "settings", "action"}),
     PromptKey.SETUP: frozenset(),
-    PromptKey.STALL: frozenset({"task_id", "duration"}),
+    PromptKey.STALL: frozenset({"task_id", "duration", "waiting"}),
+    PromptKey.STALL_WAITING: frozenset({"tasks"}),
+    PromptKey.STALL_WAITING_TASK: frozenset({"task_id", "age"}),
     PromptKey.SILENT: frozenset({"duration"}),
     PromptKey.ACTIVITY: frozenset({"text", "age"}),
+    PromptKey.ACTIVITY_NONE: frozenset(),
+    PromptKey.WATCH_HEADER: frozenset({"task_id", "target", "harness"}),
+    PromptKey.WATCH_TURN_STARTED: frozenset({"time"}),
+    PromptKey.WATCH_TURN_ENDED: frozenset({"time", "outcome"}),
+    PromptKey.WATCH_TOOL: frozenset({"time", "name", "summary"}),
+    PromptKey.WATCH_MESSAGE: frozenset({"time", "text"}),
+    PromptKey.WATCH_STEER: frozenset({"time", "text"}),
+    PromptKey.WATCH_FOLLOWUP: frozenset({"time", "text"}),
+    PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
+    PromptKey.WATCH_APPROVAL: frozenset({"time", "action", "detail"}),
+    PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
+    PromptKey.WATCH_FINAL: frozenset({"status", "next"}),
+    PromptKey.WATCH_LOST: frozenset({"next"}),
+    PromptKey.WATCH_UNKNOWN: frozenset(),
+    PromptKey.WATCH_ELLIPSIS: frozenset(),
+    PromptKey.WATCH_HOLD: frozenset(),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.RESULT_HEADER: RESULT_FIELDS,
+    PromptKey.RESULT_EMPTY: RESULT_FIELDS | {"activity"},
     PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
