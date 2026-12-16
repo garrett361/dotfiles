@@ -73,5 +73,18 @@
       "SLURM GPU cluster. The login node 'prime' is shared and only runs light commands (git, editing, squeue). All heavy work runs on compute nodes in the user's own SLURM jobs via 'srun --jobid=<id> --overlap'.",
       "Each git worktree under ~/github/<org>/<repo>-<branch> has its own .venv; scratch output goes to ~/tmp."
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "dg hook claude pre-tool-use"
+          }
+        ]
+      }
+    ]
   }
 }
