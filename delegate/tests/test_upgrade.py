@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -34,6 +35,8 @@ from delegate.store import Store, is_running, proc_ref
 from delegate.types import ProcRef, Question, Refusal, RequestId, TaskId
 
 OLD_BUILD = "0" * 12
+STOP_S = 5.0
+OldSupervisor = Callable[[World, str], subprocess.Popen]
 OLD_SUPERVISOR = """import os, socket, sys
 path = sys.argv[1]
 try:
@@ -66,20 +69,36 @@ def stale_supervisor(world: World, task_id: str) -> ProcRef:
     return old
 
 
-def old_protocol_supervisor(world: World, task_id: str) -> subprocess.Popen:
+@pytest.fixture
+def old_protocol_supervisor(world: World) -> Iterator[OldSupervisor]:
     """Replace the thread's supervisor with a server that answers like an older build."""
-    task = world.task(task_id)
-    old = task.supervisor
-    assert old is not None
-    os.kill(old.pid, signal.SIGTERM)
-    world.until(lambda: not is_running(old))
-    path = socket_path(world.store.root, task.thread_id, world.env)
-    server = subprocess.Popen(
-        [sys.executable, "-c", OLD_SUPERVISOR, str(path)], start_new_session=True
-    )
-    world.until(lambda: path.exists())
-    world.store.save(replace(task, supervisor=proc_ref(server.pid)))
-    return server
+    servers: list[subprocess.Popen] = []
+
+    def start(world: World, task_id: str) -> subprocess.Popen:
+        task = world.task(task_id)
+        old = task.supervisor
+        assert old is not None
+        os.kill(old.pid, signal.SIGTERM)
+        world.until(lambda: not is_running(old))
+        path = socket_path(world.store.root, task.thread_id, world.env)
+        server = subprocess.Popen(
+            [sys.executable, "-c", OLD_SUPERVISOR, str(path)], start_new_session=True
+        )
+        servers.append(server)
+        world.until(lambda: path.exists())
+        world.store.save(replace(task, supervisor=proc_ref(server.pid)))
+        return server
+
+    yield start
+
+    for server in servers:
+        if server.poll() is None:
+            server.terminate()
+            try:
+                server.wait(timeout=STOP_S)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=STOP_S)
 
 
 def test_stale_on_protocol_build_or_unknown() -> None:
@@ -237,7 +256,7 @@ def test_two_callers_upgrading_one_thread_start_one_supervisor(
 
 
 def test_wait_polls_an_old_protocol_task_and_collects_after_settle(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -268,7 +287,7 @@ def test_wait_polls_an_old_protocol_task_and_collects_after_settle(
 
 
 def test_wait_returns_a_waiting_task_from_the_record(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator()
@@ -291,7 +310,7 @@ def test_wait_returns_a_waiting_task_from_the_record(
 
 
 def test_cancel_stops_an_old_protocol_supervisor(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator()
@@ -310,7 +329,9 @@ def test_cancel_stops_an_old_protocol_supervisor(
     world.until(lambda: server.poll() is not None)
 
 
-def test_answer_on_an_old_protocol_task_is_refused_with_the_new_wording(world: World) -> None:
+def test_answer_on_an_old_protocol_task_is_refused_with_the_new_wording(
+    world: World, old_protocol_supervisor: OldSupervisor
+) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@ask pick one | yes | no")
     world.until(lambda: world.task(task_id).status == "waiting")
@@ -322,7 +343,7 @@ def test_answer_on_an_old_protocol_task_is_refused_with_the_new_wording(world: W
 
 
 def test_wait_collects_a_settled_task_from_an_unresumable_old_protocol_thread(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -349,7 +370,7 @@ def test_wait_collects_a_settled_task_from_an_unresumable_old_protocol_thread(
 
 
 def test_wait_consumes_a_settled_result_behind_a_running_followup_once(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -384,7 +405,7 @@ def test_wait_consumes_a_settled_result_behind_a_running_followup_once(
 
 
 def test_racing_waits_consume_a_settled_result_once(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from test_upgrade_process import finished
 
@@ -410,7 +431,7 @@ def test_racing_waits_consume_a_settled_result_once(
 
 
 def test_a_replacement_supervisor_never_redelivers_a_consumed_result(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -536,7 +557,7 @@ def test_a_running_task_on_a_thread_that_cannot_resume_keeps_working(
 
 
 def test_wait_collects_a_settled_task_on_an_ended_thread(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -556,7 +577,7 @@ def test_wait_collects_a_settled_task_on_an_ended_thread(
 
 
 def test_wait_replaces_a_supervisor_that_answers_another_protocol(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -582,7 +603,9 @@ def test_wait_replaces_a_supervisor_that_answers_another_protocol(
     assert latest.supervisor.pid != server.pid
 
 
-def same_build_refuser(world: World, task_id: str) -> tuple[subprocess.Popen, ProcRef]:
+def same_build_refuser(
+    world: World, task_id: str, old_protocol_supervisor: OldSupervisor
+) -> tuple[subprocess.Popen, ProcRef]:
     """A stale supervisor whose sidecar claims the current build, so only contact exposes it."""
     server = old_protocol_supervisor(world, task_id)
     refuser = world.task(task_id).supervisor
@@ -604,13 +627,13 @@ def lagging_upgrader(world: World, task_id: str, refuser: ProcRef) -> Upgrader:
 
 
 def test_a_losing_upgrade_racer_retries_the_winners_replacement(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator()
     task_id = owner.delegate("@say done")
     world.settled(task_id)
-    server, refuser = same_build_refuser(world, task_id)
+    server, refuser = same_build_refuser(world, task_id, old_protocol_supervisor)
 
     async def scenario() -> Response | Refusal:
         return await ask(
@@ -630,13 +653,13 @@ def test_a_losing_upgrade_racer_retries_the_winners_replacement(
 
 
 def test_a_losing_wait_racer_collects_through_the_winners_replacement(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, old_protocol_supervisor: OldSupervisor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     task_id = owner.delegate("@say done")
     world.settled(task_id)
-    server, refuser = same_build_refuser(world, task_id)
+    server, refuser = same_build_refuser(world, task_id, old_protocol_supervisor)
 
     async def scenario() -> Task:
         return await asyncio.wait_for(
