@@ -52,7 +52,14 @@ from delegate.harnesses.base import (
 )
 from delegate.machine import Sent, lost, new_task, unseen
 from delegate.model import TERMINAL, Owner, Role, Task, Thread, WatchItem
-from delegate.modes import resolve_interaction_mode, resolve_runtime_mode, runtime_ceiling
+from delegate.modes import (
+    permission_bound,
+    resolve_interaction_mode,
+    resolve_permissions,
+    resolve_plan,
+    resolve_runtime_mode,
+    runtime_ceiling,
+)
 from delegate.owner import SUPERVISE, info
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
@@ -72,14 +79,18 @@ from delegate.store import (
 )
 from delegate.types import (
     Approval,
+    BoundBy,
     Effort,
     InteractionMode,
+    Permissions,
     ProcRef,
     Question,
     Refusal,
     RequestId,
     RuntimeMode,
+    SendDelivery,
     SendMode,
+    SteeringAvailability,
     TaskId,
     ThreadId,
 )
@@ -110,6 +121,9 @@ class DelegateRequest:
     harness: str | None = None
     model: str | None = None
     role: Role = "general"
+    permissions: Permissions | None = None
+    plan: bool = False
+    deadline_s: float | None = None
     mode: RuntimeMode | None = None
     interaction_mode: InteractionMode | None = None
     effort: Effort | None = None
@@ -120,6 +134,19 @@ class DelegateRequest:
     group: str | None = None
     timeout_s: float | None = None
     after: tuple[TaskId, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TargetPolicy:
+    ceiling: Permissions
+    bound_by: BoundBy
+    supported: tuple[Permissions, ...]
+    effective: Permissions | None
+    plan: bool
+    can_plan: bool
+    can_steer: SteeringAvailability
+    can_resume: bool
+    refusal: Refusal | None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -371,6 +398,48 @@ def parent_modes(
         return None, "default"
     runtime, interaction = harness.orchestrator.modes(proc, owner.session)
     return runtime, interaction or "default"
+
+
+def validate_send(delivery: SendDelivery, schema: Mapping[str, object] | None) -> Refusal | None:
+    if delivery == "steer" and schema is not None:
+        detail = render(PromptKey.STEER_SCHEMA, audience_harness=None, prompts_dir=None)
+        return Refusal(kind="bad_arguments", fields={"detail": detail})
+    return None
+
+
+def wait_seconds(timeout_ms: float | None = None) -> float | Refusal:
+    if timeout_ms is None:
+        return 30.0
+    if not 1 <= timeout_ms <= 45000:
+        detail = render(PromptKey.WAIT_RANGE, audience_harness=None, prompts_dir=None)
+        return Refusal(kind="bad_arguments", fields={"detail": detail})
+    return timeout_ms / 1000
+
+
+def target_policy(
+    request: DelegateRequest,
+    target: Target,
+    parent: tuple[Permissions | None, bool],
+    limits: Limits,
+    caps: WorkerCapabilities,
+) -> TargetPolicy:
+    ceiling, bound_by = permission_bound(
+        parent[0], limits.default_runtime_mode, limits.max_mode, target.mode
+    )
+    effective = resolve_permissions(request.permissions, ceiling, bound_by, caps.modes)
+    plan = resolve_plan(request.plan, parent[1], caps.can_plan, target.name)
+    refusal = effective if isinstance(effective, Refusal) else plan
+    return TargetPolicy(
+        ceiling=ceiling,
+        bound_by=bound_by,
+        supported=caps.modes,
+        effective=None if isinstance(effective, Refusal) else effective,
+        plan=request.plan or parent[1],
+        can_plan=caps.can_plan,
+        can_steer=caps.can_steer,
+        can_resume=caps.can_resume,
+        refusal=refusal if isinstance(refusal, Refusal) else None,
+    )
 
 
 def resolve_modes(

@@ -15,9 +15,9 @@ from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from delegate.machine import Sent
+from delegate.machine import Sent, V4Sent
 from delegate.model import Task, Thread
-from delegate.types import Refusal, RequestId, SendMode, TaskId, ThreadId
+from delegate.types import Refusal, RequestId, SendDelivery, SendMode, TaskId, ThreadId
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
@@ -27,6 +27,7 @@ RUNTIME_ROOT = Path("/tmp")
 LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
 CONTROL_VERSION = 3
+V4_CONTROL_VERSION = 4
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
@@ -113,6 +114,45 @@ class Response:
     __pydantic_config__ = FORBID
 
     sent: Sent | None = None
+    task: Task | None = None
+    refusal: Refusal | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class V4SendRequest:
+    __pydantic_config__ = FORBID
+
+    op: Literal["send"] = "send"
+    task_id: TaskId
+    delivery: SendDelivery
+    text: str
+    schema: Mapping[str, object] | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class V4CancelRequest:
+    __pydantic_config__ = FORBID
+
+    op: Literal["cancel"] = "cancel"
+    task_id: TaskId
+
+
+V4Request = (
+    V4SendRequest
+    | ReplyRequest
+    | V4CancelRequest
+    | WaitRequest
+    | CloseRequest
+    | ReownRequest
+    | WatchRequest
+)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class V4Response:
+    __pydantic_config__ = FORBID
+
+    sent: V4Sent | None = None
     task: Task | None = None
     refusal: Refusal | None = None
 

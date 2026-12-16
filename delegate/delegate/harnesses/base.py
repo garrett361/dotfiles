@@ -18,12 +18,14 @@ from delegate.routes.base import RouteEnv
 from delegate.types import (
     Effort,
     Event,
+    HarnessError,
     InteractionMode,
     LoginState,
     NativeSessionId,
     PlanWindow,
     Reply,
     RuntimeMode,
+    SteeringAvailability,
 )
 from delegate.usage import Price
 
@@ -47,6 +49,7 @@ class WorkerCapabilities:
     can_resume: bool
     modes: tuple[RuntimeMode, ...]
     can_plan: bool
+    can_steer: SteeringAvailability = "no"
     approval_modes: tuple[RuntimeMode, ...] = ("approval-required", "auto-accept-edits", "auto")
 
 
@@ -91,6 +94,9 @@ class SessionSpec:
 
 
 class Steering(ABC):
+    async def steer_turn(self, turn_id: str, text: str) -> None:
+        raise HarnessError("steer_rejected")
+
     @abstractmethod
     async def steer(self, text: str) -> None:
         """Join the running turn, raising HarnessError(steer_rejected) if it no longer takes one."""

@@ -91,6 +91,9 @@ class Recorder:
             "failure_kind": task.failure,
         }
 
+    def record_brief(self, task_id: TaskId, chars: int) -> None:
+        pass
+
     def event(
         self,
         item: object,

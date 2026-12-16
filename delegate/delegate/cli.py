@@ -150,6 +150,10 @@ def stats_since(value: str) -> object:
         raise BadArguments(f"--since={value}; accepted=YYYY-MM-DD; next=dg stats --help") from error
 
 
+def add_output_options(parser: argparse.ArgumentParser, command: Command) -> None:
+    parser.add_argument("--json", action="store_true")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = Parser(prog=PROG)
     parser.add_argument("--config-dir", type=Path)
@@ -161,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
             description=help_text(command),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
-        sub.add_argument("--json", action="store_true")
+        add_output_options(sub, command)
         return sub
 
     skills = add("skills")
@@ -2231,10 +2235,16 @@ def emit(outcome: Outcome, as_json: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    return dispatch(list(sys.argv[1:] if argv is None else argv))
+
+
+def shape_output(command: Command, outcome: Outcome, *, as_json: bool) -> Outcome:
+    return outcome
+
+
+def dispatch(args_list: list[str]) -> int:
     from delegate.store import UnsupportedVersion
 
-    args_list = sys.argv[1:] if argv is None else argv
-    args_list = list(args_list)
     for index in range(len(args_list) - 2, -1, -1):
         value = args_list[index + 1]
         if args_list[index] == "--messages" and value.startswith("-") and value[1:2].isdigit():
@@ -2287,7 +2297,7 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(result, Refusal):
         wake = result.kind == "running_limit" and wakes(ctx, agent_owner(ctx))
         return emit(error_outcome(result, ctx.config.prompts_dir, None, wake=wake), as_json)
-    code = emit(result, as_json)
+    code = emit(shape_output(args.command, result, as_json=as_json), as_json)
     if (
         args.command == "watch"
         and getattr(args, "pane_child", False)

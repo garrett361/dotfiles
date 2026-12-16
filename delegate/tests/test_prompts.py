@@ -9,7 +9,7 @@ from delegate.config import ConfigIssue
 from delegate.machine import new_task
 from delegate.model import Role, Task
 from delegate.prompts import render as render_module
-from delegate.prompts.keys import COMMANDS, FIELDS, Command, PromptKey, template_fields
+from delegate.prompts.keys import COMMANDS, FIELDS, Command, Migration, PromptKey, template_fields
 from delegate.prompts.render import (
     PROMPTS,
     ErrorText,
@@ -364,3 +364,10 @@ def test_a_stalled_task_without_delegated_work_keeps_the_plain_notice(
     )
     assert "has been silent 1m. The worker is still running." in text
     assert "waiting on" not in text
+
+
+@pytest.mark.parametrize("key", get_args(Migration))
+def test_migration_names_the_retired_input(key: Migration) -> None:
+    scoped = key.startswith(("delegate_", "send_", "wait_", "launch_", "thread_"))
+    retired = key.split("_")[-1] if scoped else key
+    assert retired in render_module.render_migration(key)

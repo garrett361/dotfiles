@@ -67,6 +67,8 @@ class PromptKey(StrEnum):
     USAGE_FLAGS = "usage_flags"
     TASK_USAGE = "task_usage"
     PLAN_CAPTURED = "plan_captured"
+    STEER_SCHEMA = "steer_schema"
+    WAIT_RANGE = "wait_range"
     TOOL_ERROR = "tool_error"
     TOOL_WAIT_ADVICE = "tool_wait_advice"
     MODELS_UNLISTED = "models_unlisted"
@@ -108,10 +110,34 @@ Command = Literal[
 ]
 COMMANDS: tuple[Command, ...] = get_args(Command)
 
+Migration = Literal[
+    "delegate_mode",
+    "delegate_wait",
+    "delegate_timeout",
+    "send_mode",
+    "wait_any",
+    "runtimeMode",
+    "interactionMode",
+    "launch_mode",
+    "taskTimeoutMs",
+    "timeoutMs",
+    "thread_send_mode",
+    "any",
+    "auto",
+    "restart",
+    "inherit",
+    "mode",
+    "ignore_mode_ceiling",
+    "mode_limit",
+    "max_mode",
+    "default_runtime_mode",
+]
+
 Tool = Literal[
     "delegate_task",
     "task_status",
     "task_cancel",
+    "thread_close",
     "thread_send",
     "wait",
     "answer",
@@ -120,8 +146,10 @@ Tool = Literal[
     "usage",
     "models",
 ]
-TOOLS: tuple[Tool, ...] = get_args(Tool)
+TOOLS: tuple[Tool, ...] = tuple(tool for tool in get_args(Tool) if tool != "thread_close")
 TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
+    "steer_unsupported",
+    "steer_rejected",
     "no_request",
     "send_blocked",
     "request_required",
@@ -210,6 +238,8 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
     PromptKey.PLAN_CAPTURED: frozenset(),
+    PromptKey.STEER_SCHEMA: frozenset(),
+    PromptKey.WAIT_RANGE: frozenset(),
     PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
     PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
@@ -274,6 +304,7 @@ def template_fields() -> dict[str, frozenset[str]]:
     found["errors/mode_refused.interaction"] = ERROR_FIELDS["mode_refused"]
     found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
     found |= {help_template(command): frozenset() for command in COMMANDS}
-    found |= {tool_template(tool): frozenset() for tool in TOOLS}
+    found |= {f"migration/{key}": frozenset() for key in get_args(Migration)}
+    found |= {tool_template(tool): frozenset() for tool in get_args(Tool)}
     found |= {tool_error_template(kind): ERROR_FIELDS[kind] for kind in TOOL_ERROR_KINDS}
     return found

@@ -1,0 +1,1 @@
+dg send --help

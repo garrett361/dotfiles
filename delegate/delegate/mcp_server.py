@@ -61,10 +61,10 @@ from delegate.types import (
     Effort,
     InteractionMode,
     Question,
+    RecordedSendOutcome,
     Refusal,
     RequestId,
     RuntimeMode,
-    SendDelivery,
     SendMode,
     TaskId,
 )
@@ -129,7 +129,7 @@ class CancelResult(TypedDict):
 
 class SendResult(TypedDict):
     taskId: str
-    delivery: SendDelivery | None
+    delivery: RecordedSendOutcome | None
     status: Status | None
     next: str | None
 
@@ -693,12 +693,24 @@ class Tools:
         return ModelsResult(models=tuple(found))
 
 
+def shape_tool_result(
+    name: str, result: CallToolResult | InputRequiredResult
+) -> CallToolResult | InputRequiredResult:
+    return result
+
+
 class Server(MCPServer):
     refresh: Callable[[], None] | None = None
 
     @override
     @version_errors
     async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        result = await self.dispatch_tool(name, arguments, context)
+        return shape_tool_result(name, result)
+
+    async def dispatch_tool(
         self, name: str, arguments: dict[str, Any], context: Context | None = None
     ) -> CallToolResult | InputRequiredResult:
         from jsonschema import Draft202012Validator

@@ -4,7 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, NewType, get_args
 
-RuntimeMode = Literal["approval-required", "auto-accept-edits", "auto", "full-access"]
+Permissions = Literal["approval-required", "auto-accept-edits", "auto", "full-access"]
+RuntimeMode = Permissions
+BoundBy = Literal["orchestrator", "max_permissions", "pinned"]
+SteeringAvailability = Literal["yes", "no", "session"]
 InteractionMode = Literal["default", "plan"]
 Effort = str | int
 RUNTIME_MODES: tuple[RuntimeMode, ...] = get_args(RuntimeMode)
@@ -17,13 +20,15 @@ RequestId = NewType("RequestId", str)
 CallId = NewType("CallId", str)
 
 SendMode = Literal["auto", "queue", "steer", "restart"]
-SendDelivery = Literal["started", "queued", "steered", "restarted"]
+SendDelivery = Literal["queue", "steer"]
+SendOutcome = Literal["started", "queued", "steered"]
+RecordedSendOutcome = Literal["started", "queued", "steered", "restarted"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Send:
     text: str
-    delivery: SendDelivery
+    delivery: RecordedSendOutcome
 
 
 FailureKind = Literal[
@@ -48,6 +53,11 @@ ErrorKind = Literal[
     "depth_limit",
     "budget_exceeded",
     "budget_unpriced",
+    "permissions_refused",
+    "permissions_unsupported",
+    "plan_unsupported",
+    "steer_unsupported",
+    "steer_rejected",
     "mode_refused",
     "mode_unsupported",
     "effort_unsupported",
@@ -94,6 +104,11 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "depth_limit": frozenset({"depth", "max_depth"}),
     "budget_exceeded": frozenset({"spent", "limit"}),
     "budget_unpriced": frozenset({"model", "limit"}),
+    "permissions_refused": frozenset({"permissions", "ceiling", "bound_by"}),
+    "permissions_unsupported": frozenset({"permissions", "supported"}),
+    "plan_unsupported": frozenset({"target"}),
+    "steer_unsupported": frozenset({"task_id"}),
+    "steer_rejected": frozenset({"task_id"}),
     "mode_refused": frozenset({"axis", "mode", "limit", "cause"}),
     "mode_unsupported": frozenset({"mode", "supported"}),
     "effort_unsupported": frozenset({"effort", "target", "accepted"}),

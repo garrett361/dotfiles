@@ -13,6 +13,7 @@ from delegate.model import TERMINAL, Role, Task
 from delegate.prompts.keys import (
     TOOL_ERROR_KINDS,
     Command,
+    Migration,
     PromptKey,
     Tool,
     error_template,
@@ -133,6 +134,12 @@ def render_issue(
     )
 
 
+def render_migration(
+    key: Migration, *, audience_harness: str | None = None, prompts_dir: Path | None = None
+) -> str:
+    return fill(f"migration/{key}", {}, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+
 def render_guide() -> str:
     return (PROMPTS / "help" / "guide.md").read_text().removesuffix("\n")
 
@@ -166,6 +173,8 @@ def render_tool_error(
         if kind == "running_limit" and wake
         else "wait"
         if kind == "running_limit"
+        else "thread_send"
+        if kind in ("steer_unsupported", "steer_rejected")
         else "delegate_task"
         if kind in ("thread_ended", "unresumable")
         else "capabilities",

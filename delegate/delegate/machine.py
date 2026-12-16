@@ -6,6 +6,7 @@ from typing import Literal, assert_never
 
 from delegate.model import TERMINAL, Failure, Role, Task, Thread
 from delegate.types import (
+    FORBID,
     Answer,
     Approval,
     CallId,
@@ -15,10 +16,12 @@ from delegate.types import (
     HarnessFailed,
     Message,
     Question,
+    RecordedSendOutcome,
     Refusal,
     Reply,
     SendDelivery,
     SendMode,
+    SendOutcome,
     TaskId,
     ThreadId,
     ToolCall,
@@ -79,6 +82,38 @@ class Caps:
     completion_ready: bool = True
     resumable: bool = True
     reopens_per_task: bool = False
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class V4SendCmd:
+    call: CallId
+    task_id: TaskId
+    delivery: SendDelivery
+    text: str
+    now: float
+    new_task_id: TaskId | None = None
+    schema: Mapping[str, object] | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class V4CancelCmd:
+    call: CallId
+    task_id: TaskId
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class V4Steer:
+    send: V4SendCmd
+    turn_id: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class V4Sent:
+    __pydantic_config__ = FORBID
+
+    task_id: TaskId
+    delivery: SendDelivery
+    outcome: SendOutcome
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -228,7 +263,7 @@ class Push:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Sent:
-    delivery: SendDelivery
+    delivery: RecordedSendOutcome
     task_id: TaskId
 
 

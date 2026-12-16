@@ -481,6 +481,7 @@ class Shell:
                 if isinstance(item, SendCmd):
                     self.use_schema(state.task.id, item.schema)
                 await self.session().prompt(text, self.store.schema(state.task.id))
+                self.metrics.record_brief(state.task.id, len(text))
             case Steer(send=send):
                 steering = self.session().steering
                 if steering is None:
