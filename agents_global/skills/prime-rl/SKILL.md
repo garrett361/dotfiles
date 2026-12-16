@@ -1,6 +1,6 @@
 ---
 name: prime-rl
-description: Personal conventions for prime-rl work that the repo's own skills don't cover. Use when the user asks for end-to-end tests, A/B comparisons, parity checks, benchmarks, or any other measurement of a prime-rl change. Also use when reviewing a prime-rl PR or branch, or asked for an independent review of one. Also use when discussing or reviewing the RL system's design, resilience, or component responsibilities. Also use before pushing or posting anything to the public prime-rl repo.
+description: Personal conventions for prime-rl work that the repo's own skills don't cover. Use when the user asks for end-to-end tests, A/B comparisons, parity checks, benchmarks, or any other measurement of a prime-rl change. Also use when reviewing a prime-rl PR or branch, or asked for an independent review of one. Also use when discussing or reviewing the RL system's design, resilience, or component responsibilities. Also use before pushing or posting anything to the public prime-rl repo. Also use when building, validating or evaluating an RL or eval environment.
 ---
 
 # prime-rl conventions
@@ -26,3 +26,4 @@ description: Personal conventions for prime-rl work that the repo's own skills d
 - `invariants.md`: desired invariants with status. Cross-reference designs and PRs against it, and update statuses as code changes.
 - North Star docs stay short, high level and human readable: no internal model or run names, no links to private repos, artifacts or internal documents (only public prime-rl PRs), no hard-to-verify measurements, at least one summarizing ASCII diagram per design doc (not the invariants list), and if a doc passes 100 lines, discuss simplifying or splitting it before adding more.
 - `prs.md`: public prime-rl PRs relevant to the North Star, with their relation to it. Refresh states when reading and update notes as discussions conclude.
+- `environments.md`: principles for building an RL or eval environment. Read it when building, validating or evaluating one.
