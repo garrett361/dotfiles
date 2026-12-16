@@ -996,8 +996,7 @@ class CodexWorker(WorkerRole):
         except subprocess.TimeoutExpired:
             return "timeout"
         except OSError as error:
-            lines = [line.strip() for line in str(error).splitlines() if line.strip()]
-            return lines[0] if lines else type(error).__name__
+            return str(error) or type(error).__name__
         if run.returncode == 0:
             return None
         for stream in (run.stderr, run.stdout):
