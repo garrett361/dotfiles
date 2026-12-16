@@ -204,7 +204,7 @@ def encode(record: Request | Response) -> bytes:
     if isinstance(record, Response):
         data = response_adapter().dump_json(record, exclude_none=True)
     else:
-        data = request_adapter().dump_json(record)
+        data = request_adapter().dump_json(record, exclude_none=True)
     prefix = f'{{"protocol_version":{CONTROL_VERSION}'.encode()
     return prefix + (b"," + data[1:] if data != b"{}" else b"}") + b"\n"
 

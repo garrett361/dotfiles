@@ -15,7 +15,7 @@ import pytest
 from conftest import Orchestrator, Ran, World
 
 import delegate
-from delegate.control import CONTROL_VERSION, build_id
+from delegate.control import CONTROL_VERSION, SendRequest, build_id, encode
 from delegate.owner import lineage
 from delegate.store import is_running
 from delegate.types import ProcRef
@@ -35,6 +35,17 @@ sys.path.insert(0, project)
 os.environ["PYTHONPATH"] = project
 sys.argv = ["delegate", *args]
 runpy.run_module("delegate", run_name="__main__", alter_sys=True)
+"""
+PARSE_REQUEST = """
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from delegate.control import request_adapter
+
+record = json.loads(sys.argv[2])
+record.pop("protocol_version", None)
+request_adapter().validate_python(record)
 """
 REFUSED = (
     "                import os as _TestOs\n"
@@ -473,6 +484,20 @@ def test_previous_project_refuses_a_folder_without_the_package(
     monkeypatch.setenv(PREVIOUS_ENV, str(tmp_path))
     with pytest.raises(pytest.fail.Exception, match=r"delegate/__init__.py"):
         previous_project(tmp_path)
+
+
+@pytest.mark.slow
+def test_a_plain_send_request_parses_in_the_previous_build(world: World) -> None:
+    previous = previous_project(world.root)
+    line = encode(SendRequest(text="hello", mode="auto")).decode()
+    parsed = subprocess.run(
+        [sys.executable, "-c", PARSE_REQUEST, str(previous), line],
+        cwd=world.root,
+        capture_output=True,
+        text=True,
+        timeout=GIT_TIMEOUT_S,
+    )
+    assert parsed.returncode == 0, parsed.stderr
 
 
 @pytest.mark.slow
