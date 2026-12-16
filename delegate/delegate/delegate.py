@@ -492,7 +492,8 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     if problems:
         problem = render_issue(problems[0], audience_harness=None, prompts_dir=None)
         return Refusal(
-            kind="config_invalid", fields={"path": config_label(environ=environ), "problem": problem}
+            kind="config_invalid",
+            fields={"path": config_label(environ=environ), "problem": problem},
         )
     if not req.title.strip():
         return Refusal(kind="bad_arguments", fields={"detail": f"--title={req.title!r}"})
@@ -535,7 +536,8 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
             option_issues[0], audience_harness=None, prompts_dir=config.prompts_dir
         )
         return Refusal(
-            kind="config_invalid", fields={"path": config_label(environ=environ), "problem": problem}
+            kind="config_invalid",
+            fields={"path": config_label(environ=environ), "problem": problem},
         )
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
