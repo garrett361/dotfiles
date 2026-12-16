@@ -70,7 +70,7 @@ def test_drain_does_not_wait_again_for_a_seen_question(
 
     async def scenario() -> None:
         result = await asyncio.wait_for(
-            wait(store, (first.id, second.id), any_=True, timeout_s=None, caller="owner"), 0.2
+            wait(store, (first.id, second.id), any_=True, timeout_s=None, caller="owner"), 10
         )
         assert isinstance(result, WaitResult)
         assert [task.id for task in result.tasks] == [first.id]

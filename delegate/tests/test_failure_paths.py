@@ -771,6 +771,8 @@ def test_a_session_that_fails_to_reopen_reports_the_harness_error(
 @pytest.mark.slow
 @pytest.mark.linux
 def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
+    import contextlib
+
     import psutil
 
     world.configure("idle_close_s = 30")
@@ -782,7 +784,11 @@ def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
     process = psutil.Process(supervisor.pid)
 
     def zombies() -> int:
-        return sum(child.status() == psutil.STATUS_ZOMBIE for child in process.children())
+        count = 0
+        for child in process.children():
+            with contextlib.suppress(psutil.NoSuchProcess):
+                count += child.status() == psutil.STATUS_ZOMBIE
+        return count
 
     world.until(lambda: zombies() == 0, timeout_s=10)
     assert process.is_running() and process.status() != psutil.STATUS_ZOMBIE
