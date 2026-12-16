@@ -221,6 +221,8 @@ The four runtime modes are `approval-required`, `auto-accept-edits`, `auto`, and
 
 ## Development
 
+To keep your daily `dg` stable, use an editable install from the main checkout, develop in a separate worktree and merge into `main` only after the full gate passes.
+
 Run the fast check before every commit:
 
 ```sh
