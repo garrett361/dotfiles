@@ -1655,7 +1655,7 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             next_hint = route.next
         elif problems == ["sandbox"]:
             next_hint = render(
-                PromptKey.NEXT_DOCTOR_SANDBOX,
+                PromptKey.DOCTOR_SANDBOX_REMEDY,
                 audience_harness=None,
                 prompts_dir=prompts_dir,
                 target=name,
