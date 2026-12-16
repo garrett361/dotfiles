@@ -88,6 +88,7 @@ class NoteRequest:
 
     op: Literal["note"] = "note"
     text: str
+    note_id: str
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

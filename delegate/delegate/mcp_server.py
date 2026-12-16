@@ -227,7 +227,8 @@ def working_dir(cwd: str | None) -> Path:
 
 def note_visible(task: Task) -> bool:
     """Whether a delivery for task should carry its latest progress note."""
-    return task.status == "failed" or task.stall_at is not None or bool(task.pending)
+    stalled = task.stall_at is not None and task.last_event_at is not None
+    return task.status == "failed" or (task.status == "running" and stalled) or bool(task.pending)
 
 
 class Tools:

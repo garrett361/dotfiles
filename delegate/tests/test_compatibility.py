@@ -204,6 +204,7 @@ def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -
     from delegate.control import (
         CancelRequest,
         CloseRequest,
+        NoteRequest,
         ReownRequest,
         ReplyRequest,
         SendRequest,
@@ -225,6 +226,7 @@ def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -
         CloseRequest(),
         ReownRequest(thread=thread),
         WatchRequest(task_id=TaskId("1234")),
+        NoteRequest(text="note", note_id="a" * 32),
     ]
     for request in requests:
         raw = json.loads(encode(request))

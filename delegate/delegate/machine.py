@@ -125,6 +125,7 @@ class WatchCmd:
 class NoteCmd:
     call: CallId | None
     text: str
+    note_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -237,6 +238,7 @@ class Push:
 class AddNote:
     call: CallId | None
     text: str
+    note_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -475,11 +477,11 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             ), ()
         case _, EffectFailed() as failed:
             return effect_failed(state, failed, caps)
-        case _, NoteCmd(call=call, text=text):
+        case _, NoteCmd(call=call, text=text, note_id=note_id):
             if state.task.status in TERMINAL:
                 fields = {"task_id": state.task.id}
                 return state, answer(call, Refusal(kind="note_no_task", fields=fields))
-            return state, (AddNote(call=call, text=text),)
+            return state, (AddNote(call=call, text=text, note_id=note_id),)
         case "ended", SendCmd() | ReplyCmd() | CancelCmd() | CloseCmd() | ReownCmd() as command:
             refusal = Refusal(kind="thread_ended", fields={"thread_id": state.task.thread_id})
             return state, answer(command.call, refusal)

@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import shlex
 import sys
 import time
@@ -9,9 +10,12 @@ import pytest
 from conftest import World
 
 from delegate.control import (
+    CONTROL_VERSION,
     CancelRequest,
     CloseRequest,
     NoteRequest,
+    Response,
+    SendRequest,
     WaitRequest,
     call,
     encode,
@@ -19,7 +23,7 @@ from delegate.control import (
     version_refusal,
 )
 from delegate.delegate import note
-from delegate.machine import NoteCmd, ThreadState
+from delegate.machine import Effect, Input, NoteCmd, Record, SendCmd, ThreadState
 from delegate.model import Owner, Task
 from delegate.store import Store
 from delegate.supervisor import Deps, Shell, supervise
@@ -93,7 +97,8 @@ def test_a_note_after_settlement_is_refused_against_the_settled_task(world: Worl
             running = group.create_task(supervise(thread_id, deps))
             await until(lambda: store.task(task.id).status == "completed")
             response = await call(
-                socket_path(store.root, thread_id, deps.environ), NoteRequest(text="late")
+                socket_path(store.root, thread_id, deps.environ),
+                NoteRequest(text="late", note_id="a" * 32),
             )
             assert response.refusal is not None
             assert response.refusal.kind == "note_no_task"
@@ -114,7 +119,8 @@ def test_an_active_note_is_written_before_the_caller_is_answered(world: World) -
             running = group.create_task(supervise(thread_id, deps))
             await until(lambda: store.task(task.id).status == "running")
             response = await call(
-                socket_path(store.root, thread_id, deps.environ), NoteRequest(text="step two")
+                socket_path(store.root, thread_id, deps.environ),
+                NoteRequest(text="step two", note_id="b" * 32),
             )
             assert response.task is not None
             assert response.task.id == task.id
@@ -148,16 +154,83 @@ def test_a_failed_note_write_is_refused_and_never_fails_the_task(
             running = group.create_task(supervise(thread_id, deps))
             await until(lambda: store.task(task.id).status == "running")
             response = await call(
-                socket_path(store.root, thread_id, deps.environ), NoteRequest(text="dropped")
+                socket_path(store.root, thread_id, deps.environ),
+                NoteRequest(text="dropped", note_id="c" * 32),
             )
             assert response.refusal is not None
             assert response.refusal.kind == "note_unrecorded"
             assert store.task(task.id).status == "running"
+            assert not [
+                event for event in store.thread_events(thread_id) if event["type"] == "Note"
+            ]
             await call(socket_path(store.root, thread_id, deps.environ), CancelRequest())
             await running
             assert store.task(task.id).status == "cancelled"
 
     asyncio.run(scenario())
+
+
+def test_a_note_write_that_landed_before_an_error_is_reported_recorded(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, deps, task = in_process(world, "@gate", time.time)
+    thread_id = task.thread_id
+    thread = store.thread(thread_id)
+    original = store.append_event
+
+    def append_then_fail(
+        thread: ThreadId, event: Event | Send, task_id: TaskId | None = None
+    ) -> None:
+        original(thread, event, task_id)
+        if isinstance(event, Note) and event.note_id is not None:
+            raise OSError("after write")
+
+    monkeypatch.setattr(store, "append_event", append_then_fail)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(task.id).status == "running")
+            found = await note(store, thread, "landed", environ=world.env)
+            assert isinstance(found, Task)
+            assert found.id == task.id
+            await call(socket_path(store.root, thread_id, deps.environ), CancelRequest())
+            await running
+
+    asyncio.run(scenario())
+    notes = [event for event in store.thread_events(thread_id) if event["type"] == "Note"]
+    assert [(event["task_id"], event["text"]) for event in notes] == [(task.id, "landed")]
+
+
+def test_a_note_whose_lock_stays_held_is_reported_uncertain(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import delegate.delegate as delegate_module
+
+    store, _, task = in_process(world, "@gate", time.time)
+    thread = store.thread(task.thread_id)
+    note_id = "e" * 32
+    monkeypatch.setattr(delegate_module, "NOTE_LOCK_S", 0.05)
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with store.note_lock(thread.id):
+            held.set()
+            release.wait(5)
+
+    writer = threading.Thread(target=hold)
+    writer.start()
+    assert held.wait(5)
+    try:
+        result = delegate_module.settle_note(store, thread, note_id)
+    finally:
+        release.set()
+        writer.join()
+    assert result == Refusal(kind="note_uncertain", fields={})
+    assert not [event for event in store.thread_events(thread.id) if event["type"] == "Note"]
 
 
 def test_an_unreachable_supervisor_refuses_a_note(world: World) -> None:
@@ -399,7 +472,7 @@ def test_a_note_does_not_wake_a_wait(world: World) -> None:
             waiter = group.create_task(call(path, WaitRequest(task_id=task.id)))
             await asyncio.sleep(0.2)
             assert not waiter.done()
-            waiting = await call(path, NoteRequest(text="still working"))
+            waiting = await call(path, NoteRequest(text="still working", note_id="d" * 32))
             assert waiting.task is not None
             await asyncio.sleep(0.1)
             assert not waiter.done()
@@ -451,3 +524,169 @@ def test_mcp_status_and_wait_carry_notes(world: World) -> None:
     assert failed_status["note"] == "mcp fail"
     assert done_status["note"] == "mcp done"
     assert waited["tasks"][0]["note"] is None
+
+
+def test_mcp_wait_never_carries_a_note_for_a_cancelled_stall(world: World) -> None:
+    from test_mcp import call as mcp_call
+    from test_mcp import connected
+
+    world.configure("stall_s = 1")
+    orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    running = orchestrator.delegate(f"@shell {shell_note('still working')}\n@gate")
+    cancelled = orchestrator.delegate(f"@shell {shell_note('stale note')}\n@gate")
+    world.started(running)
+    world.started(cancelled)
+    wait_note(world, running)
+    wait_note(world, cancelled)
+    world.until(lambda: world.task(running).stall_at is not None)
+    world.until(lambda: world.task(cancelled).stall_at is not None)
+    orchestrator.dg("cancel", cancelled)
+    world.settled(cancelled)
+    assert world.task(cancelled).stall_at is not None
+
+    async def scenario() -> tuple[dict, dict]:
+        async with connected(world) as client:
+            alive = await mcp_call(client, "wait", taskIds=[running])
+            gone = await mcp_call(client, "wait", taskIds=[cancelled])
+            return alive, gone
+
+    alive, gone = asyncio.run(scenario())
+    assert alive["tasks"][0]["note"] == "still working"
+    assert alive["tasks"][0]["silentSince"] is not None
+    assert gone["tasks"][0]["note"] is None
+    orchestrator.dg("cancel", running)
+    world.settled(running)
+
+
+def test_a_timed_out_queued_note_is_never_written(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import delegate.delegate as delegate_module
+
+    store, deps, task = in_process(world, "@gate", time.time)
+    thread_id = task.thread_id
+    thread = store.thread(thread_id)
+    monkeypatch.setattr(delegate_module, "NOTE_TIMEOUT_S", 0.1)
+    real_carry_out = Shell.carry_out
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gated(self: Shell, effect: Effect, state: ThreadState, item: Input) -> None:
+        if isinstance(effect, Record) and isinstance(item, SendCmd) and not entered.is_set():
+            entered.set()
+            await release.wait()
+        await real_carry_out(self, effect, state, item)
+
+    monkeypatch.setattr(Shell, "carry_out", gated)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(task.id).status == "running")
+            path = socket_path(store.root, thread_id, deps.environ)
+            queued = group.create_task(call(path, SendRequest(text="@say after", mode="queue")))
+            await asyncio.wait_for(entered.wait(), 5)
+            refused = await note(store, thread, "dropped", environ=world.env)
+            assert refused == Refusal(kind="note_unrecorded", fields={})
+            release.set()
+            sent = await queued
+            assert sent.sent is not None
+            followup = sent.sent.task_id
+            log = store.thread_dir(thread_id) / "supervisor.log"
+            await until(lambda: "input=NoteCmd" in log.read_text())
+            world.gate(task.id)
+            await until(lambda: store.task(followup).status == "completed")
+            await call(path, CancelRequest())
+            await running
+
+    asyncio.run(scenario())
+    assert not [
+        event
+        for event in store.thread_events(thread_id)
+        if event["type"] == "Note" and event["text"] == "dropped"
+    ]
+
+
+def test_a_lost_ack_after_append_reports_the_recorded_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import delegate.delegate as delegate_module
+
+    store, deps, task = in_process(world, "@gate", time.time)
+    thread_id = task.thread_id
+    thread = store.thread(thread_id)
+    monkeypatch.setattr(delegate_module, "NOTE_TIMEOUT_S", 0.1)
+    real_answer = Shell.answer
+    dropped: list[CallId] = []
+
+    def drop_note_answer(self: Shell, call_id: CallId, reply: Response) -> bool:
+        if not dropped and reply.task is not None and reply.task.id == task.id:
+            dropped.append(call_id)
+            return False
+        return real_answer(self, call_id, reply)
+
+    monkeypatch.setattr(Shell, "answer", drop_note_answer)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(task.id).status == "running")
+            found = await note(store, thread, "kept", environ=world.env)
+            assert isinstance(found, Task)
+            assert found.id == task.id
+            assert len(dropped) == 1
+            await call(socket_path(store.root, thread_id, deps.environ), CancelRequest())
+            await running
+
+    asyncio.run(scenario())
+    notes = [event for event in store.thread_events(thread_id) if event["type"] == "Note"]
+    assert [(event["task_id"], event["text"]) for event in notes] == [(task.id, "kept")]
+
+
+def test_a_drained_revoked_note_is_refused(world: World) -> None:
+    store, deps, task = in_process(world, "@gate", time.time)
+    thread = store.thread(task.thread_id)
+    note_id = "a" * 32
+    store.revoke_note(thread.id, note_id)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            shell = Shell(thread, deps, group, io.StringIO())
+            call_id = CallId("note")
+            future: asyncio.Future = asyncio.get_running_loop().create_future()
+            shell.calls[call_id] = future
+            shell.inputs.put_nowait(NoteCmd(call=call_id, text="dropped", note_id=note_id))
+            await shell.drain(ThreadState(phase="running", task=task))
+            response = await future
+            assert response.refusal == Refusal(kind="note_unrecorded", fields={})
+            assert not [
+                event for event in store.thread_events(thread.id) if event["type"] == "Note"
+            ]
+
+    asyncio.run(scenario())
+
+
+def test_a_note_request_without_an_id_is_refused(world: World) -> None:
+    store, deps, task = in_process(world, "@gate", time.time)
+    thread_id = task.thread_id
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            running = group.create_task(supervise(thread_id, deps))
+            await until(lambda: store.task(task.id).status == "running")
+            path = socket_path(store.root, thread_id, deps.environ)
+            reader, writer = await asyncio.open_unix_connection(str(path))
+            writer.write(
+                json.dumps(
+                    {"protocol_version": CONTROL_VERSION, "op": "note", "text": "old"}
+                ).encode()
+                + b"\n"
+            )
+            await writer.drain()
+            assert await reader.readline() == b""
+            writer.close()
+            await call(path, CancelRequest())
+            await running
+
+    asyncio.run(scenario())
+    assert not [event for event in store.thread_events(thread_id) if event["type"] == "Note"]
