@@ -436,10 +436,11 @@ def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -
 def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None:
     import asyncio
     import time
+    from collections.abc import Mapping
     from typing import Any, cast
 
     from delegate import registry
-    from delegate.config import load_config
+    from delegate.config import Target, load_config
     from delegate.delegate import probe_targets_readiness
     from delegate.routes.base import Route, RouteEnv
 
@@ -447,7 +448,7 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
         async def health(self) -> None:
             await asyncio.sleep(1.0)
 
-        def env(self, target: Any) -> RouteEnv:
+        def env(self, target: Target) -> RouteEnv:
             return RouteEnv()
 
     add_config(
@@ -460,7 +461,7 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
     worker = harnesses["fake"].worker
     original_probe = worker.sandbox_probe
 
-    def slow_probe(platform: str, environ: Any, timeout_s: float) -> str | None:
+    def slow_probe(platform: str, environ: Mapping[str, str], timeout_s: float) -> str | None:
         time.sleep(0.2)
         return None
 
