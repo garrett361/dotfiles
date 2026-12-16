@@ -1,15 +1,22 @@
+import io
+import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
+import tarfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+import psutil
 import pytest
 from conftest import Orchestrator, Ran, World
 
 import delegate
-from delegate.control import CONTROL_VERSION
+from delegate.control import CONTROL_VERSION, build_id
+from delegate.owner import lineage
 from delegate.store import is_running
 from delegate.types import ProcRef
 
@@ -43,6 +50,7 @@ with open({path!r}, "a") as _TestMarker:
 """
 SETTLE_S = 20.0
 STOP_S = 20.0
+GIT_TIMEOUT_S = 30.0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -91,6 +99,58 @@ class Builds:
             assert source.count("can_resume=True,") == 1
             fake.write_text(source.replace("can_resume=True,", f"can_resume={can_resume},"))
         return Build(project=project, marker=marker)
+
+
+PREVIOUS_COMMIT = "b4424aa817aa52e2c5a21ad192daf10b0c452dfa"
+PREVIOUS_ENV = "DG_TEST_PREVIOUS_PROJECT"
+UNAVAILABLE = (
+    "the previous build is unavailable: this checkout has no git history for "
+    f"{PREVIOUS_COMMIT}. Export a copy and point {PREVIOUS_ENV} at the extracted project "
+    "folder, the one containing delegate/__init__.py, for example:\n"
+    "  previous=$(mktemp -d)\n"
+    f'  git archive {PREVIOUS_COMMIT} delegate/delegate | tar -x -C "$previous"\n'
+    f'  export {PREVIOUS_ENV}="$previous/delegate"\n'
+    "snapshot gates export the previous build this way before the slow suite"
+)
+
+
+def previous_project(root: Path) -> Path:
+    """The previous build's project, resolved absolute: DG_TEST_PREVIOUS_PROJECT or git."""
+    found = os.environ.get(PREVIOUS_ENV)
+    if found is not None:
+        project = Path(found).expanduser().resolve()
+        if not (project / "delegate" / "__init__.py").is_file():
+            pytest.fail(f"{PREVIOUS_ENV} has no delegate/__init__.py: {project}", pytrace=False)
+        return previous_build(project)
+    try:
+        top = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=PROJECT,
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+        ).stdout.strip()
+        archived = subprocess.run(
+            ["git", "archive", PREVIOUS_COMMIT, "delegate/delegate"],
+            cwd=top,
+            capture_output=True,
+            check=True,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        pytest.fail(UNAVAILABLE, pytrace=False)
+    folder = root / "previous"
+    with tarfile.open(fileobj=io.BytesIO(archived.stdout)) as archive:
+        archive.extractall(folder, filter="data")
+    return previous_build(folder / "delegate")
+
+
+def previous_build(project: Path) -> Path:
+    """project, refused when it is the installed build rather than the previous one."""
+    if build_id(project / "delegate") == build_id():
+        pytest.fail(f"the previous build at {project} is the installed build", pytrace=False)
+    return project
 
 
 def argv(project: Path, work: Path, *args: str) -> list[str]:
@@ -369,3 +429,257 @@ def test_running_thread_stays_on_the_old_build_when_only_it_differs(world: World
     assert world.task(task_id).supervisor is not None
     assert world.task(task_id).supervisor.pid == previous.pid
     assert is_running(previous)
+
+
+def test_previous_project_fails_closed_without_the_previous_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(PREVIOUS_ENV, raising=False)
+    gitless = tmp_path / "gitless"
+    gitless.mkdir()
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT", gitless)
+    with pytest.raises(pytest.fail.Exception, match="DG_TEST_PREVIOUS_PROJECT"):
+        previous_project(tmp_path)
+
+
+def test_previous_project_uses_an_exported_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exported = Builds(tmp_path).copy("exported")
+    monkeypatch.setenv(PREVIOUS_ENV, str(exported.project))
+    assert previous_project(tmp_path / "unused") == exported.project
+
+
+def test_previous_project_resolves_a_relative_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exported = Builds(tmp_path).copy("exported")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(PREVIOUS_ENV, "exported")
+    assert previous_project(tmp_path / "unused") == exported.project.resolve()
+
+
+def test_previous_project_refuses_the_installed_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PREVIOUS_ENV, str(PROJECT))
+    with pytest.raises(pytest.fail.Exception, match="installed build"):
+        previous_project(tmp_path)
+
+
+def test_previous_project_refuses_a_folder_without_the_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PREVIOUS_ENV, str(tmp_path))
+    with pytest.raises(pytest.fail.Exception, match=r"delegate/__init__.py"):
+        previous_project(tmp_path)
+
+
+@pytest.mark.slow
+def test_a_previous_cli_reads_records_the_new_build_wrote(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    fresh = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    )
+    assert fresh.code == 0, fresh
+    task_id = fresh.json["task_id"]
+    assert world.settled(task_id).result == "fresh"
+
+    listed = run(owner, previous, builds.work, "ls", "--all")
+    assert listed.code == 0, listed
+    assert task_id in {row["task_id"] for row in listed.json["tasks"]}
+    assert not listed.json["unreadable"]
+
+    shown = run(owner, previous, builds.work, "status", task_id)
+    assert shown.code == 0, shown
+    assert shown.json["task"]["status"] == "completed"
+
+    mine = run(
+        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say mine"
+    )
+    assert mine.code == 0, mine
+    assert world.settled(mine.json["task_id"]).result == "mine"
+
+
+@pytest.mark.slow
+def test_a_previous_supervisor_finishes_beside_new_records(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    first = run(
+        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@gate\n@say done"
+    )
+    assert first.code == 0, first
+    old_id = first.json["task_id"]
+    world.started(old_id)
+    running = supervisor(world, old_id)
+
+    fresh = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    )
+    assert fresh.code == 0, fresh
+    assert world.settled(fresh.json["task_id"]).result == "fresh"
+
+    world.gate(old_id)
+    delivered = owner.wait_inbox(2)
+    assert any("done" in row["text"] for row in delivered)
+    waited = run(owner, previous, builds.work, "wait", old_id)
+    assert waited.code == 0, waited
+    assert waited.json["tasks"][0]["status"] == "completed"
+    assert "error type=" not in world.thread_file(old_id, "supervisor.log")
+    assert is_running(running)
+
+
+@pytest.mark.slow
+def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    source = run(
+        owner,
+        previous,
+        builds.work,
+        "delegate",
+        "fake",
+        "--title",
+        "old",
+        input="@gate\n@say done",
+    )
+    assert source.code == 0, source
+    source_id = source.json["task_id"]
+    world.started(source_id)
+    running = supervisor(world, source_id)
+
+    after = run(
+        owner,
+        PROJECT,
+        builds.work,
+        "delegate",
+        "fake",
+        "--title",
+        "new",
+        "--after",
+        source_id,
+        input="@say built",
+    )
+    assert after.code == 0, after
+    reducer_id = after.json["task_id"]
+
+    world.gate(source_id)
+    assert world.settled(source_id).status == "completed"
+    assert "type=Corrupt" not in world.thread_file(source_id, "supervisor.log")
+    assert is_running(running)
+    reduced = world.settled(reducer_id)
+    assert reduced.status == "completed"
+    assert reduced.result == "built"
+
+
+@pytest.mark.slow
+def test_a_previous_supervisor_starts_on_new_records_and_both_builds_read_them(
+    world: World,
+) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    first = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say first"
+    )
+    assert first.code == 0, first
+    first_id = first.json["task_id"]
+    settled = world.settled(first_id)
+    assert settled.status == "completed"
+    assert settled.result == "first"
+    thread_id = settled.thread_id
+    current = supervisor(world, first_id)
+    assert world.store.build_of(thread_id, current) == build_id()
+    recorded = len(world.store.procs(thread_id))
+
+    os.kill(current.pid, signal.SIGTERM)
+    world.until(lambda: not is_running(current), timeout_s=STOP_S)
+    world.until(
+        lambda: not any(is_running(proc) for proc in world.store.procs(thread_id)),
+        timeout_s=STOP_S,
+    )
+
+    sent = run(owner, previous, builds.work, "send", first_id, input="@gate\n@say previous")
+    assert sent.code == 0, sent
+    follow = sent.json["task_id"]
+    assert world.task(follow).thread_id == thread_id
+    resumed = upgraded(world, follow, current)
+    assert resumed.pid != current.pid
+    assert world.store.build_of(thread_id, resumed) is None
+    assert psutil.Process(resumed.pid).environ().get("PYTHONPATH") == str(previous)
+    world.until(lambda: any(is_running(proc) for proc in world.store.procs(thread_id)))
+
+    created = run(
+        owner,
+        PROJECT,
+        builds.work,
+        "delegate",
+        "fake",
+        "--title",
+        "reduced",
+        "--after",
+        follow,
+        input="@say built",
+    )
+    assert created.code == 0, created
+    gated = next(proc for proc in world.store.procs(thread_id) if is_running(proc))
+    os.kill(gated.pid, signal.SIGUSR1)
+
+    finished = world.settled(follow)
+    assert finished.status == "completed"
+    assert finished.result == "previous"
+    built = world.settled(created.json["task_id"])
+    assert built.status == "completed"
+    assert built.result == "built"
+    assert "type=Corrupt" not in world.thread_file(first_id, "supervisor.log")
+    assert len(world.store.procs(thread_id)) > recorded
+    assert all("previous" not in row["text"] for row in owner.inbox())
+    assert (thread_id, resumed) in lineage(world.store)[resumed.pid]
+
+
+@pytest.mark.slow
+def test_wait_retires_a_previous_supervisor_that_cannot_resume(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    first = run(
+        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say done"
+    )
+    assert first.code == 0, first
+    task_id = first.json["task_id"]
+    assert world.settled(task_id).result == "done"
+    thread = world.store.thread(world.task(task_id).thread_id)
+    world.store.save(replace(thread, native_id=None))
+    running = supervisor(world, task_id)
+
+    waited = run(owner, PROJECT, builds.work, "wait", task_id)
+
+    assert waited.code == 0, waited
+    assert waited.json["tasks"][0]["status"] == "completed"
+    assert "done" in owner.wait_inbox(1)[0]["text"]
+    world.until(lambda: not is_running(running), timeout_s=STOP_S)
+    drained = run(owner, PROJECT, builds.work, "wait")
+    assert drained.code == 0, drained
+    assert drained.json["tasks"] == []
+
+
+@pytest.mark.slow
+def test_a_previous_client_gets_a_clean_refusal_from_a_new_supervisor(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    fresh = run(
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    )
+    assert fresh.code == 0, fresh
+    task_id = fresh.json["task_id"]
+    assert world.settled(task_id).result == "fresh"
+
+    waited = run(owner, previous, builds.work, "wait", task_id)
+    error = refusal(waited)
+    assert error["kind"] == "control_version", error
+    assert "Traceback" not in waited.stderr

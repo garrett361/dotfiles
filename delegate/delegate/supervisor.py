@@ -768,10 +768,13 @@ class Shell:
                         WaitRequest(task_id=task.id),
                         EFFECT_TIMEOUT_S,
                     )
-                    if response.task is not None:
-                        return
                 except (Unreachable, TimeoutError):
                     pass
+                else:
+                    if response.task is not None:
+                        return
+                    if response.refusal is not None and response.refusal.kind == "control_version":
+                        return
                 with self.store.lock(self.store.thread(task.thread_id).owner):
                     latest = self.store.latest(task.thread_id)
                     if latest.supervisor is None or provably_dead(latest.supervisor):
@@ -895,7 +898,8 @@ async def shell_up(
             key=lambda task: task.created,
         )
         pending = [task for task in tasks if task.status == "starting"]
-        supervisor = replace(proc_ref(), build_id=build_id())
+        supervisor = proc_ref()
+        store.record_build(thread_id, supervisor, build_id())
         for task in tasks:
             if task.status in ("running", "waiting"):
                 store.save(lost(task))

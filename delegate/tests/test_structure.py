@@ -74,6 +74,7 @@ UNSCOPED_TASKS = frozenset({"create_task", "ensure_future"})
 MUTABLE = frozenset({"list", "dict", "set", "List", "Dict", "Set"})
 NOT_EXHAUSTIVE = "match does not end in case _: assert_never(subject)"
 HEAVY = frozenset({"acp", "claude_agent_sdk", "jsonschema", "mcp", "psutil", "pydantic"})
+GIT_TIMEOUT_S = 30.0
 
 HARNESS_NAME = re.compile(
     r"(?<![a-z0-9])(claude|codex|agy|antigravity|prime[-_]agent)(?![a-z0-9])", re.IGNORECASE
@@ -498,13 +499,17 @@ def heavy_loaded(code: str) -> set[str]:
 
 
 def project_files(root: Path) -> Iterator[tuple[str, str]]:
-    listed = subprocess.run(
-        ["git", "ls-files", "-co", "--exclude-standard", "-z"],
-        capture_output=True,
-        text=True,
-        cwd=root,
-    )
-    if listed.returncode == 0:
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-co", "--exclude-standard", "-z"],
+            capture_output=True,
+            text=True,
+            cwd=root,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        listed = None
+    if listed is not None and listed.returncode == 0:
         rels = sorted(rel for rel in listed.stdout.split("\0") if rel)
     else:
         rels = []
@@ -956,10 +961,25 @@ def test_archive_leak_scans_skip_generated_directories(tmp_path: Path, folder: s
     ]
 
 
+def test_a_hung_git_falls_back_to_walking_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "git").write_text("#!/bin/sh\nsleep 5\n")
+    (tools / "git").chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(sys.modules[__name__], "GIT_TIMEOUT_S", 0.5)
+    root = write_tree(tmp_path / "root", {"delegate/source.py": "archive-canary\n"})
+    assert [rel for rel, _ in project_files(root)] == ["delegate/source.py"]
+
+
 def test_git_tracked_cache_files_are_still_scanned(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, timeout=GIT_TIMEOUT_S)
     write_tree(tmp_path, {".venv/tracked.txt": "archive-canary\n"})
-    subprocess.run(["git", "add", "-f", ".venv/tracked.txt"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "add", "-f", ".venv/tracked.txt"], cwd=tmp_path, check=True, timeout=GIT_TIMEOUT_S
+    )
     assert leaks(tmp_path, {"private": re.compile("archive-canary")}) == [
         ".venv/tracked.txt:1: private"
     ]
