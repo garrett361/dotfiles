@@ -1,4 +1,4 @@
-Follow one delegated task live from its recorded events: the header names the task, its target and harness, then each recent event and each newly appended one prints a local-time line for turns started and ended, tool calls with their summary, brief messages, steers and follow-ups, questions, approvals and failures. When the task settles it drains the last events, prints the final status with a dg status ID pointer, and exits; Ctrl-C exits quietly.
+Follow one delegated task live from its recorded events: the header names the task, its target and harness, then each recent event and each newly appended one prints a local-time line for turns started and ended, tool calls with their summary, brief messages, steers and follow-ups, questions, approvals and failures. When the task settles, or its supervisor is provably dead, it drains the last events, prints the final status or lost with a dg status ID pointer, and exits; Ctrl-C exits quietly.
 
 It only reads the task's recorded events and record: it never contacts the supervisor and never changes delivery or read state, so it works from any shell.
 

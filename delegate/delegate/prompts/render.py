@@ -192,6 +192,17 @@ def render_brief(
     return note + SEPARATOR + text if text else note
 
 
+def sender_note_pattern(
+    *, audience_harness: str | None, prompts_dir: Path | None
+) -> re.Pattern[str]:
+    """The sender-note template as a start-anchored pattern with its values left open."""
+    template = find(PromptKey.SENT_BY, audience_harness, prompts_dir).read_text().removesuffix("\n")
+    pattern = re.escape(template)
+    for field in ("harness", "session"):
+        pattern = pattern.replace(re.escape("{" + field + "}"), ".+")
+    return re.compile(r"\A" + pattern + r"(?:\n\n|\Z)")
+
+
 def render_results(
     tasks: Sequence[Task],
     *,

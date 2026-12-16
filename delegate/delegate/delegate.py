@@ -865,7 +865,12 @@ def watch_item(record: Mapping) -> WatchItem | None:
     if kind == "Question":
         return WatchItem(at=at, kind="question", text=str(record.get("text") or ""))
     if kind == "Approval":
-        return WatchItem(at=at, kind="approval", text=str(record.get("action") or ""))
+        return WatchItem(
+            at=at,
+            kind="approval",
+            name=str(record.get("action") or ""),
+            text=str(record.get("detail") or ""),
+        )
     if kind == "HarnessFailed":
         return WatchItem(at=at, kind="failed", text=str(record.get("kind") or ""))
     return None
@@ -889,9 +894,13 @@ def watch_pane(
     if json_output:
         argv.append("--json")
     command = ["tmux", "split-window", "-h"]
-    state = environ.get("DG_STATE_DIR")
-    if state:
-        command += ["-e", f"DG_STATE_DIR={Path(state).expanduser().resolve()}"]
+    pane = environ.get("TMUX_PANE")
+    if pane:
+        command += ["-t", pane]
+    for name in ("DG_STATE_DIR", "DG_CONFIG_DIR"):
+        value = environ.get(name)
+        if value:
+            command += ["-e", f"{name}={Path(value).expanduser().resolve()}"]
     try:
         subprocess.run(
             [*command, *argv],
@@ -903,6 +912,14 @@ def watch_pane(
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return refused
     return None
+
+
+def watch_lost(store: Store, task: Task) -> bool:
+    """Whether the task's thread is provably lost here, without status's writes or cleanup."""
+    if task.status in TERMINAL or not provably_dead(task.supervisor):
+        return False
+    latest = store.latest(task.thread_id)
+    return latest.supervisor is None or provably_dead(latest.supervisor)
 
 
 def delivered(task: Task) -> Task:

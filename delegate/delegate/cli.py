@@ -16,7 +16,13 @@ from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, assert_never, get_
 from typing_extensions import override
 
 from delegate.prompts.keys import SETTINGS_OPTION, Command, PromptKey
-from delegate.prompts.render import render, render_error, render_guide, render_help
+from delegate.prompts.render import (
+    render,
+    render_error,
+    render_guide,
+    render_help,
+    sender_note_pattern,
+)
 from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
 
 if TYPE_CHECKING:
@@ -1010,14 +1016,17 @@ def watch_clock(at: float) -> str:
     return time.strftime("%H:%M:%S", time.localtime(at))
 
 
-def watch_brief(text: str) -> str:
+def watch_brief(ctx: Context, text: str) -> str:
     line = " ".join(text.split())
-    return line if len(line) <= WATCH_CHARS else line[: WATCH_CHARS - 3].rstrip() + "..."
+    if len(line) <= WATCH_CHARS:
+        return line
+    marker = say(ctx, PromptKey.WATCH_ELLIPSIS)
+    return line[: WATCH_CHARS - len(marker)].rstrip() + marker
 
 
-def watch_shaped(item: WatchItem) -> WatchItem:
+def watch_shaped(ctx: Context, item: WatchItem) -> WatchItem:
     """One bounded line for each field, so text and --json show the same summary."""
-    return replace(item, name=watch_brief(item.name), text=watch_brief(item.text))
+    return replace(item, name=watch_brief(ctx, item.name), text=watch_brief(ctx, item.text))
 
 
 def watch_text(ctx: Context, item: WatchItem) -> str:
@@ -1026,7 +1035,12 @@ def watch_text(ctx: Context, item: WatchItem) -> str:
         case "turn_started":
             line = say(ctx, PromptKey.WATCH_TURN_STARTED, time=moment)
         case "turn_ended":
-            line = say(ctx, PromptKey.WATCH_TURN_ENDED, time=moment, outcome=item.text or "unknown")
+            line = say(
+                ctx,
+                PromptKey.WATCH_TURN_ENDED,
+                time=moment,
+                outcome=item.text or say(ctx, PromptKey.WATCH_UNKNOWN),
+            )
         case "tool":
             line = say(ctx, PromptKey.WATCH_TOOL, time=moment, name=item.name, summary=item.text)
         case "message":
@@ -1038,9 +1052,20 @@ def watch_text(ctx: Context, item: WatchItem) -> str:
         case "question":
             line = say(ctx, PromptKey.WATCH_QUESTION, time=moment, text=item.text)
         case "approval":
-            line = say(ctx, PromptKey.WATCH_APPROVAL, time=moment, action=item.text)
+            line = say(
+                ctx,
+                PromptKey.WATCH_APPROVAL,
+                time=moment,
+                action=item.name,
+                detail=item.text,
+            )
         case "failed":
-            line = say(ctx, PromptKey.WATCH_FAILED, time=moment, kind=item.text or "unknown")
+            line = say(
+                ctx,
+                PromptKey.WATCH_FAILED,
+                time=moment,
+                kind=item.text or say(ctx, PromptKey.WATCH_UNKNOWN),
+            )
         case _:
             assert_never(item.kind)
     return line.rstrip()
@@ -1057,23 +1082,18 @@ def watch_json(item: WatchItem) -> dict[str, object]:
 
 
 def watch_display(ctx: Context, thread: Thread, item: WatchItem) -> WatchItem:
-    """A send as the reader sees it, without the sender line every agent send carries."""
+    """A send as the reader sees it, without a sender line any agent send carries."""
     if item.kind not in ("steer", "followup"):
         return item
-    owner = thread.owner
-    note = render(
-        PromptKey.SENT_BY,
-        audience_harness=thread.target.harness,
-        prompts_dir=ctx.config.prompts_dir,
-        harness=owner.harness or "",
-        session=owner.session or str(owner.proc.pid),
+    pattern = sender_note_pattern(
+        audience_harness=thread.target.harness, prompts_dir=ctx.config.prompts_dir
     )
-    prefix = f"{note}\n\n"
-    return replace(item, text=item.text[len(prefix) :]) if item.text.startswith(prefix) else item
+    match = pattern.match(item.text)
+    return replace(item, text=item.text[match.end() :]) if match is not None else item
 
 
 def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import find_task, watch_item, watch_pane
+    from delegate.delegate import find_task, watch_item, watch_lost, watch_pane
     from delegate.model import TERMINAL
     from delegate.store import EventTail
 
@@ -1105,7 +1125,7 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             item = watch_item(record)
             if item is None:
                 continue
-            item = watch_shaped(watch_display(ctx, thread, item))
+            item = watch_shaped(ctx, watch_display(ctx, thread, item))
             print(json.dumps(watch_json(item)) if args.json else watch_text(ctx, item), flush=True)
 
     try:
@@ -1134,6 +1154,22 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                         "type": "final",
                         "task_id": current.id,
                         "status": current.status,
+                        "next": after,
+                    },
+                    text="",
+                )
+            if watch_lost(ctx.store, current):
+                while records := tail.appended():
+                    emit(records)
+                after = say(ctx, PromptKey.NEXT_STATUS, task_id=current.id)
+                if not args.json:
+                    print(say(ctx, PromptKey.WATCH_LOST, next=after), flush=True)
+                return Outcome(
+                    envelope={
+                        "ok": True,
+                        "type": "final",
+                        "task_id": current.id,
+                        "status": "lost",
                         "next": after,
                     },
                     text="",

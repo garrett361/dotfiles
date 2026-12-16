@@ -15,14 +15,16 @@ from conftest import World
 from test_store import created, fresh_task, thread
 
 from delegate.delegate import watch_item
-from delegate.store import EventTail, Store
+from delegate.store import EventTail, Store, hostname, is_running, proc_ref
 from delegate.types import (
     Approval,
     Event,
     HarnessFailed,
     Message,
+    ProcRef,
     Question,
     RequestId,
+    Send,
     TaskId,
     ToolCall,
     TurnEnded,
@@ -41,9 +43,37 @@ def finished(world: World, *, status: str = "completed") -> TaskId:
     return task.id
 
 
-def record(world: World, task_id: TaskId, event: Event) -> None:
+def record(world: World, task_id: TaskId, event: Event | Send) -> None:
     task = world.store.task(task_id)
     world.store.append_event(task.thread_id, event, task.id)
+
+
+def dead_ref() -> ProcRef:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        return proc_ref(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+
+
+def state_snapshot(world: World) -> dict[str, bytes]:
+    root = Path(world.env["DG_STATE_DIR"])
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def override_prompts(world: World, **templates: str) -> None:
+    root = world.root / "prompts"
+    folder = root / "base"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, text in templates.items():
+        (folder / f"{name}.md").write_text(text)
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(f'prompts_dir = "{root}"\n' + config.read_text())
 
 
 def install_tmux_stub(world: World) -> Path:
@@ -91,6 +121,7 @@ def read_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
 def watching(world: World, task_id: TaskId) -> subprocess.Popen[bytes]:
     env = dict(world.env)
     env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
     return subprocess.Popen(
         [sys.executable, "-m", "delegate", "watch", task_id],
         cwd=ROOT,
@@ -130,6 +161,16 @@ def test_watch_shows_recent_events_and_the_final_status(world: World) -> None:
             detail="rm -r build",
         ),
     )
+    record(
+        world,
+        task_id,
+        Approval(
+            request_id=RequestId("p2"),
+            turn_id="t1",
+            action="apply patch",
+            detail="d" * 300,
+        ),
+    )
     record(world, task_id, HarnessFailed(kind="crashed"))
     record(world, task_id, TurnEnded(turn_id="t1", outcome="failed", usage=None))
     ran = world.shell().dg("watch", task_id, json_output=False)
@@ -140,7 +181,9 @@ def test_watch_shows_recent_events_and_the_final_status(world: World) -> None:
     assert any(re.fullmatch(r"\d\d:\d\d:\d\d tool  rg flush src/", line) for line in lines)
     assert "says  the lock is released before the flush" in ran.stdout
     assert "asks  which branch?" in ran.stdout
-    assert "approval shell" in ran.stdout
+    assert "approval shell rm -r build" in ran.stdout
+    assert "approval apply patch " + "d" * 100 in ran.stdout
+    assert "d" * 200 not in ran.stdout
     assert "failed crashed" in ran.stdout
     assert "turn ended failed" in ran.stdout
     assert "x" * 200 not in ran.stdout
@@ -196,6 +239,7 @@ def test_watch_pane_outside_tmux_refuses_with_another_terminal_next(world: World
 def test_watch_pane_splits_beside_and_preserves_options(world: World) -> None:
     recorded = install_tmux_stub(world)
     world.env["TMUX"] = "/tmp/tmux,1,0"
+    world.env["TMUX_PANE"] = "%3"
     task_id = finished(world)
     config = world.env["DG_CONFIG_DIR"]
     ran = world.shell().dg("--config-dir", config, "watch", task_id, "--pane")
@@ -203,10 +247,22 @@ def test_watch_pane_splits_beside_and_preserves_options(world: World) -> None:
     assert ran.json == {"ok": True, "task_id": task_id, "pane": True}
     argv = recorded.read_text().splitlines()
     assert argv[:2] == ["split-window", "-h"]
+    assert argv[argv.index("-t") + 1] == "%3"
     assert "--pane" not in argv
     assert "--json" in argv
     assert config in argv
     assert argv[argv.index("watch") + 1] == task_id
+
+
+def test_watch_pane_forwards_the_resolved_config_dir(world: World) -> None:
+    recorded = install_tmux_stub(world)
+    world.env["TMUX"] = "/tmp/tmux,1,0"
+    task_id = finished(world)
+    config = Path(world.env["DG_CONFIG_DIR"]).resolve()
+    ran = world.shell().dg("watch", task_id, "--pane")
+    assert ran.code == 0, ran
+    argv = recorded.read_text().splitlines()
+    assert f"DG_CONFIG_DIR={config}" in argv
 
 
 def test_watch_shows_only_the_named_task_in_a_shared_thread(world: World) -> None:
@@ -484,11 +540,123 @@ def test_watch_pane_passes_the_state_dir_and_absolute_config(world: World) -> No
     recorded = install_tmux_stub(world)
     world.env["TMUX"] = "/tmp/tmux,1,0"
     task_id = finished(world)
-    config = world.env["DG_CONFIG_DIR"]
-    relative = os.path.relpath(config, Path.cwd())
+    other = world.root / "config-other"
+    other.mkdir()
+    (other / "config.toml").write_text(
+        (Path(world.env["DG_CONFIG_DIR"]) / "config.toml").read_text()
+    )
+    relative = os.path.relpath(other, Path.cwd())
     ran = world.shell().dg("--config-dir", relative, "watch", task_id, "--pane")
     assert ran.code == 0, ran
     argv = recorded.read_text().splitlines()
     assert "-e" in argv
     assert f"DG_STATE_DIR={Path(world.env['DG_STATE_DIR']).resolve()}" in argv
-    assert argv[argv.index("--config-dir") + 1] == str(Path(config).resolve())
+    assert argv[argv.index("--config-dir") + 1] == str(other.resolve())
+    assert f"DG_CONFIG_DIR={other.resolve()}" in argv
+
+
+def test_watch_reads_its_fallbacks_and_truncation_from_prompts(world: World) -> None:
+    override_prompts(world, watch_ellipsis="~", watch_unknown="unreported")
+    task_id = finished(world)
+    record(world, task_id, Message(turn_id="t1", text="long " + "x" * 300))
+    path = world.store.thread_dir(world.task(task_id).thread_id) / "events.jsonl"
+    with path.open("a") as file:
+        for kind in ("TurnEnded", "HarnessFailed"):
+            file.write(
+                json.dumps(
+                    {"type": kind, "at": time.time(), "task_id": task_id, "schema_version": 1}
+                )
+                + "\n"
+            )
+    ran = world.shell().dg("watch", task_id, json_output=False)
+    assert ran.code == 0, ran
+    [says] = [line for line in ran.stdout.splitlines() if " says " in line]
+    assert says.endswith("~")
+    assert "..." not in says
+    assert "turn ended unreported" in ran.stdout
+    assert "failed unreported" in ran.stdout
+    assert "unknown" not in ran.stdout
+
+
+def test_watch_strips_a_sender_note_from_a_previous_owner(world: World) -> None:
+    note = '[dg: the agent in codex session "019b" sent this message, not the user.]'
+    task_id = finished(world)
+    record(world, task_id, Send(text=f"{note}\n\nalso check shutdown", delivery="steered"))
+    record(
+        world,
+        task_id,
+        Send(
+            text='[dg: the agent in codex session "019b" quoted this line]\n\nkeep this',
+            delivery="started",
+        ),
+    )
+    ran = world.shell().dg("watch", task_id, json_output=False)
+    assert ran.code == 0, ran
+    assert "steer also check shutdown" in ran.stdout
+    assert note not in ran.stdout
+    assert "quoted this line] keep this" in ran.stdout
+
+
+def test_a_starting_task_without_a_recorded_supervisor_is_not_lost(world: World) -> None:
+    from delegate.delegate import watch_lost
+
+    task = created(world.store)
+    assert task.status == "starting" and task.supervisor is None
+    assert not watch_lost(world.store, task)
+
+
+def test_a_foreign_supervisor_is_not_lost(world: World) -> None:
+    from delegate.delegate import watch_lost
+
+    supervisor = replace(dead_ref(), host=hostname() + "-elsewhere")
+    task = replace(created(world.store, supervisor=supervisor), status="running")
+    world.store.save(task)
+    assert not watch_lost(world.store, task)
+
+
+def test_a_dead_supervisor_is_lost(world: World) -> None:
+    from delegate.delegate import watch_lost
+
+    task = replace(created(world.store, supervisor=dead_ref()), status="running")
+    world.store.save(task)
+    assert watch_lost(world.store, task)
+
+
+def test_a_live_latest_supervisor_keeps_an_older_task_from_being_lost(world: World) -> None:
+    from delegate.delegate import watch_lost
+
+    task = replace(created(world.store, supervisor=dead_ref()), status="running")
+    world.store.save(task)
+    later = replace(
+        fresh_task(world.store.new_task_id(), task.thread_id),
+        supervisor=proc_ref(),
+        created=task.created + 1,
+    )
+    world.store.save(later)
+    assert not watch_lost(world.store, task)
+
+
+@pytest.mark.slow
+def test_watch_reports_a_lost_task_without_writing_its_state(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@gate")
+    world.started(task_id)
+    supervisor = world.task(task_id).supervisor
+    assert supervisor is not None
+    os.kill(supervisor.pid, signal.SIGKILL)
+    world.until(lambda: not is_running(supervisor))
+    before = state_snapshot(world)
+    proc = watching(world, TaskId(task_id))
+    try:
+        assert read_line(proc) == f"dg watch {task_id} (fake in fake)\n"
+        while not (line := read_line(proc, timeout=5.0)).startswith("final: "):
+            assert not line.startswith("Traceback")
+        assert line.strip() == "final: lost"
+        assert read_line(proc).strip() == f"next: dg status {task_id}"
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert state_snapshot(world) == before
+    assert not (world.store.task_dir(TaskId(task_id)) / "read-receipt").exists()

@@ -28,6 +28,9 @@ class PromptKey(StrEnum):
     WATCH_APPROVAL = "watch_approval"
     WATCH_FAILED = "watch_failed"
     WATCH_FINAL = "watch_final"
+    WATCH_LOST = "watch_lost"
+    WATCH_UNKNOWN = "watch_unknown"
+    WATCH_ELLIPSIS = "watch_ellipsis"
     SENT_BY = "sent_by"
     ROLE = "role"
     RESULT = "result"
@@ -158,9 +161,12 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WATCH_STEER: frozenset({"time", "text"}),
     PromptKey.WATCH_FOLLOWUP: frozenset({"time", "text"}),
     PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
-    PromptKey.WATCH_APPROVAL: frozenset({"time", "action"}),
+    PromptKey.WATCH_APPROVAL: frozenset({"time", "action", "detail"}),
     PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
     PromptKey.WATCH_FINAL: frozenset({"status", "next"}),
+    PromptKey.WATCH_LOST: frozenset({"next"}),
+    PromptKey.WATCH_UNKNOWN: frozenset(),
+    PromptKey.WATCH_ELLIPSIS: frozenset(),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
