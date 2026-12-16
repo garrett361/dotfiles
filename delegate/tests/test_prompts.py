@@ -16,6 +16,7 @@ from delegate.prompts.render import (
     TemplateError,
     render,
     render_brief,
+    render_delivery,
     render_error,
     render_help,
     render_issue,
@@ -275,3 +276,91 @@ def test_a_result_with_an_earlier_report_carries_the_notice_and_its_next() -> No
         [finished("a005", "ok")], budget_bytes=1000, audience_harness=None, prompts_dir=None
     )
     assert "messages=-3" not in plain
+
+
+def test_a_settled_task_without_a_final_message_says_so_with_its_last_activity() -> None:
+    task = finished("a41c", None)
+    text = render_results(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        empty={"a41c": "search: scanning (4m ago)"},
+    )
+    assert text == (
+        "Delegated task a41c (t) in child thread b7e2 (0 tokens, $0.0000, wall=0.0s) "
+        "[completed] finished without a final message. "
+        "Last activity: search: scanning (4m ago). "
+        "Read its recent messages with dg status a41c --messages=-3:"
+    )
+    bare = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    assert "finished without a final message" not in bare
+
+
+def test_an_empty_result_without_recorded_activity_names_none() -> None:
+    task = finished("a41c", None)
+    text = render_results(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        empty={"a41c": "none recorded"},
+    )
+    assert "Last activity: none recorded." in text
+
+
+def test_an_empty_result_waited_with_fields_keeps_the_pointer() -> None:
+    task = finished("a41c", None)
+    text = render_results(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        fields=("verdict",),
+        empty={"a41c": "none recorded"},
+    )
+    assert "finished without a final message" not in text
+    assert "Use dg status a41c to read the result." in text
+
+
+def stalled(task_id: str) -> Task:
+    task = new_task(
+        task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
+    )
+    return replace(task, status="running", stall_at=40.0, last_event_at=1.0)
+
+
+def test_a_stall_notice_names_the_delegated_tasks_the_worker_waits_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    monkeypatch.setattr(time, "time", lambda: 61.0)
+    task = stalled("9ab5")
+    child = replace(stalled("c31d"), stall_at=None, last_event_at=57.0)
+    text = render_delivery(
+        [task],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        waiting=lambda blocked: (child,) if blocked is task else (),
+    )
+    assert "has been silent 1m, waiting on c31d, active 4s ago." in text
+    assert "The worker is still running." in text
+
+
+def test_a_stalled_task_without_delegated_work_keeps_the_plain_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    monkeypatch.setattr(time, "time", lambda: 61.0)
+    text = render_delivery(
+        [stalled("9ab5")],
+        budget_bytes=1000,
+        audience_harness=None,
+        prompts_dir=None,
+        waiting=lambda task: (),
+    )
+    assert "has been silent 1m. The worker is still running." in text
+    assert "waiting on" not in text

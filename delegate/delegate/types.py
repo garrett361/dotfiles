@@ -19,6 +19,13 @@ CallId = NewType("CallId", str)
 SendMode = Literal["auto", "queue", "steer", "restart"]
 SendDelivery = Literal["started", "queued", "steered", "restarted"]
 
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Send:
+    text: str
+    delivery: SendDelivery
+
+
 FailureKind = Literal[
     "not_installed",
     "auth",
@@ -69,6 +76,8 @@ ErrorKind = Literal[
     "unresumable",
     "group_unknown",
     "fields_unknown",
+    "runtime_path",
+    "pane_unavailable",
 ]
 
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
@@ -113,6 +122,8 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "unresumable": frozenset({"thread_id", "task_id"}),
     "group_unknown": frozenset({"group"}),
     "fields_unknown": frozenset({"group", "fields", "accepted"}),
+    "runtime_path": frozenset({"length", "limit", "runtime_dir", "folder"}),
+    "pane_unavailable": frozenset({"task_id"}),
 }
 
 ConfigIssueKind = Literal[

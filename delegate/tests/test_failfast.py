@@ -88,6 +88,7 @@ CLI_GREEN = [
     ("delegate", "fake", "--output-schema", "/nonexistent-example"),
     ("send", "ffff", "--mode", "bad"),
     ("send", "ffff", "--brief-file", "/nonexistent-example"),
+    ("send", "ffff", "--output-schema", "/nonexistent-example"),
     *(
         (command, "../bad")
         for command in ("status", "wait", "send", "answer", "approve", "deny", "cancel", "close")

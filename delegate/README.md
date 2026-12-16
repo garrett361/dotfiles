@@ -89,6 +89,7 @@ dg models                        # available models (only Codex lists them)
 dg delegate [target ...]         # start workers with a self-contained brief
 dg send <task_id>                # follow up or redirect running work
 dg status <task_id>              # task status, pending requests and result
+dg watch <task_id>               # follow a task's recorded events live
 dg wait [task_ids ...]           # collect results, questions and notices
 dg answer <task_id>              # answer a pending question (text, --brief-file or --option)
 
@@ -109,6 +110,8 @@ dg skills                        # preview skill installation and setup
 dg hook <harness> <event>        # receive a harness hook payload
 dg mcp                           # serve MCP tools over stdio
 ```
+
+`dg watch` follows a task's recorded events live from any shell, and its tmux pane keeps the final status and `dg status ID` pointer visible until dismissed.
 
 ## Examples
 
@@ -145,7 +148,7 @@ dg wait --group pr-review --fields verdict,risk_count
 
 ## How it works
 
-**One supervisor per worker thread.** Each `dg delegate` spawns a detached supervisor that owns the worker's harness session. Commands talk to it over a per-thread Unix socket under `$DG_RUNTIME_DIR` (default `/tmp/dg-<uid>/`), in an owner-only folder with peer UID checks, and only the supervisor writes its thread and task records. After an upgrade, an idle thread moves to the new build on its next command; a running task finishes on the build that started it.
+**One supervisor per worker thread.** Each `dg delegate` spawns a detached supervisor that owns the worker's harness session. Commands talk to it over a per-thread Unix socket under `$DG_RUNTIME_DIR` (default `/tmp/dg-<uid>/`), in an owner-only folder with peer UID checks; a runtime folder too long for a Unix socket path is refused before anything starts, and only the supervisor writes its thread and task records. After an upgrade, an idle thread moves to the new build on its next command; a running task finishes on the build that started it.
 
 **A pure state machine.** Thread lifecycle lives in `delegate/machine.py`, which does no I/O: `step()` takes the current state and one input and returns `(new_state, effects)`. `delegate/supervisor.py` is the async shell that feeds it inputs and runs each effect under a timeout.
 

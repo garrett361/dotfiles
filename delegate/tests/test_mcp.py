@@ -166,6 +166,57 @@ def test_a_send_starts_a_follow_up_task_and_status_reads_it(world: World) -> Non
 
 
 @pytest.mark.slow
+def test_thread_send_takes_an_output_schema(world: World) -> None:
+    schema = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
+
+    async def scenario() -> tuple[dict, dict]:
+        async with connected(world) as client:
+            first = await call(client, "delegate_task", task="@say one", target="fake", mode="wait")
+            sent = await call(
+                client,
+                "thread_send",
+                taskId=first["taskId"],
+                message='@json {"x": 3}',
+                outputSchema=schema,
+            )
+            read = await call(client, "wait", taskIds=[sent["taskId"]], fields=["x"])
+            return sent, read
+
+    sent, read = asyncio.run(scenario())
+    assert sent["delivery"] == "started"
+    assert read["tasks"][0]["output"] == {"x": 3}
+
+
+def test_thread_send_refuses_a_bad_schema_before_sending(world: World) -> None:
+    connection = memory_client(world)
+
+    async def scenario() -> CallToolResult:
+        async with connection as client:
+            return await client.call_tool(
+                "thread_send",
+                {"taskId": "ffff", "message": "unused", "outputSchema": {"type": "bad"}},
+            )
+
+    result = asyncio.run(scenario())
+    assert result.is_error
+    assert "bad_arguments" in text(result)
+
+
+@pytest.mark.slow
+def test_wait_with_fields_without_a_structured_result_has_no_output(world: World) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            started = await call(
+                client, "delegate_task", task="@say plain", target="fake", mode="wait"
+            )
+            return await call(client, "wait", taskIds=[started["taskId"]], fields=["score"])
+
+    read = asyncio.run(scenario())
+    [task] = read["tasks"]
+    assert (task["status"], task["summary"], task["output"]) == ("completed", None, None)
+
+
+@pytest.mark.slow
 def test_cancel_stops_a_running_task(world: World) -> None:
     async def scenario() -> dict:
         async with connected(world) as client:

@@ -118,6 +118,71 @@ def test_a_malformed_schema_is_bad_arguments_naming_the_file(world: World) -> No
     assert str(bad) in ran.json["error"]["message"]
 
 
+def test_a_follow_up_can_require_a_structured_result(world: World) -> None:
+    orchestrator = world.orchestrator()
+    first = orchestrator.delegate("@say first")
+    world.settled(first)
+    followed = orchestrator.dg(
+        "send", first, "--output-schema", str(schema_file(world)), input='@json {"x": 3}'
+    )
+    assert followed.code == 0, followed
+    second = followed.json["task_id"]
+    assert world.settled(second).result_json == {"x": 3}
+    waited = orchestrator.dg("wait", second, "--fields", "x")
+    assert waited.json["tasks"][0]["fields"] == {"x": 3}
+
+
+def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None:
+    orchestrator = world.orchestrator()
+    first = orchestrator.delegate('@json {"x": 3}', "--output-schema", str(schema_file(world)))
+    world.settled(first)
+    followed = orchestrator.dg("send", first, input='@json {"x": "three"}')
+    assert followed.code == 0, followed
+    second = world.settled(followed.json["task_id"])
+    assert (second.status, second.result, second.result_json) == (
+        "completed",
+        '{"x": "three"}',
+        None,
+    )
+
+
+def test_a_rejected_steer_applies_the_schema_to_the_queued_follow_up(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
+    world.started(task_id)
+    sent = orchestrator.dg(
+        "send",
+        task_id,
+        "--mode",
+        "steer",
+        "--output-schema",
+        str(schema_file(world)),
+        input='@json {"x": 3}',
+    )
+    assert sent.code == 0, sent
+    assert sent.json["delivery"] == "queued"
+    world.gate(task_id)
+    first = world.settled(task_id)
+    assert (first.status, first.result, first.result_json) == ("completed", "first", None)
+    second = world.settled(sent.json["task_id"])
+    assert (second.status, second.result_json) == ("completed", {"x": 3})
+    waited = orchestrator.dg("wait", second.id, "--fields", "x")
+    assert waited.json["tasks"][0]["fields"] == {"x": 3}
+
+
+def test_a_malformed_schema_on_send_is_refused_before_anything_starts(world: World) -> None:
+    orchestrator = world.orchestrator()
+    first = orchestrator.delegate("@say first")
+    world.settled(first)
+    bad = world.root / "bad-schema.json"
+    bad.write_text("{not json")
+    before = world.store.tasks().tasks
+    ran = orchestrator.dg("send", first, "--output-schema", str(bad), input="@say again")
+    assert (ran.code, ran.json["error"]["kind"]) == (2, "bad_arguments")
+    assert str(bad) in ran.json["error"]["message"]
+    assert world.store.tasks().tasks == before
+
+
 def test_a_missing_brief_file_is_bad_arguments(world: World) -> None:
     absent = world.root / "absent.md"
     ran = world.orchestrator().dg("delegate", "fake", "--brief-file", str(absent))
@@ -166,6 +231,8 @@ def test_a_failed_config_check_does_not_point_at_itself(world: World) -> None:
 
 def parses(command: str) -> None:
     argv = shlex.split(command)
+    while argv and "=" in argv[0]:
+        argv = argv[1:]
     assert argv[0] == "dg", command
     try:
         build_parser().parse_args(argv[1:])

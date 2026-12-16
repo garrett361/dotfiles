@@ -11,12 +11,18 @@ import traceback
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, get_args
+from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, assert_never, get_args
 
 from typing_extensions import override
 
 from delegate.prompts.keys import SETTINGS_OPTION, Command, PromptKey
-from delegate.prompts.render import render, render_error, render_guide, render_help
+from delegate.prompts.render import (
+    render,
+    render_error,
+    render_guide,
+    render_help,
+    sender_note_pattern,
+)
 from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
 
 if TYPE_CHECKING:
@@ -26,7 +32,7 @@ if TYPE_CHECKING:
     from delegate.delegate import Bucket, Services
     from delegate.harnesses.base import Harness, Harnesses, WorkerRole
     from delegate.machine import Sent
-    from delegate.model import Owner, Task
+    from delegate.model import Owner, Task, Thread, WatchItem
     from delegate.routes.base import Route
     from delegate.store import Store
     from delegate.types import Approval, Question, TaskId
@@ -47,6 +53,9 @@ USAGE_KINDS = (
     "fields_unknown",
 )
 UNSETTLED = ("starting", "running")
+WATCH_SLEEP_S = 0.25
+WATCH_RECENT = 20
+WATCH_CHARS = 160
 SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 if not SKILLS.is_dir():
     SKILLS = Path(__file__).parent / "skills" / "delegate"
@@ -209,6 +218,10 @@ def build_parser() -> argparse.ArgumentParser:
     status = add("status")
     status.add_argument("task_id")
     status.add_argument("--messages")
+    watch = add("watch")
+    watch.add_argument("task_id")
+    watch.add_argument("--pane", action="store_true")
+    watch.add_argument("--pane-child", action="store_true", help=argparse.SUPPRESS)
     wait = add("wait")
     wait.add_argument("task_ids", nargs="*")
     waiting = wait.add_mutually_exclusive_group()
@@ -220,6 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     send = add("send")
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path, action="append")
+    send.add_argument("--output-schema", type=Path)
     send.add_argument("--mode", choices=get_args(SendMode), default="auto")
     answer = add("answer")
     answer.add_argument("task_id")
@@ -284,6 +298,7 @@ def environment(flag: Path | None) -> dict[str, str]:
 def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
     from delegate.config import ConfigError, config_path, load_config
+    from delegate.control import runtime_refusal
     from delegate.prompts.render import override_issues, render_issue
 
     try:
@@ -297,10 +312,14 @@ def context(environ: dict[str, str]) -> Context | Refusal:
         )
         fields = {"path": str(config_path(environ)), "problem": problem}
         return Refusal(kind="config_invalid", fields=fields)
+    store = registry.store(environ)
+    blocked = runtime_refusal(store.root, environ)
+    if blocked is not None:
+        return blocked
     return Context(
         environ=environ,
         config=config,
-        store=registry.store(environ),
+        store=store,
         harnesses=registry.harnesses(environ),
     )
 
@@ -418,6 +437,11 @@ def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
     earlier = [task.id for task in tasks if task.earlier_report]
     if earlier:
         return say(ctx, PromptKey.NEXT_EARLIER, task_id=earlier[0])
+    from delegate.delegate import empty_result
+
+    empty = [task.id for task in tasks if empty_result(ctx.store, task)]
+    if empty:
+        return say(ctx, PromptKey.NEXT_EARLIER, task_id=empty[0])
     return ""
 
 
@@ -501,7 +525,7 @@ def explained(
     fields: Sequence[str] | None = None,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
-    from delegate.delegate import delivered
+    from delegate.delegate import delivered, empty_result, last_message_or_tool
     from delegate.prompts.render import render_delivery
 
     ready = [
@@ -509,6 +533,13 @@ def explained(
         for task in tasks
         if task.status not in UNSETTLED or task.stall_at is not None
     ]
+    empty: dict[str, str] = {
+        task.id: say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s))
+        if (latest := last_message_or_tool(ctx.store.task_events(task))) is not None
+        else say(ctx, PromptKey.ACTIVITY_NONE)
+        for task in ready
+        if empty_result(ctx.store, task)
+    }
     parts = [
         render_delivery(
             ready,
@@ -517,6 +548,8 @@ def explained(
             prompts_dir=ctx.config.prompts_dir,
             refer=refer,
             fields=fields,
+            empty=empty,
+            waiting=lambda task: ctx.store.delegated_running(task.thread_id),
         )
     ]
     for task in ready:
@@ -553,7 +586,7 @@ def tasks_outcome(
     if fields is not None:
         records = [
             {key: value for key, value in record.items() if key not in ("result", "result_json")}
-            | {"fields": selected_fields(task, fields)}
+            | {"fields": selected_fields(task, fields) if task.result_json is not None else None}
             if task.status in TERMINAL
             else record
             for record, task in zip(records, tasks, strict=True)
@@ -1000,6 +1033,186 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     )
 
 
+def watch_clock(at: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(at))
+
+
+def watch_brief(ctx: Context, text: str) -> str:
+    line = " ".join(text.split())
+    if len(line) <= WATCH_CHARS:
+        return line
+    marker = say(ctx, PromptKey.WATCH_ELLIPSIS)
+    return line[: WATCH_CHARS - len(marker)].rstrip() + marker
+
+
+def watch_shaped(ctx: Context, item: WatchItem) -> WatchItem:
+    """One bounded line for each field, so text and --json show the same summary."""
+    return replace(item, name=watch_brief(ctx, item.name), text=watch_brief(ctx, item.text))
+
+
+def watch_text(ctx: Context, item: WatchItem) -> str:
+    moment = watch_clock(item.at)
+    match item.kind:
+        case "turn_started":
+            line = say(ctx, PromptKey.WATCH_TURN_STARTED, time=moment)
+        case "turn_ended":
+            line = say(
+                ctx,
+                PromptKey.WATCH_TURN_ENDED,
+                time=moment,
+                outcome=item.text or say(ctx, PromptKey.WATCH_UNKNOWN),
+            )
+        case "tool":
+            line = say(ctx, PromptKey.WATCH_TOOL, time=moment, name=item.name, summary=item.text)
+        case "message":
+            line = say(ctx, PromptKey.WATCH_MESSAGE, time=moment, text=item.text)
+        case "steer":
+            line = say(ctx, PromptKey.WATCH_STEER, time=moment, text=item.text)
+        case "followup":
+            line = say(ctx, PromptKey.WATCH_FOLLOWUP, time=moment, text=item.text)
+        case "question":
+            line = say(ctx, PromptKey.WATCH_QUESTION, time=moment, text=item.text)
+        case "approval":
+            line = say(
+                ctx,
+                PromptKey.WATCH_APPROVAL,
+                time=moment,
+                action=item.name,
+                detail=item.text,
+            )
+        case "failed":
+            line = say(
+                ctx,
+                PromptKey.WATCH_FAILED,
+                time=moment,
+                kind=item.text or say(ctx, PromptKey.WATCH_UNKNOWN),
+            )
+        case _:
+            assert_never(item.kind)
+    return line.rstrip()
+
+
+def watch_json(item: WatchItem) -> dict[str, object]:
+    return {
+        "type": "event",
+        "at": item.at,
+        "kind": item.kind,
+        "name": item.name,
+        "text": item.text,
+    }
+
+
+def watch_display(ctx: Context, thread: Thread, item: WatchItem) -> WatchItem:
+    """A send as the reader sees it, without a sender line any agent send carries."""
+    if item.kind not in ("steer", "followup"):
+        return item
+    pattern = sender_note_pattern(
+        audience_harness=thread.target.harness, prompts_dir=ctx.config.prompts_dir
+    )
+    match = pattern.match(item.text)
+    return replace(item, text=item.text[match.end() :]) if match is not None else item
+
+
+def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.delegate import find_task, watch_item, watch_lost, watch_pane
+    from delegate.model import TERMINAL
+    from delegate.store import EventTail
+
+    task = find_task(ctx.store, args.task_id)
+    if isinstance(task, Refusal):
+        return task
+    if args.pane:
+        refused = watch_pane(
+            task.id, environ=ctx.environ, config_dir=args.config_dir, json_output=args.json
+        )
+        return (
+            refused
+            if refused is not None
+            else Outcome(envelope={"ok": True, "task_id": task.id, "pane": True}, text="")
+        )
+    thread = ctx.store.thread(task.thread_id)
+    header = {
+        "task_id": task.id,
+        "target": thread.target.name,
+        "harness": thread.target.harness,
+    }
+    if args.json:
+        print(json.dumps({"type": "header", **header}), flush=True)
+    else:
+        print(say(ctx, PromptKey.WATCH_HEADER, **header), flush=True)
+
+    def emit(records: Sequence[Mapping]) -> None:
+        for record in records:
+            item = watch_item(record)
+            if item is None:
+                continue
+            item = watch_shaped(ctx, watch_display(ctx, thread, item))
+            print(json.dumps(watch_json(item)) if args.json else watch_text(ctx, item), flush=True)
+
+    try:
+        tail = EventTail(
+            ctx.store,
+            task,
+            recent=WATCH_RECENT,
+            displayable=lambda record: watch_item(record) is not None,
+        )
+        emit(tail.recent())
+        while True:
+            emit(tail.appended())
+            current = ctx.store.task(task.id)
+            if current.status in TERMINAL:
+                while records := tail.appended():
+                    emit(records)
+                after = say(ctx, PromptKey.NEXT_STATUS, task_id=current.id)
+                if not args.json:
+                    print(
+                        say(ctx, PromptKey.WATCH_FINAL, status=current.status, next=after),
+                        flush=True,
+                    )
+                return Outcome(
+                    envelope={
+                        "ok": True,
+                        "type": "final",
+                        "task_id": current.id,
+                        "status": current.status,
+                        "next": after,
+                    },
+                    text="",
+                )
+            if watch_lost(ctx.store, current):
+                while records := tail.appended():
+                    emit(records)
+                after = say(ctx, PromptKey.NEXT_STATUS, task_id=current.id)
+                if not args.json:
+                    print(say(ctx, PromptKey.WATCH_LOST, next=after), flush=True)
+                return Outcome(
+                    envelope={
+                        "ok": True,
+                        "type": "final",
+                        "task_id": current.id,
+                        "status": "lost",
+                        "next": after,
+                    },
+                    text="",
+                )
+            time.sleep(WATCH_SLEEP_S)
+    except KeyboardInterrupt:
+        return Outcome(
+            envelope={"ok": True, "type": "final", "task_id": task.id, "interrupted": True},
+            text="",
+        )
+
+
+def watch_hold(ctx: Context, as_json: bool) -> None:
+    try:
+        sys.stdout.flush()
+        stream = sys.stderr if as_json else sys.stdout
+        print(say(ctx, PromptKey.WATCH_HOLD), file=stream, flush=True)
+        sys.stdin.readline()
+    except KeyboardInterrupt:
+        pass
+
+
 def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...] | Refusal | None:
     from delegate.delegate import group_members
 
@@ -1069,8 +1282,18 @@ def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     text = read_text("send", args.brief_file)
     if isinstance(text, Refusal):
         return text
+    schema = load_schema(args.output_schema) if args.output_schema is not None else None
     owner = agent_owner(ctx)
-    reply = run(send(args.task_id, text, args.mode, owner=owner, services=services_for(ctx)))
+    reply = run(
+        send(
+            args.task_id,
+            text,
+            args.mode,
+            owner=owner,
+            services=services_for(ctx),
+            output_schema=schema,
+        )
+    )
     return reply_outcome(ctx, owner, reply)
 
 
@@ -1940,6 +2163,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "models": models,
     "delegate": delegate_command,
     "status": status_command,
+    "watch": watch_command,
     "wait": wait_command_run,
     "send": send_command,
     "answer": answer_command,
@@ -2057,4 +2281,12 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(result, Refusal):
         wake = result.kind == "running_limit" and wakes(ctx, agent_owner(ctx))
         return emit(error_outcome(result, ctx.config.prompts_dir, None, wake=wake), as_json)
-    return emit(result, as_json)
+    code = emit(result, as_json)
+    if (
+        args.command == "watch"
+        and getattr(args, "pane_child", False)
+        and result.envelope.get("type") == "final"
+        and "status" in result.envelope
+    ):
+        watch_hold(ctx, as_json)
+    return code

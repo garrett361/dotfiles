@@ -5,7 +5,7 @@ import pytest
 from conftest import World
 
 from delegate.store import Store
-from delegate.types import TaskId, ThreadId
+from delegate.types import RequestId, TaskId, ThreadId
 
 FIXTURES = Path(__file__).parent / "fixtures" / "state"
 
@@ -182,6 +182,54 @@ def test_future_version_is_a_clear_cli_refusal(world: World) -> None:
             assert path.read_bytes() == before
     finally:
         path.write_text(json.dumps(record))
+
+
+def test_encoded_requests_omit_absent_fields() -> None:
+    from delegate.control import CancelRequest, ReplyRequest, SendRequest, WaitRequest, encode
+
+    send = encode(SendRequest(text="hello", mode="auto"))
+    assert b'"schema"' not in send
+    lines = [
+        send,
+        encode(ReplyRequest(request_id=RequestId("r1"))),
+        encode(CancelRequest()),
+        encode(WaitRequest(task_id=TaskId("1234"))),
+    ]
+    assert all(b":null" not in line for line in lines)
+
+
+def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -> None:
+    from test_store import created
+
+    from delegate.control import (
+        CancelRequest,
+        CloseRequest,
+        ReownRequest,
+        ReplyRequest,
+        SendRequest,
+        WaitRequest,
+        WatchRequest,
+        encode,
+        request_adapter,
+    )
+
+    store = Store(tmp_path)
+    thread = store.thread(created(store).thread_id)
+    assert thread.owner.parent_thread is None
+    requests = [
+        SendRequest(text="hello", mode="auto"),
+        SendRequest(text="hello", mode="auto", schema={"type": "object"}),
+        ReplyRequest(request_id=RequestId("r1")),
+        CancelRequest(),
+        WaitRequest(task_id=TaskId("1234")),
+        CloseRequest(),
+        ReownRequest(thread=thread),
+        WatchRequest(task_id=TaskId("1234")),
+    ]
+    for request in requests:
+        raw = json.loads(encode(request))
+        raw.pop("protocol_version")
+        assert request_adapter().validate_python(raw) == request
 
 
 def test_future_translator_record_is_preserved(tmp_path: Path) -> None:

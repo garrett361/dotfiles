@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, TypeVar
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
 from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
 from delegate.state_version import UnsupportedVersion as UnsupportedVersion
-from delegate.types import Event, PlanWindow, ProcRef, RequestId, TaskId, ThreadId
+from delegate.types import Event, PlanWindow, ProcRef, RequestId, Send, TaskId, ThreadId
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
@@ -171,10 +171,10 @@ def proc_adapter() -> "TypeAdapter[ProcRef]":
 
 
 @cache
-def event_adapter() -> "TypeAdapter[Event]":
+def event_adapter() -> "TypeAdapter[Event | Send]":
     from pydantic import TypeAdapter
 
-    return TypeAdapter(Event)
+    return TypeAdapter(Event | Send)
 
 
 class Store:
@@ -352,12 +352,14 @@ class Store:
         self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
         self.save(task)
 
-    def follow_up(self, task: Task, brief: str) -> None:
+    def follow_up(self, task: Task, brief: str, schema: Mapping[str, object] | None = None) -> None:
         """Create a follow-up task's folder exclusively, then its brief, prompt and record."""
         folder = self.task_dir(task.id)
         folder.mkdir(mode=0o700)
         write_atomic(folder / BRIEF_FILE, brief)
         write_atomic(folder / PROMPT_FILE, brief)
+        if schema is not None:
+            write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
         self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
         self.save(task)
 
@@ -381,6 +383,9 @@ class Store:
     def schema(self, task_id: TaskId) -> Mapping[str, object] | None:
         path = self.task_dir(task_id) / SCHEMA_FILE
         return json.loads(path.read_text()) if path.exists() else None
+
+    def set_schema(self, task_id: TaskId, schema: Mapping[str, object]) -> None:
+        write_atomic(self.task_dir(task_id) / SCHEMA_FILE, json.dumps(schema))
 
     def reject(self, task_id: TaskId, output: str | None, problem: str) -> None:
         """Keep a structured result that failed its schema, and why, for status to show."""
@@ -474,8 +479,16 @@ class Store:
             raise NotFound(thread_id)
         return max(tasks, key=lambda task: task.created)
 
+    def delegated_running(self, thread_id: ThreadId) -> tuple[Task, ...]:
+        """The not-yet-settled tasks in threads whose owner delegated from this thread."""
+        return tuple(
+            task
+            for task in self.active_tasks()
+            if self.thread(task.thread_id).owner.parent_thread == thread_id
+        )
+
     def append_event(
-        self, thread_id: ThreadId, event: Event, task_id: TaskId | None = None
+        self, thread_id: ThreadId, event: Event | Send, task_id: TaskId | None = None
     ) -> None:
         record = {
             "type": type(event).__name__,
@@ -626,6 +639,103 @@ class Store:
                 return None
             write_atomic(self.task_dir(task_id) / READ_FILE, task_id)
             return replace(task, delivery="read")
+
+
+class EventTail:
+    """A task's recorded events: its recent tail, then each record appended later."""
+
+    def __init__(
+        self,
+        store: Store,
+        task: Task,
+        *,
+        recent: int = 20,
+        window: int = 65536,
+        displayable: Callable[[Mapping], bool] | None = None,
+    ) -> None:
+        self.store = store
+        self.task = task
+        self.recent_count = recent
+        self.window = window
+        self.displayable = displayable if displayable is not None else lambda record: True
+        self.path = store.thread_dir(task.thread_id) / "events.jsonl"
+        self.offset = 0
+        self.pending = b""
+        self.boundary: float | None = None
+
+    def belongs(self, event: Mapping) -> bool:
+        if event.get("task_id") == self.task.id:
+            return True
+        if "task_id" in event:
+            return False
+        boundary = self.boundary
+        if boundary is None:
+            boundary = min(
+                (
+                    other.created
+                    for other in self.store.tasks().tasks
+                    if other.thread_id == self.task.thread_id and other.created > self.task.created
+                ),
+                default=float("inf"),
+            )
+            self.boundary = boundary
+        return self.task.created <= event.get("at", 0) < boundary
+
+    def recent(self) -> tuple[dict, ...]:
+        try:
+            size = self.path.stat().st_size
+        except FileNotFoundError:
+            self.offset = 0
+            self.pending = b""
+            return ()
+        window = self.window
+        with self.path.open("rb") as file:
+            while True:
+                start = max(0, size - window)
+                file.seek(start)
+                data = file.read(size - start)
+                cut = data.rfind(b"\n")
+                complete = data[: cut + 1] if cut >= 0 else b""
+                self.pending = data[cut + 1 :]
+                if start:
+                    complete = complete[complete.find(b"\n") + 1 :]
+                found = [
+                    record
+                    for line in complete.split(b"\n")
+                    if line and (record := self._record(line)) is not None
+                ]
+                if len(found) >= self.recent_count or start == 0:
+                    self.offset = size
+                    return tuple(found[-self.recent_count :])
+                window *= 2
+
+    def appended(self) -> tuple[dict, ...]:
+        try:
+            with self.path.open("rb") as file:
+                file.seek(0, os.SEEK_END)
+                size = file.tell()
+                if size < self.offset:
+                    self.offset = 0
+                    self.pending = b""
+                if size == self.offset:
+                    return ()
+                file.seek(self.offset)
+                data = self.pending + file.read(size - self.offset)
+        except FileNotFoundError:
+            return ()
+        self.offset = size
+        lines = data.split(b"\n")
+        self.pending = lines.pop()
+        return tuple(
+            record for line in lines if line and (record := self._record(line)) is not None
+        )
+
+    def _record(self, line: bytes) -> dict | None:
+        try:
+            record = unversioned(line)
+        except ValueError:
+            return None
+        return record if self.belongs(record) and self.displayable(record) else None
 
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:

@@ -3,3 +3,5 @@ Message a task's thread, reading the text from stdin. --mode auto starts an idle
 Use --brief-file FILE to read the message from a file.
 
 Repeat --brief-file to join files in argument order, separated by a blank line.
+
+--output-schema FILE makes the follow-up end with JSON matching that JSON Schema; it does not inherit the earlier task's schema.

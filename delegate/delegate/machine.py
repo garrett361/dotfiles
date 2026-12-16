@@ -90,6 +90,7 @@ class SendCmd:
     mode: SendMode
     now: float
     new_task_id: TaskId | None = None
+    schema: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
