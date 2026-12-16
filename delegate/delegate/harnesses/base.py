@@ -120,6 +120,7 @@ class Session(ABC):
 
 class WorkerRole(ABC):
     scratch_roots_at_open: bool = False
+    sessions_outlive_client: bool = False
     option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
     credential_names: tuple[str, ...] = ()
@@ -184,6 +185,10 @@ class OrchestratorRole(ABC):
 
     @abstractmethod
     def is_me(self, proc: ProcInfo) -> bool: ...
+
+    def daemon(self, argv: Sequence[str]) -> bool:
+        """Whether argv starts this harness's shared service, which outlives its client."""
+        return False
 
     @abstractmethod
     def modes(

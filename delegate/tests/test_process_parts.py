@@ -236,6 +236,37 @@ def test_stop_ends_the_survivors_of_a_group_whose_leader_died() -> None:
             child.kill()
 
 
+def test_descendants_skip_a_process_whose_arguments_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psutil
+
+    from delegate import procs
+
+    leader = subprocess.Popen(
+        [sys.executable, "-c", LEADER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    assert leader.stdin is not None and leader.stdout is not None
+    child = psutil.Process(int(leader.stdout.readline()))
+    read = procs.cmdline
+
+    def unreadable(process: psutil.Process) -> tuple[str, ...] | None:
+        return None if process.pid == child.pid else read(process)
+
+    monkeypatch.setattr(procs, "cmdline", unreadable)
+    try:
+        assert procs.descendants([leader.pid]) == []
+    finally:
+        leader.stdin.close()
+        leader.wait(timeout=5)
+        if child.is_running():
+            child.kill()
+
+
 STUBBORN = (
     "import signal, time\n"
     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"

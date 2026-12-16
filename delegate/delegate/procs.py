@@ -6,11 +6,15 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from delegate.store import hostname, proc_ref, start_key
 from delegate.types import ProcRef
+
+if TYPE_CHECKING:
+    import psutil
 
 GRACE_S = 2.0
 REAP_S = 2.0
@@ -28,21 +32,56 @@ def enable_subreaper() -> None:
             raise OSError(error, os.strerror(error))
 
 
-def descendants(roots: Iterable[int]) -> list[ProcRef]:
+def descendants(
+    roots: Iterable[int],
+    prune: Callable[[Sequence[str]], bool] | None = None,
+) -> list[ProcRef]:
+    """Every descendant of roots, without the subtrees of the processes prune names."""
     import psutil
 
-    found: dict[int, ProcRef] = {}
+    visited: set[int] = set()
+    pending: list[psutil.Process] = []
     for root in roots:
+        if root in visited:
+            continue
+        visited.add(root)
         try:
-            children = psutil.Process(root).children(recursive=True)
+            process = psutil.Process(root)
+        except psutil.Error:
+            continue
+        argv = cmdline(process)
+        if argv is None or (prune is not None and prune(argv)):
+            continue
+        pending.append(process)
+    found: list[ProcRef] = []
+    while pending:
+        parent = pending.pop()
+        try:
+            children = parent.children()
         except psutil.Error:
             continue
         for child in children:
+            if child.pid in visited:
+                continue
+            visited.add(child.pid)
+            argv = cmdline(child)
+            if argv is None or (prune is not None and prune(argv)):
+                continue
             try:
-                found[child.pid] = proc_ref(child.pid)
+                found.append(proc_ref(child.pid))
             except (psutil.Error, ProcessLookupError, FileNotFoundError):
                 continue
-    return list(found.values())
+            pending.append(child)
+    return found
+
+
+def cmdline(process: "psutil.Process") -> tuple[str, ...] | None:
+    import psutil
+
+    try:
+        return tuple(process.cmdline())
+    except psutil.Error:
+        return None
 
 
 def reap(procs: Iterable[ProcRef]) -> None:
