@@ -1423,10 +1423,17 @@ def thread_upgrade(store: Store, task_id: TaskId, services: Services | None) -> 
 
 
 def collect_settled(store: Store, task_id: TaskId) -> Task | None:
-    """A settled task as a waiter gets it, straight from its record, not its supervisor."""
+    """A settled task as a waiter gets it, straight from its record, claimed for one reader."""
     task = store.task(task_id)
     if task.status not in TERMINAL:
         return None
+    if task.delivery == "pending":
+        claimed = store.mark_read(task_id)
+        if claimed is not None:
+            return claimed
+        task = store.task(task_id)
+        if task.delivery != "read":
+            return task
     if task.delivery == "read":
         return replace(task, result=None, result_json=None)
     return task

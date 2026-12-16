@@ -24,6 +24,7 @@ from delegate.delegate import (
     Upgrader,
     ask,
     cancel,
+    outstanding,
     start_supervisor,
     upgrade_supervisor,
     wait_one,
@@ -345,6 +346,102 @@ def test_wait_collects_a_settled_task_from_an_unresumable_old_protocol_thread(
     drained = owner.dg("wait")
     assert drained.code == 0, drained
     assert drained.json["tasks"] == []
+
+
+def test_wait_consumes_a_settled_result_behind_a_running_followup_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    task_id = owner.delegate("@say done")
+    settled = world.settled(task_id)
+    assert settled.result == "done"
+    assert settled.delivery == "pending"
+
+    sent = owner.dg("send", task_id, input="@gate")
+    assert sent.code == 0, sent
+    follow = sent.json["task_id"]
+    world.started(follow)
+    server = old_protocol_supervisor(world, follow)
+    thread = world.store.thread(settled.thread_id)
+    world.store.save(replace(thread, native_id=None))
+
+    first = owner.dg("wait", task_id)
+
+    assert first.code == 0, first
+    assert first.json["tasks"][0]["result"] == "done"
+    assert world.task(task_id).delivery == "read"
+
+    second = owner.dg("wait", task_id)
+
+    assert second.code == 0, second
+    assert second.json["tasks"][0]["result"] is None
+    assert world.task(follow).status == "running"
+    assert server.poll() is None
+    thread_owner = world.store.thread(settled.thread_id).owner
+    assert task_id not in outstanding(world.store, thread_owner)
+    assert follow in outstanding(world.store, thread_owner)
+
+
+def test_racing_waits_consume_a_settled_result_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_upgrade_process import finished
+
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    task_id = owner.delegate("@say done")
+    settled = world.settled(task_id)
+    sent = owner.dg("send", task_id, input="@gate")
+    follow = sent.json["task_id"]
+    world.started(follow)
+    old_protocol_supervisor(world, follow)
+    world.store.save(replace(world.store.thread(settled.thread_id), native_id=None))
+
+    answers = [
+        finished(owner, pid)
+        for pid in (owner.background("wait", task_id), owner.background("wait", task_id))
+    ]
+
+    results = [answer.json["tasks"][0]["result"] for answer in answers]
+    assert sorted(result is None for result in results) == [False, True]
+    assert world.task(task_id).delivery == "read"
+    assert world.task(follow).status == "running"
+
+
+def test_a_replacement_supervisor_never_redelivers_a_consumed_result(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    task_id = owner.delegate("@say done")
+    world.settled(task_id)
+    sent = owner.dg("send", task_id, input="@gate")
+    follow = sent.json["task_id"]
+    world.started(follow)
+    server = old_protocol_supervisor(world, follow)
+
+    first = owner.dg("wait", task_id)
+    assert first.code == 0, first
+    assert first.json["tasks"][0]["result"] == "done"
+    second = owner.dg("wait", task_id)
+    assert second.code == 0, second
+    assert second.json["tasks"][0]["result"] is None
+
+    cancelled = owner.dg("cancel", follow)
+
+    assert cancelled.code == 0, cancelled
+    world.until(lambda: server.poll() is not None)
+    assert world.task(task_id).delivery == "read"
+
+    third = owner.dg("wait", task_id)
+
+    assert third.code == 0, third
+    assert third.json["tasks"][0]["result"] is None
+    assert world.task(task_id).delivery == "read"
+    drained = owner.dg("wait")
+    assert [task["id"] for task in drained.json["tasks"]] == [follow]
+    assert owner.dg("wait").json["tasks"] == []
 
 
 def test_wait_uses_an_old_supervisor_that_speaks_the_same_protocol(

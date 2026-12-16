@@ -39,6 +39,7 @@ RESULT_FILE = "result.md"
 PROMPT_FILE = "prompt.md"
 SCHEMA_FILE = "schema.json"
 REJECTED_FILE = "rejected.json"
+READ_FILE = "read-receipt"
 ID_ATTEMPTS = 32
 PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
@@ -425,7 +426,14 @@ class Store:
         return read(thread_adapter(), self.thread_dir(thread_id) / "thread.json", thread_id)
 
     def task(self, task_id: TaskId) -> Task:
-        return read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
+        task = read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
+        if (
+            task.status in TERMINAL
+            and task.delivery == "pending"
+            and (self.task_dir(task_id) / READ_FILE).exists()
+        ):
+            return replace(task, delivery="read")
+        return task
 
     def brief(self, task_id: TaskId) -> str:
         return (self.task_dir(task_id) / BRIEF_FILE).read_text()
@@ -608,6 +616,16 @@ class Store:
         """lose_if_dead under the owner's lock, for a caller that does not hold it."""
         with self.lock(self.thread(self.task(task_id).thread_id).owner):
             return self.lose_if_dead(task_id, lose)
+
+    def mark_read(self, task_id: TaskId) -> Task | None:
+        """Under the owner's lock: the settled task with its undelivered result, claimed once
+        for this reader through a receipt no supervisor owns."""
+        with self.lock(self.thread(self.task(task_id).thread_id).owner):
+            task = self.task(task_id)
+            if task.status not in TERMINAL or task.delivery != "pending":
+                return None
+            write_atomic(self.task_dir(task_id) / READ_FILE, task_id)
+            return replace(task, delivery="read")
 
 
 def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
