@@ -2,6 +2,7 @@ import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -9,11 +10,13 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import psutil
 import pytest
 from conftest import Orchestrator, Ran, World
 
 import delegate
 from delegate.control import CONTROL_VERSION, build_id
+from delegate.owner import lineage
 from delegate.store import is_running
 from delegate.types import ProcRef
 
@@ -574,41 +577,43 @@ def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_the_new_build_upgrades_a_previous_supervisor_and_both_builds_read_the_records(
+def test_a_previous_supervisor_starts_on_new_records_and_both_builds_read_them(
     world: World,
 ) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
     owner = world.orchestrator()
     first = run(
-        owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say done"
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say first"
     )
     assert first.code == 0, first
-    old_id = first.json["task_id"]
-    assert world.settled(old_id).result == "done"
-    running = supervisor(world, old_id)
-    thread_id = world.task(old_id).thread_id
-    assert world.store.build_of(thread_id, running) is None
+    first_id = first.json["task_id"]
+    settled = world.settled(first_id)
+    assert settled.status == "completed"
+    assert settled.result == "first"
+    thread_id = settled.thread_id
+    current = supervisor(world, first_id)
+    assert world.store.build_of(thread_id, current) == build_id()
     recorded = len(world.store.procs(thread_id))
 
-    fresh = run(
-        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+    os.kill(current.pid, signal.SIGTERM)
+    world.until(lambda: not is_running(current), timeout_s=STOP_S)
+    world.until(
+        lambda: not any(is_running(proc) for proc in world.store.procs(thread_id)),
+        timeout_s=STOP_S,
     )
-    assert fresh.code == 0, fresh
-    assert world.settled(fresh.json["task_id"]).result == "fresh"
-    assert is_running(running)
 
-    sent = run(owner, PROJECT, builds.work, "send", old_id, input="@say second")
+    sent = run(owner, previous, builds.work, "send", first_id, input="@gate\n@say previous")
     assert sent.code == 0, sent
     follow = sent.json["task_id"]
-    assert world.settled(follow).result == "second"
-    current = upgraded(world, follow, running)
-    assert current.pid != running.pid
-    assert world.store.build_of(thread_id, current) == build_id()
-    world.until(lambda: not is_running(running), timeout_s=STOP_S)
-    assert len(world.store.procs(thread_id)) > recorded
+    assert world.task(follow).thread_id == thread_id
+    resumed = upgraded(world, follow, current)
+    assert resumed.pid != current.pid
+    assert world.store.build_of(thread_id, resumed) is None
+    assert psutil.Process(resumed.pid).environ().get("PYTHONPATH") == str(previous)
+    world.until(lambda: any(is_running(proc) for proc in world.store.procs(thread_id)))
 
-    after = run(
+    created = run(
         owner,
         PROJECT,
         builds.work,
@@ -617,27 +622,23 @@ def test_the_new_build_upgrades_a_previous_supervisor_and_both_builds_read_the_r
         "--title",
         "reduced",
         "--after",
-        old_id,
+        follow,
         input="@say built",
     )
-    assert after.code == 0, after
-    assert world.settled(after.json["task_id"]).result == "built"
+    assert created.code == 0, created
+    gated = next(proc for proc in world.store.procs(thread_id) if is_running(proc))
+    os.kill(gated.pid, signal.SIGUSR1)
 
-    listed = run(owner, previous, builds.work, "ls")
-    assert listed.code == 0, listed
-    ids = {row["task_id"] for row in listed.json["tasks"]}
-    assert {old_id, fresh.json["task_id"], follow, after.json["task_id"]} <= ids
-    assert not listed.json["unreadable"]
-    for task_id in (old_id, follow):
-        shown = run(owner, previous, builds.work, "status", task_id)
-        assert shown.code == 0, shown
-        assert shown.json["task"]["status"] == "completed"
-    errors = [
-        line
-        for line in world.thread_file(old_id, "supervisor.log").splitlines()
-        if "error type=" in line
-    ]
-    assert all("CancelledError" in line for line in errors)
+    finished = world.settled(follow)
+    assert finished.status == "completed"
+    assert finished.result == "previous"
+    built = world.settled(created.json["task_id"])
+    assert built.status == "completed"
+    assert built.result == "built"
+    assert "type=Corrupt" not in world.thread_file(first_id, "supervisor.log")
+    assert len(world.store.procs(thread_id)) > recorded
+    assert all("previous" not in row["text"] for row in owner.inbox())
+    assert (thread_id, resumed) in lineage(world.store)[resumed.pid]
 
 
 @pytest.mark.slow
