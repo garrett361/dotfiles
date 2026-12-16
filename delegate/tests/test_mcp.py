@@ -203,6 +203,20 @@ def test_thread_send_refuses_a_bad_schema_before_sending(world: World) -> None:
 
 
 @pytest.mark.slow
+def test_wait_with_fields_without_a_structured_result_has_no_output(world: World) -> None:
+    async def scenario() -> dict:
+        async with connected(world) as client:
+            started = await call(
+                client, "delegate_task", task="@say plain", target="fake", mode="wait"
+            )
+            return await call(client, "wait", taskIds=[started["taskId"]], fields=["score"])
+
+    read = asyncio.run(scenario())
+    [task] = read["tasks"]
+    assert (task["status"], task["summary"], task["output"]) == ("completed", None, None)
+
+
+@pytest.mark.slow
 def test_cancel_stops_a_running_task(world: World) -> None:
     async def scenario() -> dict:
         async with connected(world) as client:

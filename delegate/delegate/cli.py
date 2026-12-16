@@ -554,7 +554,7 @@ def tasks_outcome(
     if fields is not None:
         records = [
             {key: value for key, value in record.items() if key not in ("result", "result_json")}
-            | {"fields": selected_fields(task, fields)}
+            | {"fields": selected_fields(task, fields) if task.result_json is not None else None}
             if task.status in TERMINAL
             else record
             for record, task in zip(records, tasks, strict=True)

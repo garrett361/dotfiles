@@ -474,7 +474,13 @@ class Tools:
         tasks = tuple(
             self.task_result(
                 owner,
-                replace(delivered(task), result=None, result_json=selected_fields(task, fields))
+                replace(
+                    delivered(task),
+                    result=None,
+                    result_json=selected_fields(task, fields)
+                    if task.result_json is not None
+                    else None,
+                )
                 if fields is not None and task.status in TERMINAL
                 else delivered(task),
                 timed_out=False,

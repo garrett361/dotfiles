@@ -259,7 +259,11 @@ def render_results(
             audience_harness=audience_harness,
             prompts_dir=prompts_dir,
         )
-        selected = [fields_text(selected_fields(task, fields))] if fields is not None else []
+        selected = (
+            [fields_text(selected_fields(task, fields))]
+            if fields is not None and task.result_json is not None
+            else []
+        )
         parts.append("\n".join([pointer, *selected, *notice]))
     return SEPARATOR.join(parts)
 
