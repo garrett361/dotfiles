@@ -43,7 +43,7 @@ def test_a_question_shows_its_text_and_choices_in_text_mode(world: World) -> Non
     for command in (("status", task_id), ("wait", task_id)):
         ran = orchestrator.dg(*command, json_output=False)
         assert "which branch?" in ran.stdout and "main, dev" in ran.stdout, ran
-        assert f"next: dg answer {task_id} --request r1" in ran.stdout
+        assert "next: dg answer" not in ran.stdout
     [pushed] = [entry["text"] for entry in orchestrator.wait_inbox(1)]
     assert "which branch?" in pushed and "main, dev" in pushed
 

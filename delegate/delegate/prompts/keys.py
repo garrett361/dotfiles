@@ -58,7 +58,6 @@ class PromptKey(StrEnum):
     NEXT_WAIT_TIMEOUT = "next_wait_timeout"
     NEXT_STATUS = "next_status"
     NEXT_DELEGATE = "next_delegate"
-    NEXT_ANSWER = "next_answer"
     NEXT_SEND = "next_send"
     OUTPUT_INVALID = "output_invalid"
     LS_TOTALS = "ls_totals"
@@ -207,7 +206,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
     PromptKey.NEXT_STATUS: frozenset({"task_id"}),
     PromptKey.NEXT_DELEGATE: frozenset(),
-    PromptKey.NEXT_ANSWER: frozenset({"task_id", "request_id"}),
     PromptKey.NEXT_SEND: frozenset({"task_id"}),
     PromptKey.OUTPUT_INVALID: frozenset({"task_id", "output", "problem"}),
     PromptKey.LS_TOTALS: frozenset({"tokens", "unsettled", "activity"}),
