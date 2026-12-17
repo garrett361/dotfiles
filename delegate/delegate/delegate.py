@@ -18,7 +18,7 @@ from delegate.config import Config, Limits, Target, config_label
 from delegate.harnesses.base import EffortDiscoveryError, Harnesses
 from delegate.machine import lost, new_task
 from delegate.model import TERMINAL, Owner, Task, Thread
-from delegate.owner import SUPERVISE
+from delegate.owner import SUPERVISE, parent_modes
 from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import override_issues, render, render_issue
@@ -26,7 +26,6 @@ from delegate.store import REQUEST, Store, proc_ref
 from delegate.targets import (
     DelegateRequest,
     mapped_model,
-    parent_modes,
     resolve_effort,
     resolve_modes,
     resolve_target,

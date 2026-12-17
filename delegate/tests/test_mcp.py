@@ -218,6 +218,7 @@ def test_a_send_starts_a_follow_up_task_and_status_reads_it(world: World) -> Non
 
 @pytest.mark.slow
 def test_thread_send_takes_an_output_schema(world: World) -> None:
+    world.env["DG_FAKE_NO_PUSH"] = "1"
     schema = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
 
     async def scenario() -> tuple[dict, dict]:
@@ -423,6 +424,8 @@ def test_status_slices_and_wait_without_ids(world: World) -> None:
 
 @pytest.mark.slow
 def test_wait_with_fields_returns_only_the_selected_output(world: World) -> None:
+    world.env["DG_FAKE_NO_PUSH"] = "1"
+
     async def scenario() -> dict:
         async with connected(world) as client:
             started = await call(

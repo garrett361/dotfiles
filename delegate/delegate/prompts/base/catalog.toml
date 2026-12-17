@@ -160,6 +160,8 @@
 "errors/running_limit.next" = "dg wait"
 "errors/runtime_path" = "A control socket under DG_RUNTIME_DIR={runtime_dir} would be {length} bytes long, past the {limit} byte limit for Unix socket paths on this platform. Nothing was started."
 "errors/runtime_path.next" = "DG_RUNTIME_DIR={folder} dg capabilities --json"
+"errors/send_unknown" = "Send outcome unknown for task {task_id}."
+"errors/send_unknown.next" = "dg status {task_id}"
 "errors/send_blocked" = "Thread {thread_id} is waiting for a response to request {request_id}. Check dg status {task_id} before continuing."
 "errors/send_blocked.next" = "dg status {task_id}"
 "errors/skill_unavailable" = "{harness} workers cannot see the skill {skill}."

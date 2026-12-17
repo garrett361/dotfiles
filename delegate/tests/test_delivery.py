@@ -121,7 +121,7 @@ def test_large_sibling_spills_independently_to_readable_exact_file(world: World)
 def test_single_messages_selection_preserves_stdout_bytes_and_spills_losslessly(
     world: World,
 ) -> None:
-    from pathlib import Path
+    from delegate.stats import read_output
 
     owner = world.orchestrator()
     exact = "exact bytes no newline"
@@ -133,6 +133,8 @@ def test_single_messages_selection_preserves_stdout_bytes_and_spills_losslessly(
     assert raw.stdout == exact
     assert world.task(task_id).delivery == before
     spilled = owner.dg("status", task_id, "--messages", "1")
+    assert list(read_output(world.store.root / "metrics"))[-1]["spilled"] == 1
+    assert not {"result", "result_json"} & spilled.json["task"].keys()
     assert Path(spilled.json["result_path"]).read_text() == huge
     multi = owner.dg("status", task_id, "--messages", "0:2", json_output=False)
     assert multi.stdout.startswith(f"{task_id} completed")

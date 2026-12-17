@@ -1255,3 +1255,53 @@ def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
         assert store.task(next_id).usage.cost_usd == 0
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("delivery", ["queue", "steer"])
+@pytest.mark.parametrize("reserve", [True, False])
+def test_failed_send_log_does_not_repeat_work(
+    world: World, monkeypatch: pytest.MonkeyPatch, delivery: str, reserve: bool
+) -> None:
+    from delegate.control import CloseRequest
+    from delegate.types import Event, Send, SendReserved, TaskId
+
+    store, deps, task = in_process(world, "@gate", time.time)
+    append = Store.append_event
+
+    def fail_send(
+        self: Store,
+        thread_id: ThreadId,
+        event: Event | Send | SendReserved,
+        task_id: TaskId | None = None,
+    ) -> None:
+        if isinstance(event, SendReserved if reserve else Send):
+            raise OSError
+        append(self, thread_id, event, task_id)
+
+    monkeypatch.setattr(Store, "append_event", fail_send)
+    request = SendRequest(task_id=task.id, text="again", delivery=delivery, receipt=("key", "hash"))
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(supervise(task.thread_id, deps))
+            await until(lambda: world.logged(task.id, "input=TurnStarted"))
+            path = socket_path(store.root, task.thread_id, deps.environ)
+            first = await call(path, request, 2)
+            retry = await call(path, request, 2)
+            if reserve:
+                assert first.refusal == retry.refusal and first.refusal is not None
+                assert len(store.tasks().tasks) == 1
+                world.gate(task.id)
+                await until(lambda: store.task(task.id).status == "completed")
+                assert store.task(task.id).result == "turns=1"
+            elif delivery == "queue":
+                assert first.sent == retry.sent and first.sent.outcome == "queued"
+                assert len(store.tasks().tasks) == 2
+            else:
+                assert first.refusal == retry.refusal and first.refusal.kind == "send_unknown"
+                world.gate(task.id)
+                await until(lambda: store.task(task.id).status == "completed")
+                assert store.task(task.id).result == "turns=1 steered=again"
+            await call(path, CloseRequest())
+
+    asyncio.run(scenario())

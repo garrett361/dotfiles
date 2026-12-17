@@ -32,7 +32,8 @@ from delegate.control import (
 from delegate.harnesses.base import Harnesses
 from delegate.machine import Sent, lost, replay_answer
 from delegate.model import TERMINAL, Owner, Task, Thread
-from delegate.modes import permission_bound, runtime_rank
+from delegate.modes import permission_bound, resolve_permissions, resolve_plan, runtime_rank
+from delegate.owner import parent_modes
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render
@@ -183,7 +184,7 @@ def status(store: Store, task_id: str) -> Task | Refusal:
 
 def delivered(task: Task) -> Task:
     """The task as a reader gets it: a result already pushed is a pointer, never sent twice."""
-    return replace(task, result=None) if task.delivery == "pushed" else task
+    return replace(task, result=None, result_json=None) if task.delivery == "pushed" else task
 
 
 def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
@@ -336,7 +337,9 @@ async def adopt(
     return await asyncio.to_thread(adopt_locked, store, thread, owner, limits or thread.limits)
 
 
-def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> Thread | Refusal:
+def adopt_locked(
+    store: Store, thread: Thread, owner: Owner, limits: Limits, harnesses: Harnesses | None = None
+) -> Thread | Refusal:
     ancestor = owner
     seen: set[ThreadId] = {thread.id}
     while ancestor.parent_thread is not None:
@@ -371,28 +374,47 @@ def adopt_locked(store: Store, thread: Thread, owner: Owner, limits: Limits) -> 
             running = sum(task.status not in TERMINAL for task in tree(store, root))
             if running >= inherited.max_running:
                 return running_refusal(running, 1, inherited.max_running)
-            ceiling, _ = permission_bound(
-                parent.runtime_mode if parent is not None else None,
+            runtime, interaction = parent_modes(owner, parent, harnesses or {})
+            ceiling, bound = permission_bound(
+                runtime,
                 inherited.unknown_parent_permissions,
                 inherited.max_permissions,
                 None,
             )
+            mode = min(current.runtime_mode, ceiling, key=runtime_rank)
+            plan = current.interaction_mode == "plan" or interaction == "plan"
+            if harnesses is not None:
+                harness = harnesses[current.target.harness]
+                caps = harness.worker.capabilities(harness.version())
+                permissions = resolve_permissions(mode, ceiling, bound, caps.modes)
+                if isinstance(permissions, Refusal):
+                    return permissions
+                supported = resolve_plan(plan, False, caps.can_plan, current.target.name)
+                if isinstance(supported, Refusal):
+                    return supported
             adopted = replace(
                 current,
                 owner=owner,
                 depth=depth,
                 max_depth=max_depth,
                 limits=inherited,
-                runtime_mode=min(current.runtime_mode, ceiling, key=runtime_rank),
+                runtime_mode=mode,
+                interaction_mode="plan" if plan else "default",
                 config_dir=parent.config_dir if parent is not None else current.config_dir,
             )
-            if supervisor_alive(store, thread.id):
-                result = asyncio.run(
-                    ask(store, store.latest(thread.id), ReownRequest(thread=adopted))
-                )
-                if isinstance(result, Response) and result.refusal is None:
-                    return store.thread(thread.id)
-                asyncio.run(end_thread(store, thread.id))
+            latest = store.latest(thread.id)
+            supervisor = latest.supervisor
+            if supervisor and is_running(supervisor):
+                if (
+                    mode != current.runtime_mode
+                    or adopted.interaction_mode != current.interaction_mode
+                ):
+                    retire_supervisor(store, thread.id, supervisor)
+                else:
+                    result = asyncio.run(ask(store, latest, ReownRequest(thread=adopted)))
+                    if isinstance(result, Response) and result.refusal is None:
+                        return store.thread(thread.id)
+                    asyncio.run(end_thread(store, thread.id))
             store.save(adopted)
             return adopted
 
@@ -490,7 +512,7 @@ def adopt_and_send(
     store = services.store
     root = root_owner(store, owner)
     with store.lock(root, admission=True):
-        adopted = adopt_locked(store, thread, owner, services.config.limits)
+        adopted = adopt_locked(store, thread, owner, services.config.limits, services.harnesses)
         if isinstance(adopted, Refusal):
             return adopted
         return asyncio.run(

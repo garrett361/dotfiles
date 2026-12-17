@@ -182,6 +182,8 @@ def render_tool_error(
         if kind == "running_limit" and wake
         else "wait"
         if kind == "running_limit"
+        else "status"
+        if kind == "send_unknown"
         else "send"
         if kind
         in (
@@ -279,7 +281,7 @@ def render_results(
     wholes: dict[int, str] = {}
     remaining = budget_bytes
     for size, index, whole in sorted(candidates):
-        if size > remaining:
+        if refer and size > remaining:
             break
         remaining -= size
         wholes[index] = whole

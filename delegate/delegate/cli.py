@@ -675,7 +675,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
 
 
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.listing import activity, messages, silence, waiting_inputs
+    from delegate.listing import activity, messages, silence, spill_message, waiting_inputs
     from delegate.tasks import status
 
     keys = output_fields(args)
@@ -719,17 +719,11 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             return selected
         envelope["messages"] = list(selected)
         if ":" not in args.messages:
+            record.pop("result", None)
+            record.pop("result_json", None)
             message = selected[0] if selected else ""
-            from delegate.listing import spill_result
-            from delegate.prompts.render import SPILL_CHARS
-
-            if len(message) > SPILL_CHARS:
-                path, preview = spill_result(
-                    ctx.store.task_dir(task.id),
-                    message,
-                    suffix=".txt",
-                    tag=f"message:{args.messages}",
-                )
+            if spill := spill_message(ctx.store, task.id, message, args.messages):
+                path, preview = spill
                 envelope["messages"] = []
                 envelope["result_path"] = path
                 envelope["preview"] = preview
@@ -1762,7 +1756,7 @@ def envelope_counts(envelope: Mapping[str, object]) -> tuple[int | None, int | N
         spilled = sum(1 for row in tasks if isinstance(row, dict) and "result_path" in row)
         return len(tasks), spilled
     if isinstance(task := envelope.get("task"), dict):
-        return 1, int("result_path" in task)
+        return 1, int("result_path" in task or "result_path" in envelope)
     for key in ("rows", "targets", "deleted"):
         if isinstance(seq := envelope.get(key), (list, tuple)):
             return len(seq), None

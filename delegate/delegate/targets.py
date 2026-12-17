@@ -27,7 +27,7 @@ from delegate.harnesses.base import (
 )
 from delegate.model import Owner, Thread
 from delegate.modes import permission_bound, resolve_permissions, resolve_plan
-from delegate.owner import info
+from delegate.owner import parent_modes
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render, render_error, render_issue
 from delegate.routes.base import Route, RouteDown, RouteEnv
@@ -262,27 +262,6 @@ def resolve_target(
     if isinstance(resolved, Refusal):
         return resolved
     return Target(name=name, harness=name, route=route_name, model=resolved, options=options)
-
-
-def parent_modes(
-    owner: Owner, parent: Thread | None, harnesses: Harnesses
-) -> tuple[RuntimeMode | None, InteractionMode]:
-    """The orchestrator's live modes, or the parent thread's inside a worker."""
-    if parent is not None:
-        return parent.runtime_mode, parent.interaction_mode
-    harness = harnesses.get(owner.harness or "")
-    if harness is None:
-        return None, "default"
-    import psutil
-
-    try:
-        proc = info(psutil.Process(owner.proc.pid))
-    except psutil.Error:
-        proc = None
-    if proc is None:
-        return None, "default"
-    runtime, interaction = harness.orchestrator.modes(proc, owner.session)
-    return runtime, interaction or "default"
 
 
 def target_policy(

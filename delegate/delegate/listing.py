@@ -12,7 +12,7 @@ from delegate.config import Config
 from delegate.model import TERMINAL, Owner, Task, Thread, WatchItem
 from delegate.procs import stop
 from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render
+from delegate.prompts.render import SPILL_CHARS, render
 from delegate.stats import OutputSummary
 from delegate.store import (
     Corrupt,
@@ -188,6 +188,7 @@ TASK_METADATA = {
     "last_event_at",
     "timeout_s",
     "supervisor",
+    "answered",
     "seen_requests",
     "seen_stalls",
     "dropped_sends",
@@ -382,6 +383,14 @@ def spill_result(
     return str(target.resolve()), preview
 
 
+def spill_message(
+    store: Store, task_id: TaskId, message: str, selection: str
+) -> tuple[str, str] | None:
+    if len(message) <= SPILL_CHARS:
+        return None
+    return spill_result(store.task_dir(task_id), message, tag=f"message:{selection}")
+
+
 def spill_payload(
     store: Store,
     task_id: TaskId,
@@ -389,8 +398,6 @@ def spill_payload(
     data: Mapping[str, object] | None,
     fields: Sequence[str] | None,
 ) -> tuple[str, str] | None:
-    from delegate.prompts.render import SPILL_CHARS
-
     payload = json.dumps(data, ensure_ascii=False) if data is not None else text
     if (
         payload is None

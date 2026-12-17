@@ -106,14 +106,17 @@ def replay_send(
     store: Store, thread_id: ThreadId, receipt: tuple[str, str]
 ) -> Sent | Refusal | None:
     key, digest = receipt
-    for event in store.thread_events(thread_id):
+    for event in reversed(store.thread_events(thread_id)):
         recorded = event.get("receipt")
-        if event.get("type") == "Send" and recorded and recorded[0] == key:
+        if event.get("type") in ("Send", "SendReserved") and recorded and recorded[0] == key:
             if recorded[1] != digest:
                 return Refusal(kind="request_conflict", fields={"request_id": key})
             outcome = event["delivery"]
+            task_id = event["task_id"]
+            if outcome == "steer" or not store.exists(task_id):
+                return Refusal(kind="send_unknown", fields={"task_id": task_id})
             delivery = "steer" if outcome in ("steered", "prompt") else "queue"
-            return Sent(task_id=event["task_id"], delivery=delivery, outcome=outcome)
+            return Sent(task_id=task_id, delivery=delivery, outcome=outcome)
     return None
 
 
