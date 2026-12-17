@@ -3,6 +3,7 @@ import contextlib
 import json
 import sys
 from collections.abc import AsyncIterator
+from dataclasses import replace
 
 import pytest
 from conftest import World, detached, exited
@@ -72,6 +73,40 @@ def text(result: CallToolResult) -> str:
 def inbox(world: World) -> list[dict]:
     path = world.root / INBOX
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_supervisor_start_failure_reaches_cli_and_mcp(world: World) -> None:
+    from test_failure_paths import in_process
+
+    from delegate.supervisor import supervise
+
+    def broken() -> None:
+        raise ValueError("private detail")
+
+    _, deps, task = in_process(world, "unused", lambda: 1.0)
+    with pytest.raises(ExceptionGroup):
+        asyncio.run(supervise(task.thread_id, deps, broken))
+    world.store.save(replace(world.task(task.id), supervisor=None))
+    owner = world.orchestrator()
+    for args in [("wait", task.id), ("status", task.id), ("status", task.id, "--messages=-3")]:
+        shown = owner.dg(*args, json_output=False).stdout
+        assert "supervisor_lost ValueError supervisor.py:" in shown
+        assert "next: dg doctor fake" in shown
+        assert "private detail" not in shown and "--messages" not in shown
+
+    connection = memory_client(world)
+
+    async def scenario() -> None:
+        async with connection as client:
+            status = await call(client, "task_status", taskId=task.id)
+            waited = await call(client, "wait", taskIds=[task.id])
+            for result in (status, waited["tasks"][0]):
+                assert result["failure"] == "supervisor_lost"
+                assert result["failureDetail"].startswith("ValueError supervisor.py:")
+                assert result["next"] == "dg doctor fake"
+            assert waited["next"] == "dg doctor fake"
+
+    asyncio.run(scenario())
 
 
 def test_each_tool_is_listed_with_its_description_from_prompts(world: World) -> None:

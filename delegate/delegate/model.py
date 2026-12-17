@@ -108,6 +108,7 @@ class Task:
     usage: UsageTotals = field(default_factory=UsageTotals)
     live_usage: tuple[tuple[str, UsageTotals], ...] = ()
     failure: Failure | None = None
+    failure_detail: str | None = None
     reset_at: float | None = None
     finished_at: float | None = None
     timeout_s: float | None = None

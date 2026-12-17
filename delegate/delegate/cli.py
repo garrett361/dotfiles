@@ -399,6 +399,8 @@ def task_json(task: Task, verbose: bool) -> dict[str, object]:
     data = task_adapter().dump_python(
         task, mode="json", exclude={"thread_phase", "live_usage"} | TASK_METADATA
     )
+    if task.failure_detail is None:
+        data.pop("failure_detail")
     if verbose:
         data.update(task_metadata(task))
     return data
@@ -476,6 +478,11 @@ def follow(
     rejected = [task.id for task in tasks if task.failure == "output_invalid"]
     if rejected:
         return say(ctx, PromptKey.NEXT_SEND, task_id=rejected[0])
+    for task in tasks:
+        if task.failure == "supervisor_lost":
+            from delegate.delegate import doctor_next
+
+            return doctor_next(ctx.config, ctx.store.thread(task.thread_id).target.name)
     earlier = [task.id for task in tasks if task.earlier_report]
     if earlier:
         return say(ctx, PromptKey.NEXT_EARLIER, task_id=earlier[0])
@@ -1142,7 +1149,9 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         if isinstance(selected, Refusal):
             return selected
         envelope["messages"] = list(selected)
-        text = "\n\n".join(selected)
+        from delegate.prompts.render import failure_text
+
+        text = "\n\n".join(filter(None, (failure_text(task), *selected)))
     pointer = project_record(ctx.store, task, record, keys)
     if not pointer and len(compact_json(envelope)) >= 2000:
         pointer = project_record(ctx.store, task, record, keys, force=True)

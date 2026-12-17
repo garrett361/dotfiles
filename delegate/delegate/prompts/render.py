@@ -269,6 +269,10 @@ def delivery_note(
     ]
 
 
+def failure_text(task: Task) -> str:
+    return " ".join(filter(None, (task.failure, task.failure_detail)))
+
+
 def render_results(
     tasks: Sequence[Task],
     *,
@@ -328,6 +332,8 @@ def render_results(
             if task.status == "failed"
             else []
         )
+        if task.failure:
+            note.insert(0, failure_text(task))
         if pointers and task.id in pointers:
             parts.append(
                 "\n".join([f"{task.id} {label['status']} {pointers[task.id]}", *notice, *note])
@@ -345,7 +351,8 @@ def render_results(
                 remaining -= size
                 parts.append("\n".join([whole, *notice, *note]))
                 continue
-        if fields is None and empty is not None and task.id in empty:
+        lost = task.failure == "supervisor_lost"
+        if not lost and fields is None and empty is not None and task.id in empty:
             line = fill(
                 PromptKey.RESULT_EMPTY,
                 {**label, "activity": empty[task.id]},
@@ -355,7 +362,7 @@ def render_results(
             parts.append("\n".join([line, *notice, *note]))
             continue
         pointer = fill(
-            PromptKey.RESULT_POINTER if refer else PromptKey.RESULT_HEADER,
+            PromptKey.RESULT_POINTER if refer and not lost else PromptKey.RESULT_HEADER,
             label,
             audience_harness=audience_harness,
             prompts_dir=prompts_dir,

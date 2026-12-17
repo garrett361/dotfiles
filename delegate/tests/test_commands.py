@@ -276,7 +276,13 @@ def test_every_error_next_command_parses(kind: str) -> None:
 @pytest.mark.parametrize("key", NEXT_KEYS, ids=[key.value for key in NEXT_KEYS])
 def test_every_next_command_parses(key: PromptKey) -> None:
     fields = sample(template_fields()[key])
-    parses(fill(key, fields, audience_harness=None, prompts_dir=None))
+    command = fill(key, fields, audience_harness=None, prompts_dir=None)
+    parses(command)
+    if key == PromptKey.NEXT_EARLIER:
+        from delegate.delegate import messages
+
+        events = [{"type": "Message", "text": text} for text in "abcd"]
+        assert messages(events, command.split("=")[-1]) == ("b", "c", "d")
 
 
 DELEGATE_AND_DIE = """

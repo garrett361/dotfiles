@@ -36,6 +36,7 @@ from delegate.delegate import (
     dead_owners,
     delegate,
     delivered,
+    doctor_next,
     group_fields,
     group_members,
     listed,
@@ -133,6 +134,7 @@ class TaskResult(TypedDict):
     messages: tuple[str, ...]
     output: Mapping[str, object] | None
     failure: Failure | None
+    failureDetail: str | None
     usage: Mapping[str, int | float | str]
     note: str | None
     silentSince: float | None
@@ -378,6 +380,7 @@ class Tools:
             messages=(),
             output=data,
             failure=task.failure,
+            failureDetail=task.failure_detail,
             usage=asdict(task.usage),
             note=self.services.store.latest_note(task) if note else None,
             silentSince=task.last_event_at
@@ -397,6 +400,8 @@ class Tools:
             next=self.advice(owner, [task.id] if task.status in UNSETTLED else []),
         )
 
+        if task.failure == "supervisor_lost":
+            result["next"] = doctor_next(self.services.config, thread.target.name, owner.harness)
         if verbose:
             result["metadata"] = task_metadata(task)
         return result
@@ -590,6 +595,8 @@ class Tools:
             after = self.advice(
                 owner, [task.id for task in waited.tasks if task.status in UNSETTLED]
             )
+            if not after:
+                after = next((t["next"] for t in tasks if t["failure"] == "supervisor_lost"), None)
         result = WaitResult(tasks=tasks, timedOut=waited.timed_out, next=after)
         if waited.notices is not None:
             result["notices"] = tuple(self.notice_result(notice) for notice in waited.notices)
@@ -832,6 +839,8 @@ def one_line_summary(name: str, data: Mapping[str, Any]) -> str:
     for key, label in (
         ("taskId", "id"),
         ("status", "status"),
+        ("failure", "failure"),
+        ("failureDetail", "detail"),
         ("delivery", "delivery"),
         ("outcome", "outcome"),
         ("resultPath", "resultPath"),

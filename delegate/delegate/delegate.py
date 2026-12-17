@@ -878,6 +878,15 @@ def advice(
     )
 
 
+def doctor_next(config: Config, target: str, audience: str | None = None) -> str:
+    return render(
+        PromptKey.NEXT_DOCTOR_TARGET,
+        audience_harness=audience,
+        prompts_dir=config.prompts_dir,
+        target=target if target in config.targets else "",
+    ).rstrip()
+
+
 def settle_lost(store: Store, task: Task) -> Task:
     """A task whose supervisor is provably dead here: stop its processes and mark it lost."""
     if task.status in TERMINAL or not provably_dead(task.supervisor):

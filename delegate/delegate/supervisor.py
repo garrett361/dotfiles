@@ -1035,6 +1035,7 @@ async def shell_up(
     log_path.touch(mode=0o600)
     with log_path.open("a") as log:
         shell: Shell | None = None
+        detail = None
         try:
             async with asyncio.TaskGroup() as group:
                 shell = Shell(thread, deps, group, log, own_process=own_process)
@@ -1066,6 +1067,14 @@ async def shell_up(
         except BaseException as error:
             if shell is not None:
                 shell.failure(error)
+            while isinstance(error, BaseExceptionGroup):
+                error = error.exceptions[0]
+            detail = type(error).__name__
+            for frame in reversed(traceback.extract_tb(error.__traceback__)):
+                path = Path(frame.filename)
+                if path.is_relative_to(Path(__file__).parent):
+                    detail += f" {path.name}:{frame.lineno}"
+                    break
             raise
         finally:
             if shell is not None:
@@ -1076,7 +1085,7 @@ async def shell_up(
             if final.thread_id != thread_id:
                 final = state.task
             elif final.status not in TERMINAL:
-                final = lost(final)
+                final = replace(lost(final), failure_detail=detail)
                 store.save(final)
             if shell is not None:
                 shell.measure_settled(final, closing=True)
