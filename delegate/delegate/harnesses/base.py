@@ -5,11 +5,13 @@ import contextlib
 import ctypes
 import os
 import signal
+import subprocess
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TypeGuard
 
@@ -271,3 +273,34 @@ def writable_roots(spec: SessionSpec) -> tuple[str, ...]:
     return (str(folder),) + (
         (str(spec.scratch_group.resolve()),) if spec.scratch_group is not None else ()
     )
+
+
+async def write_stdin(process: asyncio.subprocess.Process | None, data: str) -> None:
+    stdin = None if process is None else process.stdin
+    if stdin is None or stdin.is_closing():
+        raise HarnessError("crashed")
+    stdin.write(data.encode())
+    try:
+        await stdin.drain()
+    except (BrokenPipeError, ConnectionResetError) as error:
+        raise HarnessError("crashed") from error
+
+
+def unwrap_single(error: BaseExceptionGroup) -> BaseException:
+    """The one exception a task group wrapped, so callers see it instead of a group."""
+    return error.exceptions[0] if len(error.exceptions) == 1 else error
+
+
+@cache
+def version_output(command: tuple[str, ...], timeout_s: float) -> str:
+    try:
+        found = subprocess.run(
+            [*command, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return found.stdout

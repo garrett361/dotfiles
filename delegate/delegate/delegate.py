@@ -697,17 +697,22 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
             if earlier != task_id:
                 discard(store, thread_id, task_id)
                 return store.task(earlier)
-        mine = [settle_lost(store, task) for task in tree(store, root)]
-        running = [task for task in mine if task.status not in TERMINAL]
-        spent = sum((task.usage for task in mine), UsageTotals())
-        refusal = over_budget(spent, limits.max_cost_usd)
-        if len(running) >= limits.max_running:
-            refusal = running_refusal(len(running), 1, limits.max_running)
+        refusal = admit(store, root, limits, 1)
         if refusal is not None:
             discard(store, thread_id, task_id)
             return refusal
         task = create_prepared(req, checked, owner, services, thread_id, task_id)
     return await launch(task, services)
+
+
+def admit(store: Store, root: Owner, limits: Limits, requested: int) -> Refusal | None:
+    mine = [settle_lost(store, task) for task in tree(store, root)]
+    running = sum(task.status not in TERMINAL for task in mine)
+    spent = sum((task.usage for task in mine), UsageTotals())
+    refusal = over_budget(spent, limits.max_cost_usd)
+    if running + requested > limits.max_running:
+        return running_refusal(running, requested, limits.max_running)
+    return refusal
 
 
 def running_refusal(running: int, requested: int, limit: int) -> Refusal:
@@ -788,15 +793,11 @@ async def delegate_many(
     store = services.store
     root = root_owner(store, owner)
     with store.lock(root, admission=True), tree_locks(store, root, owner):
-        mine = [settle_lost(store, task) for task in tree(store, root)]
-        running = sum(task.status not in TERMINAL for task in mine)
-        spent = sum((task.usage for task in mine), UsageTotals())
         if not prepared:
+            for task in tree(store, root):
+                settle_lost(store, task)
             return ()
-        limits = prepared[0].limits
-        refusal = over_budget(spent, limits.max_cost_usd)
-        if running + len(requests) > limits.max_running:
-            return running_refusal(running, len(requests), limits.max_running)
+        refusal = admit(store, root, prepared[0].limits, len(requests))
         if refusal is not None:
             return refusal
         tasks = tuple(

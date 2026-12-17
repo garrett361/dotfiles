@@ -11,7 +11,6 @@ import subprocess
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache
 from pathlib import Path
 from typing import IO, Any, Literal, TypeVar, assert_never
 
@@ -32,7 +31,10 @@ from delegate.harnesses.base import (
     WorkerRole,
     end,
     spawn,
+    unwrap_single,
+    version_output,
     writable_roots,
+    write_stdin,
 )
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
@@ -168,20 +170,9 @@ def codex_home(environ: Mapping[str, str] | None = None) -> Path:
     return Path(env.get(HOME_ENV) or Path.home() / ".codex")
 
 
-@cache
 def installed_version(command: tuple[str, ...]) -> str:
     """The version the codex at command reports, or an empty string if it does not run."""
-    try:
-        run = subprocess.run(
-            [*command, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=VERSION_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    found = VERSION.search(run.stdout)
+    found = VERSION.search(version_output(command, VERSION_TIMEOUT_S))
     return found.group(1) if found else ""
 
 
@@ -457,15 +448,10 @@ class CodexSession(Session):
             self.tee.flush()
 
     async def send(self, frame: Mapping[str, object]) -> None:
-        stdin = self.process.stdin
-        if stdin is None or stdin.is_closing():
+        if self.process.stdin is None or self.process.stdin.is_closing():
             raise HarnessError("crashed")
         self.record({"dir": "out", "frame": frame})
-        stdin.write((json.dumps(frame) + "\n").encode())
-        try:
-            await stdin.drain()
-        except (BrokenPipeError, ConnectionResetError) as error:
-            raise HarnessError("crashed") from error
+        await write_stdin(self.process, json.dumps(frame) + "\n")
 
     async def request(self, method: str, params: object, result: type[T] | None) -> T | None:
         """Send one request and return its parsed result; an error answer raises RpcError."""
@@ -905,10 +891,6 @@ async def check_protocol(user_agent: str, command: Sequence[str]) -> None:
         raise HarnessError("protocol_drift", ",".join(changed))
 
 
-def unwrapped(error: BaseExceptionGroup) -> BaseException:
-    return error.exceptions[0] if len(error.exceptions) == 1 else error
-
-
 @contextlib.asynccontextmanager
 async def open_session(
     spec: SessionSpec, command: Sequence[str] = COMMAND
@@ -941,7 +923,7 @@ async def open_session(
                         await asyncio.wait_for(session.clean_terminals(), 2.0)
                     reader.cancel()
         except BaseExceptionGroup as group_error:
-            raise unwrapped(group_error) from None
+            raise unwrap_single(group_error) from None
         finally:
             await end(process)
             if tee is not None and not session.exited:

@@ -44,6 +44,8 @@ from delegate.harnesses.base import (
     end,
     is_effort,
     spawn,
+    version_output,
+    write_stdin,
 )
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
@@ -489,14 +491,7 @@ class Spawned:
         self.process = await spawn([path, *self.argv[1:]], env=env, cwd=self.spec.cwd)
 
     async def write(self, data: str) -> None:
-        stdin = None if self.process is None else self.process.stdin
-        if stdin is None or stdin.is_closing():
-            raise HarnessError("crashed")
-        stdin.write(data.encode())
-        try:
-            await stdin.drain()
-        except (BrokenPipeError, ConnectionResetError) as error:
-            raise HarnessError("crashed") from error
+        await write_stdin(self.process, data)
 
     async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
         process = self.process
@@ -1354,17 +1349,7 @@ def cli_version() -> str:
     path = shutil.which(BINARY)
     if path is None:
         return ""
-    try:
-        found = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=VERSION_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return found.stdout.split(" ", 1)[0].strip()
+    return version_output((path,), VERSION_TIMEOUT_S).split(" ", 1)[0].strip()
 
 
 class ClaudeHarness(Harness):
