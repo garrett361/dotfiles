@@ -29,6 +29,7 @@ from delegate.output import (
     Outcome,
     age,
     bucket_json,
+    compact_json,
     emit,
     error_outcome,
     exit_code,
@@ -519,9 +520,6 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     compact_source: dict[str, object] = {
         "ok": True,
         "max_running": snap.max_running,
-        "orchestrator_scratch": str(snap.orchestrator_scratch)
-        if snap.orchestrator_scratch is not None
-        else None,
         "unavailable": unavailable,
         "next": after,
     }
@@ -531,16 +529,16 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         envelope["depth"] = orchestrator["depth"]
         envelope["max_depth"] = orchestrator["max_depth"]
         envelope["delivery"] = orchestrator["delivery"]
-        if orchestrator["wait_command"]:
-            envelope["wait_command"] = orchestrator["wait_command"]
         if orchestrator.get("permissions"):
             header += f" permissions={orchestrator['permissions']}"
         header += f" depth={orchestrator['depth']}/{orchestrator['max_depth']}"
         header += f" delivery={orchestrator['delivery']}"
         if orchestrator["wait_command"]:
+            envelope["wait_command"] = orchestrator["wait_command"]
             header += f" wait={orchestrator['wait_command']}"
     lines = [header]
     if snap.orchestrator_scratch is not None:
+        envelope["orchestrator_scratch"] = str(snap.orchestrator_scratch)
         lines.append(f"scratch={snap.orchestrator_scratch}")
     if keys:
         targets = projected
@@ -1168,6 +1166,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.listing import (
         LS_COMPACT,
         LS_FIELDS,
+        LS_HISTORY_LIMIT,
         dead_owners,
         listing_entries,
         listing_row,
@@ -1197,6 +1196,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         target=args.target,
         limit=args.limit,
         verbose=verbose,
+        history_limit=LS_HISTORY_LIMIT,
     )
     shown_entries = selection.shown
     now = time.time()
@@ -1310,22 +1310,12 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             ctx.store.root / "listings",
             payload,
             suffix=".json" if args.json else ".txt",
-            tag="ls",
         )
         spilled_lines = [f"{len(shown_entries)} tasks, {len(payload)} chars: {path}", *hints]
-        spilled_envelope: dict[str, object] = {
-            "ok": True,
-            "count": len(shown_entries),
-            "chars": len(payload),
-            "result_path": path,
-        }
-        if selection.omitted_history:
-            spilled_envelope["omitted"] = selection.omitted_history
-        if selection.overflow_actionable:
-            spilled_envelope["overflow_actionable"] = selection.overflow_actionable
-        if unreadable:
-            spilled_envelope["unreadable"] = list(unreadable)
-        return Outcome(envelope=spilled_envelope, text="\n".join(spilled_lines))
+        envelope.pop("tasks", None)
+        envelope.pop("unreadable", None)
+        envelope.update(count=len(shown_entries), chars=len(payload), result_path=path)
+        return Outcome(envelope=envelope, text="\n".join(spilled_lines))
     return Outcome(envelope=envelope, text=text)
 
 

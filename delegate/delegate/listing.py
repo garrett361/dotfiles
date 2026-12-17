@@ -528,6 +528,7 @@ def select_entries(
     target: str | None = None,
     limit: int | None = None,
     verbose: bool = False,
+    history_limit: int = 10,
 ) -> EntrySelection:
     """Partition into never-hidden actionable rows and recent settled history, applying budgets."""
     actionable: list[tuple[Task, Thread]] = []
@@ -556,7 +557,7 @@ def select_entries(
         shown_history = history[: max(0, limit - len(shown_actionable))]
     else:
         shown_actionable = actionable[:LS_DEFAULT_LIMIT]
-        shown_history = history[: min(LS_HISTORY_LIMIT, LS_DEFAULT_LIMIT - len(shown_actionable))]
+        shown_history = history[: min(history_limit, LS_DEFAULT_LIMIT - len(shown_actionable))]
     return EntrySelection(
         shown=tuple([*shown_actionable, *shown_history]),
         omitted_history=len(history) - len(shown_history),
