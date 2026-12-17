@@ -1,6 +1,8 @@
 import io
+import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -708,3 +710,49 @@ def test_a_previous_client_gets_a_clean_refusal_from_a_new_supervisor(world: Wor
     error = refusal(waited)
     assert error["kind"] == "control_version", error
     assert "Traceback" not in waited.stderr
+
+
+@pytest.mark.slow
+def test_a_previous_cli_reads_a_log_with_note_events(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    previous = previous_project(world.root)
+    owner = world.orchestrator()
+    note_output = world.root / "note-output.json"
+    command = shlex.join(
+        [
+            "env",
+            f"PYTHONPATH={PROJECT}",
+            sys.executable,
+            "-m",
+            "delegate",
+            "note",
+            "old build note",
+            "--json",
+        ]
+    )
+    command += f" > {shlex.quote(str(note_output))} 2>&1"
+    fresh = run(
+        owner,
+        PROJECT,
+        builds.work,
+        "delegate",
+        "fake",
+        "--title",
+        "new",
+        input=f"@shell {command}\n@say fresh",
+    )
+    assert fresh.code == 0, fresh
+    task_id = fresh.json["task_id"]
+    assert world.settled(task_id).result == "fresh"
+    assert note_output.read_text().startswith('{"ok": true'), note_output.read_text()
+    assert '"type": "Note"' in world.thread_file(task_id, "events.jsonl")
+
+    shown = run(owner, previous, builds.work, "status", task_id)
+    assert shown.code == 0, shown
+    assert shown.json["task"]["status"] == "completed"
+    assert "old build note" not in json.dumps(shown.json)
+
+    listed = run(owner, previous, builds.work, "ls", "--all")
+    assert listed.code == 0, listed
+    assert task_id in {row["task_id"] for row in listed.json["tasks"]}
+    assert not listed.json["unreadable"]

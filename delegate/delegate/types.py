@@ -78,6 +78,14 @@ ErrorKind = Literal[
     "fields_unknown",
     "runtime_path",
     "pane_unavailable",
+    "note_root",
+    "note_plain",
+    "note_hidden",
+    "note_empty",
+    "note_newline",
+    "note_too_long",
+    "note_no_task",
+    "note_unrecorded",
 ]
 
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
@@ -124,6 +132,14 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "fields_unknown": frozenset({"group", "fields", "accepted"}),
     "runtime_path": frozenset({"length", "limit", "runtime_dir", "folder"}),
     "pane_unavailable": frozenset({"task_id"}),
+    "note_root": frozenset(),
+    "note_plain": frozenset(),
+    "note_hidden": frozenset({"thread_id"}),
+    "note_empty": frozenset(),
+    "note_newline": frozenset(),
+    "note_too_long": frozenset({"limit"}),
+    "note_no_task": frozenset({"task_id"}),
+    "note_unrecorded": frozenset(),
 }
 
 ConfigIssueKind = Literal[
@@ -189,6 +205,11 @@ class Message:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class Note:
+    text: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolCall:
     turn_id: str
     name: str
@@ -237,6 +258,7 @@ class UsageUpdated:
 Event = (
     TurnStarted
     | Message
+    | Note
     | ToolCall
     | Question
     | Approval

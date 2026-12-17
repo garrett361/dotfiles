@@ -54,6 +54,7 @@ UNSETTLED = ("starting", "running")
 WATCH_SLEEP_S = 0.25
 WATCH_RECENT = 20
 WATCH_CHARS = 160
+NOTE_CHARS = 200
 SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 if not SKILLS.is_dir():
     SKILLS = Path(__file__).parent / "skills" / "delegate"
@@ -197,6 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
     status = add("status")
     status.add_argument("task_id")
     status.add_argument("--messages")
+    note = add("note")
+    note.add_argument("text")
     watch = add("watch")
     watch.add_argument("task_id")
     watch.add_argument("--pane", action="store_true")
@@ -502,6 +505,7 @@ def explained(
     *,
     refer: bool = True,
     fields: Sequence[str] | None = None,
+    include_notes: bool = True,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
     from delegate.delegate import delivered, empty_result, last_message_or_tool
@@ -529,6 +533,7 @@ def explained(
             fields=fields,
             empty=empty,
             waiting=lambda task: ctx.store.delegated_running(task.thread_id),
+            notes=ctx.store.latest_note if include_notes else None,
         )
     ]
     for task in ready:
@@ -1010,10 +1015,16 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return task
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
-    text = explained(ctx, owner, [task], refer=False) if task.status not in UNSETTLED else ""
+    latest_note = ctx.store.latest_note(task)
+    text = (
+        explained(ctx, owner, [task], refer=False, include_notes=False)
+        if task.status not in UNSETTLED
+        else ""
+    )
     head = (
         f"{task.id} {task_status(ctx, task)} {usage_field(ctx, task.usage)} {silence(ctx, task)}"
     ).rstrip()
+    note_line = say(ctx, PromptKey.STATUS_NOTE, text=latest_note) if latest_note else ""
     after = follow(ctx, owner, [task])
     envelope = {
         "ok": True,
@@ -1023,6 +1034,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "pending": [request_json(request) for request in task.pending],
         "waiting_inputs": list(waiting_inputs(ctx, task)),
         "rejected": ctx.store.rejected(task.id),
+        "note": latest_note,
         "next": after,
     }
     result = task.result if task.result and task.delivery == "pushed" else ""
@@ -1036,11 +1048,44 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     latest = activity(events, task)
     envelope["activity"] = asdict(latest) if latest is not None else None
     peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
-    lines = [head, peek, text, result, after and f"next: {after}"]
+    lines = [head, note_line, peek, text, result, after and f"next: {after}"]
     return Outcome(
         envelope=envelope,
         text="\n\n".join(line for line in lines if line),
         code=exit_code([task], False),
+    )
+
+
+def note_refusal(refusal: Refusal) -> Refusal:
+    if refusal.kind == "owner_not_found":
+        return Refusal(kind="note_plain", fields={})
+    if refusal.kind == "lineage_mismatch":
+        return Refusal(kind="note_hidden", fields={"thread_id": refusal.fields["thread_id"]})
+    return refusal
+
+
+def note_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.delegate import note
+
+    found = find_owner(ctx)
+    if isinstance(found, Refusal):
+        return note_refusal(found)
+    if found.parent_thread is None:
+        return Refusal(kind="note_root", fields={})
+    text = args.text
+    if not text.strip():
+        return Refusal(kind="note_empty", fields={})
+    if "\n" in text or "\r" in text:
+        return Refusal(kind="note_newline", fields={})
+    if len(text) > NOTE_CHARS:
+        return Refusal(kind="note_too_long", fields={"limit": str(NOTE_CHARS)})
+    thread = ctx.store.thread(found.parent_thread)
+    reply = run(note(ctx.store, thread, text, environ=ctx.environ))
+    if isinstance(reply, Refusal):
+        return reply
+    return Outcome(
+        envelope={"ok": True, "task_id": reply.id, "note": text, "next": ""},
+        text=say(ctx, PromptKey.NOTE_RECORDED, task_id=reply.id),
     )
 
 
@@ -1091,6 +1136,8 @@ def watch_text(ctx: Context, item: WatchItem) -> str:
                 action=item.name,
                 detail=item.text,
             )
+        case "note":
+            line = say(ctx, PromptKey.WATCH_NOTE, time=moment, text=item.text)
         case "failed":
             line = say(
                 ctx,
@@ -1451,10 +1498,18 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         else None
         for task, _ in entries
     }
-    labels = {
-        task_id: f"{latest.kind} {age(latest.age_s)}" if latest is not None else ""
-        for task_id, latest in activities.items()
+    notes = {
+        task.id: ctx.store.latest_note(task) if task.status not in TERMINAL else None
+        for task, _ in entries
     }
+    labels = {}
+    for task_id, latest in activities.items():
+        if notes[task_id]:
+            labels[task_id] = say(ctx, PromptKey.STATUS_NOTE, text=notes[task_id])
+        elif latest is not None:
+            labels[task_id] = f"{latest.kind} {age(latest.age_s)}"
+        else:
+            labels[task_id] = ""
     rows = [
         {
             "task_id": task.id,
@@ -1474,6 +1529,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "unsuccessful_inputs": list(task.unsuccessful_inputs),
             "silent": silence(ctx, task),
             "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
+            "note": notes[task.id],
             "age_s": round(now - task.created),
             "started_at": started_at(task.created),
             "usage": asdict(task.usage),
@@ -2256,6 +2312,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "deny": decide_command,
     "cancel": cancel_command,
     "close": close_command,
+    "note": note_command,
     "ls": ls_command,
     "usage": usage_command,
     "stats": stats_command,

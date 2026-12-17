@@ -21,6 +21,7 @@ from delegate.types import (
     Event,
     HarnessFailed,
     Message,
+    Note,
     ProcRef,
     Question,
     RequestId,
@@ -736,3 +737,12 @@ def test_watch_reports_a_lost_task_without_writing_its_state(world: World) -> No
             proc.wait()
     assert state_snapshot(world) == before
     assert not (world.store.task_dir(TaskId(task_id)) / "read-receipt").exists()
+
+
+def test_watch_shows_note_events_in_text_and_json(world: World) -> None:
+    task_id = finished(world)
+    record(world, task_id, Note(text="step 2 of 4"))
+    human = world.shell().dg("watch", task_id, json_output=False)
+    assert re.search(r"\d\d:\d\d:\d\d note step 2 of 4", human.stdout)
+    rows = [json.loads(line) for line in world.shell().dg("watch", task_id).stdout.splitlines()]
+    assert (rows[1]["kind"], rows[1]["text"]) == ("note", "step 2 of 4")
