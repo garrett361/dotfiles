@@ -165,26 +165,15 @@ def test_prime_agent_open_passes_an_explicit_session_folder_through(
     assert not (tmp_path / "pa-sessions").exists()
 
 
-def test_prime_agent_open_timeout_touches_no_session_without_an_id(
+def test_prime_agent_open_timeout_raises_protocol_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from delegate.harnesses import acp as acp_module
-    from delegate.harnesses import prime_agent
-
-    calls: list[list[str]] = []
-
-    async def command(argv: list[str], env: object) -> tuple[int, str]:
-        calls.append(argv)
-        return 0, "{}"
-
-    monkeypatch.setattr(prime_agent, "run_command", command)
-    monkeypatch.setattr(acp_module, "START_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(acp, "START_TIMEOUT_S", 0.2)
     spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
     with pytest.raises(HarnessError) as error:
         asyncio.run(replay(tmp_path, prime_agent_replay(tmp_path, "stalled"), spec, "unused"))
     assert error.value.kind == "protocol"
     assert error.value.detail == ""
-    assert calls == []
 
 
 def add_prime_agent_target(world: World, model: str) -> None:

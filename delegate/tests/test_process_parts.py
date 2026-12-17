@@ -380,3 +380,20 @@ def test_private_stop_removes_only_a_stale_socket(world: World) -> None:
         assert path.is_socket()
     assert stop_private(path, lambda *_: False)
     assert not path.exists()
+
+
+def test_private_daemon_exiting_during_freeze_is_already_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    import psutil
+
+    from delegate import procs
+
+    daemon = Mock()
+    daemon.status.return_value = psutil.STATUS_ZOMBIE
+    daemon.cmdline.return_value = []
+    monkeypatch.setattr(procs, "private_daemons", lambda *_: [daemon])
+    assert procs.stop_private(tmp_path / "gone.sock", lambda *_: False)
+    daemon.resume.assert_not_called()

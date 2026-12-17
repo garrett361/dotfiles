@@ -203,10 +203,12 @@ def stop_private(path: Path, owns: Callable[[Sequence[str], Path], bool]) -> boo
             daemon.suspend()
             try:
                 deadline = time.monotonic() + GRACE_S
-                while daemon.status() != psutil.STATUS_STOPPED:
+                while daemon.status() not in (psutil.STATUS_STOPPED, psutil.STATUS_ZOMBIE):
                     if time.monotonic() >= deadline:
                         return False
                     time.sleep(POLL_S)
+                if daemon.status() == psutil.STATUS_ZOMBIE:
+                    continue
                 if not owns(cmdline(daemon) or (), path):
                     return False
                 if stop(descendants([daemon.pid])):
@@ -214,7 +216,7 @@ def stop_private(path: Path, owns: Callable[[Sequence[str], Path], bool]) -> boo
             finally:
                 if owns(cmdline(daemon) or (), path):
                     daemon.kill()
-                else:
+                elif daemon.status() != psutil.STATUS_ZOMBIE:
                     daemon.resume()
             deadline = time.monotonic() + REAP_S
             while daemon.status() != psutil.STATUS_ZOMBIE:
