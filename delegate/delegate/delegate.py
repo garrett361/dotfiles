@@ -102,7 +102,7 @@ TITLE_CHARS = 60
 PANE_TIMEOUT_S = 5.0
 NOTE_TIMEOUT_S = 3.0
 NOTE_GRACE_S = 0.25
-TREE_POLL_S = 0.25
+TREE_POLL_S = 1.0
 RECEIPTS_FILE = "tree-receipts.json"
 
 Spawner = Callable[[ThreadId], bool]
@@ -1657,28 +1657,9 @@ async def wait_one(
         await asyncio.sleep(RETRY_S)
 
 
-def subtree_threads(store: Store, roots: Iterable[ThreadId]) -> frozenset[ThreadId]:
-    """Every thread below the roots, at any depth, over the parent links of all threads."""
-    children: dict[ThreadId, list[ThreadId]] = {}
-    for folder in store.threads_dir.glob("*"):
-        thread_id = ThreadId(folder.name)
-        try:
-            parent = store.thread(thread_id).owner.parent_thread
-        except (NotFound, Corrupt):
-            continue
-        if parent is not None:
-            children.setdefault(parent, []).append(thread_id)
-    found: set[ThreadId] = set()
-    frontier = list(roots)
-    while frontier:
-        for child in children.get(frontier.pop(), ()):
-            if child not in found:
-                found.add(child)
-                frontier.append(child)
-    return frozenset(found)
-
-
-def task_notices(store: Store, task: Task, thread: Thread) -> tuple[NestedNotice, ...]:
+def task_notices(
+    store: Store, task: Task, thread: Thread, *, running: bool | None = None
+) -> tuple[NestedNotice, ...]:
     """The events a tree wait wakes on for one nested task, read from its records alone."""
     parent = thread.owner.parent_thread
     if parent is None:
@@ -1703,7 +1684,7 @@ def task_notices(store: Store, task: Task, thread: Thread) -> tuple[NestedNotice
         task.stall_at is not None
         and task.last_event_at is not None
         and task.status == "running"
-        and not store.delegated_running(task.thread_id)
+        and not (store.delegated_running(task.thread_id) if running is None else running)
     ):
         return (
             NestedNotice(
@@ -1719,21 +1700,92 @@ def task_notices(store: Store, task: Task, thread: Thread) -> tuple[NestedNotice
     return ()
 
 
-def nested_notices(store: Store, roots: Iterable[ThreadId]) -> tuple[NestedNotice, ...]:
-    """Pending approvals and stalls of the tasks under the roots, whatever their supervisors."""
-    threads = subtree_threads(store, roots)
-    if not threads:
-        return ()
-    found: list[NestedNotice] = []
-    for task in store.tasks().tasks:
-        if task.thread_id not in threads:
-            continue
-        try:
-            thread = store.thread(task.thread_id)
-        except (NotFound, Corrupt):
-            continue
-        found.extend(task_notices(store, task, thread))
-    return tuple(found)
+class TreeWatch:
+    """One wait's cache of the thread records and task locations under its roots."""
+
+    def __init__(self, *, store: Store, roots: frozenset[ThreadId]) -> None:
+        self.store = store
+        self.roots = roots
+        self.threads: dict[ThreadId, tuple[tuple[int, int, int], Thread]] = {}
+        self.task_threads: dict[TaskId, ThreadId] = {}
+
+    def scan(self) -> tuple[NestedNotice, ...]:
+        """Refresh changed records and return the pending notices of the watched subtree."""
+        self.refresh_threads()
+        watched = self.watched_threads()
+        records = self.read_tasks(watched)
+        running = self.running_parents(records)
+        found: list[NestedNotice] = []
+        for thread_id, tasks in records.items():
+            thread = self.threads[thread_id][1]
+            for task in tasks:
+                found.extend(task_notices(self.store, task, thread, running=thread_id in running))
+        return tuple(found)
+
+    def refresh_threads(self) -> None:
+        fresh: dict[ThreadId, tuple[tuple[int, int, int], Thread]] = {}
+        for folder in self.store.threads_dir.glob("*"):
+            thread_id = ThreadId(folder.name)
+            try:
+                path = self.store.thread_dir(thread_id) / "thread.json"
+                stat = path.stat()
+            except (NotFound, OSError):
+                continue
+            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            cached = self.threads.get(thread_id)
+            if cached is not None and cached[0] == stamp:
+                fresh[thread_id] = cached
+                continue
+            with contextlib.suppress(NotFound, Corrupt):
+                fresh[thread_id] = (stamp, self.store.thread(thread_id))
+        self.threads = fresh
+
+    def watched_threads(self) -> frozenset[ThreadId]:
+        children: dict[ThreadId, list[ThreadId]] = {}
+        for thread_id, (_, thread) in self.threads.items():
+            parent = thread.owner.parent_thread
+            if parent is not None:
+                children.setdefault(parent, []).append(thread_id)
+        found: set[ThreadId] = set()
+        frontier = list(self.roots)
+        while frontier:
+            for child in children.get(frontier.pop(), ()):
+                if child not in found:
+                    found.add(child)
+                    frontier.append(child)
+        return frozenset(found)
+
+    def read_tasks(self, watched: frozenset[ThreadId]) -> dict[ThreadId, list[Task]]:
+        held: dict[ThreadId, list[Task]] = {}
+        seen: set[TaskId] = set()
+        with os.scandir(self.store.tasks_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                task_id = TaskId(entry.name)
+                seen.add(task_id)
+                cached = self.task_threads.get(task_id)
+                if cached is not None and cached not in watched:
+                    continue
+                try:
+                    task = self.store.task(task_id)
+                except (NotFound, Corrupt):
+                    self.task_threads.pop(task_id, None)
+                    continue
+                self.task_threads[task_id] = task.thread_id
+                if task.thread_id in watched:
+                    held.setdefault(task.thread_id, []).append(task)
+        for gone in set(self.task_threads) - seen:
+            self.task_threads.pop(gone, None)
+        return held
+
+    def running_parents(self, records: Mapping[ThreadId, list[Task]]) -> frozenset[ThreadId]:
+        return frozenset(
+            parent
+            for thread_id, tasks in records.items()
+            if any(task.status not in TERMINAL for task in tasks)
+            and (parent := self.threads[thread_id][1].owner.parent_thread) is not None
+        )
 
 
 def receipt_key(notice: NestedNotice) -> str:
@@ -1860,6 +1912,7 @@ async def wait(
         frozenset(store.task(task_id).thread_id for task_id in ids) if tree and ids else frozenset()
     )
     notices: tuple[NestedNotice, ...] | None = () if tree else None
+    watch = TreeWatch(store=store, roots=roots) if tree else None
     async with asyncio.TaskGroup() as group:
         waits = [
             group.create_task(
@@ -1898,7 +1951,8 @@ async def wait(
             if tree:
                 candidates: tuple[NestedNotice, ...] = ()
                 if roots:
-                    scan = group.create_task(asyncio.to_thread(nested_notices, store, roots))
+                    assert watch is not None
+                    scan = group.create_task(asyncio.to_thread(watch.scan))
                     await asyncio.wait(
                         {scan},
                         timeout=None if deadline is None else max(0, deadline - loop.time()),

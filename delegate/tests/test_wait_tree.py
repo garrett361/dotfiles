@@ -26,21 +26,20 @@ from delegate import delegate as operations
 from delegate import supervisor as supervisor_module
 from delegate.delegate import (
     RECEIPTS_FILE,
+    TreeWatch,
     WaitResult,
     claim_notices,
-    nested_notices,
     read_receipts,
-    subtree_threads,
 )
 from delegate.harnesses.fake import META_SESSION
 from delegate.machine import Notify
-from delegate.model import TERMINAL, Task
+from delegate.model import TERMINAL, Task, Thread
 from delegate.store import Store, proc_ref
 from delegate.supervisor import Deps, supervise
 from delegate.types import Approval, NestedNotice, Question, Refusal, RequestId, TaskId, ThreadId
 
 PYTHON = shlex.quote(sys.executable)
-EXIT_OK, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = 0, 3, 4, 5
+EXIT_OK, EXIT_FAILED, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 3, 4, 5
 
 
 def delegate_line(brief: str, target: str = "fake") -> str:
@@ -57,6 +56,16 @@ async def until(check: Callable[[], bool], timeout_s: float = 20.0) -> None:
     while not check():
         assert time.monotonic() < deadline, check
         await asyncio.sleep(0.01)
+
+
+def subtree_threads(store: Store, roots: set[ThreadId]) -> frozenset[ThreadId]:
+    watch = TreeWatch(store=store, roots=frozenset(roots))
+    watch.refresh_threads()
+    return watch.watched_threads()
+
+
+def nested_notices(store: Store, roots: set[ThreadId]) -> tuple[NestedNotice, ...]:
+    return TreeWatch(store=store, roots=frozenset(roots)).scan()
 
 
 def tree_world(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -801,14 +810,14 @@ def test_a_direct_result_and_a_concurrent_nested_approval_are_both_delivered(
     nested = f"@shell {delegate_line(child_brief)}\n@gate"
     store, deps, direct = in_process_tree(world, monkeypatch, nested)
     owner = store.thread(direct.thread_id).owner
-    real = operations.nested_notices
+    real = operations.TreeWatch.scan
 
-    def gated(store: Store, roots: frozenset[ThreadId]) -> tuple[NestedNotice, ...]:
-        if store.task(direct.id).status not in TERMINAL:
+    def gated(self: operations.TreeWatch) -> tuple[NestedNotice, ...]:
+        if self.store.task(direct.id).status not in TERMINAL:
             return ()
-        return real(store, roots)
+        return real(self)
 
-    monkeypatch.setattr(operations, "nested_notices", gated)
+    monkeypatch.setattr(operations.TreeWatch, "scan", gated)
     monkeypatch.setattr(operations, "TREE_POLL_S", 60.0)
 
     async def scenario() -> tuple[object, str, object]:
@@ -860,14 +869,14 @@ def test_all_tree_waits_poll_when_a_direct_result_arrives(
     orchestrator = world.orchestrator()
     other = orchestrator.delegate("@gate")
     world.started(other)
-    real = operations.nested_notices
+    real = operations.TreeWatch.scan
 
-    def gated(store: Store, roots: frozenset[ThreadId]) -> tuple[NestedNotice, ...]:
-        if store.task(direct.id).status not in TERMINAL:
+    def gated(self: operations.TreeWatch) -> tuple[NestedNotice, ...]:
+        if self.store.task(direct.id).status not in TERMINAL:
             return ()
-        return real(store, roots)
+        return real(self)
 
-    monkeypatch.setattr(operations, "nested_notices", gated)
+    monkeypatch.setattr(operations.TreeWatch, "scan", gated)
     monkeypatch.setattr(operations, "TREE_POLL_S", 60.0)
 
     async def scenario() -> tuple[WaitResult, str]:
@@ -908,17 +917,17 @@ def test_an_abandoned_tree_wait_leaves_the_nested_notice_unclaimed(
     nested = under(store, direct.thread_id, 51123)
     observer = owner(51190)
     store.save(replace(nested, status="waiting", pending=(approval("r1"),)))
-    real = operations.nested_notices
+    real = operations.TreeWatch.scan
     entered = threading.Event()
     release = threading.Event()
 
-    def slow_scan(store: Store, roots: frozenset[ThreadId]) -> tuple[NestedNotice, ...]:
+    def slow_scan(self: operations.TreeWatch) -> tuple[NestedNotice, ...]:
         if threading.current_thread() is not threading.main_thread():
             entered.set()
             release.wait(5)
-        return real(store, roots)
+        return real(self)
 
-    monkeypatch.setattr(operations, "nested_notices", slow_scan)
+    monkeypatch.setattr(operations.TreeWatch, "scan", slow_scan)
     monkeypatch.setattr(operations, "TREE_POLL_S", 60.0)
 
     async def scenario() -> WaitResult | None:
@@ -952,3 +961,77 @@ def test_an_abandoned_tree_wait_leaves_the_nested_notice_unclaimed(
     )
     assert again.notices is not None
     assert [notice.request_id for notice in again.notices] == ["r1"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("brief", "status", "code"),
+    [("@gate\n@say done", "completed", EXIT_OK), ("@gate\n@fail", "failed", EXIT_FAILED)],
+)
+def test_all_tree_wait_exits_waiting_for_a_nested_approval_beside_a_read_result(
+    world: World, brief: str, status: str, code: int
+) -> None:
+    orchestrator = world.orchestrator()
+    done = orchestrator.delegate(brief)
+    orchestrator.background("wait", done, "--tree")
+    world.until(lambda: world.logged(done, "input=WaitCmd"))
+    world.gate(done)
+    [finished] = orchestrator.wait_inbox(1)
+    settled = json.loads(finished["stdout"])["tasks"][0]
+    assert (settled["status"], finished["code"]) == (status, code)
+    assert world.task(done).delivery == "read"
+    direct = orchestrator.delegate(
+        f"@shell {delegate_line('@approve deploy')}\n@gate", "--max-depth", "2"
+    )
+    child = waiting_child(world, direct).id
+    ran = orchestrator.dg("wait", "--all", done, direct, "--tree", "--timeout", "10")
+    assert ran.code == EXIT_WAITING
+    assert [notice["task_id"] for notice in ran.json["notices"]] == [child]
+    assert [task["id"] for task in ran.json["tasks"]] == [done, direct]
+
+
+def test_a_warm_tree_scan_reads_only_watched_task_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "state")
+    root = created(store, supervisor=proc_ref())
+    child = under(store, root.thread_id, 51123)
+    nested = under(store, child.thread_id, 51124)
+    store.save(replace(nested, status="waiting", pending=(approval("r1"),)))
+    unrelated = [created(store, by=owner(60000 + index)) for index in range(20)]
+    watch = TreeWatch(store=store, roots=frozenset({root.thread_id}))
+    assert [notice.task_id for notice in watch.scan()] == [nested.id]
+    tasks: list[TaskId] = []
+    threads: list[ThreadId] = []
+    real_task, real_thread = store.task, store.thread
+
+    def reading_task(task_id: TaskId) -> Task:
+        tasks.append(task_id)
+        return real_task(task_id)
+
+    def reading_thread(thread_id: ThreadId) -> Thread:
+        threads.append(thread_id)
+        return real_thread(thread_id)
+
+    monkeypatch.setattr(store, "task", reading_task)
+    monkeypatch.setattr(store, "thread", reading_thread)
+    assert [notice.task_id for notice in watch.scan()] == [nested.id]
+    assert sorted(tasks) == sorted([child.id, nested.id])
+    assert set(tasks).isdisjoint(task.id for task in unrelated)
+    assert threads == []
+
+
+def test_a_tree_scan_discovers_changed_and_new_parent_links(tmp_path: Path) -> None:
+    store = Store(tmp_path / "state")
+    root = created(store, supervisor=proc_ref())
+    elsewhere = created(store, supervisor=proc_ref())
+    moved = under(store, elsewhere.thread_id, 51123)
+    store.save(replace(moved, status="waiting", pending=(approval("r1"),)))
+    watch = TreeWatch(store=store, roots=frozenset({root.thread_id}))
+    assert watch.scan() == ()
+    record = store.thread(moved.thread_id)
+    store.save(replace(record, owner=replace(record.owner, parent_thread=root.thread_id)))
+    assert [notice.task_id for notice in watch.scan()] == [moved.id]
+    late = under(store, root.thread_id, 51124)
+    store.save(replace(late, status="waiting", pending=(approval("r2"),)))
+    assert {notice.task_id for notice in watch.scan()} == {moved.id, late.id}
