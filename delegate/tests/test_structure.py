@@ -22,7 +22,6 @@ TOP = "delegate"
 
 RANK = {
     "types": 0,
-    "route_kinds": 0,
     "state_version": 0,
     "config": 1,
     "modes": 1,
