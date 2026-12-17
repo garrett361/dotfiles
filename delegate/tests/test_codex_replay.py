@@ -622,6 +622,31 @@ def test_a_crash_is_reported_even_when_its_kill_lands_first(tmp_path: Path) -> N
     assert outcome.events[-1] == HarnessFailed(kind="crashed")
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("Model unavailable", "Model unavailable "),
+        ('{"error":{"message":"Unknown model `org/name`"}}', "Unknown model `org/name` "),
+        ("Bearer abc123", ""),
+        ("Authorization: abc123", ""),
+    ],
+)
+def test_failed_turn_reports_safe_provider_error(tmp_path: Path, body: str, expected: str) -> None:
+    def failed(params: dict) -> None:
+        params["turn"]["error"] = {
+            "message": (
+                f"unexpected status 404 Not Found: {body}, "
+                "url: https://example.com/?key=secret, request id: req_123\nmore"
+            ),
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 404}},
+            "additionalDetails": "Authorization: Bearer secret",
+        }
+
+    transcript = edited("usage_limit", "turn/completed", failed)
+    turn = ended(replayed("usage_limit", tmp_path, transcript).outcome)
+    assert turn.failure_detail == f"HTTP 404 {expected}request_id=req_123"
+
+
 def test_usage_limit_fails_with_its_reset_time(tmp_path: Path) -> None:
     outcome = replayed("usage_limit", tmp_path).outcome
     assert HarnessFailed(kind="usage_limit", reset_at=float(RESET_AT)) in outcome.events

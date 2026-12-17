@@ -777,6 +777,12 @@ def test_a_harness_failure_while_idle_ends_the_thread_and_keeps_the_result() -> 
     )
 
 
+def test_failed_turn_keeps_its_cause() -> None:
+    event = replace(ended(outcome="failed"), failure_detail="HTTP 404")
+    state, _ = step(TURN, event, CAPS)
+    assert (state.task.failure, state.task.failure_detail) == ("protocol", "HTTP 404")
+
+
 def test_a_failed_final_push_returns_the_result_to_pending() -> None:
     state, effects = step(TURN, HarnessFailed(kind="crashed"), CAPS)
     push = next(effect for effect in effects if isinstance(effect, Push))

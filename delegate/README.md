@@ -117,7 +117,7 @@ dg hook <harness> <event>        # receive a harness hook payload
 
 Group waits return outstanding events by default. Status and wait can select result fields or show extra task metadata. Large results and rejected responses include a preview and a private file path.
 
-`dg wait` and `dg status` report known failure causes. A lost supervisor points to `dg doctor`.
+`dg wait` and `dg status` report known failure causes, including Codex HTTP errors and request IDs. A lost supervisor points to `dg doctor`.
 
 `dg watch` follows a task's recorded events live from any shell, and its tmux pane keeps the final status and `dg status ID` pointer visible until dismissed.
 

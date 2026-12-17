@@ -97,6 +97,11 @@ QUIET = (
 )
 USAGE_LIMITS = frozenset({"usageLimitExceeded", "rateLimitExceeded"})
 UNAUTHORIZED = "unauthorized"
+HTTP_ERROR = re.compile(r"unexpected status (\d{3})[^:\n]*:\s*", re.I)
+REQUEST_ID = re.compile(r"(?:^|, )request id: (?!sk-)([a-z0-9_-]{1,128})(?=,|\n|$)", re.I)
+PROVIDER_MESSAGE = re.compile(r'"message"\s*:\s*"([^"]+)"')
+SAFE_MESSAGE = re.compile(r"[\w .,'()!?`/-]{1,200}")
+CREDENTIAL = re.compile(r"bearer|token\b|key|secret|password|sk-|//|[\w-]{32}", re.I)
 DECISIONS: Mapping[str, wire.Decision] = {
     "allow_once": "accept",
     "allow_session": "acceptForSession",
@@ -314,6 +319,21 @@ def http_status(error: wire.TurnError | None) -> int | None:
     detail = next(iter(info.values()), None)
     status = detail.get("httpStatusCode") if isinstance(detail, Mapping) else None
     return status if isinstance(status, int) else None
+
+
+def failure_detail(error: wire.TurnError) -> str | None:
+    prefix = HTTP_ERROR.match(error.message)
+    status = http_status(error) or (prefix and prefix[1])
+    message = error.message[prefix.end() :] if prefix else error.message
+    message = re.split(r", [\w -]+:|\n", message, maxsplit=1)[0]
+    if provider := PROVIDER_MESSAGE.search(message):
+        message = provider[1]
+    parts = [f"HTTP {status}"] if status else []
+    if SAFE_MESSAGE.fullmatch(message) and not CREDENTIAL.search(message):
+        parts.append(message)
+    if request := REQUEST_ID.search(error.message):
+        parts.append(f"request_id={request[1]}")
+    return " ".join(parts) or None
 
 
 def is_usage_limit(error: wire.TurnError | None) -> bool:
@@ -703,12 +723,21 @@ class CodexSession(Session):
 
     def finish_turn(self, turn: wire.Turn) -> None:
         error = turn.error or self.turn_state(turn.id).error
+        detail = None
         if turn.status == "failed" and is_usage_limit(error):
             self.put(HarnessFailed(kind="usage_limit", reset_at=reset_time(self.limits)))
         elif turn.status == "failed" and error_code(error) == UNAUTHORIZED:
             self.put(HarnessFailed(kind="auth"))
-        usage = self.usage(turn.id)
-        self.put(TurnEnded(turn_id=turn.id, outcome=outcome(turn.status), usage=usage))
+        elif turn.status == "failed" and error is not None:
+            detail = failure_detail(error)
+        self.put(
+            TurnEnded(
+                turn_id=turn.id,
+                outcome=outcome(turn.status),
+                usage=self.usage(turn.id),
+                failure_detail=detail,
+            )
+        )
         self.ended = turn.id
         if self.turn == turn.id:
             self.turn = None
