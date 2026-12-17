@@ -45,16 +45,16 @@ end
 local function open_editor(id)
 	ui.decorate(id)
 	-- The annotation is typed into the rendered item itself, so it can sit between two quoted code
-	-- lines. Seeding from prompt.item is what makes an untouched buffer send as the item it was
-	-- seeded from.
+	-- lines. A buffer written back with nothing added to its seed is a cancel, not a comment.
 	local seed = prompt.item(comments.get(id), comments.snippet(id))
 	-- One past prompt.item's own trailing blank, so the cursor starts below that separator and
 	-- the first thing typed does not land flush against the last quoted line.
 	seed[#seed + 1] = ""
+	local untouched_seed = vim.trim(table.concat(seed, "\n"))
 	ui.input_comment(function(text)
 		-- input_comment reports every exit, cancel included.
 		ui.undecorate(id)
-		if not text or text:match("^%s*$") then
+		if not text or text:match("^%s*$") or vim.trim(text) == untouched_seed then
 			comments.delete(id)
 			return
 		end

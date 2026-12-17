@@ -659,6 +659,31 @@ T.test("init: the seed is the rendered item plus the blank line the cursor start
 	T.eq(#comments.list(), 0, "leaving the seed untouched cancels the draft")
 end)
 
+T.test("init: writing the seed back unchanged cancels the draft", function()
+	local ui = require("agent-comments.ui")
+	local b = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_lines(b, 0, -1, false, { "alpha", "beta" })
+	vim.api.nvim_buf_set_name(b, "/tmp/hn-seed-written.lua")
+	vim.api.nvim_set_current_buf(b)
+
+	local orig = ui.input_comment
+	for _, case in ipairs({
+		{ open = hn.comment_line, suffix = "" },
+		{ open = hn.comment_line, suffix = "\n  \n\n" },
+		{ open = hn.comment_file, suffix = "" },
+	}) do
+		comments.clear()
+		ui.input_comment = function(cb, opts)
+			cb(table.concat(opts.lines, "\n") .. case.suffix)
+		end
+		case.open()
+		ui.input_comment = orig
+		T.eq(#comments.list(), 0, "a seed written back unchanged is not a comment")
+		T.eq(vim.api.nvim_buf_get_extmarks(b, comments.ns, 0, -1, {}), {}, "the draft is deleted")
+	end
+	vim.api.nvim_buf_delete(b, { force = true })
+end)
+
 T.test("init: an annotation typed into a fresh seed is sent below a blank line", function()
 	comments.clear()
 	local ui = require("agent-comments.ui")
