@@ -116,15 +116,15 @@ Command = Literal[
 COMMANDS: tuple[Command, ...] = get_args(Command)
 
 Tool = Literal[
-    "delegate_task",
-    "task_status",
-    "task_cancel",
-    "thread_close",
-    "thread_send",
+    "delegate",
+    "status",
+    "cancel",
+    "close",
+    "send",
     "wait",
     "answer",
     "capabilities",
-    "group_digest",
+    "ls",
     "usage",
     "models",
 ]

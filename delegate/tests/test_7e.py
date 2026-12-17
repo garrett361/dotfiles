@@ -33,7 +33,7 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
     help_text = build_parser().format_help()
     assert help_text.index("Delegate work") < help_text.index("usage:")
     verbose_help = build_parser(verbose_help=True).format_help()
-    assert verbose_help.index("Delegation workflow.") < verbose_help.index("usage:")
+    assert verbose_help.index("Delegation guide.") < verbose_help.index("usage:")
     assert "dg send ID" in help_text
 
 
@@ -58,7 +58,9 @@ def test_mcp_capabilities_returns_the_same_workflow_guide(world: World) -> None:
 
     compact, verbose = asyncio.run(scenario())
     assert "guide" not in compact
-    assert "Delegation workflow." in verbose["guide"]
+    from delegate.prompts.render import render_guide
+
+    assert verbose["guide"] == render_guide()
     assert "dg send ID" in verbose["guide"]
 
 

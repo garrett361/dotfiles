@@ -40,15 +40,15 @@ def test_inherited_plan_and_send_validation() -> None:
     assert validate_send("steer", {}).kind == "bad_arguments"
 
 
-@pytest.mark.parametrize("ms", [0, -1, 45001])
-def test_wait_refuses_out_of_range_instead_of_clamping(ms: int) -> None:
-    assert wait_seconds(ms).kind == "bad_arguments"
+@pytest.mark.parametrize("duration", ["0", "-1", "45.001s", "1m", "nan"])
+def test_wait_refuses_out_of_range_instead_of_clamping(duration: str) -> None:
+    assert wait_seconds(duration).kind == "bad_arguments"
 
 
 def test_wait_default_and_inclusive_bounds() -> None:
     assert wait_seconds() == 30
-    assert wait_seconds(1) == 0.001
-    assert wait_seconds(45000) == 45
+    assert wait_seconds(".001s") == 0.001
+    assert wait_seconds(".75m") == 45
 
 
 def test_policy_keeps_capabilities_when_both_requests_fail() -> None:

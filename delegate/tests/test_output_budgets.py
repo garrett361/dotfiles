@@ -353,18 +353,18 @@ def test_mcp_digest_preserves_selected_fields(world: World, size: int) -> None:
         async with connected(world) as client:
             await call(
                 client,
-                "delegate_task",
-                target="fake",
+                "delegate",
+                targets=["fake"],
                 group="batch",
-                task="@json " + json.dumps({**selected, "other": 1}, ensure_ascii=False),
-                outputSchema={"type": "object"},
+                brief="@json " + json.dumps({**selected, "other": 1}, ensure_ascii=False),
+                output_schema={"type": "object"},
             )
             await call(client, "wait", group="batch")
-            return await call(client, "group_digest", group="batch", fields=["body"])
+            return await call(client, "ls", group="batch", fields=["body"])
 
     [task] = asyncio.run(scenario())["tasks"]
     if size > SPILL_CHARS:
-        assert json.loads(Path(task["resultPath"]).read_text()) == selected
+        assert json.loads(Path(task["result_path"]).read_text()) == selected
         assert "output" not in task and "summary" not in task
     else:
         assert task["output"] == selected
@@ -385,17 +385,17 @@ def test_captured_mcp_budgets(world: World) -> None:
             assert len(caps.structured_content["targets"]) == 5
             results.append(("capabilities", caps, 400))
             launch = await client.call_tool(
-                "delegate_task", {"target": "fake", "title": "m1", "task": "@say hi"}
+                "delegate", {"targets": ["fake"], "title": "m1", "brief": "@say hi"}
             )
-            results.append(("delegate_task", launch, 600))
-            task = launch.structured_content["taskId"]
-            for name, args in (("wait", {"taskIds": [task]}), ("task_status", {"taskId": task})):
+            results.append(("delegate", launch, 600))
+            task = launch.structured_content["task_id"]
+            for name, args in (("wait", {"task_ids": [task]}), ("status", {"task_id": task})):
                 reply = await client.call_tool(name, args)
                 assert task in reply.content[0].text
                 results.append((name, reply, 600))
-            failure = await client.call_tool("task_status", {"taskId": "missing"})
+            failure = await client.call_tool("status", {"task_id": "missing"})
             assert failure.is_error
-            results.append(("task_status", failure, 600))
+            results.append(("status", failure, 600))
             rows = [r for r in read_output(world.store.root / "metrics") if r["surface"] == "mcp"]
             for (name, reply, budget), row in zip(results, rows, strict=True):
                 size = len(reply.model_dump_json(by_alias=True, exclude_none=True))
@@ -479,21 +479,21 @@ def test_mcp_empty_output_and_metadata(world: World, verbose: bool) -> None:
         async with connected(world) as client:
             start = await call(
                 client,
-                "delegate_task",
-                target="fake",
-                task="@json {}",
+                "delegate",
+                targets=["fake"],
+                brief="@json {}",
                 group="g",
-                outputSchema={"type": "object"},
+                output_schema={"type": "object"},
             )
-            task = start["taskId"]
-            wait = await call(client, "wait", taskIds=[task], verbose=verbose)
-            status = await call(client, "task_status", taskId=task, verbose=verbose)
+            task = start["task_id"]
+            wait = await call(client, "wait", task_ids=[task], verbose=verbose)
+            status = await call(client, "status", task_id=task, verbose=verbose)
             for row in (status, wait["tasks"][0]):
                 assert row["output"] == {}
                 assert row.get("metadata", {}).get("created") == (
                     world.store.task(task).created if verbose else None
                 )
-            digest = await call(client, "group_digest", group="g")
+            digest = await call(client, "ls", group="g")
             assert digest["tasks"][0]["output"] == {}
 
     asyncio.run(scenario())
@@ -595,10 +595,10 @@ def test_tree_wait_spills_large_approval_actions(world: World) -> None:
 
     async def scenario() -> str:
         async with connected(world) as client:
-            result = await client.call_tool("wait", {"taskIds": [direct], "tree": True})
+            result = await client.call_tool("wait", {"task_ids": [direct], "tree": True})
             assert len(result.model_dump_json(by_alias=True, exclude_none=True)) <= 2400
             assert child.id in result.content[0].text
-            return result.structured_content["notices"][0]["resultPath"]
+            return result.structured_content["notices"][0]["result_path"]
 
     assert Path(asyncio.run(scenario())).read_text() == action
     rows = read_output(world.store.root / "metrics")

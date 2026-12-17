@@ -468,7 +468,7 @@ def test_delegate_help_documents_only_the_task_deadline() -> None:
 
     text = render_help("delegate", audience_harness=None, prompts_dir=None)
     assert "bounds that wait" not in text
-    assert "dg wait --timeout" in text
+    assert "--deadline" in text and "--timeout" not in text
 
 
 def test_models_names_the_harnesses_that_have_no_list(world: World) -> None:

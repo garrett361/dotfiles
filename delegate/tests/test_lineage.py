@@ -260,7 +260,7 @@ def test_depth_limit_refusal_explains_only_parent_can_raise_max_depth() -> None:
     )
     assert "parent" in message and "cannot raise" in message
     tool_error = render_tool_error(refusal, audience_harness=None, prompts_dir=None)
-    assert "parent" in tool_error and "cannot raise" in tool_error and "maxDepth" in tool_error
+    assert "parent" in tool_error and "cannot raise" in tool_error and "max_depth" in tool_error
 
 
 def test_capabilities_exposes_depth_and_max_depth(world: World) -> None:

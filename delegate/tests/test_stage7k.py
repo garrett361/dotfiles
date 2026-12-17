@@ -101,14 +101,14 @@ def test_mcp_digest_selects_fields(world: World) -> None:
         async with connected(world) as client:
             await call(
                 client,
-                "delegate_task",
-                task='@json {"score":7,"other":9}',
-                target="fake",
+                "delegate",
+                brief='@json {"score":7,"other":9}',
+                targets=["fake"],
                 group="g",
-                outputSchema={"type": "object"},
+                output_schema={"type": "object"},
             )
             await call(client, "wait", group="g")
-            digest = await call(client, "group_digest", group="g", fields=["score"])
+            digest = await call(client, "ls", group="g", fields=["score"])
             assert digest["tasks"][0]["output"] == {"score": 7}
 
     asyncio.run(run())

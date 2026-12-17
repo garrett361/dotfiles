@@ -2,6 +2,7 @@
 
 import asyncio
 import signal
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -23,26 +24,31 @@ from pydantic import Field
 from typing_extensions import TypedDict, override
 
 from delegate.delegate import (
+    LS_COMPACT,
+    LS_FIELDS,
     DelegateRequest,
+    Launch,
     Services,
+    TargetResult,
+    act_on_tasks,
     advice,
     caller_key,
-    cancel,
     capabilities_snapshot,
-    close_thread,
     dead_owners,
     delegate,
     delivered,
     doctor_next,
-    group_fields,
+    fanout,
     group_members,
     list_models,
-    listed,
+    listing_entries,
+    listing_row,
     outstanding,
     select_entries,
     send,
     spill_payload,
     status,
+    target_result,
     task_metadata,
     teardown,
     title_of,
@@ -68,7 +74,7 @@ from delegate.prompts.render import (
 )
 from delegate.types import (
     Approval,
-    BoundBy,
+    BadArguments,
     Effort,
     NestedNotice,
     NoticeKind,
@@ -78,20 +84,20 @@ from delegate.types import (
     RequestId,
     SendDelivery,
     SendOutcome,
-    SteeringAvailability,
     TaskId,
+    task_duration,
 )
 
 NAME = "dg"
 NOTES_ROOT = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 LOG_LEVEL = "WARNING"
-MS_PER_S = 1000.0
 UNSETTLED: frozenset[Status] = frozenset({"starting", "running"})
 WAIT_TOOL: Tool = "wait"
 SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 Value = TypeVar("Value")
 
 Text = Annotated[str, Field(pattern=r"\S")]
+Fields = Annotated[tuple[Text, ...], Field(min_length=1)]
 ClientRequestId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")]
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True)
@@ -100,72 +106,87 @@ OPEN_WORLD = ToolAnnotations(destructive_hint=True, open_world_hint=True)
 
 
 class QuestionResult(TypedDict):
-    requestId: str
+    request_id: str
     question: str
     choices: tuple[str, ...]
 
 
 class ApprovalResult(TypedDict):
-    requestId: str
+    request_id: str
     action: str
 
 
 class TaskResult(TypedDict):
     metadata: NotRequired[Mapping[str, object]]
     depth: int
-    maxDepth: int
-    taskId: str
-    childThreadId: str
+    max_depth: int
+    task_id: str
+    thread_id: str
     title: str
     status: Status
     summary: str | None
     messages: tuple[str, ...]
     output: Mapping[str, object] | None
     failure: Failure | None
-    failureDetail: str | None
+    failure_detail: str | None
     usage: Mapping[str, int | float | str]
     note: str | None
-    silentSince: float | None
-    hasPendingQuestion: bool
+    silent_since: float | None
+    has_pending_question: bool
     questions: tuple[QuestionResult, ...]
-    pendingApproval: ApprovalResult | None
+    pending_approval: ApprovalResult | None
     notice: str | None
     next: str | None
-    resultPath: NotRequired[str | None]
+    result_path: NotRequired[str | None]
     preview: NotRequired[str | None]
 
 
-class CancelResult(TypedDict):
-    taskId: str
-    status: Status | Literal["cancel_requested"]
+class LaunchResult(TypedDict, total=False):
+    task_id: str
+    thread_id: str
+    depth: int
+    max_depth: int
+    status: Status
+    next: str | None
+    failure: Failure | None
+    failure_detail: str | None
+    group: str
+    task_ids: tuple[str, ...]
+    tasks: tuple[Launch, ...]
+
+
+class CancelResult(TypedDict, total=False):
+    tasks: tuple[dict[str, object], ...]
+    task_id: str
+    status: Status
 
 
 class SendResult(TypedDict):
-    taskId: str
+    task_id: str
     delivery: SendDelivery
     outcome: SendOutcome
     next: str | None
 
 
 class NestedNoticeResult(TypedDict):
-    taskId: str
-    threadId: str
-    parentThreadId: str
+    task_id: str
+    thread_id: str
+    parent_thread: str
     target: str
     kind: NoticeKind
-    resultPath: str | None
+    result_path: str | None
     action: str
-    requestId: str | None
-    turnId: str | None
+    request_id: str | None
+    turn_id: str | None
     note: str | None
-    stallAt: float | None
-    silentSince: float | None
+    stall_at: float | None
+    silent_since: float | None
     line: str
 
 
 class WaitResult(TypedDict):
     tasks: tuple[TaskResult, ...]
-    timedOut: bool
+    timed_out: bool
     next: str | None
     notices: NotRequired[tuple[NestedNoticeResult, ...]]
 
@@ -175,61 +196,35 @@ class OrchestratorResult(TypedDict):
     session: str | None
     permissions: Permissions | None
     depth: int
-    maxDepth: int
+    max_depth: int
     push: bool
     notes: str | None
 
 
-class PermissionResult(TypedDict):
-    effective: Permissions | None
-    ceiling: Permissions
-    boundBy: BoundBy
-    supported: tuple[Permissions, ...]
-
-
-class TargetResult(TypedDict):
-    canResume: bool
-    name: str
-    harness: str
-    model: str
-    route: str
-    asksQuestions: bool
-    mayRequestApproval: bool
-    permissions: PermissionResult
-    canPlan: bool
-    canSteer: SteeringAvailability
-    ready: bool
-    reason: str | None
-    next: str | None
-    effort: Effort | None
-    acceptedEfforts: tuple[Effort, ...] | None
-    note: str
-
-
 class CapabilitiesResult(TypedDict):
-    orchestratorScratch: str
-    maxRunning: int
+    orchestrator_scratch: str
+    max_running: int
     plans: dict[str, Any]
     guide: str
     orchestrator: OrchestratorResult
     targets: tuple[TargetResult, ...]
     harnesses: tuple[str, ...]
     unavailable: tuple[str, ...]
-    configDir: str
-    configReadme: str | None
+    config_dir: str
+    config_readme: str | None
 
 
 class DigestResult(TypedDict):
-    tasks: tuple[TaskResult, ...]
+    tasks: tuple[Mapping[str, object], ...]
     omitted: int
-    overflowActionable: int
+    overflow_actionable: int
 
 
 class UsageResult(TypedDict):
     plans: dict[str, Any]
     total: dict[str, Any]
     buckets: tuple[dict[str, Any], ...]
-    dgOutput: NotRequired[Mapping[str, Any]]
+    dg_output: NotRequired[Mapping[str, Any]]
     omitted: int
 
 
@@ -296,18 +291,18 @@ class Tools:
 
     def notice_result(self, notice: NestedNotice) -> NestedNoticeResult:
         return NestedNoticeResult(
-            taskId=notice.task_id,
-            threadId=notice.thread_id,
-            parentThreadId=notice.parent_thread,
+            task_id=notice.task_id,
+            thread_id=notice.thread_id,
+            parent_thread=notice.parent_thread,
             target=notice.target,
             kind=notice.kind,
             action=notice.action,
-            resultPath=notice.result_path,
-            requestId=notice.request_id,
-            turnId=notice.turn_id,
+            result_path=notice.result_path,
+            request_id=notice.request_id,
+            turn_id=notice.turn_id,
             note=notice.note,
-            stallAt=notice.stall_at,
-            silentSince=notice.silent_since,
+            stall_at=notice.stall_at,
+            silent_since=notice.silent_since,
             line=render_notice(
                 notice, audience_harness=self.audience, prompts_dir=self.prompts_dir
             ),
@@ -324,13 +319,13 @@ class Tools:
     ) -> TaskResult:
         questions = tuple(
             QuestionResult(
-                requestId=request.request_id, question=request.text, choices=request.choices
+                request_id=request.request_id, question=request.text, choices=request.choices
             )
             for request in task.pending
             if isinstance(request, Question)
         )
         approvals = (
-            ApprovalResult(requestId=request.request_id, action=request.action)
+            ApprovalResult(request_id=request.request_id, action=request.action)
             for request in task.pending
             if isinstance(request, Approval)
         )
@@ -340,24 +335,24 @@ class Tools:
             data = selected_fields(task, fields)
         result = TaskResult(
             depth=thread.depth,
-            maxDepth=thread.max_depth,
-            taskId=task.id,
-            childThreadId=task.thread_id,
+            max_depth=thread.max_depth,
+            task_id=task.id,
+            thread_id=task.thread_id,
             title=task.title,
             status=task.status,
             summary=task.result if fields is None else None,
             messages=(),
             output=data,
             failure=task.failure,
-            failureDetail=task.failure_detail,
+            failure_detail=task.failure_detail,
             usage=asdict(task.usage),
             note=self.services.store.latest_note(task) if note else None,
-            silentSince=task.last_event_at
+            silent_since=task.last_event_at
             if task.stall_at is not None and task.status == "running"
             else None,
-            hasPendingQuestion=bool(questions),
+            has_pending_question=bool(questions),
             questions=questions,
-            pendingApproval=next(approvals, None),
+            pending_approval=next(approvals, None),
             notice=render(
                 PromptKey.EARLIER_REPORT_TOOL,
                 audience_harness=owner.harness,
@@ -382,11 +377,11 @@ class Tools:
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": detail}))
         return schema
 
-    async def delegate_task(
+    async def delegate(
         self,
         ctx: Context,
-        task: Text,
-        target: str | None = None,
+        brief: Text,
+        targets: tuple[Text, ...] = (),
         harness: str | None = None,
         model: str | None = None,
         title: Text | None = None,
@@ -394,50 +389,70 @@ class Tools:
         plan: bool = False,
         effort: Effort | None = None,
         cwd: Text | None = None,
-        maxDepth: Annotated[int, Field(ge=1)] | None = None,
-        skills: tuple[str, ...] = (),
-        outputSchema: Mapping[str, object] | None = None,
-        clientRequestId: ClientRequestId | None = None,
+        max_depth: Annotated[int, Field(ge=1)] | None = None,
+        skill: tuple[str, ...] = (),
+        output_schema: Mapping[str, object] | None = None,
+        request_id: ClientRequestId | None = None,
         group: str | None = None,
         after: tuple[str, ...] = (),
-        deadlineMs: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None,
-    ) -> TaskResult:
+        deadline: Text | None = None,
+    ) -> LaunchResult:
         if isinstance(effort, bool) or (isinstance(effort, str) and not effort.strip()):
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "effort"}))
         owner = self.caller(ctx)
+        try:
+            deadline_s = task_duration(deadline) if deadline is not None else None
+        except BadArguments as error:
+            raise self.refused(
+                Refusal(kind="bad_arguments", fields={"detail": error.detail})
+            ) from error
         request = DelegateRequest(
-            brief=task,
+            brief=brief,
             group=group,
-            deadline_s=deadlineMs / MS_PER_S if deadlineMs is not None else None,
+            deadline_s=deadline_s,
             after=tuple(TaskId(task_id) for task_id in after),
-            title=title or title_of(task),
+            title=title or title_of(brief),
             cwd=working_dir(cwd),
-            target=target,
+            target=targets[0] if targets else None,
             harness=harness,
             model=model,
             permissions=permissions,
             plan=plan,
             effort=effort,
-            max_depth=maxDepth,
-            skills=skills,
-            output_schema=self.checked_schema(outputSchema),
-            request_id=RequestId(clientRequestId) if clientRequestId else None,
+            max_depth=max_depth,
+            skills=skill,
+            output_schema=self.checked_schema(output_schema),
+            request_id=RequestId(request_id) if request_id else None,
         )
         services = self.services
+        if len(targets) > 1:
+            name, tasks = self.ok(await fanout(request, targets, owner=owner, services=services))
+            ids = tuple(row["task_id"] for row in tasks)
+            return LaunchResult(group=name, task_ids=ids, next=self.advice(owner, ids), tasks=tasks)
         started = self.ok(await delegate(request, owner=owner, services=services))
-        return self.task_result(owner, started)
+        result = self.task_result(owner, started)
+        return LaunchResult(
+            task_id=started.id,
+            thread_id=started.thread_id,
+            depth=result["depth"],
+            max_depth=result["max_depth"],
+            status=started.status,
+            next=result["next"],
+            failure=started.failure,
+            failure_detail=started.failure_detail,
+        )
 
-    async def task_status(
+    async def status(
         self,
         ctx: Context,
-        taskId: str,
+        task_id: str,
         messages: str | None = None,
-        fields: tuple[Text, ...] | None = None,
+        fields: Fields | None = None,
         verbose: bool = False,
     ) -> TaskResult:
         if messages is not None:
             self.ok(task_messages((), messages))
-        task = self.ok(status(self.services.store, taskId))
+        task = self.ok(status(self.services.store, task_id))
         result = self.task_result(self.caller(ctx), task, fields=fields, verbose=verbose)
         if messages is not None:
             result["messages"] = self.ok(
@@ -445,41 +460,58 @@ class Tools:
             )
         return result
 
-    async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
-        reply = self.ok(await cancel(self.services.store, taskId, services=self.services))
-        if isinstance(reply, Task):
-            return CancelResult(taskId=reply.id, status=reply.status)
-        return CancelResult(taskId=reply.task_id, status="cancel_requested")
+    async def cancel(
+        self, ctx: Context, task_id: Text | None = None, group: Text | None = None
+    ) -> CancelResult:
+        return await self.action(ctx, task_id, group, close=False)
 
-    async def thread_close(self, ctx: Context, taskId: str) -> CancelResult:
-        task = self.ok(await close_thread(self.services.store, taskId, services=self.services))
-        return CancelResult(taskId=task.id, status=task.status)
+    async def close(
+        self, ctx: Context, task_id: Text | None = None, group: Text | None = None
+    ) -> CancelResult:
+        return await self.action(ctx, task_id, group, close=True)
 
-    async def thread_send(
+    async def action(
+        self, ctx: Context, task_id: str | None, group: str | None, *, close: bool
+    ) -> CancelResult:
+        if (task_id is None) == (group is None):
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "task_id, group"}))
+        members = (
+            (task_id,)
+            if task_id is not None
+            else self.ok(group_members(self.services.store, self.caller(ctx), group or ""))
+        )
+        replies = self.ok(await act_on_tasks(self.services, members, close=close))
+        if group is not None:
+            return CancelResult(
+                tasks=tuple(dict(task_id=task.id, status=task.status) for task in replies)
+            )
+        return CancelResult(task_id=replies[0].id, status=replies[0].status)
+
+    async def send(
         self,
         ctx: Context,
-        taskId: str,
+        task_id: str,
         message: Text,
         delivery: SendDelivery = "queue",
-        outputSchema: Mapping[str, object] | None = None,
+        output_schema: Mapping[str, object] | None = None,
     ) -> SendResult:
-        self.ok(validate_send(delivery, outputSchema))
+        self.ok(validate_send(delivery, output_schema))
         owner = self.caller(ctx)
         services = self.services
         reply = self.ok(
             await send(
-                taskId,
+                task_id,
                 message,
                 delivery,
                 owner=owner,
                 services=services,
-                output_schema=self.checked_schema(outputSchema),
+                output_schema=self.checked_schema(output_schema),
             )
         )
         if isinstance(reply, Task):
-            raise self.refused(Refusal(kind="internal", fields={"error": "thread_send"}))
+            raise self.refused(Refusal(kind="internal", fields={"error": "send"}))
         return SendResult(
-            taskId=reply.task_id,
+            task_id=reply.task_id,
             delivery=reply.delivery,
             outcome=reply.outcome,
             next=self.advice(owner, [reply.task_id]),
@@ -488,31 +520,31 @@ class Tools:
     async def wait(
         self,
         ctx: Context,
-        taskIds: tuple[str, ...] = (),
+        task_ids: tuple[str, ...] = (),
         group: Text | None = None,
         all: bool = False,
-        timeoutMs: float = 30000,
-        fields: tuple[Text, ...] | None = None,
+        duration: Annotated[Text, Field(validation_alias="timeout")] = "30s",
+        fields: Fields | None = None,
         verbose: bool = False,
         tree: bool = False,
     ) -> WaitResult:
-        timeout = self.ok(wait_seconds(timeoutMs))
-        if group is not None and taskIds:
-            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "taskIds, group"}))
+        seconds = self.ok(wait_seconds(duration))
+        if group is not None and task_ids:
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "task_ids, group"}))
         owner = self.caller(ctx)
         store = self.services.store
         ids = (
             self.ok(group_members(store, owner, group))
             if group is not None
-            else taskIds or outstanding(store, owner)
+            else task_ids or outstanding(store, owner)
         )
         waited = self.ok(
             await wait_tasks(
                 store,
                 ids,
-                caller=caller_key(owner) if not taskIds else None,
+                caller=caller_key(owner) if not task_ids else None,
                 any_=not all,
-                timeout_s=timeout,
+                timeout_s=seconds,
                 services=self.services,
                 observer=owner if tree else None,
             )
@@ -554,7 +586,7 @@ class Tools:
             )
             if not after:
                 after = next((t["next"] for t in tasks if t["failure"] == "supervisor_lost"), None)
-        result = WaitResult(tasks=tasks, timedOut=waited.timed_out, next=after)
+        result = WaitResult(tasks=tasks, timed_out=waited.timed_out, next=after)
         if waited.notices is not None:
             result["notices"] = tuple(self.notice_result(notice) for notice in waited.notices)
         return result
@@ -562,16 +594,16 @@ class Tools:
     async def answer(
         self,
         ctx: Context,
-        taskId: str,
+        task_id: str,
         text: Text | None = None,
         option: str | None = None,
-        requestId: str | None = None,
+        request: Text | None = None,
     ) -> TaskResult:
         if text is None and option is None:
             raise self.refused(Refusal(kind="input_required", fields={"command": "answer"}))
         store = self.services.store
         reply = self.ok(
-            await answer_task(store, taskId, requestId, text, option, services=self.services)
+            await answer_task(store, task_id, request, text, option, services=self.services)
         )
         task = reply if isinstance(reply, Task) else self.ok(status(store, reply.task_id))
         return self.task_result(self.caller(ctx), task)
@@ -580,9 +612,11 @@ class Tools:
         self,
         ctx: Context,
         target: Text | None = None,
-        fields: tuple[Text, ...] | None = None,
+        fields: Fields | None = None,
         verbose: bool = False,
     ) -> CapabilitiesResult:
+        if fields is not None and set(fields) - TargetResult.__annotations__.keys():
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
         owner = self.caller(ctx)
         services = self.services
         snap = await capabilities_snapshot(services, owner, target=target)
@@ -591,99 +625,107 @@ class Tools:
             session=owner.session,
             permissions=snap.permissions,
             depth=snap.depth,
-            maxDepth=snap.max_depth,
+            max_depth=snap.max_depth,
             push=snap.push,
             notes=str(notes)
             if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()
             else None,
         )
-        targets = tuple(
-            TargetResult(
-                name=item.target.name,
-                harness=item.target.harness,
-                model=item.target.model,
-                route=item.target.route,
-                permissions=PermissionResult(
-                    effective=item.policy.effective,
-                    ceiling=item.policy.ceiling,
-                    boundBy=item.policy.bound_by,
-                    supported=item.policy.supported,
-                ),
-                canPlan=item.policy.can_plan,
-                canSteer=item.policy.can_steer,
-                canResume=item.policy.can_resume,
-                asksQuestions=item.asks_questions,
-                mayRequestApproval=item.may_request_approval,
-                ready=item.readiness.ready,
-                reason=item.readiness.reason,
-                next=item.readiness.next,
-                effort=item.target.effort,
-                acceptedEfforts=item.accepted_efforts,
-                note=item.target.note,
-            )
-            for item in snap.targets
-        )
         return CapabilitiesResult(
-            maxRunning=snap.max_running,
-            orchestratorScratch=str(snap.orchestrator_scratch),
+            max_running=snap.max_running,
+            orchestrator_scratch=str(snap.orchestrator_scratch),
             plans=services.store.plans(),
             guide=render_guide(),
             orchestrator=orchestrator,
-            targets=targets,
+            targets=tuple(target_result(item) for item in snap.targets),
             harnesses=snap.harnesses,
             unavailable=tuple(
                 render_issue(issue, audience_harness=self.audience, prompts_dir=self.prompts_dir)
                 for issue in snap.issues
             ),
-            configDir=str(snap.config_dir),
-            configReadme=str(snap.config_readme) if snap.config_readme is not None else None,
+            config_dir=str(snap.config_dir),
+            config_readme=str(snap.config_readme) if snap.config_readme is not None else None,
         )
 
-    async def group_digest(
+    async def ls(
         self,
         ctx: Context,
-        group: Text,
-        fields: tuple[Text, ...] | None = None,
-        limit: int | None = None,
+        group: Text | None = None,
+        all: bool = False,
+        pending: bool = False,
+        status: Status | None = None,
+        target: Text | None = None,
+        fields: Fields | None = None,
+        limit: Annotated[int, Field(ge=1)] | None = None,
         verbose: bool = False,
     ) -> DigestResult:
         owner = self.caller(ctx)
-        members = self.ok(group_members(self.services.store, owner, group))
-        entries, _ = listed(self.services.store, owner, members)
-        if fields is not None:
-            accepted = group_fields(self.services.store, entries)
-            if not fields or set(fields) - accepted:
-                raise self.refused(
-                    Refusal(kind="bad_arguments", fields={"detail": ", ".join(fields)})
-                )
-        if limit is not None and limit < 1:
-            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": f"limit={limit}"}))
-        selection = select_entries(
-            entries, owner_dead=dead_owners(entries), limit=limit, verbose=verbose
-        )
-        results = [self.task_result(owner, task, fields=fields) for task, _ in selection.shown]
-        return DigestResult(
-            tasks=tuple(results),
-            omitted=selection.omitted_history,
-            overflowActionable=selection.overflow_actionable,
-        )
-
-    async def usage(
-        self, ctx: Context, group: Text | None = None, verbose: bool = False
-    ) -> UsageResult:
-        owner = self.caller(ctx)
+        if all and group is not None:
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "all, group"}))
         members = (
             None if group is None else self.ok(group_members(self.services.store, owner, group))
         )
-        total, shown, omitted, dg_output = usage_snapshot(
-            self.services, owner, members, output_owner=owner, verbose=verbose
+        store = self.services.store
+        if group is None and fields is not None and set(fields) - LS_FIELDS:
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
+        entries, _ = self.ok(
+            listing_entries(
+                store, None if all else owner, members, group, fields, owner if pending else None
+            )
+        )
+        dead = dead_owners(entries)
+        selection = select_entries(
+            entries,
+            owner_dead=dead,
+            status=status,
+            target=target,
+            limit=limit,
+            verbose=verbose,
+        )
+        results: list[Mapping[str, object]] = []
+        now = time.time()
+        keys = fields or (None if verbose else LS_COMPACT)
+        for task, thread in selection.shown:
+            if group is not None:
+                results.append(self.task_result(owner, task, fields=fields, verbose=verbose))
+                continue
+            row = listing_row(store, self.services.config, task, thread, dead[task.id], now)
+            if keys:
+                row = {key: row[key] for key in keys}
+            if pending and fields is None:
+                row.update(summary=task.result, output=task.result_json)
+            results.append(row)
+        return DigestResult(
+            tasks=tuple(results),
+            omitted=selection.omitted_history,
+            overflow_actionable=selection.overflow_actionable,
+        )
+
+    async def usage(
+        self,
+        ctx: Context,
+        group: Text | None = None,
+        all: bool = False,
+        session: bool = False,
+        verbose: bool = False,
+    ) -> UsageResult:
+        if sum((group is not None, all, session)) > 1:
+            raise self.refused(
+                Refusal(kind="bad_arguments", fields={"detail": "all,session,group"})
+            )
+        owner = None if all else self.caller(ctx)
+        members = (
+            None if group is None else self.ok(group_members(self.services.store, owner, group))
+        )
+        total, shown, omitted, dg_output, _ = self.ok(
+            usage_snapshot(self.services, owner, members, session=session, verbose=verbose)
         )
         return UsageResult(
             omitted=omitted,
             total=asdict(total),
             buckets=tuple(asdict(bucket) for bucket in shown),
             plans=self.services.store.plans(),
-            dgOutput=dg_output,
+            dg_output=dg_output,
         )
 
     async def models(
@@ -699,7 +741,7 @@ class Tools:
         )
 
 
-CAPABILITIES_OMIT_TOP = frozenset({"guide", "orchestratorScratch", "configDir", "configReadme"})
+CAPABILITIES_OMIT_TOP = frozenset({"guide", "orchestrator_scratch", "config_dir", "config_readme"})
 
 
 def prune_structured(data: Mapping[str, Any], *, top: bool = True) -> dict[str, Any]:
@@ -725,35 +767,36 @@ def one_line_summary(name: str, data: Mapping[str, Any]) -> str:
     single = tasks[0] if len(tasks) == 1 else data
     if "tasks" in data:
         parts.append(f"tasks={len(tasks)}")
-    if data.get("omitted") or data.get("overflowActionable"):
+    if data.get("omitted") or data.get("overflow_actionable"):
         parts.append("verbose=true")
     for key, label in (
-        ("taskId", "id"),
+        ("task_id", "id"),
         ("status", "status"),
         ("failure", "failure"),
-        ("failureDetail", "detail"),
+        ("failure_detail", "detail"),
         ("delivery", "delivery"),
         ("outcome", "outcome"),
-        ("resultPath", "resultPath"),
+        ("result_path", "result_path"),
     ):
         if key in single:
             parts.append(f"{label}={single[key]}")
     if len(tasks) > 1:
         ids = [
-            f"{t['taskId']}:{t.get('status', '')}"
-            + (f"({t['resultPath']})" if t.get("resultPath") else "")
+            f"{t['task_id']}:{t.get('status', '')}"
+            + (f"({t['result_path']})" if t.get("result_path") else "")
             for t in tasks[:5]
+            if "task_id" in t
         ]
         parts.extend(ids)
     for notice in data.get("notices", []):
-        parts.append(f"{notice['kind']}={notice['taskId']}")
-        if notice.get("resultPath"):
-            parts.append(f"resultPath={notice['resultPath']}")
+        parts.append(f"{notice['kind']}={notice['task_id']}")
+        if notice.get("result_path"):
+            parts.append(f"result_path={notice['result_path']}")
     targets = data.get("targets")
     if isinstance(targets, list):
         parts.append(f"targets={len(targets)}")
-    if data.get("timedOut"):
-        parts.append("timedOut=true")
+    if data.get("timed_out"):
+        parts.append("timed_out=true")
     if data.get("next"):
         parts.append(f"next={data['next']}")
     return " ".join(parts)
@@ -770,8 +813,6 @@ def shape_tool_result(
     compact = result.structured_content
     fields = arguments.get("fields")
     if name == "capabilities":
-        if fields is not None and (not fields or set(fields) - TargetResult.__annotations__.keys()):
-            raise tools.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
         targets = compact.pop("targets")
         if not arguments.get("verbose"):
             for key in CAPABILITIES_OMIT_TOP:
@@ -785,16 +826,16 @@ def shape_tool_result(
                         "route",
                         "harness",
                         "model",
-                        "asksQuestions",
-                        "mayRequestApproval",
-                        "acceptedEfforts",
+                        "asks_questions",
+                        "may_request_approval",
+                        "accepted_efforts",
                     ):
                         row.pop(key, None)
                 targets = [prune_structured(row, top=False) for row in targets]
         compact["targets"] = (
             [{key: row.get(key) for key in fields} for row in targets] if fields else targets
         )
-    else:
+    elif name != "ls" or not fields or arguments.get("group") is not None:
         compact = prune_structured(compact)
 
     def reply() -> CallToolResult:
@@ -813,7 +854,7 @@ def shape_tool_result(
     for row in rows:
         pointer = spill_payload(
             tools.services.store,
-            row["taskId"],
+            row["task_id"],
             row.get("summary"),
             row.get("output"),
             fields,
@@ -824,7 +865,7 @@ def shape_tool_result(
             path, preview = pointer
             row.pop("summary", None)
             row.pop("output", None)
-            row.update(resultPath=path, preview=preview)
+            row.update(result_path=path, preview=preview)
     return reply() if spilled else shaped
 
 
@@ -834,10 +875,10 @@ def structured_counts(content: Mapping[str, object] | None) -> tuple[int | None,
     if isinstance(tasks := content.get("tasks"), (list, tuple)):
         if isinstance(notices := content.get("notices"), (list, tuple)):
             tasks = (*tasks, *notices)
-        spilled = sum(1 for row in tasks if isinstance(row, dict) and "resultPath" in row)
+        spilled = sum(1 for row in tasks if isinstance(row, dict) and "result_path" in row)
         return len(tasks), spilled
-    if "taskId" in content:
-        return 1, int("resultPath" in content)
+    if "task_id" in content:
+        return 1, int("result_path" in content)
     if isinstance(targets := content.get("targets"), (list, tuple)):
         return len(targets), None
     return None, None
@@ -893,7 +934,7 @@ class Server(MCPServer):
                     outcome = "error"
                 elif (
                     isinstance(reply.structured_content, Mapping)
-                    and reply.structured_content.get("timedOut") is True
+                    and reply.structured_content.get("timed_out") is True
                 ):
                     outcome = "timeout"
         except BaseException as error:
@@ -959,15 +1000,15 @@ def build(
     server.refresh = refresh
     server.tools_ref = tools
     registered: tuple[tuple[Tool, Callable[..., object], ToolAnnotations], ...] = (
-        ("delegate_task", tools.delegate_task, OPEN_WORLD),
-        ("task_status", tools.task_status, READ_ONLY),
-        ("task_cancel", tools.task_cancel, DESTRUCTIVE),
-        ("thread_close", tools.thread_close, DESTRUCTIVE),
-        ("thread_send", tools.thread_send, OPEN_WORLD),
+        ("delegate", tools.delegate, OPEN_WORLD),
+        ("status", tools.status, READ_ONLY),
+        ("cancel", tools.cancel, DESTRUCTIVE),
+        ("close", tools.close, DESTRUCTIVE),
+        ("send", tools.send, OPEN_WORLD),
         ("wait", tools.wait, READ_ONLY),
         ("answer", tools.answer, OPEN_WORLD),
         ("capabilities", tools.capabilities, READ_ONLY),
-        ("group_digest", tools.group_digest, READ_ONLY),
+        ("ls", tools.ls, READ_ONLY),
         ("usage", tools.usage, READ_ONLY),
         ("models", tools.models, READ_ONLY),
     )

@@ -4,6 +4,28 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, NewType, get_args
 
+DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+class BadArguments(Exception):
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+def task_duration(text: str) -> float:
+    import math
+
+    try:
+        scale = DURATION_UNITS.get(text[-1:], 1)
+        value = float(text[:-1] if text[-1:] in DURATION_UNITS else text) * scale
+    except ValueError as error:
+        raise BadArguments(text) from error
+    if not math.isfinite(value):
+        raise BadArguments(text)
+    return value
+
+
 Permissions = Literal["approval-required", "auto-accept-edits", "auto", "full-access"]
 RuntimeMode = Permissions
 BoundBy = Literal["orchestrator", "max_permissions", "pinned"]

@@ -59,17 +59,17 @@ def test_launch_records_permissions_plan_and_deadline(
     owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
     monkeypatch.setattr(Tools, "caller", lambda self, ctx: owner)
     result = asyncio.run(
-        Tools(services, owner).delegate_task(
+        Tools(services, owner).delegate(
             Mock(),
-            task="work",
+            brief="work",
             harness="fake",
             model="scripted",
             permissions="approval-required",
             plan=True,
-            deadlineMs=1500,
+            deadline="1.5s",
         )
     )
-    task = services.store.task(result["taskId"])
+    task = services.store.task(result["task_id"])
     thread = services.store.thread(task.thread_id)
     assert (thread.runtime_mode, thread.interaction_mode, task.timeout_s) == (
         "approval-required",
@@ -110,3 +110,25 @@ def test_shutdown_signals_run_cleanup_once(
     asyncio.run(scenario())
     assert cleaned == [(services.store, owner, services.environ)]
     assert handlers == {}
+
+
+def test_wait_passes_seconds_and_rejects_out_of_range_before_waiting(
+    services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp import Client
+
+    from delegate.delegate import WaitResult
+
+    owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
+    wait = AsyncMock(return_value=WaitResult(tasks=(), timed_out=True))
+    monkeypatch.setattr(mcp_server, "wait_tasks", wait)
+
+    async def scenario() -> None:
+        async with Client(mcp_server.build(services, owner)) as client:
+            for args in ({}, {"timeout": ".75m"}):
+                result = await client.call_tool("wait", args)
+                assert result.structured_content["timed_out"]
+            assert (await client.call_tool("wait", {"timeout": "45.001s"})).is_error
+
+    asyncio.run(scenario())
+    assert [call.kwargs["timeout_s"] for call in wait.await_args_list] == [30, 45]
