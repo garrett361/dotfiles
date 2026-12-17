@@ -48,7 +48,6 @@ from delegate.types import (
     HarnessError,
     HarnessFailed,
     InteractionMode,
-    LoginState,
     RuntimeMode,
 )
 
@@ -228,14 +227,6 @@ class PrimeAgentWorker(AcpWorker):
     @override
     def env(self, spec: SessionSpec) -> dict[str, str]:
         return {**super().env(spec), **option_env(spec.target.options)}
-
-    @override
-    def login_status(
-        self, route: RouteEnv, environ: Mapping[str, str], route_key: str | None = None
-    ) -> LoginState:
-        if route_key is None:
-            return "unknown"
-        return "logged_in" if environ.get(route_key) else "logged_out"
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:

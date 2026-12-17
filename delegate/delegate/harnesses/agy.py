@@ -43,12 +43,10 @@ from delegate.model import Owner
 from delegate.routes.base import RouteEnv
 from delegate.types import (
     RUNTIME_MODES,
-    Billing,
     Effort,
     HarnessError,
     HarnessFailed,
     InteractionMode,
-    LoginState,
     RuntimeMode,
 )
 
@@ -195,10 +193,6 @@ class AgyWorker(AcpWorker):
         return env
 
     @override
-    def billing(self, route: RouteEnv) -> Billing:
-        return "metered"
-
-    @override
     def client_capabilities(self) -> Json:
         return {**super().client_capabilities(), "elicitation": {"form": {}}}
 
@@ -207,14 +201,6 @@ class AgyWorker(AcpWorker):
         methods = [as_dict(m).get("id") for m in as_list(session.info.get("authMethods"))]
         if session.spec.route.api_key is not None and API_KEY_AUTH in methods:
             await session.request("authenticate", {"methodId": API_KEY_AUTH})
-
-    @override
-    def login_status(
-        self, route: RouteEnv, environ: Mapping[str, str], route_key: str | None = None
-    ) -> LoginState:
-        if route_key is None:
-            return "unknown"
-        return "logged_in" if environ.get(route_key) else "logged_out"
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:

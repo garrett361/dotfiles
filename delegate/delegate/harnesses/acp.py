@@ -7,14 +7,12 @@ import itertools
 import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 from abc import abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from functools import cache
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Literal
 
@@ -31,6 +29,8 @@ from delegate.harnesses.base import (
     end,
     is_effort,
     spawn,
+    unwrap_single,
+    version_output,
 )
 from delegate.routes.base import RouteEnv
 from delegate.types import (
@@ -42,6 +42,7 @@ from delegate.types import (
     Event,
     HarnessError,
     HarnessFailed,
+    LoginState,
     Message,
     NativeSessionId,
     Question,
@@ -981,6 +982,14 @@ class AcpWorker(WorkerRole):
     def billing(self, route: RouteEnv) -> Billing:
         return "metered"
 
+    @override
+    def login_status(
+        self, route: RouteEnv, environ: Mapping[str, str], route_key: str | None = None
+    ) -> LoginState:
+        if route_key is None:
+            return "unknown"
+        return "logged_in" if environ.get(route_key) else "logged_out"
+
     def client_capabilities(self) -> Json:
         return {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}
 
@@ -1023,11 +1032,6 @@ class AcpWorker(WorkerRole):
         return []
 
 
-def sole(error: BaseExceptionGroup) -> BaseException:
-    """The one exception a task group wrapped, so callers see a HarnessError and not a group."""
-    return error.exceptions[0] if len(error.exceptions) == 1 else error
-
-
 @contextlib.asynccontextmanager
 async def grouped() -> AsyncGenerator[asyncio.TaskGroup]:
     """A TaskGroup whose block's own exception leaves it unwrapped."""
@@ -1035,7 +1039,7 @@ async def grouped() -> AsyncGenerator[asyncio.TaskGroup]:
         async with asyncio.TaskGroup() as group:
             yield group
     except BaseExceptionGroup as error:
-        raise sole(error) from None
+        raise unwrap_single(error) from None
 
 
 @contextlib.asynccontextmanager
@@ -1105,19 +1109,8 @@ def option_value(argv: Sequence[str], name: str) -> str | None:
     return None
 
 
-@cache
 def installed_version(binary: str) -> str:
-    try:
-        found = subprocess.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=QUERY_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return found.stdout.strip()
+    return version_output((binary,), QUERY_TIMEOUT_S).strip()
 
 
 async def probe_acp(

@@ -35,6 +35,7 @@ from delegate.harnesses.base import (
     WorkerRole,
     end,
     spawn,
+    write_stdin,
 )
 from delegate.model import Owner
 from delegate.routes.base import RouteEnv
@@ -149,14 +150,7 @@ class FakeSession(Session):
         self.turn_id: str | None = None
 
     async def send(self, op: Mapping[str, object]) -> None:
-        stdin = self.process.stdin
-        if stdin is None or stdin.is_closing():
-            raise HarnessError("crashed")
-        stdin.write((json.dumps(op) + "\n").encode())
-        try:
-            await stdin.drain()
-        except (BrokenPipeError, ConnectionResetError) as error:
-            raise HarnessError("crashed") from error
+        await write_stdin(self.process, json.dumps(op) + "\n")
 
     @override
     async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
