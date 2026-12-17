@@ -1,7 +1,6 @@
 """render(): the only path from typed values to text a model reads."""
 
 import json
-import re
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -33,7 +32,6 @@ SPILL_CHARS = 1600
 PREVIEW_CHARS = 80
 SEPARATOR = "\n\n"
 NO_CHOICES = "-"
-LEADING_COMMAND = re.compile(r"\s*(?:/|[$\u00a2-\u00a5\u20a0-\u20c0][a-zA-Z0-9:_-]*[a-zA-Z])")
 
 
 class TemplateError(LookupError):
@@ -188,36 +186,6 @@ def render_tool_error(
     return fill(
         PromptKey.TOOL_ERROR, fields, audience_harness=audience_harness, prompts_dir=prompts_dir
     )
-
-
-def render_brief(
-    brief: str,
-    *,
-    harness: str,
-    session: str,
-    audience_harness: str | None,
-    prompts_dir: Path | None,
-) -> str:
-    if LEADING_COMMAND.match(brief):
-        return brief
-    note = fill(
-        PromptKey.SENT_BY,
-        {"harness": harness, "session": session},
-        audience_harness=audience_harness,
-        prompts_dir=prompts_dir,
-    )
-    return note + SEPARATOR + brief if brief else note
-
-
-def sender_note_pattern(
-    *, audience_harness: str | None, prompts_dir: Path | None
-) -> re.Pattern[str]:
-    """The sender-note template as a start-anchored pattern with its values left open."""
-    template = find(PromptKey.SENT_BY, audience_harness, prompts_dir)
-    pattern = re.escape(template)
-    for field in ("harness", "session"):
-        pattern = pattern.replace(re.escape("{" + field + "}"), ".+")
-    return re.compile(r"\A" + pattern + r"(?:\n\n|\Z)")
 
 
 def delivery_note(

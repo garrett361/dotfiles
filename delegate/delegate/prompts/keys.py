@@ -36,7 +36,6 @@ class PromptKey(StrEnum):
     WATCH_UNKNOWN = "watch_unknown"
     WATCH_ELLIPSIS = "watch_ellipsis"
     WATCH_HOLD = "watch_hold"
-    SENT_BY = "sent_by"
     RESULT = "result"
     RESULT_POINTER = "result_pointer"
     RESULT_HEADER = "result_header"
@@ -51,7 +50,6 @@ class PromptKey(StrEnum):
     BACKGROUND_WAIT = "background_wait"
     SKILL_REFERENCE = "skill_reference"
     OUTPUT_SCHEMA = "output_schema"
-    OUTPUT_REJECTED = "output_rejected"
     ERROR = "error"
     NEXT_CONFIG_HELP = "next_config_help"
     NEXT_CONFIG_CHECK = "next_config_check"
@@ -191,7 +189,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WATCH_UNKNOWN: frozenset(),
     PromptKey.WATCH_ELLIPSIS: frozenset(),
     PromptKey.WATCH_HOLD: frozenset(),
-    PromptKey.SENT_BY: frozenset({"harness", "session"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.RESULT_HEADER: RESULT_FIELDS,
@@ -208,7 +205,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),
     PromptKey.SKILL_REFERENCE: frozenset({"skill"}),
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
-    PromptKey.OUTPUT_REJECTED: frozenset({"detail"}),
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.NEXT_CONFIG_HELP: frozenset(),
     PromptKey.NEXT_CONFIG_CHECK: frozenset(),

@@ -643,7 +643,7 @@ def test_invalid_prompt_configuration_is_read_only(
 ) -> None:
     folder = world.root / "prompts"
     (folder / "base").mkdir(parents=True)
-    (folder / "base" / "sent_by.md").write_bytes(content)
+    (folder / "base" / "output_schema.md").write_bytes(content)
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(f'prompts_dir = "{folder}"\n' + config.read_text())
     owner = world.orchestrator()

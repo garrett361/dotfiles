@@ -25,7 +25,6 @@ from delegate.prompts.render import (
     render_help,
     render_notice,
     render_quickstart,
-    sender_note_pattern,
 )
 from delegate.types import Permissions, Refusal, SendDelivery, ThreadId
 
@@ -1279,17 +1278,6 @@ def watch_json(item: WatchItem) -> dict[str, object]:
     }
 
 
-def watch_display(ctx: Context, thread: Thread, item: WatchItem) -> WatchItem:
-    """A send as the reader sees it, without a sender line any agent send carries."""
-    if item.kind not in ("steer", "followup"):
-        return item
-    pattern = sender_note_pattern(
-        audience_harness=thread.target.harness, prompts_dir=ctx.config.prompts_dir
-    )
-    match = pattern.match(item.text)
-    return replace(item, text=item.text[match.end() :]) if match is not None else item
-
-
 def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import find_task, watch_item, watch_lost, watch_pane
     from delegate.model import TERMINAL
@@ -1319,7 +1307,7 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             item = watch_item(record)
             if item is None:
                 continue
-            item = watch_shaped(ctx, watch_display(ctx, thread, item))
+            item = watch_shaped(ctx, item)
             print(json.dumps(watch_json(item)) if args.json else watch_text(ctx, item), flush=True)
 
     try:

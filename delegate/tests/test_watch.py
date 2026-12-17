@@ -589,23 +589,14 @@ def test_watch_reads_its_fallbacks_and_truncation_from_prompts(world: World) -> 
     assert "unknown" not in ran.stdout
 
 
-def test_watch_strips_a_sender_note_from_a_previous_owner(world: World) -> None:
+def test_watch_preserves_sender_like_user_content(world: World) -> None:
     note = '[dg: the agent in codex session "019b" sent this message, not the user.]'
     task_id = finished(world)
     record(world, task_id, Send(text=f"{note}\n\nalso check shutdown", delivery="steered"))
-    record(
-        world,
-        task_id,
-        Send(
-            text='[dg: the agent in codex session "019b" quoted this line]\n\nkeep this',
-            delivery="started",
-        ),
-    )
     ran = world.shell().dg("watch", task_id, json_output=False)
     assert ran.code == 0, ran
-    assert "steer also check shutdown" in ran.stdout
-    assert note not in ran.stdout
-    assert "quoted this line] keep this" in ran.stdout
+    assert note in ran.stdout
+    assert "also check shutdown" in ran.stdout
 
 
 def test_a_starting_task_without_a_recorded_supervisor_is_not_lost(world: World) -> None:

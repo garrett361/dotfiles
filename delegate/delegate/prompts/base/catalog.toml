@@ -27,7 +27,6 @@
 "next_wait" = "dg wait {task_ids}"
 "next_wait_timeout" = "dg wait {task_ids} --timeout {timeout_s}"
 "note_recorded" = "Note recorded on task {task_id}. Continue your work."
-"output_rejected" = "The result does not match the schema.\n{detail}"
 "plan_captured" = "dg keeps this plan as your task's result. Stop here and end your turn; any implementation comes in a later message."
 "reducer_inputs" = "Read your input results and manifest.json in {folder}."
 "result" = "Delegated task {task_id} ({title}) in child thread {thread_id} ({tokens} tokens, {cost_usd}, wall={wall_s}s) [{status}]:\n{result}"

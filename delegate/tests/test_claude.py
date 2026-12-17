@@ -868,10 +868,9 @@ def test_a_claude_brief_opens_a_text_block_with_its_first_skill_as_a_command(
     tmp_path: Path,
 ) -> None:
     req = DelegateRequest(brief="Look at x.", title="t", cwd=tmp_path, skills=("review", "report"))
-    owner = Owner(proc=proc_ref(), harness="codex", parent_thread=None, session="019b")
     target = Target(name="haiku", harness="claude", model=MODEL)
     session, client = fed(tmp_path)
-    asyncio.run(session.prompt(first_prompt(req, owner, target, Config()), None))
+    asyncio.run(session.prompt(first_prompt(req, target, Config()), None))
     sent = client.sent[0]["message"]["content"]
     blocks = [sent] if isinstance(sent, str) else [block["text"] for block in sent]
     assert blocks[-1].startswith("/review\n")

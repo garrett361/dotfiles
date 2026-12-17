@@ -205,24 +205,6 @@ def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
     assert world.store.exists(running)
 
 
-def test_schema_correction_succeeds_end_to_end(world: World) -> None:
-    from pathlib import Path
-
-    prompts = world.root / "prompts"
-    (prompts / "base").mkdir(parents=True)
-    (prompts / "base" / "output_rejected.md").write_text('{detail}\n@json {{"x": 3}}\n')
-    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    config.write_text(f'prompts_dir = "{prompts}"\n' + config.read_text())
-    schema = world.root / "schema.json"
-    schema.write_text('{"type":"object","properties":{"x":{"type":"integer"}},"required":["x"]}')
-    task_id = world.orchestrator().delegate('@json {"x": "bad"}', "--output-schema", str(schema))
-    task = world.settled(task_id)
-    assert task.status == "completed"
-    assert task.result_json == {"x": 3}
-    assert task.usage.turns == 2
-    assert world.store.rejected(task.id)["output"] == '{"x": "bad"}'
-
-
 @pytest.mark.slow
 def test_concurrent_adoptions_share_the_new_owner(
     world: World, monkeypatch: pytest.MonkeyPatch

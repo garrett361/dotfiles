@@ -34,7 +34,6 @@ from delegate.usage import PriceTable, UsageTotals, replace_snapshot, turn_total
 Phase = Literal["dependencies", "opening", "running", "checking", "idle", "closed", "ended"]
 QUEUE_CAP = 8
 PENDING_CAP = 16
-CORRECTION_CAP = 2
 EARLIER_RATIO = 4
 EARLIER_MIN_CHARS = 200
 
@@ -63,7 +62,6 @@ class ThreadState:
     report: str | None = None
     longest_earlier: int = 0
     continuing: bool = False
-    corrections: int = 0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -193,10 +191,10 @@ class SessionOpened:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class OutputChecked:
-    """The shell's verdict on a Check: the parsed value, or the correction to prompt."""
+    """The shell's verdict on a Check: the parsed value, or what did not fit."""
 
     value: Mapping[str, object] | None = None
-    correction: str | None = None
+    problem: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -717,7 +715,6 @@ def prompt_next(state: ThreadState, text: str, call: CallId | None = None) -> St
         report=None,
         longest_earlier=0,
         continuing=False,
-        corrections=0,
     )
     started = answer(call, Sent(delivery="queue", outcome="started", task_id=task.id))
     return after, (Record(task=task), *started, Prompt(text=text))
@@ -780,7 +777,7 @@ def check(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
 
 
 def checked_output(state: ThreadState, checked: OutputChecked, caps: Caps) -> Step:
-    if checked.correction is None:
+    if checked.problem is None:
         task = replace(
             state.task,
             status="completed",
@@ -789,10 +786,7 @@ def checked_output(state: ThreadState, checked: OutputChecked, caps: Caps) -> St
             earlier_report=earlier_report(state),
         )
         return finish(state, task, caps)
-    if state.corrections >= CORRECTION_CAP:
-        return fail(state, "output_invalid", None, caps)
-    after = replace(state, phase="running", corrections=state.corrections + 1)
-    return after, (Prompt(text=checked.correction),)
+    return fail(state, "output_invalid", None, caps, detail=checked.problem)
 
 
 def ask(state: ThreadState, request: Request, caps: Caps) -> Step:

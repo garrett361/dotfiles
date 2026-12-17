@@ -65,7 +65,6 @@ from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import (
     override_issues,
     render,
-    render_brief,
     render_error,
     render_issue,
 )
@@ -535,8 +534,16 @@ def append_schema(
     *,
     audience: str | None,
     prompts_dir: Path | None,
+    harnesses: Harnesses | None = None,
 ) -> str:
     if output_schema is None:
+        return text
+    harness = harnesses.get(audience or "") if harnesses is not None else None
+    if (
+        harness is not None
+        and harness.worker is not None
+        and harness.worker.enforces_schema(output_schema)
+    ):
         return text
     schema = render(
         PromptKey.OUTPUT_SCHEMA,
@@ -547,8 +554,14 @@ def append_schema(
     return text + SEPARATOR + schema
 
 
-def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Config) -> str:
-    """The brief as the worker first reads it: skill, brief and schema, under T3's two lines."""
+def first_prompt(
+    req: DelegateRequest,
+    target: Target,
+    config: Config,
+    *,
+    harnesses: Harnesses | None = None,
+) -> str:
+    """The brief as the worker first reads it: skill, brief and fallback schema."""
     audience, prompts_dir = target.harness, config.prompts_dir
     text = req.brief
     if req.skills:
@@ -569,13 +582,12 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
             for skill in others
         ]
         text = SEPARATOR.join([lead, *named, text])
-    text = append_schema(text, req.output_schema, audience=audience, prompts_dir=prompts_dir)
-    return render_brief(
+    return append_schema(
         text,
-        harness=owner.harness or "",
-        session=owner.session or str(owner.proc.pid),
-        audience_harness=audience,
+        req.output_schema,
+        audience=audience,
         prompts_dir=prompts_dir,
+        harnesses=harnesses,
     )
 
 
@@ -756,7 +768,7 @@ def create_prepared(
     )
     created = new_task(task_id=task_id, thread_id=thread_id, title=req.title, created=now)
     task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.deadline_s)
-    prompt = first_prompt(req, owner, target, config)
+    prompt = first_prompt(req, target, config, harnesses=services.harnesses)
     store.create(thread, task, req.brief, prompt, req.output_schema)
     if req.group is not None:
         store.join_group(owner, req.group, task.id)
@@ -1324,7 +1336,7 @@ async def send(
     services: Services,
     output_schema: Mapping[str, object] | None = None,
 ) -> Sent | Task | Refusal:
-    """Message a task's thread, with T3's sender line when an agent sends; resume if it can."""
+    """Message a task's thread; resume if it can."""
     if refusal := validate_send(delivery, output_schema):
         return refusal
     store, config = services.store, services.config
@@ -1346,16 +1358,12 @@ async def send(
         )
     task = settle_lost(store, task)
     text = append_schema(
-        text, output_schema, audience=thread.target.harness, prompts_dir=config.prompts_dir
+        text,
+        output_schema,
+        audience=thread.target.harness,
+        prompts_dir=config.prompts_dir,
+        harnesses=services.harnesses,
     )
-    if owner is not None:
-        text = render_brief(
-            text,
-            harness=owner.harness or "",
-            session=owner.session or str(owner.proc.pid),
-            audience_harness=thread.target.harness,
-            prompts_dir=config.prompts_dir,
-        )
     reply = await ask(
         store,
         task,
