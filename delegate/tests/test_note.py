@@ -471,6 +471,7 @@ def test_status_shows_the_latest_note(world: World) -> None:
     assert envelope.json["note"] == "halfway"
 
 
+@pytest.mark.slow
 def test_ls_shows_notes_for_unsettled_tasks_only(world: World) -> None:
     orchestrator = world.orchestrator()
     running = orchestrator.delegate(f"@shell {shell_note('working')}\n@gate")
@@ -506,6 +507,7 @@ def test_wait_does_not_attach_a_note_to_a_completed_result(world: World) -> None
     assert "done" in ran.stdout
 
 
+@pytest.mark.slow
 def test_wait_attaches_a_note_to_a_question_and_an_approval(world: World) -> None:
     orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     question = orchestrator.delegate(f"@shell {shell_note('asking')}\n@ask ready?")
@@ -522,6 +524,7 @@ def test_wait_attaches_a_note_to_a_question_and_an_approval(world: World) -> Non
     world.settled(approval)
 
 
+@pytest.mark.slow
 def test_wait_attaches_a_note_to_a_stall(world: World) -> None:
     world.configure("stall_s = 1")
     orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -589,6 +592,7 @@ def test_a_completion_push_never_carries_a_note(world: World) -> None:
     assert "done" in pushed
 
 
+@pytest.mark.slow
 def test_mcp_status_and_wait_carry_notes(world: World) -> None:
     from test_mcp import call, connected
 
@@ -611,6 +615,7 @@ def test_mcp_status_and_wait_carry_notes(world: World) -> None:
     assert waited["tasks"][0]["note"] is None
 
 
+@pytest.mark.slow
 def test_mcp_wait_never_carries_a_note_for_a_cancelled_stall(world: World) -> None:
     from test_mcp import call as mcp_call
     from test_mcp import connected

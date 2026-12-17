@@ -36,7 +36,16 @@ from delegate.machine import Notify
 from delegate.model import TERMINAL, Task, Thread
 from delegate.store import Store, proc_ref
 from delegate.supervisor import Deps, supervise
-from delegate.types import Approval, NestedNotice, Question, Refusal, RequestId, TaskId, ThreadId
+from delegate.types import (
+    Approval,
+    NestedNotice,
+    Note,
+    Question,
+    Refusal,
+    RequestId,
+    TaskId,
+    ThreadId,
+)
 
 PYTHON = shlex.quote(sys.executable)
 EXIT_OK, EXIT_FAILED, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 3, 4, 5
@@ -158,6 +167,18 @@ def test_the_walk_reaches_any_depth_through_settled_threads(tmp_path: Path) -> N
     assert stranger.thread_id not in subtree_threads(store, {root.thread_id})
     shutil.rmtree(store.thread_dir(middle.thread_id))
     assert subtree_threads(store, {root.thread_id}) == frozenset()
+
+
+def test_a_claimed_notice_includes_the_latest_note(tmp_path: Path) -> None:
+    store = Store(tmp_path / "state")
+    root = created(store)
+    child = under(store, root.thread_id, 51123)
+    store.save(replace(child, status="waiting", pending=(approval("r1"),)))
+    store.append_event(child.thread_id, Note(text="early"), child.id)
+    candidates = nested_notices(store, {root.thread_id})
+    store.append_event(child.thread_id, Note(text="latest"), child.id)
+    [notice] = claim_notices(store, owner(51190), candidates)
+    assert notice.note == "latest"
 
 
 def test_overlapping_roots_report_a_nested_task_once(tmp_path: Path) -> None:
@@ -660,12 +681,15 @@ def test_a_nested_task_on_an_older_build_still_notices(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_cli_and_mcp_report_the_same_nested_notice(world: World) -> None:
+@pytest.mark.parametrize("question", [False, True])
+def test_cli_and_mcp_report_the_same_nested_notice(world: World, question: bool) -> None:
     orchestrator = world.orchestrator()
-    direct = orchestrator.delegate(
-        f"@shell {delegate_line('@approve deploy')}\n@gate", "--max-depth", "2"
-    )
+    brief = f"@shell {shell_note('deploying')}\n@approve deploy"
+    action = "@ask ready?" if question else "@gate"
+    direct = orchestrator.delegate(f"@shell {delegate_line(brief)}\n{action}", "--max-depth", "2")
     child = waiting_child(world, direct).id
+    if question:
+        world.until(lambda: world.task(direct).status == "waiting")
 
     async def scenario() -> dict:
         async with connected(world) as client:
@@ -694,8 +718,9 @@ def test_cli_and_mcp_report_the_same_nested_notice(world: World) -> None:
         notice["action"],
     )
     assert result["line"] in ran.json["text"]
-    assert ran.json["next"] == f"dg status {child}"
-    assert served["next"] == f"dg status {child}"
+    assert result["note"] == notice["note"] == "deploying"
+    expected = f"dg answer {direct} --request r1" if question else f"dg status {child}"
+    assert ran.json["next"] == served["next"] == expected
     assert notice["task_id"] == child
 
 

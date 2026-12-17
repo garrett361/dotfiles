@@ -550,7 +550,25 @@ class Tools:
         )
         unsettled = [task.id for task in waited.tasks if task.status in UNSETTLED]
         after = self.advice(owner, unsettled)
-        if waited.notices:
+        direct = next((task for task in waited.tasks if task.pending), None)
+        if direct is not None:
+            request = direct.pending[0]
+            if isinstance(request, Question):
+                after = render(
+                    PromptKey.NEXT_ANSWER,
+                    audience_harness=self.audience,
+                    prompts_dir=self.prompts_dir,
+                    task_id=direct.id,
+                    request_id=request.request_id,
+                )
+            else:
+                after = render(
+                    PromptKey.NEXT_STATUS,
+                    audience_harness=self.audience,
+                    prompts_dir=self.prompts_dir,
+                    task_id=direct.id,
+                )
+        elif waited.notices:
             for notice in waited.notices:
                 if notice.kind == "approval":
                     after = render(
