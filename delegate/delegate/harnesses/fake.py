@@ -22,6 +22,7 @@ from typing_extensions import override
 
 from delegate.config import Target
 from delegate.harnesses.base import (
+    STREAM_LIMIT,
     Harness,
     ModelInfo,
     OrchestratorCapabilities,
@@ -90,7 +91,6 @@ QUIET = "quiet"
 STEER_TIMEOUT_S = 10.0
 SLEEPER = (sys.executable, "-c", "import time; time.sleep(600)")
 OPEN_TIMEOUT_S = 10.0
-STREAM_LIMIT = 16 * 1024 * 1024
 DEFAULT_USAGE = "100 20"
 RECORD_TYPES: Mapping[str, type] = {
     cls.__name__: cls for cls in (*get_args(Event), *get_args(Reply))

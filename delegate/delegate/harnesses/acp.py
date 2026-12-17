@@ -29,6 +29,7 @@ from delegate.harnesses.base import (
     Steering,
     WorkerRole,
     end,
+    is_effort,
     spawn,
 )
 from delegate.routes.base import RouteEnv
@@ -161,7 +162,7 @@ def option_values(option: Json) -> tuple[Effort, ...]:
     found: list[Effort] = []
     for choice in option_choices(option):
         value = choice.get("value")
-        if isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool)):
+        if is_effort(value):
             found.append(value)
     return tuple(found)
 
@@ -1252,12 +1253,7 @@ def read_effort_cache(harness: str, version: str) -> dict[str, tuple[Effort, ...
     loaded: dict[str, tuple[Effort, ...]] = {}
     for key, values in entries.items():
         if isinstance(key, str) and isinstance(values, list):
-            items = tuple(
-                v
-                for v in values
-                if isinstance(v, str) or (isinstance(v, int) and not isinstance(v, bool))
-            )
-            loaded[key] = items
+            loaded[key] = tuple(v for v in values if is_effort(v))
     return loaded
 
 

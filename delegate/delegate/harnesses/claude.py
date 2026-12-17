@@ -42,6 +42,7 @@ from delegate.harnesses.base import (
     WorkerCapabilities,
     WorkerRole,
     end,
+    is_effort,
     spawn,
 )
 from delegate.model import Owner
@@ -1145,7 +1146,7 @@ def sdk_efforts() -> tuple[Effort, ...]:
     for part in get_args(hint) or (hint,):
         if get_origin(part) is Literal:
             for item in get_args(part):
-                if isinstance(item, str) or (isinstance(item, int) and not isinstance(item, bool)):
+                if is_effort(item):
                     found.append(item)
     return tuple(found)
 

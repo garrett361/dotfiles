@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypeGuard
 
 from delegate.config import Target
 from delegate.model import Owner
@@ -32,6 +33,10 @@ from delegate.usage import Price
 PR_SET_PDEATHSIG = 1
 STREAM_LIMIT = 16 * 1024 * 1024
 END_TIMEOUT_S = 2.0
+
+
+def is_effort(value: object) -> TypeGuard[Effort]:
+    return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

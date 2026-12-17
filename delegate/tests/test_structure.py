@@ -22,7 +22,6 @@ TOP = "delegate"
 
 RANK = {
     "types": 0,
-    "route_kinds": 0,
     "state_version": 0,
     "config": 1,
     "modes": 1,
@@ -31,7 +30,7 @@ RANK = {
     "prompts.keys": 1,
     "model": 2,
     "routes.base": 2,
-    "routes.pricing": 2,
+    "routes.pricing": 3,
     "harnesses.base": 3,
     "harnesses.codex_protocol": 3,
     "prompts.render": 3,

@@ -3,8 +3,6 @@
 import hashlib
 import json
 import math
-import os
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from delegate.config import RouteConfig
+from delegate.routes.base import write_atomic
 from delegate.state_version import UnsupportedVersion, unversioned, versioned
 from delegate.usage import PER_TOKENS, Price, load_prices, parse_prices
 
@@ -99,15 +98,8 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
     except (OSError, ValueError, TypeError, urllib.error.URLError):
         prices = {}
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=folder)
-    try:
-        with os.fdopen(fd, "w") as file:
-            file.write(
-                versioned(
-                    json.dumps({"prices": {name: asdict(price) for name, price in prices.items()}})
-                )
-            )
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    write_atomic(
+        path,
+        versioned(json.dumps({"prices": {name: asdict(price) for name, price in prices.items()}})),
+    )
     return prices

@@ -1,8 +1,11 @@
 """Route and RouteEnv: model access for a target."""
 
+import os
+import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from delegate.config import Target
 from delegate.usage import Price
@@ -63,3 +66,14 @@ class Route(ABC):
     def stop(self) -> bool:
         """Stop what the route runs; False when nothing was running."""
         return False
+
+
+def write_atomic(path: Path, text: str) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w") as file:
+            file.write(text)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)

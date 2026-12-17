@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from delegate.route_kinds import ROUTE_KINDS
 from delegate.types import FORBID, RUNTIME_MODES, ConfigIssueKind, Effort, Permissions
 
 if TYPE_CHECKING:
@@ -24,6 +23,10 @@ CONFIG_DIR_NAME = "delegate"
 CONFIG_FILE = "config.toml"
 LOCAL_CONFIG_FILE = "config.local.toml"
 NATIVE_ROUTE = "native"
+ROUTE_KINDS = {
+    "direct": ("delegate.routes.native", "DirectRoute"),
+    "gemini-translator": ("delegate.routes.gemini_translator", "GeminiTranslatorRoute"),
+}
 ENTRY_SECTIONS = ("targets", "routes", "harnesses")
 NAMED_SECTIONS = ("targets", "routes")
 ROUTED_SECTIONS = ("targets", "harnesses")
