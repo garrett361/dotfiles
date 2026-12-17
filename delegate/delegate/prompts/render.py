@@ -356,6 +356,14 @@ def render_notice(
         "parent_thread": notice.parent_thread,
         "target": notice.target,
     }
+    shared["note"] = ""
+    if notice.note:
+        shared["note"] = " " + fill(
+            PromptKey.DELIVERY_NOTE,
+            {"text": notice.note},
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
     match notice.kind:
         case "approval":
             return fill(

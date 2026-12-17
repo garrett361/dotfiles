@@ -196,8 +196,10 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
-    PromptKey.NESTED_APPROVAL: frozenset({"task_id", "parent_thread", "target", "request_id"}),
-    PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration"}),
+    PromptKey.NESTED_APPROVAL: frozenset(
+        {"task_id", "parent_thread", "target", "request_id", "note"}
+    ),
+    PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration", "note"}),
     PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
     PromptKey.BACKGROUND_WAIT: frozenset(),
     PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),

@@ -147,6 +147,7 @@ class NestedNoticeResult(TypedDict):
     action: str
     requestId: str | None
     turnId: str | None
+    note: str | None
     stallAt: float | None
     silentSince: float | None
     line: str
@@ -306,6 +307,7 @@ class Tools:
             action=notice.action,
             requestId=notice.request_id,
             turnId=notice.turn_id,
+            note=notice.note,
             stallAt=notice.stall_at,
             silentSince=notice.silent_since,
             line=render_notice(

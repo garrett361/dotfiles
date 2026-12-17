@@ -1796,7 +1796,7 @@ def claim_notices(
             except (NotFound, Corrupt):
                 continue
             if receipt_key(notice) in {receipt_key(found) for found in current}:
-                active.append(notice)
+                active.append(replace(notice, note=store.latest_note(task)))
         if not active:
             return ()
         folder = store.orchestrator_folder(observer)

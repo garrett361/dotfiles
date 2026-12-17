@@ -251,6 +251,7 @@ class NestedNotice:
     action: str = ""
     request_id: RequestId | None = None
     turn_id: str | None = None
+    note: str | None = None
     stall_at: float | None = None
     silent_since: float | None = None
 

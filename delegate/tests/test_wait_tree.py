@@ -18,6 +18,7 @@ from conftest import World
 from test_cli import in_terminal
 from test_failure_paths import in_process
 from test_mcp import call, connected
+from test_note import shell_note
 from test_store import created, owner
 from test_upgrade_process import LAUNCH, previous_project
 
@@ -312,14 +313,16 @@ def test_a_missing_or_corrupt_receipts_file_reads_as_empty(tmp_path: Path) -> No
 @pytest.mark.slow
 def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
     orchestrator = world.orchestrator()
-    direct = orchestrator.delegate(
-        f"@shell {delegate_line('@approve deploy')}\n@gate", "--max-depth", "2"
-    )
+    brief = f"@shell {shell_note('early')}\n@shell {shell_note('latest')}\n@approve deploy"
+    direct = orchestrator.delegate(f"@shell {delegate_line(brief)}\n@gate", "--max-depth", "2")
     child = waiting_child(world, direct).id
     before = (world.store.task_dir(TaskId(child)) / "task.json").read_bytes()
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_WAITING
     [notice] = ran.json["notices"]
+    assert notice["note"] == "latest"
+    assert "latest" in ran.json["text"] and "early" not in ran.json["text"]
+    assert len(ran.json["text"].splitlines()) == 1
     assert notice["task_id"] == child
     assert notice["thread_id"] == world.task(child).thread_id
     assert notice["parent_thread"] == world.task(direct).thread_id
@@ -339,14 +342,18 @@ def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
 def test_a_nested_stall_wakes_a_tree_wait_with_the_stall_exit_code(world: World) -> None:
     stalling_target(world)
     orchestrator = world.orchestrator()
+    brief = f"@shell {shell_note('early')}\n@shell {shell_note('latest')}\n@sleep 30"
     direct = orchestrator.delegate(
-        f"@shell {delegate_line('@sleep 30', 'twitchy')}\n@gate", "--max-depth", "2"
+        f"@shell {delegate_line(brief, 'twitchy')}\n@gate", "--max-depth", "2"
     )
     world.until(lambda: any(task.stall_at is not None for task in tasks_below(world, direct)))
     stalled = next(task for task in tasks_below(world, direct) if task.stall_at is not None)
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_OK
     [notice] = ran.json["notices"]
+    assert notice["note"] == "latest"
+    assert "latest" in ran.json["text"] and "early" not in ran.json["text"]
+    assert len(ran.json["text"].splitlines()) == 1
     assert (notice["kind"], notice["task_id"]) == ("stall", stalled.id)
     assert notice["stall_at"] == stalled.stall_at
     assert notice["silent_since"] == stalled.last_event_at
