@@ -1,1 +1,0 @@
-dg ls --group {group}

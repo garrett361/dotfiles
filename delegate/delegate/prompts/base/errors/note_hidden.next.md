@@ -1,1 +1,0 @@
-dg capabilities --json

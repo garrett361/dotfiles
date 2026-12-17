@@ -1,2 +1,0 @@
-Output tail:
-{output}

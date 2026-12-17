@@ -52,7 +52,7 @@ ty treats warnings as errors and requires `@override` (from `typing_extensions` 
 
 ## Model-facing text
 
-Everything a model or agent reads (briefs, results, questions, errors, `next` hints, help, MCP descriptions) is a template under `delegate/prompts/`: `base/`, with overrides in `<harness>/`. Code produces typed values; `prompts/render.py` turns them into text.
+Model-facing text lives under `delegate/prompts/` in `base/catalog.toml` for short strings and Markdown files for documents. Override either with `<harness>/<key>.md` or a Markdown file in `prompts_dir`.
 
 ## Generic only, no secrets
 

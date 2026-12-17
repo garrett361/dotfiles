@@ -1,1 +1,0 @@
-Send a message by taskId. Default delivery queue returns a new taskId and starts the task when the thread is free. Supply outputSchema anew if needed. Delivery steer redirects only the named running turn or is refused and cannot take outputSchema.

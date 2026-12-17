@@ -1,1 +1,0 @@
-dg models --search {model}
