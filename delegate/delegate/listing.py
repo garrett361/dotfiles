@@ -329,7 +329,7 @@ def usage(
     return total, buckets
 
 
-LS_HISTORY_LIMIT = 10
+LS_HISTORY_LIMIT = 3
 LS_DEFAULT_LIMIT = 15
 OUTPUT_COMMANDS_LIMIT = 5
 

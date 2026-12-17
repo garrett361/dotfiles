@@ -297,9 +297,10 @@ def test_ls_budget_with_history(world: World) -> None:
     listing = shell.dg("ls", json_output=False)
     assert listing.code == 0 and est_tokens(listing.stdout) <= 250
     rows = shell.dg("ls").json
-    assert rows["total"]["tasks"] == 40 and rows["omitted"] == 30
-    assert len(rows["tasks"]) == 10
+    assert "total" not in rows and rows["omitted"] == 37
+    assert len(rows["tasks"]) == 3
     assert all(row["task_id"] in listing.stdout for row in rows["tasks"])
+    assert "total" not in listing.stdout.lower().splitlines()[-1]
 
 
 def test_ls_budget_with_uncollected_fanout(world: World) -> None:
@@ -315,12 +316,18 @@ def test_ls_budget_with_uncollected_fanout(world: World) -> None:
     shell = world.shell()
     listing = shell.dg("ls", json_output=False)
     assert listing.code == 0 and est_tokens(listing.stdout) <= 250
-    assert "+15 actionable (dg ls --verbose)" in listing.stdout
+    assert "+15 actionable (--limit N / --status / --target)" in listing.stdout
     rows = shell.dg("ls").json
     assert len(rows["tasks"]) == 15
     assert rows["overflow_actionable"] == 15
     verbose = shell.dg("ls", "--verbose").json
-    assert len(verbose["tasks"]) == 30
+    assert verbose["count"] == 30 and len(json.dumps(verbose)) <= 1600
+    spilled_json = json.loads(Path(verbose["result_path"]).read_text())
+    assert len(spilled_json["tasks"]) == 30
+    verbose_text = shell.dg("ls", "--verbose", json_output=False)
+    assert verbose_text.code == 0 and len(verbose_text.stdout) <= 1600
+    text_path = Path(verbose_text.stdout.strip().split(": ", 1)[1])
+    assert len(text_path.read_text().splitlines()) == 31
 
 
 @pytest.mark.parametrize(("workers", "budget"), [(1, 500), (4, 300)])
@@ -495,8 +502,28 @@ def test_tree_budget_includes_hidden_usage_and_latest_note(world: World) -> None
     shell = world.shell()
     text = shell.dg("ls", json_output=False).stdout
     assert "note: working" in text and "totals: 120 tokens, 1 unsettled" in text
-    assert "+30 omitted (dg ls --verbose)" in text and est_tokens(text) <= 250
-    assert len(shell.dg("ls", "--verbose").json["tasks"]) == 41
+    assert "+37 omitted (--limit N / --status / --target)" in text and est_tokens(text) <= 250
+    verbose = shell.dg("ls", "--verbose").json
+    assert verbose["count"] == 41
+    assert len(json.loads(Path(verbose["result_path"]).read_text())["tasks"]) == 41
+
+
+def test_capabilities_compact_includes_scratch_and_delivery(world: World) -> None:
+    push_owner = world.orchestrator()
+    push_text = push_owner.dg("capabilities", json_output=False).stdout
+    push_json = push_owner.dg("capabilities").json
+    assert "delivery=push" in push_text
+    assert f"scratch={push_json['orchestrator_scratch']}" in push_text
+    assert push_json["delivery"] == "push"
+    assert "wait_command" not in push_json
+    assert push_json["orchestrator_scratch"]
+
+    pull_owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    pull_text = pull_owner.dg("capabilities", json_output=False).stdout
+    pull_json = pull_owner.dg("capabilities").json
+    assert "delivery=pull" in pull_text and "wait=dg wait" in pull_text
+    assert pull_json["delivery"] == "pull" and pull_json["wait_command"] == "dg wait"
+    assert len(pull_text) <= 600
 
 
 @pytest.mark.slow

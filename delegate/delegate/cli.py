@@ -519,6 +519,9 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     compact_source: dict[str, object] = {
         "ok": True,
         "max_running": snap.max_running,
+        "orchestrator_scratch": str(snap.orchestrator_scratch)
+        if snap.orchestrator_scratch is not None
+        else None,
         "unavailable": unavailable,
         "next": after,
     }
@@ -527,10 +530,18 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if orchestrator is not None:
         envelope["depth"] = orchestrator["depth"]
         envelope["max_depth"] = orchestrator["max_depth"]
+        envelope["delivery"] = orchestrator["delivery"]
+        if orchestrator["wait_command"]:
+            envelope["wait_command"] = orchestrator["wait_command"]
         if orchestrator.get("permissions"):
             header += f" permissions={orchestrator['permissions']}"
         header += f" depth={orchestrator['depth']}/{orchestrator['max_depth']}"
+        header += f" delivery={orchestrator['delivery']}"
+        if orchestrator["wait_command"]:
+            header += f" wait={orchestrator['wait_command']}"
     lines = [header]
+    if snap.orchestrator_scratch is not None:
+        lines.append(f"scratch={snap.orchestrator_scratch}")
     if keys:
         targets = projected
     else:
@@ -1161,8 +1172,9 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         listing_entries,
         listing_row,
         select_entries,
-        usage,
+        spill_result,
     )
+    from delegate.prompts.render import SPILL_CHARS
 
     verbose = args.verbose
     field_keys = output_fields(args)
@@ -1177,7 +1189,6 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if isinstance(listing, Refusal):
         return listing
     entries, unreadable = listing
-    total, _ = usage(ctx.store, owner, None)
     owner_dead = dead_owners(entries)
     selection = select_entries(
         entries,
@@ -1204,10 +1215,13 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     envelope: dict[str, object] = {
         "ok": True,
         "tasks": rows,
-        "total": bucket_json(total),
         "unreadable": list(unreadable),
     }
-    hints = omission_lines(selection.omitted_history, selection.overflow_actionable)
+    hints = omission_lines(
+        selection.omitted_history,
+        selection.overflow_actionable,
+        hint="--limit N / --status / --target",
+    )
     if selection.omitted_history:
         envelope["omitted"] = selection.omitted_history
     if selection.overflow_actionable:
@@ -1289,8 +1303,30 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     )
     lines = [next(table), *(row if isinstance(row, str) else next(table) for row in rendered)]
     lines.extend(hints)
-    lines.append(usage_row(ctx, TOTAL, total))
-    return Outcome(envelope=envelope, text="\n".join(lines))
+    text = "\n".join(lines)
+    payload = compact_json(envelope) if args.json else text
+    if len(payload) > SPILL_CHARS:
+        path, _ = spill_result(
+            ctx.store.root / "listings",
+            payload,
+            suffix=".json" if args.json else ".txt",
+            tag="ls",
+        )
+        spilled_lines = [f"{len(shown_entries)} tasks, {len(payload)} chars: {path}", *hints]
+        spilled_envelope: dict[str, object] = {
+            "ok": True,
+            "count": len(shown_entries),
+            "chars": len(payload),
+            "result_path": path,
+        }
+        if selection.omitted_history:
+            spilled_envelope["omitted"] = selection.omitted_history
+        if selection.overflow_actionable:
+            spilled_envelope["overflow_actionable"] = selection.overflow_actionable
+        if unreadable:
+            spilled_envelope["unreadable"] = list(unreadable)
+        return Outcome(envelope=spilled_envelope, text="\n".join(spilled_lines))
+    return Outcome(envelope=envelope, text=text)
 
 
 def group_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -1856,6 +1892,8 @@ def envelope_counts(envelope: Mapping[str, object]) -> tuple[int | None, int | N
         return 1, int("result_path" in task or "result_path" in envelope)
     if isinstance(msgs := envelope.get("messages"), (list, tuple)):
         return len(msgs), int("result_path" in envelope)
+    if "result_path" in envelope and isinstance(count := envelope.get("count"), int):
+        return count, 1
     for key in ("rows", "targets", "deleted"):
         if isinstance(seq := envelope.get(key), (list, tuple)):
             return len(seq), None

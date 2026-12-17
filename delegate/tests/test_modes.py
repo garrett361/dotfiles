@@ -70,7 +70,7 @@ def test_mode_refused_names_binding_constraint_and_how_to_lift_it() -> None:
     assert isinstance(by_max, Refusal)
     rendered_max = render_error(by_max, audience_harness=None, prompts_dir=None)
     assert "max_permissions" in rendered_max.message
-    assert rendered_max.next == "dg capabilities --json"
+    assert rendered_max.next == "dg capabilities"
 
     by_orch = resolve_modes(req, target, (AUTO, "default"), Limits(max_permissions=FULL), caps)
     assert isinstance(by_orch, Refusal)

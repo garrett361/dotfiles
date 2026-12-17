@@ -35,7 +35,7 @@ def test_delegate_without_an_agent_owner_is_refused(world: World) -> None:
     assert code == 5
     assert envelope["ok"] is False
     assert envelope["error"]["kind"] == "owner_not_found"
-    assert envelope["error"]["next"] == "dg capabilities --json"
+    assert envelope["error"]["next"] == "dg capabilities"
 
 
 def test_read_commands_work_from_a_plain_shell(
