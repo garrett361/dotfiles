@@ -5,6 +5,7 @@ from pathlib import Path
 import psutil
 import pytest
 from conftest import World
+from support import in_process
 
 from delegate.cli import build_parser
 
@@ -188,8 +189,6 @@ def test_invalid_file_encoding_is_refused(world: World, flag: str) -> None:
 def test_invalid_messages_do_not_change_task(world: World) -> None:
     from dataclasses import replace
 
-    from test_failure_paths import in_process
-
     store, _, task = in_process(world, "unused", lambda: 1.0)
     store.save(replace(task, supervisor=replace(task.supervisor, pid=99999999)))
     owner = world.orchestrator()
@@ -287,8 +286,6 @@ def test_invalid_request_never_discovers_prices(
 ) -> None:
     from dataclasses import replace
 
-    from test_failure_paths import in_process
-
     from delegate.delegate import delegate, delegate_many
     from delegate.targets import DelegateRequest
     from delegate.tasks import Services
@@ -333,8 +330,6 @@ def test_invalid_reply_does_not_change_task(
     world: World, command: str, args: tuple[str, ...]
 ) -> None:
     from dataclasses import replace
-
-    from test_failure_paths import in_process
 
     from delegate.types import Question, RequestId
 
@@ -399,7 +394,6 @@ def test_invalid_price_rates_are_refused(world: World, price: str) -> None:
 def test_mcp_invalid_messages_do_not_change_task(world: World) -> None:
     from dataclasses import replace
 
-    from test_failure_paths import in_process
     from test_mcp import connected, text
 
     store, _, task = in_process(world, "unused", lambda: 1.0)
@@ -469,8 +463,6 @@ def test_mcp_rejects_ignored_arguments(world: World, tool: str, args: dict) -> N
 def test_invalid_fields_do_not_change_task(world: World) -> None:
     from dataclasses import replace
 
-    from test_failure_paths import in_process
-
     store, _, task = in_process(world, "unused", lambda: 1.0)
     store.save(replace(task, supervisor=replace(task.supervisor, pid=99999999)))
     owner = world.orchestrator()
@@ -509,8 +501,6 @@ def test_missing_route_credential_is_refused(world: World) -> None:
 @pytest.mark.parametrize("command", ["answer", "approve", "deny"])
 def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     from dataclasses import replace
-
-    from test_failure_paths import in_process
 
     from delegate.types import Approval, Question, RequestId
 

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 from conftest import World
-from test_failure_paths import in_process
+from support import in_process
 
 from delegate.model import Task
 from delegate.waiting import WaitResult, wait

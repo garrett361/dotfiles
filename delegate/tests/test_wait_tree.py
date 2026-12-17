@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 from conftest import World
+from support import in_process
 from test_cli import in_terminal
-from test_failure_paths import in_process
 from test_mcp import call, connected
 from test_note import shell_note
 from test_store import created, owner

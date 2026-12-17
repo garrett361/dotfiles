@@ -10,6 +10,7 @@ from conftest import World, detached, exited
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.types import CallToolResult, TextContent
+from support import in_process
 
 from delegate.harnesses.fake import META_SESSION
 from delegate.prompts.keys import TOOLS
@@ -32,7 +33,6 @@ async def connected(world: World) -> AsyncIterator[Client]:
 
 
 def memory_client(world: World) -> Client:
-    from test_failure_paths import in_process
 
     from delegate.mcp_server import build
     from delegate.tasks import Services
@@ -76,7 +76,6 @@ def inbox(world: World) -> list[dict]:
 
 
 def test_supervisor_start_failure_reaches_cli_and_mcp(world: World) -> None:
-    from test_failure_paths import in_process
 
     from delegate.supervisor import supervise
 
