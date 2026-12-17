@@ -63,7 +63,7 @@ from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
 from delegate.harnesses.base import EffortDiscoveryError
 from delegate.metrics import metrics_dir, record_output
-from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
+from delegate.model import TERMINAL, Failure, Owner, Status, Task
 from delegate.prompts.keys import TOOLS, Migration, PromptKey, Tool
 from delegate.prompts.render import (
     render,
@@ -373,7 +373,6 @@ class Tools:
         harness: str | None = None,
         model: str | None = None,
         title: Text | None = None,
-        role: Role = "general",
         permissions: Permissions | None = None,
         plan: bool = False,
         effort: Effort | None = None,
@@ -399,7 +398,6 @@ class Tools:
             target=target,
             harness=harness,
             model=model,
-            role=role,
             permissions=permissions,
             plan=plan,
             effort=effort,
@@ -922,6 +920,7 @@ class Server(MCPServer):
                 "runtimeMode": "runtimeMode",
                 "interactionMode": "interactionMode",
                 "mode": "launch_mode",
+                "role": "role",
                 "taskTimeoutMs": "taskTimeoutMs",
                 "timeoutMs": "timeoutMs",
             },

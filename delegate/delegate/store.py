@@ -17,7 +17,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 from delegate.config import NATIVE_ROUTE, Limits, Target
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
@@ -60,7 +60,6 @@ PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
-Record = TypeVar("Record")
 
 
 class NotFound(LookupError):
@@ -601,7 +600,14 @@ class Store:
             raise Corrupt(thread_id) from error
 
     def task(self, task_id: TaskId) -> Task:
-        task = read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
+        try:
+            record = unversioned((self.task_dir(task_id) / TASK_FILE).read_text())
+            record.pop("role", None)
+            task = task_adapter().validate_python(record)
+        except FileNotFoundError as error:
+            raise NotFound(task_id) from error
+        except ValueError as error:
+            raise Corrupt(task_id) from error
         if (
             task.status in TERMINAL
             and task.delivery == "pending"
@@ -906,13 +912,3 @@ class EventTail:
         except ValueError:
             return None
         return record if self.belongs(record) and self.displayable(record) else None
-
-
-def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
-    try:
-        record = unversioned(path.read_text())
-        return adapter.validate_python(record)
-    except FileNotFoundError as error:
-        raise NotFound(record_id) from error
-    except ValueError as error:
-        raise Corrupt(record_id) from error

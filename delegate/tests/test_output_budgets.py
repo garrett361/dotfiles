@@ -60,7 +60,6 @@ def make_task(
         id=task_id,
         thread_id="th1",
         title=f"task-{task_id}",
-        role="general",
         status=status,
         delivery=delivery,
         created=created,

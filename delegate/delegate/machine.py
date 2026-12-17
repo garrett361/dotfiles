@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Literal, assert_never
 
-from delegate.model import TERMINAL, Failure, Role, Task, Thread
+from delegate.model import TERMINAL, Failure, Task, Thread
 from delegate.types import (
     FORBID,
     Answer,
@@ -299,13 +299,9 @@ Request = Question | Approval
 BEST_EFFORT = (Interrupt, Close, Record, Push, Notify, AnswerCaller)
 
 
-def new_task(
-    *, task_id: TaskId, thread_id: ThreadId, title: str, role: Role, created: float
-) -> Task:
+def new_task(*, task_id: TaskId, thread_id: ThreadId, title: str, created: float) -> Task:
     """A task as delegated, before its supervisor reports ready."""
-    return Task(
-        id=task_id, thread_id=thread_id, title=title, role=role, status="starting", created=created
-    )
+    return Task(id=task_id, thread_id=thread_id, title=title, status="starting", created=created)
 
 
 def lost(task: Task) -> Task:
@@ -615,7 +611,6 @@ def follow_up(task: Task, send: SendCmd) -> Task | None:
         task_id=send.new_task_id,
         thread_id=task.thread_id,
         title=task.title,
-        role=task.role,
         created=send.now,
     )
     return replace(created, supervisor=task.supervisor)

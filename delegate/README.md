@@ -13,7 +13,7 @@ orchestrator (codex)
 
 Both reviewers run in parallel while you keep working, and the reducer starts automatically with their results once both settle. When a task settles, stalls, or asks a question, `dg` pushes a summary into the orchestrator's session where the harness allows it; otherwise `dg wait` returns it. Only the user can approve a worker's permission request.
 
-By design `dg` is a **thin delegation layer around the terminal harnesses you already run**: no web UI and no central daemon. Each worker runs under its own supervisor process and records plain JSON and Markdown files in a local state folder. `dg` does not create git worktrees; pass `--cwd` to run a worker in one you prepared. Briefs are stored verbatim, so keep secrets out of them.
+By design `dg` is a **thin delegation layer around the terminal harnesses you already run**: no web UI and no central daemon. Each worker runs under its own supervisor process and records plain JSON and Markdown files in a local state folder. `dg` does not create git worktrees; pass `--cwd` to run a worker in one you prepared. State any worker role in the brief. Briefs are stored verbatim, so keep secrets out of them.
 
 ## Install
 

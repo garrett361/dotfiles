@@ -51,7 +51,7 @@ from delegate.harnesses.base import (
     WorkerRole,
 )
 from delegate.machine import Sent, lost, new_task, unseen
-from delegate.model import TERMINAL, Owner, Role, Task, Thread, WatchItem
+from delegate.model import TERMINAL, Owner, Task, Thread, WatchItem
 from delegate.modes import (
     permission_bound,
     resolve_permissions,
@@ -124,7 +124,6 @@ class DelegateRequest:
     target: str | None = None
     harness: str | None = None
     model: str | None = None
-    role: Role = "general"
     permissions: Permissions | None = None
     plan: bool = False
     deadline_s: float | None = None
@@ -564,7 +563,6 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
         text = SEPARATOR.join([lead, *named, text])
     text = append_schema(text, req.output_schema, audience=audience, prompts_dir=prompts_dir)
     return render_brief(
-        req.role,
         text,
         harness=owner.harness or "",
         session=owner.session or str(owner.proc.pid),
@@ -743,9 +741,7 @@ def create_prepared(
         limits=limits,
         config_dir=config_dir if parent is None else parent.config_dir,
     )
-    created = new_task(
-        task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
-    )
+    created = new_task(task_id=task_id, thread_id=thread_id, title=req.title, created=now)
     task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.deadline_s)
     prompt = first_prompt(req, owner, target, config)
     store.create(thread, task, req.brief, prompt, req.output_schema)
@@ -1053,7 +1049,6 @@ TASK_METADATA = {
     "last_event_at",
     "timeout_s",
     "supervisor",
-    "role",
     "seen_requests",
     "seen_stalls",
     "dropped_sends",
@@ -1394,7 +1389,6 @@ async def send(
     )
     if owner is not None:
         text = render_brief(
-            "general",
             text,
             harness=owner.harness or "",
             session=owner.session or str(owner.proc.pid),

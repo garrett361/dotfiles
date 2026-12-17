@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import assert_never, get_args
 
 from delegate.config import ConfigIssue
-from delegate.model import TERMINAL, Role, Task
+from delegate.model import TERMINAL, Task
 from delegate.prompts.keys import (
     TOOL_ERROR_KINDS,
     Command,
@@ -32,7 +32,6 @@ SPILL_CHARS = 1600
 PREVIEW_CHARS = 80
 SEPARATOR = "\n\n"
 NO_CHOICES = "-"
-GENERAL_ROLE = "general"
 LEADING_COMMAND = re.compile(r"\s*(?:/|[$\u00a2-\u00a5\u20a0-\u20c0][a-zA-Z0-9:_-]*[a-zA-Z])")
 
 
@@ -208,7 +207,6 @@ def render_tool_error(
 
 
 def render_brief(
-    role: Role,
     brief: str,
     *,
     harness: str,
@@ -216,18 +214,15 @@ def render_brief(
     audience_harness: str | None,
     prompts_dir: Path | None,
 ) -> str:
-    """T3's brief: the role line unless general, then the sender line unless it starts a command."""
-
-    def line(key: PromptKey, fields: Mapping[str, str]) -> str:
-        return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
-
-    text = brief
-    if role != GENERAL_ROLE:
-        text = line(PromptKey.ROLE, {"role": role}) + SEPARATOR + brief
-    if LEADING_COMMAND.match(text):
-        return text
-    note = line(PromptKey.SENT_BY, {"harness": harness, "session": session})
-    return note + SEPARATOR + text if text else note
+    if LEADING_COMMAND.match(brief):
+        return brief
+    note = fill(
+        PromptKey.SENT_BY,
+        {"harness": harness, "session": session},
+        audience_harness=audience_harness,
+        prompts_dir=prompts_dir,
+    )
+    return note + SEPARATOR + brief if brief else note
 
 
 def sender_note_pattern(

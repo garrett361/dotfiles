@@ -56,9 +56,7 @@ def test_a_wait_after_a_push_keeps_the_result_marked_pushed() -> None:
     from delegate.machine import Caps, Notify, ThreadState, WaitCmd, new_task, step
     from delegate.types import CallId, TaskId, ThreadId
 
-    started = new_task(
-        task_id=TaskId("a41c"), thread_id=ThreadId("b7e2"), title="t", role="review", created=0.0
-    )
+    started = new_task(task_id=TaskId("a41c"), thread_id=ThreadId("b7e2"), title="t", created=0.0)
     pushed = replace(started, status="completed", result="done", delivery="pushed")
     caps = Caps(
         can_steer=True,

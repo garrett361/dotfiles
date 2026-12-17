@@ -44,7 +44,6 @@ if TYPE_CHECKING:
 
 PROG = "dg"
 SUPERVISE = "supervise"
-ROLES = ("implementation", "research", "review", "design", "test", "general")
 VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once", "deny": "deny"}
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = range(6)
@@ -225,7 +224,6 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     delegate.add_argument("--title")
     delegate.add_argument("--group")
     delegate.add_argument("--after")
-    delegate.add_argument("--role", choices=ROLES, default="general")
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
     delegate.add_argument("--permissions", choices=get_args(Permissions))
     delegate.add_argument("--plan", action="store_true")
@@ -969,7 +967,6 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         target=args.target[0] if args.target else None,
         harness=args.harness,
         model=args.model,
-        role=args.role,
         permissions=args.permissions,
         plan=args.plan,
         effort=parse_effort(args.effort),
@@ -2715,6 +2712,7 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             command += 2 if args_list[command] == "--config-dir" else 1
         retired: dict[tuple[str, str], Migration] = {
             ("delegate", "--mode"): "delegate_mode",
+            ("delegate", "--role"): "role",
             ("delegate", "--wait"): "delegate_wait",
             ("delegate", "--timeout"): "delegate_timeout",
             ("send", "--mode"): "send_mode",

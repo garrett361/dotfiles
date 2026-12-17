@@ -85,14 +85,14 @@ SCHEMA = replace(CAPS, has_schema=True)
 
 SUPERVISOR = ProcRef(pid=61200, start_key="k", host="h", started=1.0)
 STARTING = replace(
-    new_task(task_id=TASK_ID, thread_id=THREAD_ID, title="t", role="review", created=1.0),
+    new_task(task_id=TASK_ID, thread_id=THREAD_ID, title="t", created=1.0),
     supervisor=SUPERVISOR,
 )
 RUNNING = replace(STARTING, status="running")
 ASKED = replace(RUNNING, status="waiting", pending=(Q1,))
 COMPLETED = replace(STARTING, status="completed", result="done")
 FOLLOW_UP = replace(
-    new_task(task_id=NEXT_ID, thread_id=THREAD_ID, title="t", role="review", created=2.0),
+    new_task(task_id=NEXT_ID, thread_id=THREAD_ID, title="t", created=2.0),
     supervisor=SUPERVISOR,
 )
 

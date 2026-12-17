@@ -240,7 +240,6 @@ def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
         task_id=store.new_task_id(),
         thread_id=child_thread.id,
         title="child",
-        role="general",
         created=1001,
     )
     store.create(child_thread, child, "@gate", "@gate", None)

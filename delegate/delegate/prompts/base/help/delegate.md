@@ -1,6 +1,6 @@
 Launch workers without waiting. Supply the brief on stdin or with --brief-file. No parent history. Keep the task id for dg status, dg wait and dg cancel. No secrets in the brief.
 TARGET is a name from dg capabilities; or give --harness H --model M, picking the model id with dg models --search.
---title names the task; --role sets the worker's role (default general); --cwd is its working folder (default here).
+--title names the task; --cwd is its working folder (default here).
 --permissions narrows the target permissions; --plan requests planning, also inherited from a planning parent; --effort VALUE overrides the target's reasoning effort; --max-depth counts the orchestrator as depth 0: the default 1 allows workers without sub-workers; 2 lets workers delegate once, when the user asked. The result reports the effective depth and maximum.
 --skill NAME has it use a skill (repeatable); --output-schema FILE makes it end with JSON matching that JSON Schema.
 --request-id ID makes a re-run return the same task instead of starting another.

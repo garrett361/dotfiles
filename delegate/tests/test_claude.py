@@ -36,7 +36,7 @@ from delegate.harnesses.claude import (
     route_env,
     workspace_paths,
 )
-from delegate.model import Owner, Role, Thread
+from delegate.model import Owner, Thread
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render
 from delegate.routes.base import RouteEnv
@@ -864,13 +864,10 @@ def test_exit_plan_mode_is_denied_with_dgs_stop_message_and_the_plan_is_the_resu
     assert ended(events).outcome == "completed"
 
 
-@pytest.mark.parametrize("role", ["general", "review"])
 def test_a_claude_brief_opens_a_text_block_with_its_first_skill_as_a_command(
-    role: Role, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
-    req = DelegateRequest(
-        brief="Look at x.", title="t", cwd=tmp_path, role=role, skills=("review", "report")
-    )
+    req = DelegateRequest(brief="Look at x.", title="t", cwd=tmp_path, skills=("review", "report"))
     owner = Owner(proc=proc_ref(), harness="codex", parent_thread=None, session="019b")
     target = Target(name="haiku", harness="claude", model=MODEL)
     session, client = fed(tmp_path)
@@ -880,7 +877,7 @@ def test_a_claude_brief_opens_a_text_block_with_its_first_skill_as_a_command(
     assert blocks[-1].startswith("/review\n")
     assert "Use the report skill for this task." in blocks[-1]
     assert blocks[-1].endswith("Look at x.")
-    assert ("[dg:" in blocks[0]) == (role != "general")
+    assert "[dg:" not in blocks[0]
 
 
 def test_recorded_rate_limits_keep_only_whether_they_block_and_a_fixed_reset() -> None:
