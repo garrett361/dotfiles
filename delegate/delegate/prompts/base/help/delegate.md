@@ -15,6 +15,4 @@ Use --after ID,ID to start only when every input settles, including failures and
 
 Set a task deadline with --deadline DURATION (seconds, or s/m/h/d suffix). It cancels the task when its lifetime reaches the limit, including time waiting for inputs.
 
-Use dg wait --timeout to bound only how long you wait without cancelling the task.
-
 orchestrator_scratch from dg capabilities lives under the state directory and dg gc removes it after the orchestrator exits and the age cutoff passes.

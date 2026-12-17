@@ -712,9 +712,12 @@ def parse_effort(raw: str | None) -> str | int | None:
 
 
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import capabilities_snapshot
+    from delegate.delegate import TargetResult, capabilities_snapshot, target_result
     from delegate.prompts.render import fields_text, render_issue
 
+    keys = output_fields(args)
+    if keys and set(keys) - TargetResult.__annotations__.keys():
+        raise BadArguments(f"--fields={args.fields}")
     owner = agent_owner(ctx)
     found = rooted(ctx, owner)
     if isinstance(found, Refusal):
@@ -737,36 +740,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             if snap.push
             else say(ctx, PromptKey.BACKGROUND_WAIT),
         }
-    full_targets: list[dict[str, object]] = [
-        {
-            "name": item.target.name,
-            "harness": item.target.harness,
-            "model": item.target.model,
-            "route": item.target.route,
-            "permissions": {
-                "effective": item.policy.effective,
-                "ceiling": item.policy.ceiling,
-                "bound_by": item.policy.bound_by,
-                "supported": item.policy.supported,
-            },
-            "can_plan": item.policy.can_plan,
-            "can_steer": item.policy.can_steer,
-            **asdict(item.readiness),
-            "can_resume": item.policy.can_resume,
-            "asks_questions": item.asks_questions,
-            "may_request_approval": item.may_request_approval,
-            "effort": item.target.effort,
-            "accepted_efforts": None
-            if item.accepted_efforts is None
-            else list(item.accepted_efforts),
-            "effort_error": item.effort_error,
-            "note": item.target.note,
-        }
-        for item in snap.targets
-    ]
-    keys = args.fields.split(",") if args.fields is not None else None
-    if keys and (not all(keys) or set(keys) - {key for item in full_targets for key in item}):
-        raise BadArguments(f"--fields={args.fields}")
+    full_targets = [dict(target_result(item)) for item in snap.targets]
     selected = (
         [item for item in full_targets if item["name"] == args.target]
         if args.target is not None
@@ -833,7 +807,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             if item["effort"] is not None:
                 parts.append(f"effort={item['effort']}")
             accepted = item["accepted_efforts"]
-            if isinstance(accepted, list) and accepted:
+            if isinstance(accepted, tuple) and accepted:
                 parts.append(f"efforts={','.join(str(v) for v in accepted)}")
             elif item["effort_error"] is not None:
                 parts.append(f"effort_error={item['effort_error']}")
@@ -968,7 +942,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     request = DelegateRequest(
         brief=brief,
         title=title,
-        group=title if len(args.targets) > 1 and args.group is None else args.group,
+        group=args.group,
         deadline_s=args.deadline,
         after=tuple(TaskId(value) for value in args.after.split(",")) if args.after else (),
         cwd=args.cwd.resolve(),
@@ -984,9 +958,10 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         request_id=RequestId(args.request_id) if args.request_id is not None else None,
     )
     if len(args.targets) > 1:
-        tasks = run(fanout(request, args.targets, owner=owner, services=services_for(ctx)))
-        if isinstance(tasks, Refusal):
-            return tasks
+        batch = run(fanout(request, args.targets, owner=owner, services=services_for(ctx)))
+        if isinstance(batch, Refusal):
+            return batch
+        group, tasks = batch
         ids = [row["task_id"] for row in tasks]
         line = advice(owner, ctx.harnesses, ids, ctx.config)
         return Outcome(
@@ -995,7 +970,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
                 "task_ids": ids,
                 "advice": line,
                 "next": "" if wakes(ctx, owner) else wait_for(ctx, owner, []),
-                "group": request.group,
+                "group": group,
                 "tasks": tasks,
             },
             text="\n".join(
@@ -1516,17 +1491,16 @@ def omission_lines(omitted_history: int, overflow_actionable: int) -> list[str]:
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import (
+        LS_COMPACT,
         LS_FIELDS,
         dead_owners,
-        group_fields,
-        listed,
+        listing_entries,
         listing_row,
         select_entries,
         usage,
     )
     from delegate.model import TERMINAL
     from delegate.prompts.render import fields_text
-    from delegate.store import owner_key
 
     verbose = args.verbose
     field_keys = args.fields.split(",") if args.fields is not None else None
@@ -1540,29 +1514,13 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
-    entries, unreadable = listed(ctx.store, owner, members)
-    if field_keys is not None and args.group is not None:
-        accepted = group_fields(ctx.store, entries)
-        unknown = set(field_keys) - accepted
-        if unknown:
-            return Refusal(
-                kind="fields_unknown",
-                fields={
-                    "group": args.group,
-                    "fields": ", ".join(sorted(unknown)),
-                    "accepted": ", ".join(sorted(accepted)) or "none",
-                },
-            )
-    if args.pending:
-        caller = agent_owner(ctx)
-        if caller is None:
-            return Refusal(kind="owner_not_found", fields={})
-        entries = [
-            (task, thread)
-            for task, thread in entries
-            if owner_key(thread.owner) == owner_key(caller)
-            and (task.status not in TERMINAL or task.pending or task.delivery == "pending")
-        ]
+    pending = agent_owner(ctx) if args.pending else None
+    if args.pending and pending is None:
+        return Refusal(kind="owner_not_found", fields={})
+    listing = listing_entries(ctx.store, owner, members, args.group, field_keys, pending)
+    if isinstance(listing, Refusal):
+        return listing
+    entries, unreadable = listing
     total, _ = usage(ctx.store, owner, members)
     owner_dead = dead_owners(entries)
     selection = select_entries(
@@ -1662,7 +1620,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 )
         json_rows = rows
         if not verbose:
-            keys = ("task_id", "target", "status", "age_s", "title", "asks", "note")
+            keys = LS_COMPACT
             if args.pending:
                 keys += (
                     "waiting_inputs",

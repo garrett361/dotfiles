@@ -73,6 +73,7 @@ def local_cli(
 
 
 CLI_GREEN = [
+    ("capabilities", "--fields", "bogus"),
     ("delegate", "missing"),
     ("delegate", "--harness", "fake", "--model", "missing"),
     ("delegate", "--harness", "fake", "--model", "script"),
@@ -199,6 +200,11 @@ def test_invalid_messages_do_not_change_task(world: World) -> None:
 
 
 MCP_INPUTS = [
+    ("wait", {"fields": []}),
+    ("usage", {"all": True, "session": True}),
+    ("wait", {"timeoutMs": 1}),
+    ("delegate_task", {"task": "work", "target": "fake"}),
+    ("capabilities", {"fields": ["bogus"]}),
     ("delegate", {"brief": "work", "targets": ["fake", "missing"]}),
     ("delegate", {"brief": "work", "targets": ["fake", "fake"], "request_id": "dup"}),
     ("delegate", {"brief": "work", "targets": ["fake"], "deadline": "bad"}),

@@ -24,10 +24,12 @@ from pydantic import Field
 from typing_extensions import TypedDict, override
 
 from delegate.delegate import (
+    LS_COMPACT,
     LS_FIELDS,
     DelegateRequest,
     Launch,
     Services,
+    TargetResult,
     act_on_tasks,
     advice,
     caller_key,
@@ -37,16 +39,16 @@ from delegate.delegate import (
     delivered,
     doctor_next,
     fanout,
-    group_fields,
     group_members,
     list_models,
-    listed,
+    listing_entries,
     listing_row,
     outstanding,
     select_entries,
     send,
     spill_payload,
     status,
+    target_result,
     task_metadata,
     teardown,
     title_of,
@@ -73,7 +75,6 @@ from delegate.prompts.render import (
 from delegate.types import (
     Approval,
     BadArguments,
-    BoundBy,
     Effort,
     NestedNotice,
     NoticeKind,
@@ -83,7 +84,6 @@ from delegate.types import (
     RequestId,
     SendDelivery,
     SendOutcome,
-    SteeringAvailability,
     TaskId,
     task_duration,
 )
@@ -97,6 +97,7 @@ SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 Value = TypeVar("Value")
 
 Text = Annotated[str, Field(pattern=r"\S")]
+Fields = Annotated[tuple[Text, ...], Field(min_length=1)]
 ClientRequestId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")]
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True)
@@ -198,33 +199,6 @@ class OrchestratorResult(TypedDict):
     max_depth: int
     push: bool
     notes: str | None
-
-
-class PermissionResult(TypedDict):
-    effective: Permissions | None
-    ceiling: Permissions
-    bound_by: BoundBy
-    supported: tuple[Permissions, ...]
-
-
-class TargetResult(TypedDict):
-    can_resume: bool
-    name: str
-    harness: str
-    model: str
-    route: str
-    asks_questions: bool
-    may_request_approval: bool
-    permissions: PermissionResult
-    can_plan: bool
-    can_steer: SteeringAvailability
-    ready: bool
-    reason: str | None
-    next: str | None
-    effort: Effort | None
-    accepted_efforts: tuple[Effort, ...] | None
-    effort_error: str | None
-    note: str
 
 
 class CapabilitiesResult(TypedDict):
@@ -452,10 +426,7 @@ class Tools:
         )
         services = self.services
         if len(targets) > 1:
-            name = group if group is not None else request.title
-            tasks = self.ok(
-                await fanout(replace(request, group=name), targets, owner=owner, services=services)
-            )
+            name, tasks = self.ok(await fanout(request, targets, owner=owner, services=services))
             ids = tuple(row["task_id"] for row in tasks)
             return LaunchResult(group=name, task_ids=ids, next=self.advice(owner, ids), tasks=tasks)
         started = self.ok(await delegate(request, owner=owner, services=services))
@@ -476,7 +447,7 @@ class Tools:
         ctx: Context,
         task_id: str,
         messages: str | None = None,
-        fields: tuple[Text, ...] | None = None,
+        fields: Fields | None = None,
         verbose: bool = False,
     ) -> TaskResult:
         if messages is not None:
@@ -553,7 +524,7 @@ class Tools:
         group: Text | None = None,
         all: bool = False,
         duration: Annotated[Text, Field(validation_alias="timeout")] = "30s",
-        fields: tuple[Text, ...] | None = None,
+        fields: Fields | None = None,
         verbose: bool = False,
         tree: bool = False,
     ) -> WaitResult:
@@ -641,9 +612,11 @@ class Tools:
         self,
         ctx: Context,
         target: Text | None = None,
-        fields: tuple[Text, ...] | None = None,
+        fields: Fields | None = None,
         verbose: bool = False,
     ) -> CapabilitiesResult:
+        if fields is not None and set(fields) - TargetResult.__annotations__.keys():
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
         owner = self.caller(ctx)
         services = self.services
         snap = await capabilities_snapshot(services, owner, target=target)
@@ -658,40 +631,13 @@ class Tools:
             if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()
             else None,
         )
-        targets = tuple(
-            TargetResult(
-                name=item.target.name,
-                harness=item.target.harness,
-                model=item.target.model,
-                route=item.target.route,
-                permissions=PermissionResult(
-                    effective=item.policy.effective,
-                    ceiling=item.policy.ceiling,
-                    bound_by=item.policy.bound_by,
-                    supported=item.policy.supported,
-                ),
-                can_plan=item.policy.can_plan,
-                can_steer=item.policy.can_steer,
-                can_resume=item.policy.can_resume,
-                asks_questions=item.asks_questions,
-                may_request_approval=item.may_request_approval,
-                ready=item.readiness.ready,
-                reason=item.readiness.reason,
-                next=item.readiness.next,
-                effort=item.target.effort,
-                accepted_efforts=item.accepted_efforts,
-                effort_error=item.effort_error,
-                note=item.target.note,
-            )
-            for item in snap.targets
-        )
         return CapabilitiesResult(
             max_running=snap.max_running,
             orchestrator_scratch=str(snap.orchestrator_scratch),
             plans=services.store.plans(),
             guide=render_guide(),
             orchestrator=orchestrator,
-            targets=targets,
+            targets=tuple(target_result(item) for item in snap.targets),
             harnesses=snap.harnesses,
             unavailable=tuple(
                 render_issue(issue, audience_harness=self.audience, prompts_dir=self.prompts_dir)
@@ -709,7 +655,7 @@ class Tools:
         pending: bool = False,
         status: Status | None = None,
         target: Text | None = None,
-        fields: tuple[Text, ...] | None = None,
+        fields: Fields | None = None,
         limit: Annotated[int, Field(ge=1)] | None = None,
         verbose: bool = False,
     ) -> DigestResult:
@@ -720,29 +666,13 @@ class Tools:
             None if group is None else self.ok(group_members(self.services.store, owner, group))
         )
         store = self.services.store
-        if group is None and fields is not None and (not fields or set(fields) - LS_FIELDS):
+        if group is None and fields is not None and set(fields) - LS_FIELDS:
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
-        entries, _ = listed(store, None if all else owner, members)
-        if group is not None and fields is not None:
-            accepted = group_fields(store, entries)
-            if not fields or set(fields) - accepted:
-                raise self.refused(
-                    Refusal(
-                        kind="fields_unknown",
-                        fields={
-                            "group": group,
-                            "fields": ", ".join(sorted(set(fields) - accepted)),
-                            "accepted": ", ".join(sorted(accepted)) or "none",
-                        },
-                    )
-                )
-        if pending:
-            entries = [
-                (task, thread)
-                for task, thread in entries
-                if caller_key(thread.owner) == caller_key(owner)
-                and (task.status not in TERMINAL or task.pending or task.delivery == "pending")
-            ]
+        entries, _ = self.ok(
+            listing_entries(
+                store, None if all else owner, members, group, fields, owner if pending else None
+            )
+        )
         dead = dead_owners(entries)
         selection = select_entries(
             entries,
@@ -754,17 +684,17 @@ class Tools:
         )
         results: list[Mapping[str, object]] = []
         now = time.time()
+        keys = fields or (None if verbose else LS_COMPACT)
         for task, thread in selection.shown:
-            if group is not None or (pending and fields is None):
+            if group is not None:
                 results.append(self.task_result(owner, task, fields=fields, verbose=verbose))
-            else:
-                row = listing_row(store, self.services.config, task, thread, dead[task.id], now)
-                keys = fields or (
-                    ()
-                    if verbose
-                    else ("task_id", "target", "status", "age_s", "title", "asks", "note")
-                )
-                results.append({key: row[key] for key in keys} if keys else row)
+                continue
+            row = listing_row(store, self.services.config, task, thread, dead[task.id], now)
+            if keys:
+                row = {key: row[key] for key in keys}
+            if pending and fields is None:
+                row.update(summary=task.result, output=task.result_json)
+            results.append(row)
         return DigestResult(
             tasks=tuple(results),
             omitted=selection.omitted_history,
@@ -883,8 +813,6 @@ def shape_tool_result(
     compact = result.structured_content
     fields = arguments.get("fields")
     if name == "capabilities":
-        if fields is not None and (not fields or set(fields) - TargetResult.__annotations__.keys()):
-            raise tools.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
         targets = compact.pop("targets")
         if not arguments.get("verbose"):
             for key in CAPABILITIES_OMIT_TOP:

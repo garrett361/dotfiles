@@ -795,8 +795,9 @@ class Launch(TypedDict):
 
 async def fanout(
     request: DelegateRequest, targets: Sequence[str], *, owner: Owner, services: Services
-) -> tuple[Launch, ...] | Refusal:
-    requests = tuple(replace(request, target=target) for target in targets)
+) -> tuple[str, tuple[Launch, ...]] | Refusal:
+    group = request.group if request.group is not None else request.title
+    requests = tuple(replace(request, target=target, group=group) for target in targets)
     tasks = await delegate_many(requests, owner=owner, services=services)
     if isinstance(tasks, Refusal):
         return tasks
@@ -806,7 +807,7 @@ async def fanout(
         rows.append(
             Launch(target=target, task_id=task.id, depth=thread.depth, max_depth=thread.max_depth)
         )
-    return tuple(rows)
+    return group, tuple(rows)
 
 
 async def delegate_many(
@@ -2103,7 +2104,7 @@ def listed(
     entries, unreadable = readable_tasks(store)
     key = None if owner is None else owner_key(root_owner(store, owner))
     selected = [
-        (settle_lost(store, task), thread)
+        (task, thread)
         for task, thread in entries
         if (members is None or task.id in members)
         and (key is None or owner_key(root_owner(store, thread.owner)) == key)
@@ -2175,7 +2176,7 @@ def usage(
     groups: dict[tuple[str, str], list[Task]] = {}
     for task, thread in entries:
         model = thread.usage_model or thread.target.model
-        groups.setdefault((thread.target.harness, model), []).append(task)
+        groups.setdefault((thread.target.harness, model), []).append(settle_lost(store, task))
     buckets = tuple(
         Bucket(
             harness=harness,
@@ -2382,6 +2383,60 @@ class TargetCapabilities:
     effort_error: str | None
 
 
+class PermissionResult(TypedDict):
+    effective: Permissions | None
+    ceiling: Permissions
+    bound_by: BoundBy
+    supported: tuple[Permissions, ...]
+
+
+class TargetResult(TypedDict):
+    can_resume: bool
+    name: str
+    harness: str
+    model: str
+    route: str
+    asks_questions: bool
+    may_request_approval: bool
+    permissions: PermissionResult
+    can_plan: bool
+    can_steer: SteeringAvailability
+    ready: bool
+    reason: str | None
+    next: str | None
+    effort: Effort | None
+    accepted_efforts: tuple[Effort, ...] | None
+    effort_error: str | None
+    note: str
+
+
+def target_result(item: TargetCapabilities) -> TargetResult:
+    return TargetResult(
+        name=item.target.name,
+        harness=item.target.harness,
+        model=item.target.model,
+        route=item.target.route,
+        permissions=PermissionResult(
+            effective=item.policy.effective,
+            ceiling=item.policy.ceiling,
+            bound_by=item.policy.bound_by,
+            supported=item.policy.supported,
+        ),
+        can_plan=item.policy.can_plan,
+        can_steer=item.policy.can_steer,
+        can_resume=item.policy.can_resume,
+        asks_questions=item.asks_questions,
+        may_request_approval=item.may_request_approval,
+        ready=item.readiness.ready,
+        reason=item.readiness.reason,
+        next=item.readiness.next,
+        effort=item.target.effort,
+        accepted_efforts=item.accepted_efforts,
+        effort_error=item.effort_error,
+        note=item.target.note,
+    )
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class CapabilitiesSnapshot:
     permissions: Permissions | None
@@ -2572,30 +2627,25 @@ def spill_payload(
     )
 
 
+LS_COMPACT = ("task_id", "target", "status", "age_s", "title", "asks", "note")
 LS_FIELDS = {
-    "task_id",
+    *LS_COMPACT,
     "thread_id",
     "parent_thread",
     "owner_gone",
     "depth",
-    "title",
-    "target",
     "harness",
     "model",
     "permissions",
     "plan",
     "pinned_permissions",
-    "status",
     "waiting_inputs",
     "unsuccessful_inputs",
     "silent",
     "activity",
-    "note",
-    "age_s",
     "started_at",
     "usage",
     "host",
-    "asks",
 }
 
 
@@ -2663,14 +2713,40 @@ def listing_row(
     }
 
 
-def group_fields(store: Store, entries: Sequence[tuple[Task, Thread]]) -> set[str]:
-    accepted: set[str] = set()
-    for task, _ in entries:
-        accepted.update(task.result_json or {})
-        properties = (store.schema(task.id) or {}).get("properties")
-        if isinstance(properties, dict):
-            accepted.update(properties)
-    return accepted
+def listing_entries(
+    store: Store,
+    owner: Owner | None,
+    members: tuple[TaskId, ...] | None,
+    group: str | None,
+    fields: Sequence[str] | None,
+    pending: Owner | None,
+) -> tuple[list[tuple[Task, Thread]], tuple[str, ...]] | Refusal:
+    entries, unreadable = listed(store, owner, members)
+    if group is not None and fields is not None:
+        accepted: set[str] = set()
+        for task, _ in entries:
+            accepted.update(task.result_json or {})
+            properties = (store.schema(task.id) or {}).get("properties")
+            if isinstance(properties, dict):
+                accepted.update(properties)
+        if unknown := set(fields) - accepted:
+            return Refusal(
+                kind="fields_unknown",
+                fields={
+                    "group": group,
+                    "fields": ", ".join(sorted(unknown)),
+                    "accepted": ", ".join(sorted(accepted)) or "none",
+                },
+            )
+    entries = [(settle_lost(store, task), thread) for task, thread in entries]
+    if pending is not None:
+        entries = [
+            (task, thread)
+            for task, thread in entries
+            if owner_key(thread.owner) == owner_key(pending)
+            and (is_outstanding(task) or task.pending)
+        ]
+    return entries, unreadable
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
