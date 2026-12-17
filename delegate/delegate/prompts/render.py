@@ -23,7 +23,7 @@ from delegate.prompts.keys import (
     tool_error_template,
     tool_template,
 )
-from delegate.types import Approval, Question, Refusal
+from delegate.types import Approval, NestedNotice, Question, Refusal
 
 PROMPTS = Path(__file__).parent
 BASE = "base"
@@ -316,6 +316,35 @@ def render_request(
             assert_never(request)
     fields = {**fields, "request_id": request.request_id}
     return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+
+def render_notice(
+    notice: NestedNotice, *, audience_harness: str | None, prompts_dir: Path | None
+) -> str:
+    """One nested event as the single line a tree wait reports it with."""
+    shared = {
+        "task_id": notice.task_id,
+        "parent_thread": notice.parent_thread,
+        "target": notice.target,
+    }
+    match notice.kind:
+        case "approval":
+            return fill(
+                PromptKey.NESTED_APPROVAL,
+                {**shared, "request_id": notice.request_id or ""},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+        case "stall":
+            silent = notice.silent_since if notice.silent_since is not None else time.time()
+            return fill(
+                PromptKey.NESTED_STALL,
+                {**shared, "duration": duration_text(time.time() - silent)},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+        case _:
+            assert_never(notice.kind)
 
 
 def duration_text(seconds: float) -> str:

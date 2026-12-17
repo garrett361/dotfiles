@@ -18,6 +18,7 @@ CallId = NewType("CallId", str)
 
 SendMode = Literal["auto", "queue", "steer", "restart"]
 SendDelivery = Literal["started", "queued", "steered", "restarted"]
+NoticeKind = Literal["approval", "stall"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -45,6 +46,7 @@ ErrorKind = Literal[
     "skill_unavailable",
     "owner_not_found",
     "owner_alive",
+    "tree_owner_required",
     "depth_limit",
     "budget_exceeded",
     "budget_unpriced",
@@ -91,6 +93,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "skill_unavailable": frozenset({"skill", "harness"}),
     "owner_not_found": frozenset(),
     "owner_alive": frozenset({"thread_id"}),
+    "tree_owner_required": frozenset(),
     "depth_limit": frozenset({"depth", "max_depth"}),
     "budget_exceeded": frozenset({"spent", "limit"}),
     "budget_unpriced": frozenset({"model", "limit"}),
@@ -213,6 +216,22 @@ class Approval:
     turn_id: str
     action: str
     detail: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class NestedNotice:
+    """One nested task's approval or stall, as a tree wait reports and receipts it."""
+
+    task_id: TaskId
+    thread_id: ThreadId
+    parent_thread: ThreadId
+    target: str
+    kind: NoticeKind
+    action: str = ""
+    request_id: RequestId | None = None
+    turn_id: str | None = None
+    stall_at: float | None = None
+    silent_since: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

@@ -190,14 +190,23 @@ class Store:
         if initialize:
             self.initialize()
 
-    def orchestrator_scratch(self, owner: Owner) -> Path:
+    def orchestrator_path(self, owner: Owner) -> Path:
+        """The owner's folder path, which may not exist yet."""
         key = hashlib.sha256((owner_key(owner) + ":" + (owner.session or "")).encode()).hexdigest()
-        folder = self.root / "orchestrators" / key
-        scratch = folder / "scratch"
-        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return self.root / "orchestrators" / key
+
+    def orchestrator_folder(self, owner: Owner) -> Path:
+        """The owner's folder, created with its process record; scratch and receipts live in it."""
+        folder = self.orchestrator_path(owner)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder.chmod(0o700)
-        scratch.chmod(0o700)
         write_atomic(folder / "owner.json", proc_adapter().dump_json(owner.proc).decode())
+        return folder
+
+    def orchestrator_scratch(self, owner: Owner) -> Path:
+        scratch = self.orchestrator_folder(owner) / "scratch"
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        scratch.chmod(0o700)
         return scratch
 
     def prune_orchestrator_scratch(self, cutoff: float) -> None:

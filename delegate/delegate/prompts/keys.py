@@ -44,6 +44,8 @@ class PromptKey(StrEnum):
     STRAY_SESSION = "stray_session"
     QUESTION = "question"
     APPROVAL = "approval"
+    NESTED_APPROVAL = "nested_approval"
+    NESTED_STALL = "nested_stall"
     WAKE_ADVICE = "wake_advice"
     WAIT_ADVICE = "wait_advice"
     BACKGROUND_WAIT = "background_wait"
@@ -187,6 +189,8 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
+    PromptKey.NESTED_APPROVAL: frozenset({"task_id", "parent_thread", "target", "request_id"}),
+    PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration"}),
     PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
     PromptKey.BACKGROUND_WAIT: frozenset(),
     PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),
