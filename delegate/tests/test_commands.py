@@ -466,8 +466,6 @@ def test_usage_sums_each_harness_and_model_and_flags_unpriced_turns(world: World
     assert total["output_tokens"] == 1_000_500
     text = orchestrator.dg("usage", json_output=False).stdout
     assert "fake/scripted" in text and "1 unpriced" in text and "notional" in text
-    listing = orchestrator.dg("ls", json_output=False).stdout
-    assert listing.splitlines()[-1].startswith("total")
 
 
 def test_delegate_help_documents_only_the_task_deadline() -> None:

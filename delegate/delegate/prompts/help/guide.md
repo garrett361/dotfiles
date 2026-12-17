@@ -1,6 +1,6 @@
 Delegation guide.
 
-`dg capabilities` lists targets and limits. Verbose output includes notes, config paths and orchestrator_scratch for brief files. `dg models` lists models for ad-hoc launches.
+`dg capabilities` lists targets, limits, delivery and orchestrator_scratch for brief files. Verbose output includes notes and config paths. `dg models` lists models for ad-hoc launches.
 
 `dg start TARGET` starts a worker with the brief from stdin or a file and no parent history. dg stores each brief with its task. Multiple targets start one worker each in a group.
 

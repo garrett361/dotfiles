@@ -84,7 +84,7 @@ Check the config with `dg config check`, and run `dg doctor` before a first dele
 `dg --help` opens with a quickstart. Add `--verbose` for the workflow guide or full command help (`dg <command> --help --verbose`).
 
 ```sh
-dg capabilities                  # targets, permissions, efforts and delegation depth
+dg capabilities                  # targets, limits, delivery and scratch path
 dg models                        # available models (only Codex lists them)
 
 dg start [target ...]            # start workers with a self-contained brief
@@ -102,7 +102,7 @@ dg deny <task_id>                # deny from the user's terminal
 dg cancel [task_id]              # cancel one task, keeping queued follow-ups
 dg close [task_id]               # stop a worker and cancel running and queued tasks
 
-dg ls                            # bounded thread tree and subtree totals
+dg ls                            # bounded thread tree (spills oversized output to a file)
 dg group <name>                  # group digest and structured result fields
 dg usage                         # tokens and real versus notional cost
 dg stats                         # aggregate settled task metrics on this machine

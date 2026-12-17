@@ -115,11 +115,11 @@ def listing(
 
 
 def task_rows(lines: list[str], ids: set[str]) -> list[str]:
-    return [line for line in lines[1:-1] if line.split()[0] in ids]
+    return [line for line in lines[1:] if line.split()[0] in ids]
 
 
 def totals_lines(lines: list[str]) -> list[str]:
-    return [line for line in lines[1:-1] if line.strip().startswith("totals:")]
+    return [line for line in lines[1:] if line.strip().startswith("totals:")]
 
 
 def test_followups_stay_before_child_threads_and_keep_their_order(
@@ -136,7 +136,6 @@ def test_followups_stay_before_child_threads_and_keep_their_order(
     result = listing(world, monkeypatch, by=by)
     lines = result.text.splitlines()
     assert lines[0].split() == list(COMPACT_COLUMNS)
-    assert lines[-1].startswith("total")
     rows = task_rows(lines, {first.id, follow.id, child_task.id})
     assert [line.split()[0] for line in rows] == [follow.id, first.id, child_task.id]
     assert rows[0].startswith(follow.id) and rows[1].startswith(first.id)
@@ -212,7 +211,7 @@ def test_a_thread_whose_parent_is_not_listed_becomes_a_root(
     newer = thread(store, by, NOW - 200)
     newer_task = add(store, newer, NOW - 100, "completed", tokens=(3, 4), finished_at=NOW - 50)
 
-    result = listing(world, monkeypatch, "--all")
+    result = listing(world, monkeypatch, "--all", "--limit", "4")
     lines = result.text.splitlines()
     rows = task_rows(lines, {child_task.id, newer_task.id})
     assert [line.split()[0] for line in rows] == [newer_task.id, child_task.id]
@@ -237,7 +236,7 @@ def test_a_parent_cycle_breaks_at_its_newest_member_and_lists_every_task_once(
     )
     other_task = add(store, other, NOW - 190, "completed", tokens=(4, 4), finished_at=NOW - 180)
 
-    result = listing(world, monkeypatch, "--all")
+    result = listing(world, monkeypatch, "--all", "--limit", "4")
     lines = result.text.splitlines()
     ids = {older_task.id, newer_task.id, descendant_task.id, other_task.id}
     rows = task_rows(lines, ids)
@@ -255,8 +254,6 @@ def test_a_parent_cycle_breaks_at_its_newest_member_and_lists_every_task_once(
         "  totals: 8 tokens, 0 unsettled, latest 4m",
         "totals: 12 tokens, 0 unsettled, latest 4m",
     ]
-    assert result.envelope["total"]["tasks"] == 4
-    assert lines[-1].startswith("total")
 
 
 def test_a_task_missing_an_ancestor_record_is_unreadable_and_skipped(
@@ -271,14 +268,12 @@ def test_a_task_missing_an_ancestor_record_is_unreadable_and_skipped(
     absent = store.new_thread_id()
     store.save(replace(orphan, owner=replace(orphan.owner, parent_thread=absent)))
 
-    result = listing(world, monkeypatch, "--all")
+    result = listing(world, monkeypatch, "--all", "--limit", "4")
     lines = result.text.splitlines()
     assert result.envelope["unreadable"] == [orphan_task.id]
     assert orphan_task.id not in {line.split()[0] for line in lines}
     assert [line.split()[0] for line in task_rows(lines, {visible_task.id})] == [visible_task.id]
     assert totals_lines(lines) == []
-    assert result.envelope["total"]["tasks"] == 1
-    assert lines[-1].startswith("total")
 
 
 def test_all_roots_follow_thread_creation_and_children_follow_start_order(
@@ -298,7 +293,7 @@ def test_all_roots_follow_thread_creation_and_children_follow_start_order(
     late_task = add(store, late_child, NOW - 250, "completed", tokens=(2, 2), finished_at=NOW - 200)
     other_task = add(store, other, NOW - 300, "completed", tokens=(3, 3), finished_at=NOW - 250)
 
-    result = listing(world, monkeypatch, "--all")
+    result = listing(world, monkeypatch, "--all", "--limit", "4")
     lines = result.text.splitlines()
     ids = {top_task.id, early_task.id, late_task.id, other_task.id}
     rows = task_rows(lines, ids)
@@ -428,9 +423,8 @@ def test_pending_listing_keeps_the_flat_table(
     result = listing(world, monkeypatch, "--pending", by=by)
     lines = result.text.splitlines()
     assert lines[0].split() == list(COMPACT_COLUMNS)
-    assert lines[-1].startswith("total")
     assert totals_lines(lines) == []
-    assert [line.split()[0] for line in lines[1:-1]] == [active.id]
+    assert [line.split()[0] for line in lines[1:]] == [active.id]
     assert [row["task_id"] for row in result.envelope["tasks"]] == [active.id]
     assert done.id not in result.text
 

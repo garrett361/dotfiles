@@ -402,12 +402,14 @@ def format_table(rows: Sequence[Sequence[str]]) -> list[str]:
     ]
 
 
-def omission_lines(omitted_history: int, overflow_actionable: int) -> list[str]:
+def omission_lines(
+    omitted_history: int, overflow_actionable: int, *, hint: str = "--verbose"
+) -> list[str]:
     lines: list[str] = []
     if overflow_actionable:
-        lines.append(f"+{overflow_actionable} actionable (dg ls --verbose)")
+        lines.append(f"+{overflow_actionable} actionable ({hint})")
     if omitted_history:
-        lines.append(f"+{omitted_history} omitted (dg ls --verbose)")
+        lines.append(f"+{omitted_history} omitted ({hint})")
     return lines
 
 
