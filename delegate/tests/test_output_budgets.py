@@ -377,3 +377,61 @@ def test_captured_mcp_budgets(world: World) -> None:
             assert invalid.is_error
 
     asyncio.run(scenario())
+
+
+def test_ls_and_status_expose_permissions_plan_and_pinned_permissions(world: World) -> None:
+    owner = world.orchestrator()
+    task_id = owner.delegate("@say ok")
+    world.settled(task_id)
+
+    row = owner.dg("ls", "--verbose").json["tasks"][0]
+    assert (row["permissions"], row["plan"], row["pinned_permissions"]) == (
+        "full-access",
+        False,
+        None,
+    )
+    assert not ({"runtime_mode", "interaction_mode", "pinned_mode"} & set(row))
+
+    narrowed = owner.dg("ls", "--fields", "permissions,plan,pinned_permissions")
+    assert narrowed.code == 0
+    assert narrowed.json["tasks"][0] == {
+        "permissions": "full-access",
+        "plan": False,
+        "pinned_permissions": None,
+    }
+    retired = owner.dg("ls", "--fields", "runtime_mode")
+    assert retired.code == 2
+
+    status = owner.dg("status", task_id).json
+    assert status["pinned_permissions"] is None
+    assert "pinned_mode" not in status
+
+
+def test_early_return_metrics_use_configured_dir_and_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.cli import main
+    from delegate.stats import read_output
+
+    fresh_state = tmp_path / "fresh-state"
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    metrics_root = tmp_path / "custom-metrics"
+    (cfg_dir / "config.toml").write_text(f'metrics_dir = "{metrics_root}"\n', encoding="utf-8")
+
+    monkeypatch.setenv("DG_STATE_DIR", str(fresh_state))
+    monkeypatch.setenv("DG_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.delenv("DG_METRICS_DIR", raising=False)
+    monkeypatch.setenv("DG_FAKE", "1")
+    monkeypatch.setenv("DG_FAKE_SESSION", "sess-early")
+
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert main(["delegate", "--mode", "auto"]) == 2
+    assert main(["config", "check"]) == 0
+
+    rows = list(read_output(metrics_root))
+    assert [row["command"] for row in rows] == ["help", "delegate", "config"]
+    assert all(row["session"] == "sess-early" for row in rows)
+    assert not (fresh_state / "tasks").exists()
+    assert not (fresh_state / "threads").exists()

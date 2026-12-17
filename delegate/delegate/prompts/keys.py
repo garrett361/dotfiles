@@ -303,7 +303,6 @@ def template_fields() -> dict[str, frozenset[str]]:
         found[error_template(kind)] = fields
         found[next_template(kind)] = fields
     found[next_template("running_limit", wake=True)] = ERROR_FIELDS["running_limit"]
-    found["errors/mode_refused.interaction"] = ERROR_FIELDS["mode_refused"]
     found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
     found |= {help_template(command): frozenset() for command in COMMANDS}
     found |= {f"migration/{key}": frozenset() for key in get_args(Migration)}

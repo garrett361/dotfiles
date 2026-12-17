@@ -67,7 +67,8 @@ def test_a_long_runtime_dir_is_refused_before_any_side_effect(
     assert "DG_RUNTIME_DIR" in error["message"]
     assert world.env["DG_RUNTIME_DIR"] in error["message"]
     assert "/tmp" in error["next"]
-    assert not Path(world.env["DG_STATE_DIR"]).exists()
+    assert not (Path(world.env["DG_STATE_DIR"]) / "tasks").exists()
+    assert not (Path(world.env["DG_STATE_DIR"]) / "threads").exists()
     assert snapshot(world) == before
 
 

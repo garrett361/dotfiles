@@ -1074,7 +1074,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "ok": True,
         "task": record,
         "target": thread.target.name,
-        "pinned_mode": thread.target.permissions,
+        "pinned_permissions": thread.target.permissions,
         "pending": [request_json(request) for request in task.pending],
         "waiting_inputs": list(waiting_inputs(ctx, task)),
         "rejected": ctx.store.rejected(task.id),
@@ -1499,9 +1499,9 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "target",
         "harness",
         "model",
-        "runtime_mode",
-        "interaction_mode",
-        "pinned_mode",
+        "permissions",
+        "plan",
+        "pinned_permissions",
         "status",
         "waiting_inputs",
         "unsuccessful_inputs",
@@ -1580,9 +1580,9 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "target": thread.target.name,
             "harness": thread.target.harness,
             "model": thread.target.model,
-            "runtime_mode": thread.runtime_mode,
-            "interaction_mode": thread.interaction_mode,
-            "pinned_mode": thread.target.permissions,
+            "permissions": thread.runtime_mode,
+            "plan": thread.interaction_mode == "plan",
+            "pinned_permissions": thread.target.permissions,
             "status": task.status,
             "waiting_inputs": list(waiting_inputs(ctx, task)),
             "unsuccessful_inputs": list(task.unsuccessful_inputs),
@@ -2503,6 +2503,68 @@ def canonical_cli_command(args_list: Sequence[str]) -> str:
     return found or "unknown"
 
 
+def config_dir_flag(args_list: list[str]) -> Path | None:
+    for index, arg in enumerate(args_list):
+        if arg == "--":
+            break
+        if arg == "--config-dir" and index + 1 < len(args_list):
+            return Path(args_list[index + 1])
+        if arg.startswith("--config-dir="):
+            return Path(arg.partition("=")[2])
+    return None
+
+
+def early_metrics_root(args_list: list[str], environ: Mapping[str, str]) -> Path:
+    import tomllib
+
+    from delegate.config import CONFIG_FILE, LOCAL_CONFIG_FILE, config_dir, expand_tree
+    from delegate.store import state_dir
+
+    configured = environ.get("DG_METRICS_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    flag = config_dir_flag(args_list)
+    folder = flag.expanduser() if flag is not None else config_dir(environ)
+    raw: str | None = None
+    for filename in (CONFIG_FILE, LOCAL_CONFIG_FILE):
+        try:
+            data = tomllib.loads((folder / filename).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            continue
+        value = data.get("metrics_dir")
+        if isinstance(value, str) and value:
+            raw = value
+    if raw is not None:
+        issues: list[ConfigIssue] = []
+        expanded = expand_tree(raw, ("metrics_dir",), environ, issues)
+        if not issues and isinstance(expanded, str) and expanded:
+            return Path(expanded).expanduser()
+    return state_dir(environ) / "metrics"
+
+
+def early_owner_session(
+    environ: Mapping[str, str], *, is_help: bool
+) -> tuple[str | None, str | None]:
+    from delegate import registry
+
+    harnesses = registry.harnesses(environ)
+    if not is_help:
+        from delegate.owner import find_owner as find
+        from delegate.store import Store, UnsupportedVersion, state_dir
+
+        try:
+            found = find(harnesses, Store(state_dir(environ), initialize=False), environ)
+        except (UnsupportedVersion, OSError):
+            found = None
+        if found is not None and not isinstance(found, Refusal):
+            return found.harness, found.session
+    for name, harness in harnesses.items():
+        variable = harness.orchestrator.session_env
+        if variable and (session := environ.get(variable)):
+            return name, session
+    return None, None
+
+
 def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     if args_list[:1] == [SUPERVISE]:
@@ -2510,42 +2572,33 @@ def main(argv: list[str] | None = None) -> int:
     out_stream = CountingStream(sys.stdout)
     err_stream = CountingStream(sys.stderr)
     meta: dict[str, object] = {}
-    code = EXIT_USAGE
     try:
         with (
             contextlib.redirect_stdout(out_stream),
             contextlib.redirect_stderr(err_stream),
         ):
-            code = dispatch(args_list, metrics_meta=meta)
-            return code
+            return dispatch(args_list, metrics_meta=meta)
     finally:
         from delegate.metrics import record_output
-        from delegate.store import state_dir
 
         command = canonical_cli_command(args_list)
-
-        default_metrics = state_dir() / "metrics"
-        configured = os.environ.get("DG_METRICS_DIR")
         root = cast("Path | None", meta.get("root"))
         if root is None:
-            root = Path(configured).expanduser() if configured else default_metrics
-        if (
-            code == EXIT_OK
-            or command.endswith("help")
-            or configured
-            or root != default_metrics
-            or root.parent.exists()
-        ):
-            record_output(
-                root,
-                surface="cli",
-                kind="call",
-                command=command,
-                chars=out_stream.chars + err_stream.chars,
-                owner=cast("str | None", meta.get("owner")),
-                session=cast("str | None", meta.get("session")),
-                task_id=os.environ.get("DG_TASK_ID") or None,
-            )
+            root = early_metrics_root(args_list, os.environ)
+        owner = cast("str | None", meta.get("owner"))
+        session = cast("str | None", meta.get("session"))
+        if owner is None and session is None:
+            owner, session = early_owner_session(os.environ, is_help=command.endswith("help"))
+        record_output(
+            root,
+            surface="cli",
+            kind="call",
+            command=command,
+            chars=out_stream.chars + err_stream.chars,
+            owner=owner,
+            session=session,
+            task_id=os.environ.get("DG_TASK_ID") or None,
+        )
 
 
 def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace) -> Outcome:
@@ -2652,7 +2705,8 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             if verb == "delegate" and flag == "--permissions" and value == "inherit":
                 key = "inherit"
             if key is not None:
-                raise BadArguments(render_migration(key))
+                refusal = Refusal(kind="bad_arguments", fields={"detail": render_migration(key)})
+                return emit(error_outcome(refusal, None, f"dg {verb} --help"), as_json)
         args = build_parser(verbose_help="--verbose" in args_list).parse_args(args_list)
         if args.command == "delegate" and args.deadline is not None and args.deadline <= 0:
             raise BadArguments(str(args.deadline))
