@@ -141,7 +141,9 @@ def steer_after_tool(world: World, orchestrator: Orchestrator, task_id: str) -> 
     deadline = time.monotonic() + TURN_S
     while time.monotonic() < deadline:
         if events.read_text().count('"ToolCall"') > seen:
-            return orchestrator.dg("send", task_id, "--mode", "steer", input="End with STEERED.")
+            return orchestrator.dg(
+                "send", task_id, "--delivery", "steer", input="End with STEERED."
+            )
         time.sleep(0.2)
     return None
 

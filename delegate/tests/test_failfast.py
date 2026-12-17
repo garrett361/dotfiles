@@ -204,16 +204,13 @@ MCP_INPUTS = [
     ("delegate_task", {"task": "unused", "target": "fake", "model": "scripted"}),
     ("delegate_task", {"task": "unused", "target": "fake", "deadlineMs": 0}),
     ("wait", {"timeoutMs": 0}),
+    ("wait", {"timeoutMs": 45001}),
     ("wait", {"fields": [""]}),
     ("wait", {"group": "g", "taskIds": ["ffff"]}),
     ("delegate_task", {"task": " "}),
     ("delegate_task", {"task": "unused", "target": "missing"}),
-    ("delegate_task", {"task": "unused", "mode": "bad"}),
-    ("delegate_task", {"task": "unused", "runtimeMode": "bad"}),
-    ("delegate_task", {"task": "unused", "interactionMode": "bad"}),
+    ("delegate_task", {"task": "unused", "permissions": "bad"}),
     ("delegate_task", {"task": "unused", "maxDepth": 0}),
-    ("delegate_task", {"task": "unused", "timeoutMs": -1}),
-    ("delegate_task", {"task": "unused", "taskTimeoutMs": 0}),
     ("delegate_task", {"task": "unused", "clientRequestId": ""}),
     ("delegate_task", {"task": "unused", "outputSchema": {"type": "bad"}}),
     ("delegate_task", {"task": "unused", "cwd": "/nonexistent-example"}),
@@ -223,7 +220,7 @@ MCP_INPUTS = [
     ("task_status", {"taskId": "../bad"}),
     ("task_cancel", {"taskId": "../bad"}),
     ("thread_send", {"taskId": "ffff", "message": " "}),
-    ("thread_send", {"taskId": "ffff", "message": "unused", "mode": "bad"}),
+    ("thread_send", {"taskId": "ffff", "message": "unused", "delivery": "bad"}),
     ("wait", {"taskIds": ["ffff"]}),
     ("wait", {"timeoutMs": -1}),
     ("answer", {"taskId": "ffff"}),
@@ -555,7 +552,7 @@ def test_unknown_names_list_choices(
         ("delegate_task", {"task": "unused", "target": "fake", "harness": "missing"}),
         ("delegate_task", {"task": "unused", "target": "fake", "model": "missing"}),
         ("delegate_task", {"task": "unused", "target": "fake", "skills": [1]}),
-        ("wait", {"any": "bad"}),
+        ("wait", {"all": "bad"}),
         ("wait", {"taskIds": [1]}),
         ("answer", {"taskId": "ffff", "option": 1}),
         ("answer", {"taskId": "ffff", "text": "unused", "requestId": 1}),
@@ -584,8 +581,6 @@ def test_mcp_remaining_invalid_arguments_are_read_only(world: World, tool: str, 
     [
         ("capabilities", "--json=bad"),
         ("delegate", "fake", "--plan=bad"),
-        ("delegate", "fake", "--wait=bad"),
-        ("wait", "--any=bad"),
         ("wait", "--all=bad"),
         ("ls", "--all=bad"),
         ("ls", "--pending=bad"),
@@ -684,89 +679,6 @@ def test_invalid_route_kind_lists_choices(world: World) -> None:
     assert all(value in message for value in ("unknown", "direct", "gemini-translator"))
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
-
-
-@pytest.mark.parametrize(
-    "args,hint",
-    [
-        (("delegate", "fake", "--permissions", "auto", "--mode=auto"), "--permissions"),
-        (("delegate", "fake", "--wait"), "dg wait"),
-        (("delegate", "fake", "--role", "review"), "in the brief"),
-        (("delegate", "fake", "--timeout=1"), "--deadline"),
-        (("send", "ffff", "--mode", "queue"), "--delivery"),
-        (("send", "ffff", "--delivery=auto"), "queue"),
-        (("send", "ffff", "--delivery", "restart"), "cancel"),
-        (("wait", "--any", "--all"), "Omit --any"),
-    ],
-)
-def test_retired_flags_precede_file_reads(
-    world: World,
-    args: tuple[str, ...],
-    hint: str,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    if args[0] != "wait":
-        args += ("--brief-file", "missing")
-    before = snapshot(world)
-    code, result = local_cli(world, args, monkeypatch, capsys)
-    assert code == 2
-    assert hint in result["error"]["message"]
-    assert result["error"]["next"] == f"dg {args[0]} --help"
-    assert snapshot(world) == before
-
-
-@pytest.mark.parametrize(
-    "tool,args,hint",
-    [
-        ("delegate_task", {"mode": "wait"}, "call wait"),
-        ("delegate_task", {"role": "review"}, "in the brief"),
-        ("delegate_task", {"runtimeMode": "auto", "permissions": "auto"}, "permissions"),
-        ("delegate_task", {"interactionMode": "plan"}, "boolean plan"),
-        ("delegate_task", {"taskTimeoutMs": 1}, "deadlineMs"),
-        ("delegate_task", {"timeoutMs": 1}, "wait"),
-        ("delegate_task", {"permissions": "inherit"}, "Omit permissions"),
-        ("thread_send", {"mode": "queue"}, "delivery"),
-        ("thread_send", {"delivery": "restart"}, "cancel"),
-        ("thread_send", {"delivery": "auto"}, "queue"),
-        ("wait", {"any": False, "all": True}, "inverse boolean all"),
-        ("wait", {"timeoutMs": 45001}, "45000"),
-    ],
-)
-def test_tool_migrations_precede_required_arguments(
-    world: World, tool: str, args: dict, hint: str
-) -> None:
-    from test_mcp import memory_client, text
-
-    connection = memory_client(world)
-
-    async def scenario() -> None:
-        async with connection as client:
-            before = snapshot(world)
-            result = await client.call_tool(tool, args)
-            body = text(result)
-            assert result.is_error and hint in body
-            if hint != "45000":
-                assert f"next: {tool}" in body
-            assert snapshot(world) == before
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize(
-    ("argv", "expected_next"),
-    [
-        (["delegate", "--mode", "auto", "--json"], "dg delegate --help"),
-        (["send", "t1", "--mode", "auto", "--json"], "dg send --help"),
-        (["wait", "--any", "--json"], "dg wait --help"),
-    ],
-)
-def test_cli_migration_refusals_point_to_command_help(
-    world: World, argv: list[str], expected_next: str
-) -> None:
-    ran = world.orchestrator().dg(*argv)
-    assert ran.code == 2
-    assert ran.json["error"]["next"] == expected_next
 
 
 def test_send_help_explains_busy_thread_queueing(world: World) -> None:

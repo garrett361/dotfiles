@@ -8,8 +8,6 @@ from pathlib import Path
 from statistics import median
 from typing import Any, TypedDict
 
-from delegate.state_version import METRICS_VERSION, UnsupportedVersion
-
 GROUP_KEYS = ("harness", "model", "effort", "target", "outcome")
 COUNTERS = (
     "turns",
@@ -27,19 +25,9 @@ class InvalidMetrics(ValueError):
     pass
 
 
-def validate_version(row: object) -> dict[str, Any]:
+def validate(row: object) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise ValueError("record")
-    version = row.get("v")
-    if type(version) is not int or version < 1:
-        raise ValueError("v")
-    if version > METRICS_VERSION:
-        raise UnsupportedVersion(version, field="metrics.v", supported=METRICS_VERSION)
-    return row
-
-
-def validate(row: object) -> dict[str, Any]:
-    row = validate_version(row)
     for key in GROUP_KEYS:
         value = row.get(key)
         allowed = (str, int) if key == "effort" else (str,)
@@ -182,7 +170,8 @@ class OutputSummary(TypedDict):
 
 
 def validate_output(row: object) -> dict[str, Any]:
-    row = validate_version(row)
+    if not isinstance(row, dict):
+        raise ValueError("record")
     if row.get("surface") not in OUTPUT_SURFACES:
         raise ValueError("surface")
     if row.get("kind") not in OUTPUT_KINDS:
@@ -337,4 +326,4 @@ def export_metrics(root: Path, since: datetime | None = None) -> dict[str, Any]:
             output_groups.items(), key=lambda item: repr(item[0])
         )
     ]
-    return {"v": 1, "tasks": tasks_out, "output": output_out}
+    return {"tasks": tasks_out, "output": output_out}

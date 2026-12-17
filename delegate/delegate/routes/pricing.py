@@ -12,7 +12,6 @@ from pathlib import Path
 
 from delegate.config import RouteConfig
 from delegate.routes.base import write_atomic
-from delegate.state_version import UnsupportedVersion, unversioned, versioned
 from delegate.usage import PER_TOKENS, Price, load_prices, parse_prices
 
 CACHE_SECONDS = 300
@@ -86,10 +85,9 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
     path = folder / f"{digest}.json"
     try:
         if time.time() - path.stat().st_mtime < CACHE_SECONDS:
-            raw = path.read_text()
-            record = unversioned(raw)
+            record = json.loads(path.read_text())
             return parse_prices(record["prices"])
-    except (OSError, ValueError, TypeError, KeyError, UnsupportedVersion):
+    except (OSError, ValueError, TypeError, KeyError):
         pass
     request = urllib.request.Request(url, headers=headers)
     try:
@@ -100,6 +98,6 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_atomic(
         path,
-        versioned(json.dumps({"prices": {name: asdict(price) for name, price in prices.items()}})),
+        json.dumps({"prices": {name: asdict(price) for name, price in prices.items()}}),
     )
     return prices

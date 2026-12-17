@@ -30,7 +30,6 @@ from typing_extensions import override
 from delegate.config import RouteConfig, Target, load_config, resolve_secret
 from delegate.routes.base import Route, RouteBusy, RouteDown, RouteEnv, RouteProcess, write_atomic
 from delegate.routes.pricing import route_prices
-from delegate.state_version import unversioned, versioned
 from delegate.usage import Price
 
 if TYPE_CHECKING:
@@ -728,7 +727,7 @@ class GeminiTranslatorRoute(Route):
         from pydantic import TypeAdapter
 
         try:
-            return TypeAdapter(Record).validate_python(unversioned(self.record_path.read_text()))
+            return TypeAdapter(Record).validate_json(self.record_path.read_bytes())
         except (OSError, ValueError):
             return None
 
@@ -810,7 +809,7 @@ class GeminiTranslatorRoute(Route):
                 and health.get("route") == self.name
             ):
                 record = Record(pid=process.pid, port=port, fingerprint=fingerprint(self.config))
-                write_atomic(self.record_path, versioned(json.dumps(asdict(record))))
+                write_atomic(self.record_path, json.dumps(asdict(record)))
                 return RouteProcess(pid=process.pid, port=port)
             time.sleep(POLL_S)
         if process.poll() is None:

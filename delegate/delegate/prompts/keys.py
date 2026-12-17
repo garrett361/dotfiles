@@ -117,30 +117,6 @@ Command = Literal[
 ]
 COMMANDS: tuple[Command, ...] = get_args(Command)
 
-Migration = Literal[
-    "role",
-    "delegate_mode",
-    "delegate_wait",
-    "delegate_timeout",
-    "send_mode",
-    "wait_any",
-    "runtimeMode",
-    "interactionMode",
-    "launch_mode",
-    "taskTimeoutMs",
-    "timeoutMs",
-    "thread_send_mode",
-    "any",
-    "auto",
-    "restart",
-    "inherit",
-    "mode",
-    "ignore_mode_ceiling",
-    "mode_limit",
-    "max_mode",
-    "default_runtime_mode",
-]
-
 Tool = Literal[
     "delegate_task",
     "task_status",
@@ -319,7 +295,6 @@ def template_fields() -> dict[str, frozenset[str]]:
     found[next_template("running_limit", wake=True)] = ERROR_FIELDS["running_limit"]
     found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
     found |= {help_template(command): frozenset() for command in COMMANDS}
-    found |= {f"migration/{key}": frozenset() for key in get_args(Migration)}
     found |= {tool_template(tool): frozenset() for tool in get_args(Tool)}
     found |= {tool_error_template(kind): ERROR_FIELDS[kind] for kind in TOOL_ERROR_KINDS}
     return found

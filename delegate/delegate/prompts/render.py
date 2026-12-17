@@ -8,14 +8,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import assert_never, get_args
+from typing import assert_never
 
 from delegate.config import ConfigIssue
 from delegate.model import TERMINAL, Task
 from delegate.prompts.keys import (
     TOOL_ERROR_KINDS,
     Command,
-    Migration,
     PromptKey,
     Tool,
     error_template,
@@ -131,38 +130,16 @@ def render_error(
     return ErrorText(message=message, next=next_command)
 
 
-MIGRATIONS: tuple[Migration, ...] = get_args(Migration)
-
-
-def migration_key(text: str) -> Migration | None:
-    for key in MIGRATIONS:
-        if key == text:
-            return key
-    return None
-
-
 def render_issue(
     issue: ConfigIssue, *, audience_harness: str | None, prompts_dir: Path | None
 ) -> str:
-    key = migration_key(issue.detail) if issue.kind == "invalid_value" else None
-    detail = (
-        render_migration(key, audience_harness=audience_harness, prompts_dir=prompts_dir)
-        if key is not None
-        else issue.detail
-    )
-    fields = {"where": issue.where, "detail": detail}
+    fields = {"where": issue.where, "detail": issue.detail}
     return fill(
         issue_template(issue.kind),
         fields,
         audience_harness=audience_harness,
         prompts_dir=prompts_dir,
     )
-
-
-def render_migration(
-    key: Migration, *, audience_harness: str | None = None, prompts_dir: Path | None = None
-) -> str:
-    return fill(f"migration/{key}", {}, audience_harness=audience_harness, prompts_dir=prompts_dir)
 
 
 def render_guide() -> str:
@@ -190,7 +167,6 @@ def render_tool_error(
     audience_harness: str | None,
     prompts_dir: Path | None,
     wake: bool = False,
-    next_tool: str | None = None,
 ) -> str:
     """A refusal as an MCP tool's error, worded for tools where the command wording differs."""
     kind = refusal.kind
@@ -199,9 +175,7 @@ def render_tool_error(
     fields = {
         "kind": kind,
         "message": message,
-        "next": next_tool
-        if next_tool is not None
-        else "end your turn; completion wakes this session"
+        "next": "end your turn; completion wakes this session"
         if kind == "running_limit" and wake
         else "wait"
         if kind == "running_limit"

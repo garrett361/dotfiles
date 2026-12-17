@@ -17,13 +17,12 @@ from typing import TYPE_CHECKING, Literal, NoReturn, TextIO, TypeVar, assert_nev
 
 from typing_extensions import override
 
-from delegate.prompts.keys import SETTINGS_OPTION, Command, Migration, PromptKey
+from delegate.prompts.keys import SETTINGS_OPTION, Command, PromptKey
 from delegate.prompts.render import (
     render,
     render_error,
     render_guide,
     render_help,
-    render_migration,
     render_notice,
     render_quickstart,
     sender_note_pattern,
@@ -1657,7 +1656,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             if owner_key(thread.owner) == owner_key(caller)
             and (task.status not in TERMINAL or task.pending or task.delivery == "pending")
         ]
-    total, _ = usage(ctx.store, owner, members, config=ctx.config)
+    total, _ = usage(ctx.store, owner, members)
     owner_dead = dead_owners(entries)
     selection = select_entries(
         entries,
@@ -2035,7 +2034,7 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             and found.session == root.session
         )
         owner = None
-    total, buckets = usage(ctx.store, owner, members, config=ctx.config)
+    total, buckets = usage(ctx.store, owner, members)
     dg_output = output_summary(
         ctx.config,
         ctx.store,
@@ -2799,11 +2798,11 @@ def early_owner_session(
     harnesses = registry.harnesses(environ)
     if not is_help:
         from delegate.owner import find_owner as find
-        from delegate.store import Store, UnsupportedVersion, state_dir
+        from delegate.store import Store, state_dir
 
         try:
             found = find(harnesses, Store(state_dir(environ), initialize=False), environ)
-        except (UnsupportedVersion, OSError):
+        except OSError:
             found = None
         if found is not None and not isinstance(found, Refusal):
             return found.harness, found.session
@@ -2956,8 +2955,6 @@ def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace
 
 
 def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = None) -> int:
-    from delegate.store import UnsupportedVersion
-
     for index in range(len(args_list) - 2, -1, -1):
         value = args_list[index + 1]
         if args_list[index] == "--messages" and value.startswith("-") and value[1:2].isdigit():
@@ -2966,35 +2963,6 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
     try:
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
-        command = 0
-        while command < len(args_list) and args_list[command].partition("=")[0] in (
-            "--config-dir",
-            "--verbose",
-        ):
-            command += 2 if args_list[command] == "--config-dir" else 1
-        retired: dict[tuple[str, str], Migration] = {
-            ("delegate", "--mode"): "delegate_mode",
-            ("delegate", "--role"): "role",
-            ("delegate", "--wait"): "delegate_wait",
-            ("delegate", "--timeout"): "delegate_timeout",
-            ("send", "--mode"): "send_mode",
-            ("wait", "--any"): "wait_any",
-        }
-        for index in range(command + 1, len(args_list)):
-            flag, equals, value = args_list[index].partition("=")
-            if flag == "--":
-                break
-            verb = args_list[command]
-            key = retired.get((verb, flag))
-            if not equals and index + 1 < len(args_list):
-                value = args_list[index + 1]
-            if verb == "send" and flag in ("--mode", "--delivery") and value in ("auto", "restart"):
-                key = "auto" if value == "auto" else "restart"
-            if verb == "delegate" and flag == "--permissions" and value == "inherit":
-                key = "inherit"
-            if key is not None:
-                refusal = Refusal(kind="bad_arguments", fields={"detail": render_migration(key)})
-                return emit(error_outcome(refusal, None, f"dg {verb} --help"), as_json)
         args = build_parser(verbose_help="--verbose" in args_list).parse_args(args_list)
         if args.command == "delegate" and args.deadline is not None and args.deadline <= 0:
             raise BadArguments(str(args.deadline))
@@ -3043,9 +3011,6 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
                 metrics_meta["owner"] = caller.harness
                 metrics_meta["session"] = caller.session
         result = COMMANDS[args.command](args, ctx)
-    except UnsupportedVersion as error:
-        refusal = Refusal(kind="state_version", fields={"detail": str(error)})
-        return emit(error_outcome(refusal, None, None), as_json)
     except BadArguments as error:
         refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
         return emit(error_outcome(refusal, None, None), as_json)
