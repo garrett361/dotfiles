@@ -1,1 +1,0 @@
-{time} approval {action} {detail}

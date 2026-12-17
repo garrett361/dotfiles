@@ -1,1 +1,0 @@
-Answer a worker's pending question by `taskId`, with `text` or `option`, one of its choices; `requestId` names the question when several are open. Answer only when the answer follows from the task or the user's instructions; otherwise ask the user. Never guess an answer. This cannot approve a permission request.

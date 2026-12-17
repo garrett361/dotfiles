@@ -45,12 +45,14 @@ def placeholders(text: str) -> set[str]:
     return {name for _, name, _, _ in string.Formatter().parse(text) if name is not None}
 
 
-def test_every_base_template_file_is_declared_and_every_declared_template_has_one() -> None:
+def test_each_declared_template_has_exactly_one_base_definition() -> None:
     on_disk = {
         path.relative_to(PROMPTS / "base").with_suffix("").as_posix()
         for path in (PROMPTS / "base").rglob("*.md")
     }
-    assert on_disk == set(TEMPLATES)
+    catalog = render_module.catalog().keys()
+    assert on_disk.isdisjoint(catalog)
+    assert on_disk | catalog == set(TEMPLATES)
 
 
 def test_every_error_kind_and_prompt_key_has_declared_fields() -> None:
@@ -61,8 +63,7 @@ def test_every_error_kind_and_prompt_key_has_declared_fields() -> None:
 @pytest.mark.parametrize("name", sorted(TEMPLATES))
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_every_template_renders_for_every_harness(name: str, audience: str | None) -> None:
-    path = render_module.find(name, audience, None)
-    used = placeholders(path.read_text())
+    used = placeholders(render_module.find(name, audience, None))
     assert used <= TEMPLATES[name]
     samples = {field: f"<{field}>" for field in TEMPLATES[name]}
     text = render_module.fill(name, samples, audience_harness=audience, prompts_dir=None)

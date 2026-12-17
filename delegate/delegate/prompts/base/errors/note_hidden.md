@@ -1,1 +1,0 @@
-This shell runs under the dg supervisor of thread {thread_id}, but this state folder has no record of that thread, so dg note cannot identify its task. Run it from the worker's own shell without changing DG_ variables.

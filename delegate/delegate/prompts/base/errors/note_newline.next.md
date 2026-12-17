@@ -1,1 +1,0 @@
-dg note TEXT

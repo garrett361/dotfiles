@@ -1,1 +1,0 @@
-This delegation tree ran {model} turns that have no known price, so its spend cannot be held to its {limit} USD limit (limits.max_cost_usd), and no new delegation starts. Add a price for {model} to the route's price source.

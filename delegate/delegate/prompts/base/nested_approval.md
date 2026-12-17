@@ -1,1 +1,0 @@
-Nested task {task_id} under thread {parent_thread} ({target}) needs approval. Ask the user to run dg approve {task_id} --request {request_id} or dg deny {task_id} --request {request_id} in their terminal.{note}

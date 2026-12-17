@@ -1,1 +1,0 @@
-Thread {thread_id} cannot take a follow-up to task {task_id}: continuing it needs a new worker session, because the thread predates the installed dg build or its session has ended, and this worker's harness cannot resume a session without losing the conversation. Nothing was started. Delegate a new task whose brief carries the context it needs.

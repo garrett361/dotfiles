@@ -3,8 +3,10 @@
 import json
 import re
 import time
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import assert_never, get_args
 
@@ -62,7 +64,12 @@ def override_issues(folder: Path | None) -> tuple[ConfigIssue, ...]:
     return tuple(issues)
 
 
-def find(name: str, audience_harness: str | None, prompts_dir: Path | None) -> Path:
+@cache
+def catalog() -> dict[str, str]:
+    return tomllib.loads((PROMPTS / BASE / "catalog.toml").read_text())
+
+
+def find(name: str, audience_harness: str | None, prompts_dir: Path | None) -> str:
     """The first of prompts_dir/<harness>, prompts_dir/base, prompts/<harness>, prompts/base."""
     roots = [root for root in (prompts_dir, PROMPTS) if root is not None]
     folders = [folder for folder in (audience_harness, BASE) if folder is not None]
@@ -70,8 +77,11 @@ def find(name: str, audience_harness: str | None, prompts_dir: Path | None) -> P
         for folder in folders:
             path = root / folder / f"{name}.md"
             if path.is_file():
-                return path
-    raise TemplateError(name)
+                return path.read_text().removesuffix("\n")
+    try:
+        return catalog()[name]
+    except KeyError:
+        raise TemplateError(name) from None
 
 
 def fill(
@@ -84,7 +94,7 @@ def fill(
     declared = template_fields().get(name)
     if declared is None or set(fields) != declared:
         raise TemplateError(name, sorted(fields), sorted(declared or ()))
-    text = find(name, audience_harness, prompts_dir).read_text().removesuffix("\n")
+    text = find(name, audience_harness, prompts_dir)
     return text.format_map({key: str(value) for key, value in fields.items()})
 
 
@@ -229,7 +239,7 @@ def sender_note_pattern(
     *, audience_harness: str | None, prompts_dir: Path | None
 ) -> re.Pattern[str]:
     """The sender-note template as a start-anchored pattern with its values left open."""
-    template = find(PromptKey.SENT_BY, audience_harness, prompts_dir).read_text().removesuffix("\n")
+    template = find(PromptKey.SENT_BY, audience_harness, prompts_dir)
     pattern = re.escape(template)
     for field in ("harness", "session"):
         pattern = pattern.replace(re.escape("{" + field + "}"), ".+")

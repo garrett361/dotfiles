@@ -1,1 +1,0 @@
-{time} follow-up {text}

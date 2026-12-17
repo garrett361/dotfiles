@@ -1,2 +1,0 @@
-{kind}: {message}
-next: {next}

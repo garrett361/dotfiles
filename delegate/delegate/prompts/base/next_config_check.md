@@ -1,1 +1,0 @@
-dg config check
