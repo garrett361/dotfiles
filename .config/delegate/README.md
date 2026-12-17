@@ -29,6 +29,9 @@ dg has no built-in roles: a persona is a way of briefing and launching a worker,
 - Follow-ups and fixes: send them to the same worker's thread, so it keeps its context.
 - Give workers a snapshot or worktree of their own, never a worktree another agent is editing; one writer per branch at any time.
 - Put every instruction in the brief; do not queue extra notes onto a running task.
+- Briefs are self-contained: restate the repository rules, resource limits, done criteria and attribution that apply; the worker inherits none of your context.
+- Answer a worker's question yourself only when the user's instructions settle it; otherwise ask the user. When the right model or effort is unclear, ask, and say when you substituted a value.
+- Verify results against the code before relying on them, and report outcomes briefly with task ids.
 - Check a worker's numbers yourself: reports have claimed results the code did not show.
 - Keep facts that change (allocation ids, commit tips) in one file the briefs point to, not inline in each brief.
 - Briefs to `glm` or `flash` (prime-agent): add "Your final message is your reply; do not message other sessions." prime-agent workers otherwise sometimes try to message the sender or a sibling worker through prime-agent's own tool.
