@@ -260,6 +260,7 @@ class NestedNotice:
     target: str
     kind: NoticeKind
     action: str = ""
+    result_path: str | None = None
     request_id: RequestId | None = None
     turn_id: str | None = None
     note: str | None = None

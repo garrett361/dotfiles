@@ -163,6 +163,7 @@ class NestedNoticeResult(TypedDict):
     parentThreadId: str
     target: str
     kind: NoticeKind
+    resultPath: str | None
     action: str
     requestId: str | None
     turnId: str | None
@@ -328,6 +329,7 @@ class Tools:
             target=notice.target,
             kind=notice.kind,
             action=notice.action,
+            resultPath=notice.result_path,
             requestId=notice.request_id,
             turnId=notice.turn_id,
             note=notice.note,
@@ -846,6 +848,10 @@ def one_line_summary(name: str, data: Mapping[str, Any]) -> str:
             for t in tasks[:5]
         ]
         parts.extend(ids)
+    for notice in data.get("notices", []):
+        parts.append(f"{notice['kind']}={notice['taskId']}")
+        if notice.get("resultPath"):
+            parts.append(f"resultPath={notice['resultPath']}")
     targets = data.get("targets")
     if isinstance(targets, list):
         parts.append(f"targets={len(targets)}")

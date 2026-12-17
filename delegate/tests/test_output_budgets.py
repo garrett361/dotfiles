@@ -521,3 +521,49 @@ def test_early_return_metrics_use_configured_dir_and_session(
     assert all(row["session"] == "sess-early" for row in rows)
     assert not (fresh_state / "tasks").exists()
     assert not (fresh_state / "threads").exists()
+
+
+def test_tree_budget_includes_hidden_usage_and_latest_note(world: World) -> None:
+    from test_ls_tree import NOW, add, owner, thread
+
+    from delegate.types import Note
+
+    store = world.store
+    by = owner(40009)
+    root = thread(store, by, NOW - 500)
+    child = thread(store, replace(by, parent_thread=root.id), NOW - 400, depth=2)
+    active = add(store, root, NOW - 450, "running")
+    store.append_event(root.id, Note(text="working"), active.id)
+    for index in range(40):
+        add(store, child, NOW - 100 + index, "completed", tokens=(2, 1), delivery="read")
+    shell = world.shell()
+    text = shell.dg("ls", json_output=False).stdout
+    assert "note: working" in text and "totals: 120 tokens, 1 unsettled" in text
+    assert "+30 omitted (--verbose)" in text and est_tokens(text) <= 250
+    assert len(shell.dg("ls", "--verbose").json["tasks"]) == 41
+
+
+@pytest.mark.slow
+def test_tree_wait_spills_large_approval_actions(world: World) -> None:
+    from test_mcp import connected
+    from test_wait_tree import delegate_line, waiting_child
+
+    owner = world.orchestrator()
+    action = "x" * 5000
+    direct = owner.delegate(
+        f"@shell {delegate_line('@approve ' + action)}\n@gate", "--max-depth", "2"
+    )
+    child = waiting_child(world, direct)
+    waited = owner.dg("wait", direct, "--tree")
+    assert len(waited.stdout) <= 2000
+    assert Path(waited.json["notices"][0]["result_path"]).read_text() == action
+    assert child.id in waited.json["next"]
+
+    async def scenario() -> str:
+        async with connected(world) as client:
+            result = await client.call_tool("wait", {"taskIds": [direct], "tree": True})
+            assert len(result.model_dump_json(by_alias=True, exclude_none=True)) <= 2400
+            assert child.id in result.content[0].text
+            return result.structured_content["notices"][0]["resultPath"]
+
+    assert Path(asyncio.run(scenario())).read_text() == action

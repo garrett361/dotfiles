@@ -318,14 +318,16 @@ def render_results(
             if task.earlier_report
             else []
         )
-        if pointers and task.id in pointers:
-            parts.append("\n".join([f"{task.id} {label['status']} {pointers[task.id]}", *notice]))
-            continue
         note = (
             delivery_note(task, notes, audience_harness=audience_harness, prompts_dir=prompts_dir)
             if task.status == "failed"
             else []
         )
+        if pointers and task.id in pointers:
+            parts.append(
+                "\n".join([f"{task.id} {label['status']} {pointers[task.id]}", *notice, *note])
+            )
+            continue
         if task.result is not None and fields is None:
             whole = fill(
                 PromptKey.RESULT,
@@ -402,12 +404,13 @@ def render_notice(
         )
     match notice.kind:
         case "approval":
-            return fill(
+            line = fill(
                 PromptKey.NESTED_APPROVAL,
                 {**shared, "request_id": notice.request_id or ""},
                 audience_harness=audience_harness,
                 prompts_dir=prompts_dir,
             )
+            return f"{line} result_path={notice.result_path}" if notice.result_path else line
         case "stall":
             silent = notice.silent_since if notice.silent_since is not None else time.time()
             return fill(

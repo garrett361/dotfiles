@@ -1956,13 +1956,17 @@ def claim_notices(
         if not fresh:
             return ()
         active = []
-        for notice in fresh:
+        for notice in sorted(fresh, key=lambda item: item.kind != "approval"):
             try:
                 task = store.task(notice.task_id)
                 current = task_notices(store, task, store.thread(task.thread_id))
             except (NotFound, Corrupt):
                 continue
             if receipt_key(notice) in {receipt_key(found) for found in current}:
+                pointer = spill_payload(store, task.id, notice.action, None, None, force_spill=True)
+                if pointer:
+                    path, preview = pointer
+                    notice = replace(notice, action=preview, result_path=path)
                 active.append(replace(notice, note=store.latest_note(task)))
         if not active:
             return ()
