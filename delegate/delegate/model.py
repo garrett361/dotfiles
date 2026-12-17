@@ -36,6 +36,7 @@ WatchKind = Literal[
     "followup",
     "question",
     "approval",
+    "note",
     "failed",
 ]
 

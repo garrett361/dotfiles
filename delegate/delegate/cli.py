@@ -24,6 +24,7 @@ from delegate.prompts.render import (
     render_guide,
     render_help,
     render_migration,
+    render_notice,
     render_quickstart,
     sender_note_pattern,
 )
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
     from delegate.model import Owner, Task, Thread, WatchItem
     from delegate.stats import OutputSummary
     from delegate.store import Store
-    from delegate.types import Approval, Question, TaskId
+    from delegate.types import Approval, NestedNotice, Question, TaskId
     from delegate.usage import UsageTotals
 
 PROG = "dg"
@@ -59,6 +60,7 @@ UNSETTLED = ("starting", "running")
 WATCH_SLEEP_S = 0.25
 WATCH_RECENT = 20
 WATCH_CHARS = 160
+NOTE_CHARS = 200
 SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 if not SKILLS.is_dir():
     SKILLS = Path(__file__).parent / "skills" / "delegate"
@@ -242,6 +244,8 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     status.add_argument("task_id")
     status.add_argument("--messages")
     status.add_argument("--fields")
+    note = add("note")
+    note.add_argument("text")
     watch = add("watch")
     watch.add_argument("task_id")
     watch.add_argument("--pane", action="store_true")
@@ -252,6 +256,7 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     wait.add_argument("--timeout", type=task_duration)
     wait.add_argument("--group")
     wait.add_argument("--fields")
+    wait.add_argument("--tree", action="store_true")
     send = add("send")
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path, action="append")
@@ -424,9 +429,9 @@ def read_text(command: str, path: list[Path] | None) -> str | Refusal:
     return text
 
 
-def exit_code(tasks: Sequence[Task], timed_out: bool) -> int:
+def exit_code(tasks: Sequence[Task], timed_out: bool, notices: Sequence[NestedNotice] = ()) -> int:
     statuses = {task.status for task in tasks}
-    if "waiting" in statuses:
+    if "waiting" in statuses or any(notice.kind == "approval" for notice in notices):
         return EXIT_WAITING
     if timed_out:
         return EXIT_TIMEOUT
@@ -448,7 +453,9 @@ def wait_for(ctx: Context, owner: Owner | None, task_ids: Sequence[str]) -> str:
     return wait_command(task_ids, orchestrator_caps(owner, ctx.harnesses), ctx.config)
 
 
-def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
+def follow(
+    ctx: Context, owner: Owner | None, tasks: Sequence[Task], notices: Sequence[NestedNotice] = ()
+) -> str:
     """The next command after reading tasks: answer, wait, or retry a rejected result."""
     from delegate.types import Question
 
@@ -459,6 +466,9 @@ def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
                     ctx, PromptKey.NEXT_ANSWER, task_id=task.id, request_id=request.request_id
                 )
             return say(ctx, PromptKey.NEXT_STATUS, task_id=task.id)
+    for notice in notices:
+        if notice.kind == "approval":
+            return say(ctx, PromptKey.NEXT_STATUS, task_id=notice.task_id)
     unsettled = [task.id for task in tasks if task.status in UNSETTLED]
     if unsettled:
         return "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip()
@@ -556,6 +566,7 @@ def explained(
     fields: Sequence[str] | None = None,
     pointers: Mapping[str, str] | None = None,
     verbose: bool = False,
+    include_notes: bool = True,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
     from delegate.delegate import empty_result, last_message_or_tool, task_metadata
@@ -580,6 +591,7 @@ def explained(
             empty=empty,
             pointers=pointers,
             waiting=lambda task: ctx.store.delegated_running(task.thread_id),
+            notes=ctx.store.latest_note if include_notes else None,
         )
     ]
     if verbose:
@@ -640,19 +652,30 @@ def tasks_outcome(
     timed_out: bool,
     fields: Sequence[str] | None = None,
     verbose: bool = False,
+    notices: Sequence[NestedNotice] | None = None,
 ) -> Outcome:
     from delegate.delegate import delivered
     from delegate.model import TERMINAL
 
+    noticed = [
+        render_notice(
+            notice,
+            audience_harness=owner.harness if owner else None,
+            prompts_dir=ctx.config.prompts_dir,
+        )
+        for notice in notices or ()
+    ]
     shown = [delivered(task) for task in tasks]
     records = [task_json(task, verbose) for task in shown]
-    after = follow(ctx, owner, tasks)
+    after = follow(ctx, owner, tasks, notices or ())
     envelope: dict[str, object] = {
         "ok": True,
         "tasks": records,
         "timed_out": timed_out,
         "next": after,
     }
+    if notices is not None:
+        envelope["notices"] = [asdict(notice) for notice in notices]
     pointers: dict[str, str] = {}
     text = ""
     for force in (False, True):
@@ -662,11 +685,12 @@ def tasks_outcome(
             if pointer := project_record(ctx.store, task, record, fields, force=force):
                 pointers[task.id] = pointer
         text = explained(ctx, owner, shown, fields=fields, pointers=pointers, verbose=verbose)
+        text = "\n\n".join(part for part in (text, *noticed) if part)
         envelope["text"] = text
         if force or len(compact_json(envelope)) < (2000 if len(tasks) == 1 else 1200):
             break
     lines = "\n\n".join(part for part in (text, after and f"next: {after}") if part)
-    return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out))
+    return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out, notices or ()))
 
 
 def parse_effort(raw: str | None) -> str | int | None:
@@ -1089,9 +1113,11 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return task
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
+    latest_note = ctx.store.latest_note(task)
     head = (
         f"{task.id} {task_status(ctx, task)} {usage_field(ctx, task.usage)} {silence(ctx, task)}"
     ).rstrip()
+    note_line = say(ctx, PromptKey.STATUS_NOTE, text=latest_note) if latest_note else ""
     after = follow(ctx, owner, [task])
     record = task_json(task, args.verbose)
     envelope: dict[str, object] = {
@@ -1101,6 +1127,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "pinned_permissions": thread.target.permissions,
         "pending": [request_json(request) for request in task.pending],
         "waiting_inputs": list(waiting_inputs(ctx, task)),
+        "note": latest_note,
         "next": after,
     }
     events = ctx.store.task_events(task)
@@ -1126,13 +1153,47 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             fields=keys,
             pointers={task.id: pointer} if pointer else None,
             verbose=args.verbose,
+            include_notes=False,
         )
     peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
-    lines = [head, peek, text, after and f"next: {after}"]
+    lines = [head, note_line, peek, text, after and f"next: {after}"]
     return Outcome(
         envelope=envelope,
         text="\n\n".join(line for line in lines if line),
         code=exit_code([task], False),
+    )
+
+
+def note_refusal(refusal: Refusal) -> Refusal:
+    if refusal.kind == "owner_not_found":
+        return Refusal(kind="note_plain", fields={})
+    if refusal.kind == "lineage_mismatch":
+        return Refusal(kind="note_hidden", fields={"thread_id": refusal.fields["thread_id"]})
+    return refusal
+
+
+def note_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.delegate import note
+
+    found = find_owner(ctx)
+    if isinstance(found, Refusal):
+        return note_refusal(found)
+    if found.parent_thread is None:
+        return Refusal(kind="note_root", fields={})
+    text = args.text
+    if not text.strip():
+        return Refusal(kind="note_empty", fields={})
+    if "\n" in text or "\r" in text:
+        return Refusal(kind="note_newline", fields={})
+    if len(text) > NOTE_CHARS:
+        return Refusal(kind="note_too_long", fields={"limit": str(NOTE_CHARS)})
+    thread = ctx.store.thread(found.parent_thread)
+    reply = run(note(ctx.store, thread, text, environ=ctx.environ))
+    if isinstance(reply, Refusal):
+        return reply
+    return Outcome(
+        envelope={"ok": True, "task_id": reply.id, "note": text, "next": ""},
+        text=say(ctx, PromptKey.NOTE_RECORDED, task_id=reply.id),
     )
 
 
@@ -1183,6 +1244,8 @@ def watch_text(ctx: Context, item: WatchItem) -> str:
                 action=item.name,
                 detail=item.text,
             )
+        case "note":
+            line = say(ctx, PromptKey.WATCH_NOTE, time=moment, text=item.text)
         case "failed":
             line = say(
                 ctx,
@@ -1336,6 +1399,8 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
 
     keys = output_fields(args)
     owner = agent_owner(ctx)
+    if args.tree and owner is None:
+        return Refusal(kind="tree_owner_required", fields={})
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
@@ -1352,11 +1417,14 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             any_=not args.all,
             timeout_s=args.timeout,
             services=services_for(ctx),
+            observer=owner if args.tree else None,
         )
     )
     if isinstance(result, Refusal):
         return result
-    return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out, keys, args.verbose)
+    return tasks_outcome(
+        ctx, agent_owner(ctx), result.tasks, result.timed_out, keys, args.verbose, result.notices
+    )
 
 
 def reply_outcome(
@@ -1536,6 +1604,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "unsuccessful_inputs",
         "silent",
         "activity",
+        "note",
         "age_s",
         "started_at",
         "usage",
@@ -1594,10 +1663,18 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         else None
         for task, _ in shown_entries
     }
-    labels = {
-        task_id: f"{latest.kind} {age(latest.age_s)}" if latest is not None else ""
-        for task_id, latest in activities.items()
+    notes = {
+        task.id: ctx.store.latest_note(task) if task.status not in TERMINAL else None
+        for task, _ in shown_entries
     }
+    labels = {}
+    for task_id, latest in activities.items():
+        if notes[task_id]:
+            labels[task_id] = say(ctx, PromptKey.STATUS_NOTE, text=notes[task_id])
+        elif latest is not None:
+            labels[task_id] = f"{latest.kind} {age(latest.age_s)}"
+        else:
+            labels[task_id] = ""
     rows: list[dict[str, object]] = [
         {
             "task_id": task.id,
@@ -1617,6 +1694,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "unsuccessful_inputs": list(task.unsuccessful_inputs),
             "silent": silence(ctx, task),
             "activity": asdict(latest) if (latest := activities[task.id]) is not None else None,
+            "note": notes[task.id],
             "age_s": round(now - task.created),
             "started_at": started_at(task.created),
             "usage": asdict(task.usage),
@@ -1674,7 +1752,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
         cells = []
         for row, (task, thread) in zip(rows, shown_entries, strict=True):
-            task_id = "  " * (thread.depth - 1) + task.id
+            task_id = "  " * (thread.depth - 1) + task.id if args.pending else task.id
             status = f"{task_status(ctx, task)} {row['silent']}".rstrip()
             common = (thread.target.name, status, age(now - task.created))
             if verbose:
@@ -1693,11 +1771,16 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 )
             else:
                 cells.append(
-                    (task_id, *common, task.title, *((str(row["asks"]),) if has_asks else ()))
+                    (
+                        task_id,
+                        *common,
+                        f"{task.title} {labels[task.id]}" if notes[task.id] else task.title,
+                        *((str(row["asks"]),) if has_asks else ()),
+                    )
                 )
         json_rows = rows
         if not verbose:
-            keys = ("task_id", "target", "status", "age_s", "title", "asks")
+            keys = ("task_id", "target", "status", "age_s", "title", "asks", "note")
             if args.pending:
                 keys += (
                     "waiting_inputs",
@@ -1712,7 +1795,96 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 for row in rows
             ]
     envelope["tasks"] = json_rows
-    lines = format_table([active_columns, *cells])
+
+    def indented(cell: tuple[str, ...], depth: int) -> tuple[str, ...]:
+        return ("  " * depth + cell[0], *cell[1:])
+
+    def tree_lines() -> list[tuple[str, ...] | str]:
+        by_thread: dict[ThreadId, list[tuple[Task, tuple[str, ...] | None]]] = {}
+        threads: dict[ThreadId, Thread] = {}
+        visible = {task.id: cell for (task, _), cell in zip(shown_entries, cells, strict=True)}
+        for task, thread in entries:
+            if (args.status and task.status != args.status) or (
+                args.target and thread.target.name != args.target
+            ):
+                continue
+            by_thread.setdefault(thread.id, []).append((task, visible.get(task.id)))
+            threads[thread.id] = thread
+        parent_of: dict[ThreadId, ThreadId | None] = {}
+        for thread in threads.values():
+            parent = thread.owner.parent_thread
+            parent_of[thread.id] = parent if parent in threads and parent != thread.id else None
+        verified: set[ThreadId] = set()
+        for start in threads:
+            if start in verified:
+                continue
+            path: list[ThreadId] = []
+            index: dict[ThreadId, int] = {}
+            node: ThreadId | None = start
+            while node is not None and node not in verified:
+                if node in index:
+                    cycle = path[index[node] :]
+                    newest = max(cycle, key=lambda member: (threads[member].created, member))
+                    parent_of[newest] = None
+                    break
+                index[node] = len(path)
+                path.append(node)
+                node = parent_of[node]
+            verified.update(path)
+        children: dict[ThreadId, list[Thread]] = {}
+        roots: list[Thread] = []
+        for thread in threads.values():
+            parent = parent_of[thread.id]
+            if parent is not None:
+                children.setdefault(parent, []).append(thread)
+            else:
+                roots.append(thread)
+        roots.sort(key=lambda found: found.created, reverse=True)
+        for found in children.values():
+            found.sort(key=lambda child: child.created)
+
+        output: list[tuple[str, ...] | str] = []
+
+        def walk(thread: Thread, depth: int) -> tuple[int, int, float]:
+            displayed = any(cell for _, cell in by_thread[thread.id])
+            tokens = 0
+            unsettled = 0
+            latest = float("-inf")
+            for task, cell in by_thread[thread.id]:
+                if cell is not None:
+                    output.append(indented(cell, depth))
+                tokens += task.usage.input_tokens + task.usage.output_tokens
+                unsettled += int(task.status not in TERMINAL)
+                for moment in (task.last_event_at, task.finished_at, task.created):
+                    if moment is not None:
+                        latest = max(latest, moment)
+            for child in children.get(thread.id, []):
+                child_tokens, child_unsettled, child_latest = walk(child, depth + int(displayed))
+                tokens += child_tokens
+                unsettled += child_unsettled
+                latest = max(latest, child_latest)
+            if displayed and thread.id in children:
+                output.append(
+                    "  " * depth
+                    + say(
+                        ctx,
+                        PromptKey.LS_TOTALS,
+                        tokens=compact(tokens),
+                        unsettled=unsettled,
+                        activity=age(now - latest),
+                    )
+                )
+            return tokens, unsettled, latest
+
+        for root in roots:
+            walk(root, 0)
+        return output
+
+    rendered = cells if args.pending or field_keys is not None else tree_lines()
+    table = iter(
+        format_table([active_columns, *(row for row in rendered if isinstance(row, tuple))])
+    )
+    lines = [next(table), *(row if isinstance(row, str) else next(table) for row in rendered)]
     lines.extend(hints)
     lines.append(usage_row(ctx, TOTAL, total))
     return Outcome(envelope=envelope, text="\n".join(lines))
@@ -2433,6 +2605,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "deny": decide_command,
     "cancel": cancel_command,
     "close": close_command,
+    "note": note_command,
     "ls": ls_command,
     "usage": usage_command,
     "stats": stats_command,

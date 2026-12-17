@@ -72,6 +72,40 @@ def test_explicit_ids_default_to_draining_ready_events(world: World) -> None:
     assert [task["id"] for task in result.json["tasks"]] == [ready]
 
 
+def test_wait_drains_ready_results_even_when_a_refusal_arrives(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.types import Question, Refusal, RequestId
+
+    store, _, first = in_process(world, "done", lambda: 1.0)
+    refused = replace(first, status="completed", delivery="pending")
+    ready = replace(
+        first,
+        id=store.new_task_id(),
+        status="waiting",
+        pending=(Question(turn_id="t", request_id=RequestId("q"), text="choose", choices=()),),
+    )
+    store.save(refused)
+    store.save(ready)
+    drained: list[str] = []
+
+    async def outcome(
+        store: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+    ) -> Task | Refusal:
+        if task_id == refused.id:
+            return Refusal(kind="bad_arguments", fields={"detail": "refused"})
+        await asyncio.sleep(0.02)
+        drained.append(task_id)
+        return ready
+
+    monkeypatch.setattr("delegate.delegate.wait_one", outcome)
+    result = asyncio.run(
+        wait(store, (refused.id, ready.id), any_=True, timeout_s=1, caller="owner")
+    )
+    assert isinstance(result, Refusal)
+    assert drained == [ready.id]
+
+
 def test_drain_does_not_wait_again_for_a_seen_question(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

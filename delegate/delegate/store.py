@@ -60,6 +60,7 @@ PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
+NOTE_SCAN_BYTES = 65536
 Record = TypeVar("Record")
 
 
@@ -346,14 +347,23 @@ class Store:
         if initialize:
             self.initialize()
 
-    def orchestrator_scratch(self, owner: Owner) -> Path:
+    def orchestrator_path(self, owner: Owner) -> Path:
+        """The owner's folder path, which may not exist yet."""
         key = hashlib.sha256((owner_key(owner) + ":" + (owner.session or "")).encode()).hexdigest()
-        folder = self.root / "orchestrators" / key
-        scratch = folder / "scratch"
-        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return self.root / "orchestrators" / key
+
+    def orchestrator_folder(self, owner: Owner) -> Path:
+        """The owner's folder, created with its process record; scratch and receipts live in it."""
+        folder = self.orchestrator_path(owner)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder.chmod(0o700)
-        scratch.chmod(0o700)
         write_atomic(folder / "owner.json", proc_adapter().dump_json(owner.proc).decode())
+        return folder
+
+    def orchestrator_scratch(self, owner: Owner) -> Path:
+        scratch = self.orchestrator_folder(owner) / "scratch"
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        scratch.chmod(0o700)
         return scratch
 
     def prune_orchestrator_scratch(self, cutoff: float) -> None:
@@ -690,6 +700,42 @@ class Store:
             if event.get("task_id") == task.id
             or ("task_id" not in event and task.created <= event.get("at", 0) < boundary)
         ]
+
+    def latest_note(self, task: Task) -> str | None:
+        """The newest Note event for task, scanning back from the end of its log."""
+        path = self.thread_dir(task.thread_id) / "events.jsonl"
+        try:
+            position = path.stat().st_size
+        except FileNotFoundError:
+            return None
+        with path.open("rb") as file:
+            tail = b""
+            while position > 0:
+                size = min(NOTE_SCAN_BYTES, position)
+                position -= size
+                file.seek(position)
+                lines = (file.read(size) + tail).split(b"\n")
+                tail = lines[0] if position else b""
+                for line in reversed(lines[1:] if position else lines):
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    at = event.get("at")
+                    if (
+                        isinstance(at, (int, float))
+                        and not isinstance(at, bool)
+                        and at < task.created
+                    ):
+                        return None
+                    if event.get("type") == "Note" and event.get("task_id") == task.id:
+                        text = event.get("text")
+                        return text if isinstance(text, str) else None
+        return None
 
     def thread_events(self, thread_id: ThreadId, *, tail_bytes: int | None = None) -> list[dict]:
         path = self.thread_dir(thread_id) / "events.jsonl"

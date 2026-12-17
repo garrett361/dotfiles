@@ -29,11 +29,13 @@ from delegate.store import (
 )
 from delegate.types import (
     Approval,
+    Note,
     ProcRef,
     Question,
     RequestId,
     TaskId,
     ThreadId,
+    ToolCall,
     TurnEnded,
     Usage,
 )
@@ -459,3 +461,31 @@ def test_v1_thread_codec_round_trips_and_rejects_mixed_or_unknown_fields(tmp_pat
     path.write_text(json.dumps(record))
     with pytest.raises(Corrupt):
         store.thread(ThreadId("abcd"))
+
+
+def test_the_latest_note_scans_back_past_the_tail(store: Store) -> None:
+    task = created(store)
+    store.append_event(task.thread_id, Note(text="old note"), task.id)
+    for _ in range(3000):
+        store.append_event(
+            task.thread_id, ToolCall(turn_id="t1", name="Read", summary="x" * 120), task.id
+        )
+    path = store.thread_dir(task.thread_id) / "events.jsonl"
+    assert path.stat().st_size > 65536
+    assert store.latest_note(task) == "old note"
+    store.append_event(task.thread_id, Note(text="new note"), task.id)
+    assert store.latest_note(task) == "new note"
+    assert store.latest_note(task) == "new note"
+
+
+def test_the_latest_note_ignores_another_tasks_note(store: Store) -> None:
+    task = created(store)
+    store.append_event(task.thread_id, Note(text="mine"), task.id)
+    store.append_event(task.thread_id, Note(text="theirs"), TaskId("c9d0"))
+    assert store.latest_note(task) == "mine"
+
+
+def test_a_task_without_notes_has_none(store: Store) -> None:
+    task = created(store)
+    store.append_event(task.thread_id, Note(text="theirs"), TaskId("c9d0"))
+    assert store.latest_note(task) is None

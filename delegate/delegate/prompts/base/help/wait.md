@@ -4,4 +4,6 @@ Exit codes: 0 completed, 1 failed, cancelled or interrupted, 3 waiting on a ques
 
 Use --group NAME to select the members of your named group.
 
+Use --tree inside an agent to wake once per nested approval or stall, including the latest note. Only the user can approve from their terminal.
+
 --fields a,b prints each settled task as a pointer plus those top-level fields of its structured result, instead of the result; read large results at result_path.

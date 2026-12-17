@@ -65,6 +65,15 @@ class WatchRequest:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class NoteRequest:
+    __pydantic_config__ = FORBID
+
+    op: Literal["note"] = "note"
+    text: str
+    expires_at: float
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class CloseRequest:
     __pydantic_config__ = FORBID
 
@@ -106,6 +115,7 @@ Request = (
     | CloseRequest
     | ReownRequest
     | WatchRequest
+    | NoteRequest
 )
 
 

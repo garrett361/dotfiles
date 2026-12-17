@@ -24,7 +24,7 @@ from delegate.prompts.keys import (
     tool_error_template,
     tool_template,
 )
-from delegate.types import Approval, Question, Refusal
+from delegate.types import Approval, NestedNotice, Question, Refusal
 
 PROMPTS = Path(__file__).parent
 BASE = "base"
@@ -241,6 +241,29 @@ def sender_note_pattern(
     return re.compile(r"\A" + pattern + r"(?:\n\n|\Z)")
 
 
+def delivery_note(
+    task: Task,
+    notes: Callable[[Task], str | None] | None,
+    *,
+    audience_harness: str | None,
+    prompts_dir: Path | None,
+) -> list[str]:
+    """The task's latest note as one line, for a delivery that should carry it."""
+    if notes is None:
+        return []
+    text = notes(task)
+    if not text:
+        return []
+    return [
+        fill(
+            PromptKey.DELIVERY_NOTE,
+            {"text": text},
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
+    ]
+
+
 def render_results(
     tasks: Sequence[Task],
     *,
@@ -252,6 +275,7 @@ def render_results(
     fields: Sequence[str] | None = None,
     empty: Mapping[str, str] | None = None,
     pointers: Mapping[str, str] | None = None,
+    notes: Callable[[Task], str | None] | None = None,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
 
@@ -297,6 +321,11 @@ def render_results(
         if pointers and task.id in pointers:
             parts.append("\n".join([f"{task.id} {label['status']} {pointers[task.id]}", *notice]))
             continue
+        note = (
+            delivery_note(task, notes, audience_harness=audience_harness, prompts_dir=prompts_dir)
+            if task.status == "failed"
+            else []
+        )
         if task.result is not None and fields is None:
             whole = fill(
                 PromptKey.RESULT,
@@ -307,7 +336,7 @@ def render_results(
             size = len(whole.encode())
             if size <= remaining:
                 remaining -= size
-                parts.append("\n".join([whole, *notice]))
+                parts.append("\n".join([whole, *notice, *note]))
                 continue
         if fields is None and empty is not None and task.id in empty:
             line = fill(
@@ -316,7 +345,7 @@ def render_results(
                 audience_harness=audience_harness,
                 prompts_dir=prompts_dir,
             )
-            parts.append("\n".join([line, *notice]))
+            parts.append("\n".join([line, *notice, *note]))
             continue
         pointer = fill(
             PromptKey.RESULT_POINTER if refer else PromptKey.RESULT_HEADER,
@@ -329,7 +358,7 @@ def render_results(
             if fields is not None and task.result_json is not None
             else []
         )
-        parts.append("\n".join([pointer, *selected, *notice]))
+        parts.append("\n".join([pointer, *selected, *notice, *note]))
     return SEPARATOR.join(parts)
 
 
@@ -352,6 +381,43 @@ def render_request(
             assert_never(request)
     fields = {**fields, "request_id": request.request_id}
     return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+
+
+def render_notice(
+    notice: NestedNotice, *, audience_harness: str | None, prompts_dir: Path | None
+) -> str:
+    """One nested event as the single line a tree wait reports it with."""
+    shared = {
+        "task_id": notice.task_id,
+        "parent_thread": notice.parent_thread,
+        "target": notice.target,
+    }
+    shared["note"] = ""
+    if notice.note:
+        shared["note"] = " " + fill(
+            PromptKey.DELIVERY_NOTE,
+            {"text": notice.note},
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
+        )
+    match notice.kind:
+        case "approval":
+            return fill(
+                PromptKey.NESTED_APPROVAL,
+                {**shared, "request_id": notice.request_id or ""},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+        case "stall":
+            silent = notice.silent_since if notice.silent_since is not None else time.time()
+            return fill(
+                PromptKey.NESTED_STALL,
+                {**shared, "duration": duration_text(time.time() - silent)},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+        case _:
+            assert_never(notice.kind)
 
 
 def duration_text(seconds: float) -> str:
@@ -404,20 +470,31 @@ def render_delivery(
     empty: Mapping[str, str] | None = None,
     pointers: Mapping[str, str] | None = None,
     waiting: Callable[[Task], Sequence[Task]] | None = None,
+    notes: Callable[[Task], str | None] | None = None,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
     stalls = [
-        fill(
-            PromptKey.STALL,
-            {
-                "task_id": task.id,
-                "duration": duration_text(time.time() - task.last_event_at),
-                "waiting": waiting_clause(
-                    task, waiting, audience_harness=audience_harness, prompts_dir=prompts_dir
+        "\n".join(
+            [
+                fill(
+                    PromptKey.STALL,
+                    {
+                        "task_id": task.id,
+                        "duration": duration_text(time.time() - task.last_event_at),
+                        "waiting": waiting_clause(
+                            task,
+                            waiting,
+                            audience_harness=audience_harness,
+                            prompts_dir=prompts_dir,
+                        ),
+                    },
+                    audience_harness=audience_harness,
+                    prompts_dir=prompts_dir,
                 ),
-            },
-            audience_harness=audience_harness,
-            prompts_dir=prompts_dir,
+                *delivery_note(
+                    task, notes, audience_harness=audience_harness, prompts_dir=prompts_dir
+                ),
+            ]
         )
         for task in tasks
         if task.stall_at is not None and task.last_event_at is not None and task.status == "running"
@@ -434,15 +511,31 @@ def render_delivery(
                 fields=fields,
                 empty=empty,
                 pointers=pointers,
+                notes=notes,
             )
         ]
         if finished
         else []
     )
     parts += [
-        render_request(task.id, request, audience_harness=audience_harness, prompts_dir=prompts_dir)
+        "\n".join(
+            [
+                *(
+                    render_request(
+                        task.id,
+                        request,
+                        audience_harness=audience_harness,
+                        prompts_dir=prompts_dir,
+                    )
+                    for request in task.pending
+                ),
+                *delivery_note(
+                    task, notes, audience_harness=audience_harness, prompts_dir=prompts_dir
+                ),
+            ]
+        )
         for task in tasks
-        for request in task.pending
+        if task.pending
     ]
     return SEPARATOR.join([*parts, *stalls])
 

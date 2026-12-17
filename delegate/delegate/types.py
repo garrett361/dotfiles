@@ -23,6 +23,7 @@ SendMode = Literal["auto", "queue", "steer", "restart"]
 SendDelivery = Literal["queue", "steer"]
 SendOutcome = Literal["started", "queued", "steered"]
 RecordedSendOutcome = Literal["started", "queued", "steered", "restarted"]
+NoticeKind = Literal["approval", "stall"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -50,6 +51,7 @@ ErrorKind = Literal[
     "skill_unavailable",
     "owner_not_found",
     "owner_alive",
+    "tree_owner_required",
     "depth_limit",
     "budget_exceeded",
     "budget_unpriced",
@@ -86,6 +88,14 @@ ErrorKind = Literal[
     "fields_unknown",
     "runtime_path",
     "pane_unavailable",
+    "note_root",
+    "note_plain",
+    "note_hidden",
+    "note_empty",
+    "note_newline",
+    "note_too_long",
+    "note_no_task",
+    "note_unrecorded",
 ]
 
 MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
@@ -99,6 +109,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "skill_unavailable": frozenset({"skill", "harness"}),
     "owner_not_found": frozenset(),
     "owner_alive": frozenset({"thread_id"}),
+    "tree_owner_required": frozenset(),
     "depth_limit": frozenset({"depth", "max_depth"}),
     "budget_exceeded": frozenset({"spent", "limit"}),
     "budget_unpriced": frozenset({"model", "limit"}),
@@ -135,6 +146,14 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "fields_unknown": frozenset({"group", "fields", "accepted"}),
     "runtime_path": frozenset({"length", "limit", "runtime_dir", "folder"}),
     "pane_unavailable": frozenset({"task_id"}),
+    "note_root": frozenset(),
+    "note_plain": frozenset(),
+    "note_hidden": frozenset({"thread_id"}),
+    "note_empty": frozenset(),
+    "note_newline": frozenset(),
+    "note_too_long": frozenset({"limit"}),
+    "note_no_task": frozenset({"task_id"}),
+    "note_unrecorded": frozenset(),
 }
 
 ConfigIssueKind = Literal[
@@ -200,6 +219,11 @@ class Message:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class Note:
+    text: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolCall:
     turn_id: str
     name: str
@@ -227,6 +251,23 @@ class Approval:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class NestedNotice:
+    """One nested task's approval or stall, as a tree wait reports and receipts it."""
+
+    task_id: TaskId
+    thread_id: ThreadId
+    parent_thread: ThreadId
+    target: str
+    kind: NoticeKind
+    action: str = ""
+    request_id: RequestId | None = None
+    turn_id: str | None = None
+    note: str | None = None
+    stall_at: float | None = None
+    silent_since: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TurnEnded:
     turn_id: str
     outcome: Literal["completed", "failed", "interrupted"]
@@ -248,6 +289,7 @@ class UsageUpdated:
 Event = (
     TurnStarted
     | Message
+    | Note
     | ToolCall
     | Question
     | Approval
