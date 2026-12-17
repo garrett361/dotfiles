@@ -280,7 +280,6 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     hook = add("hook")
     hook.add_argument("harness")
     hook.add_argument("event")
-    add("mcp")
     return parser
 
 
@@ -392,7 +391,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if isinstance(found, Refusal):
         return found
     ctx = found
-    snap = run(capabilities_snapshot(services_for(ctx), owner, check_defaults=True))
+    snap = run(capabilities_snapshot(services_for(ctx), owner))
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES
@@ -1566,27 +1565,6 @@ def services_for(ctx: Context) -> Services:
     )
 
 
-def mcp_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.mcp_server import serve
-    from delegate.owner import server_owner
-
-    owner = server_owner(ctx.harnesses, ctx.store, ctx.environ)
-    if isinstance(owner, Refusal):
-        return owner
-    found = rooted(ctx, owner)
-    if isinstance(found, Refusal):
-        return found
-
-    def reload() -> Services | Refusal:
-        updated = context(dict(found.environ))
-        if isinstance(updated, Refusal):
-            return updated
-        return services_for(updated)
-
-    run(serve(services_for(found), owner, reload))
-    return Outcome(envelope={"ok": True}, text="")
-
-
 COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal]] = {
     "capabilities": capabilities,
     "models": models,
@@ -1608,7 +1586,6 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "route": route_command,
     "doctor": doctor_command,
     "hook": hook_command,
-    "mcp": mcp_command,
 }
 
 

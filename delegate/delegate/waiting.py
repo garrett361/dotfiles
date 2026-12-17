@@ -12,8 +12,6 @@ from delegate.control import WaitRequest
 from delegate.listing import spill_payload
 from delegate.machine import lost, unseen
 from delegate.model import TERMINAL, Owner, Task, Thread
-from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render
 from delegate.store import Corrupt, NotFound, Store, owner_key, write_atomic
 from delegate.tasks import (
     RETRY_S,
@@ -29,12 +27,10 @@ from delegate.tasks import (
 )
 from delegate.types import (
     Approval,
-    BadArguments,
     NestedNotice,
     Refusal,
     TaskId,
     ThreadId,
-    task_duration,
 )
 
 TREE_POLL_S = 1.0
@@ -46,17 +42,6 @@ class WaitResult:
     tasks: tuple[Task, ...]
     timed_out: bool
     notices: tuple[NestedNotice, ...] | None = None
-
-
-def wait_seconds(timeout: str = "30s") -> float | Refusal:
-    try:
-        seconds = task_duration(timeout)
-    except BadArguments:
-        seconds = 0
-    if not 0 < seconds <= 45:
-        detail = render(PromptKey.WAIT_RANGE, audience_harness=None, prompts_dir=None)
-        return Refusal(kind="bad_arguments", fields={"detail": detail})
-    return seconds
 
 
 def ready(task: Task) -> bool:
@@ -320,10 +305,6 @@ def drainable(
     if unseen(task, caller) and (task.pending or task.stall_at is not None):
         return True
     return task.status in TERMINAL
-
-
-def caller_key(owner: Owner) -> str:
-    return owner_key(owner)
 
 
 def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:

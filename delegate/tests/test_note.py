@@ -578,62 +578,6 @@ def test_a_completion_push_never_carries_a_note(world: World) -> None:
     assert "done" in pushed
 
 
-@pytest.mark.slow
-def test_mcp_status_and_wait_carry_notes(world: World) -> None:
-    from test_mcp import call, connected
-
-    orchestrator = world.orchestrator()
-    failed = orchestrator.delegate(f"@shell {shell_note('mcp fail')}\n@fail")
-    done = orchestrator.delegate(f"@shell {shell_note('mcp done')}\n@say done")
-    world.settled(failed)
-    world.settled(done)
-
-    async def scenario() -> tuple[dict, dict, dict]:
-        async with connected(world) as client:
-            failed_status = await call(client, "status", task_id=failed)
-            done_status = await call(client, "status", task_id=done)
-            waited = await call(client, "wait", task_ids=[done])
-            return failed_status, done_status, waited
-
-    failed_status, done_status, waited = asyncio.run(scenario())
-    assert failed_status["note"] == "mcp fail"
-    assert done_status["note"] == "mcp done"
-    assert "note" not in waited["tasks"][0]
-
-
-@pytest.mark.slow
-def test_mcp_wait_never_carries_a_note_for_a_cancelled_stall(world: World) -> None:
-    from test_mcp import call as mcp_call
-    from test_mcp import connected
-
-    world.configure("stall_s = 1")
-    orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
-    running = orchestrator.delegate(f"@shell {shell_note('still working')}\n@gate")
-    cancelled = orchestrator.delegate(f"@shell {shell_note('stale note')}\n@gate")
-    world.started(running)
-    world.started(cancelled)
-    wait_note(world, running)
-    wait_note(world, cancelled)
-    world.until(lambda: world.task(running).stall_at is not None)
-    world.until(lambda: world.task(cancelled).stall_at is not None)
-    orchestrator.dg("cancel", cancelled)
-    world.settled(cancelled)
-    assert world.task(cancelled).stall_at is None
-
-    async def scenario() -> tuple[dict, dict]:
-        async with connected(world) as client:
-            alive = await mcp_call(client, "wait", task_ids=[running])
-            gone = await mcp_call(client, "wait", task_ids=[cancelled])
-            return alive, gone
-
-    alive, gone = asyncio.run(scenario())
-    assert alive["tasks"][0]["note"] == "still working"
-    assert alive["tasks"][0]["silent_since"] is not None
-    assert "note" not in gone["tasks"][0]
-    orchestrator.dg("cancel", running)
-    world.settled(running)
-
-
 def test_an_expired_queued_note_is_refused_without_a_cli_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

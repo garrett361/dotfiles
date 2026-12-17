@@ -12,17 +12,13 @@ from typing import assert_never
 from delegate.config import ConfigIssue
 from delegate.model import TERMINAL, Task
 from delegate.prompts.keys import (
-    TOOL_ERROR_KINDS,
     Command,
     PromptKey,
-    Tool,
     error_template,
     help_template,
     issue_template,
     next_template,
     template_fields,
-    tool_error_template,
-    tool_template,
 )
 from delegate.types import Approval, NestedNotice, Question, Refusal
 
@@ -156,51 +152,6 @@ def render_quickstart() -> str:
 def render_help(command: Command, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
     return fill(
         help_template(command), {}, audience_harness=audience_harness, prompts_dir=prompts_dir
-    )
-
-
-def render_tool(tool: Tool, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
-    """An MCP tool's description."""
-    return fill(tool_template(tool), {}, audience_harness=audience_harness, prompts_dir=prompts_dir)
-
-
-def render_tool_error(
-    refusal: Refusal,
-    *,
-    audience_harness: str | None,
-    prompts_dir: Path | None,
-    wake: bool = False,
-) -> str:
-    """A refusal as an MCP tool's error, worded for tools where the command wording differs."""
-    kind = refusal.kind
-    name = tool_error_template(kind) if kind in TOOL_ERROR_KINDS else error_template(kind)
-    message = fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
-    fields = {
-        "kind": kind,
-        "message": message,
-        "next": "delivery=push"
-        if kind == "running_limit" and wake
-        else "wait"
-        if kind == "running_limit"
-        else "status"
-        if kind == "send_unknown"
-        else "send"
-        if kind
-        in (
-            "no_running_turn",
-            "steer_unsupported",
-            "steer_rejected",
-            "adopt_required",
-            "request_conflict",
-        )
-        else "status"
-        if kind in ("send_blocked", "request_required")
-        else "delegate"
-        if kind in ("thread_ended", "unresumable")
-        else "capabilities",
-    }
-    return fill(
-        PromptKey.TOOL_ERROR, fields, audience_harness=audience_harness, prompts_dir=prompts_dir
     )
 
 

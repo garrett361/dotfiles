@@ -64,7 +64,6 @@ def test_import_time_of_help(world: World) -> None:
         "pydantic",
         "psutil",
         "jsonschema",
-        "mcp",
         "asyncio",
     }
 

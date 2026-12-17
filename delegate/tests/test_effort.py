@@ -1,4 +1,4 @@
-"""Reasoning effort: defaults, CLI/MCP overrides, validation, capabilities and harness mapping."""
+"""Reasoning effort: defaults, CLI overrides, validation, capabilities and harness mapping."""
 
 import asyncio
 import json
@@ -19,7 +19,6 @@ from delegate.harnesses.prime_agent import PrimeAgentWorker
 from delegate.routes.base import RouteEnv
 from delegate.types import NativeSessionId, TurnEnded
 from tests.conftest import World
-from tests.test_mcp import META_SESSION, SESSION, call, connected
 
 
 def test_target_effort_accepts_string_or_integer_and_rejects_bool_or_empty(tmp_path: Path) -> None:
@@ -100,49 +99,6 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     refused_empty = orchestrator.dg("delegate", "noeffort", "--effort", "low", input="@effort")
     assert refused_empty.code != 0
     assert refused_empty.json["error"]["kind"] == "effort_unsupported"
-
-
-@pytest.mark.slow
-def test_mcp_capabilities_and_delegate_task_effort(world: World) -> None:
-    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    config.write_text(
-        config.read_text()
-        + '[targets.smart]\nharness = "fake"\nmodel = "scripted"\neffort = "high"\n'
-        + '[targets.numeric]\nharness = "fake"\nmodel = "scripted"\n'
-        + 'options = { efforts = "1,2,3" }\n'
-    )
-
-    async def scenario() -> tuple[dict, dict, dict]:
-        async with connected(world) as client:
-            meta = {META_SESSION: SESSION}
-            caps = await call(client, "capabilities", meta, verbose=True)
-            overridden = await call(
-                client,
-                "delegate",
-                meta,
-                brief="@effort",
-                targets=["smart"],
-                effort="low",
-            )
-            numeric = await call(
-                client,
-                "delegate",
-                meta,
-                brief="@effort",
-                targets=["numeric"],
-                effort=2,
-            )
-            for task in (overridden, numeric):
-                await call(client, "wait", meta, task_ids=[task["task_id"]])
-            return caps, overridden, numeric
-
-    caps, overridden, numeric = asyncio.run(scenario())
-    by_name = {target["name"]: target for target in caps["targets"]}
-    assert by_name["smart"]["effort"] == "high"
-    assert by_name["smart"]["accepted_efforts"] == ["low", "medium", "high"]
-    assert by_name["numeric"]["accepted_efforts"] == [1, 2, 3]
-    assert world.settled(overridden["task_id"]).result == '"low"'
-    assert world.settled(numeric["task_id"]).result == "2"
 
 
 def test_claude_worker_advertises_sdk_efforts_and_passes_flag(tmp_path: Path) -> None:

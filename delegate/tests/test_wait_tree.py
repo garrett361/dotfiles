@@ -17,13 +17,11 @@ import pytest
 from conftest import World
 from support import in_process
 from test_cli import in_terminal
-from test_mcp import call, connected
 from test_note import shell_note
 from test_store import created, owner
 
 from delegate import supervisor as supervisor_module
 from delegate import waiting as operations
-from delegate.harnesses.fake import META_SESSION
 from delegate.machine import Notify
 from delegate.model import TERMINAL, Task, Thread
 from delegate.store import Store, proc_ref
@@ -648,76 +646,6 @@ def test_tree_without_an_owner_is_refused_before_side_effects(world: World) -> N
     assert ran.json["error"]["kind"] == "tree_owner_required"
     assert ran.json["error"]["next"] == "dg wait"
     assert not (world.store.root / "orchestrators").exists()
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("question", [False, True])
-def test_cli_and_mcp_report_the_same_nested_notice(world: World, question: bool) -> None:
-    orchestrator = world.orchestrator()
-    brief = f"@shell {shell_note('deploying')}\n@approve deploy"
-    action = "@ask ready?" if question else "@gate"
-    direct = orchestrator.delegate(f"@shell {delegate_line(brief)}\n{action}", "--max-depth", "2")
-    child = waiting_child(world, direct).id
-    if question:
-        world.until(lambda: world.task(direct).status == "waiting")
-
-    async def scenario() -> dict:
-        async with connected(world) as client:
-            return await call(
-                client,
-                "wait",
-                {META_SESSION: "parity"},
-                task_ids=[direct],
-                tree=True,
-                timeout="10s",
-            )
-
-    ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
-    served = asyncio.run(scenario())
-    assert ran.code == EXIT_WAITING
-    [notice] = ran.json["notices"]
-    [result] = served["notices"]
-    assert (result["task_id"], result["kind"], result["request_id"]) == (
-        notice["task_id"],
-        notice["kind"],
-        notice["request_id"],
-    )
-    assert (result["parent_thread"], result["target"], result["action"]) == (
-        notice["parent_thread"],
-        notice["target"],
-        notice["action"],
-    )
-    assert result["line"] in ran.json["text"]
-    assert result["note"] == notice["note"] == "deploying"
-    assert ran.json["next"] == served["next"] == f"dg status {child}"
-    assert notice["task_id"] == child
-
-
-@pytest.mark.slow
-def test_two_sessions_of_one_server_each_get_a_nested_notice_once(world: World) -> None:
-    async def scenario() -> tuple[dict, dict, dict]:
-        async with connected(world) as client:
-            one = {META_SESSION: "s-one"}
-            two = {META_SESSION: "s-two"}
-            started = await call(
-                client,
-                "delegate",
-                one,
-                brief=f"@shell {delegate_line('@approve deploy')}\n@gate",
-                targets=["fake"],
-                max_depth=2,
-            )
-            direct = started["task_id"]
-            first = await call(client, "wait", one, task_ids=[direct], tree=True, timeout="20s")
-            second = await call(client, "wait", two, task_ids=[direct], tree=True, timeout="20s")
-            third = await call(client, "wait", one, task_ids=[direct], tree=True, timeout="0.5s")
-            return first, second, third
-
-    first, second, third = asyncio.run(scenario())
-    assert len(first["notices"]) == 1
-    assert len(second["notices"]) == 1
-    assert first["notices"][0]["task_id"] == second["notices"][0]["task_id"]
-    assert (third["notices"], third["timed_out"]) == ([], True)
 
 
 @pytest.mark.slow

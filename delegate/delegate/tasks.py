@@ -698,9 +698,7 @@ def close_dead(store: Store, thread_id: ThreadId) -> None:
             store.save(replace(lost(latest), thread_phase="ended"))
 
 
-async def end_thread(
-    store: Store, thread_id: ThreadId, environ: Mapping[str, str] | None = None
-) -> None:
+async def end_thread(store: Store, thread_id: ThreadId) -> None:
     """Cancel the thread and wait briefly for cleanup before stopping surviving processes."""
     supervisor = None
     with contextlib.suppress(NotFound, Corrupt):
@@ -715,28 +713,11 @@ async def end_thread(
     if supervisor is not None:
         procs.append(supervisor)
         if is_running(supervisor):
-            path = socket_path(store.root, thread_id, environ)
+            path = socket_path(store.root, thread_id)
             with contextlib.suppress(Unreachable, TimeoutError):
                 await call(path, CloseRequest(), TEARDOWN_TIMEOUT_S)
                 await asyncio.to_thread(wait_gone, procs, TEARDOWN_TIMEOUT_S)
     await asyncio.to_thread(stop, procs)
-
-
-async def teardown(
-    store: Store, owner: Owner, environ: Mapping[str, str] | None = None
-) -> list[ThreadId]:
-    """Cancel every readable thread owner started; nested threads follow their owners."""
-    key = owner_key(owner)
-    threads = sorted({task.thread_id for task in store.tasks().tasks})
-    mine = []
-    for thread_id in threads:
-        with contextlib.suppress(NotFound, Corrupt):
-            if owner_key(store.thread(thread_id).owner) == key:
-                mine.append(thread_id)
-    async with asyncio.TaskGroup() as group:
-        for thread_id in mine:
-            group.create_task(end_thread(store, thread_id, environ))
-    return mine
 
 
 def is_outstanding(task: Task) -> bool:

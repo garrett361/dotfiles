@@ -198,63 +198,6 @@ def test_invalid_messages_do_not_change_task(world: World) -> None:
     assert snapshot(world) == before
 
 
-MCP_INPUTS = [
-    ("wait", {"fields": []}),
-    ("usage", {"all": True, "session": True}),
-    ("wait", {"timeoutMs": 1}),
-    ("delegate_task", {"task": "work", "target": "fake"}),
-    ("capabilities", {"fields": ["bogus"]}),
-    ("delegate", {"brief": "work", "targets": ["fake", "missing"]}),
-    ("delegate", {"brief": "work", "targets": ["fake", "fake"], "request_id": "dup"}),
-    ("delegate", {"brief": "work", "targets": ["fake"], "deadline": "bad"}),
-    ("cancel", {"task_id": "ffff", "group": "g"}),
-    ("close", {}),
-    ("ls", {"all": True, "group": "g"}),
-    ("delegate", {"brief": "unused"}),
-    ("delegate", {"brief": "unused", "targets": ["fake"], "harness": "fake"}),
-    ("delegate", {"brief": "unused", "targets": ["fake"], "model": "scripted"}),
-    ("delegate", {"brief": "unused", "targets": ["fake"], "deadline": "0.0s"}),
-    ("wait", {"timeout": "0.0s"}),
-    ("wait", {"timeout": "45.001s"}),
-    ("wait", {"fields": [""]}),
-    ("wait", {"group": "g", "task_ids": ["ffff"]}),
-    ("delegate", {"brief": " "}),
-    ("delegate", {"brief": "unused", "targets": ["missing"]}),
-    ("delegate", {"brief": "unused", "permissions": "bad"}),
-    ("delegate", {"brief": "unused", "max_depth": 0}),
-    ("delegate", {"brief": "unused", "request_id": ""}),
-    ("delegate", {"brief": "unused", "output_schema": {"type": "bad"}}),
-    ("delegate", {"brief": "unused", "cwd": "/nonexistent-example"}),
-    ("delegate", {"brief": "unused", "group": " "}),
-    ("delegate", {"brief": "unused", "after": ["ffff"]}),
-    ("delegate", {"brief": "unused", "skill": ["missing"]}),
-    ("status", {"task_id": "../bad"}),
-    ("cancel", {"task_id": "../bad"}),
-    ("send", {"task_id": "ffff", "message": " "}),
-    ("send", {"task_id": "ffff", "message": "unused", "delivery": "bad"}),
-    ("wait", {"task_ids": ["ffff"]}),
-    ("wait", {"timeout": "-0.001s"}),
-    ("answer", {"task_id": "ffff"}),
-    ("answer", {"task_id": "ffff", "text": " "}),
-]
-
-
-@pytest.mark.parametrize("tool,args", MCP_INPUTS)
-def test_mcp_invalid_input_is_read_only(world: World, tool: str, args: dict) -> None:
-    from test_mcp import memory_client, text
-
-    connection = memory_client(world)
-
-    async def scenario() -> None:
-        async with connection as client:
-            before = snapshot(world)
-            result = await client.call_tool(tool, args)
-            assert result.is_error, text(result)
-            assert snapshot(world) == before
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize(
     "setting",
     [
@@ -391,24 +334,6 @@ def test_invalid_price_rates_are_refused(world: World, price: str) -> None:
     assert snapshot(world) == before
 
 
-def test_mcp_invalid_messages_do_not_change_task(world: World) -> None:
-    from dataclasses import replace
-
-    from test_mcp import connected, text
-
-    store, _, task = in_process(world, "unused", lambda: 1.0)
-    store.save(replace(task, supervisor=replace(task.supervisor, pid=99999999)))
-
-    async def scenario() -> None:
-        async with connected(world) as client:
-            before = snapshot(world)
-            result = await client.call_tool("status", {"task_id": task.id, "messages": "::0"})
-            assert result.is_error, text(result)
-            assert snapshot(world) == before
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize(
     "flag,content",
     [
@@ -435,29 +360,6 @@ def test_empty_title_is_refused(world: World) -> None:
     result = owner.dg("delegate", "fake", "--title", "", input="unused")
     assert result.code == 2
     assert snapshot(world) == before
-
-
-@pytest.mark.parametrize(
-    "tool,args",
-    [
-        ("capabilities", {"typo": True}),
-        ("delegate", {"brief": "unused", "targets": ["fake"], "cwd": ""}),
-        ("delegate", {"brief": "unused", "targets": ["fake"], "title": ""}),
-    ],
-)
-def test_mcp_rejects_ignored_arguments(world: World, tool: str, args: dict) -> None:
-    from test_mcp import memory_client, text
-
-    connection = memory_client(world)
-
-    async def scenario() -> None:
-        async with connection as client:
-            before = snapshot(world)
-            result = await client.call_tool(tool, args)
-            assert result.is_error, text(result)
-            assert snapshot(world) == before
-
-    asyncio.run(scenario())
 
 
 def test_invalid_fields_do_not_change_task(world: World) -> None:
@@ -548,36 +450,6 @@ def test_unknown_names_list_choices(
     assert all(value in result.json["error"]["message"] for value in accepted)
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
-
-
-@pytest.mark.parametrize(
-    "tool,args",
-    [
-        ("delegate", {"brief": "unused", "targets": ["fake"], "harness": "missing"}),
-        ("delegate", {"brief": "unused", "targets": ["fake"], "model": "missing"}),
-        ("delegate", {"brief": "unused", "targets": ["fake"], "skill": [1]}),
-        ("wait", {"all": "bad"}),
-        ("wait", {"task_ids": [1]}),
-        ("answer", {"task_id": "ffff", "option": 1}),
-        ("answer", {"task_id": "ffff", "text": "unused", "request": 1}),
-    ],
-)
-def test_mcp_remaining_invalid_arguments_are_read_only(world: World, tool: str, args: dict) -> None:
-    from test_mcp import memory_client, text
-
-    connection = memory_client(world)
-
-    async def scenario() -> None:
-        async with connection as client:
-            before = snapshot(world)
-            result = await client.call_tool(tool, args)
-            assert result.is_error, text(result)
-            assert snapshot(world) == before
-            assert text(result).rsplit("next: ", 1)[1].strip() in {
-                tool.name for tool in (await client.list_tools()).tools
-            }
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(

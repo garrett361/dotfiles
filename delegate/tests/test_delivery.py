@@ -228,28 +228,6 @@ def test_digest_bounds_long_fields(world: World) -> None:
     assert "result_path=" in result.stdout
 
 
-def test_mcp_digest_selects_fields(world: World) -> None:
-    import asyncio
-
-    from tests.test_mcp import call, connected
-
-    async def run() -> None:
-        async with connected(world) as client:
-            await call(
-                client,
-                "delegate",
-                brief='@json {"score":7,"other":9}',
-                targets=["fake"],
-                group="g",
-                output_schema={"type": "object"},
-            )
-            await call(client, "wait", group="g")
-            digest = await call(client, "ls", group="g", fields=["score"])
-            assert digest["tasks"][0]["output"] == {"score": 7}
-
-    asyncio.run(run())
-
-
 def test_push_status_and_capabilities_do_not_advise_wait(world: World) -> None:
     owner = world.orchestrator()
     task = owner.delegate("@gate")
@@ -331,31 +309,6 @@ def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
     write_atomic(proc_file, proc_adapter().dump_json(replace(proc, pid=2147483647)).decode())
     collect(world.store, 0)
     assert not scratch.exists()
-
-
-def test_mcp_running_limit_points_to_wait() -> None:
-    from delegate.prompts.render import render_tool_error
-    from delegate.types import Refusal
-
-    text = render_tool_error(
-        Refusal(
-            kind="running_limit",
-            fields={"running": "4", "requested": "3", "limit": "6", "free": "2"},
-        ),
-        audience_harness=None,
-        prompts_dir=None,
-    )
-    assert text.endswith("next: wait")
-    woken = render_tool_error(
-        Refusal(
-            kind="running_limit",
-            fields={"running": "4", "requested": "3", "limit": "6", "free": "2"},
-        ),
-        audience_harness=None,
-        prompts_dir=None,
-        wake=True,
-    )
-    assert woken.endswith("next: delivery=push") and "next: wait" not in woken
 
 
 def test_multi_delegation_reports_depth_and_delivery(world: World) -> None:

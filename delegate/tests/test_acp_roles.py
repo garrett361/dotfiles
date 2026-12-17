@@ -104,17 +104,6 @@ def test_prime_agent_names_the_shared_daemon() -> None:
     assert not PRIME_AGENT.orchestrator.daemon(proc("/opt/bin/agyx").argv)
 
 
-def test_an_agy_mcp_call_names_its_conversation_in_meta() -> None:
-    conversation = "4d1524eb-0000-4000-8000-000000000000"
-    meta = {
-        "antigravity.google/conversation_id": conversation,
-        "antigravity.google/root_conversation_id": "root",
-    }
-    assert AGY.orchestrator.meta_session(meta) == conversation
-    assert AGY.orchestrator.meta_session({"antigravity.google/conversation_id": 1}) is None
-    assert PRIME_AGENT.orchestrator.meta_session(meta) is None
-
-
 def test_agy_orchestrator_mode_comes_from_its_startup_flags() -> None:
     def modes(found: ProcInfo) -> tuple[str | None, str | None]:
         return AGY.orchestrator.modes(found, "conversation")

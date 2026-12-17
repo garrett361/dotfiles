@@ -86,8 +86,8 @@ def prune_metrics(
 def record_output(
     root: Path,
     *,
-    surface: Literal["cli", "mcp", "internal"],
-    kind: Literal["call", "brief", "discovery", "push"],
+    surface: Literal["cli", "internal"],
+    kind: Literal["call", "brief", "push"],
     command: str,
     chars: int,
     owner: str | None = None,
@@ -96,7 +96,7 @@ def record_output(
     outcome: Literal["ok", "error", "timeout", "refused"] | None = None,
     items: int | None = None,
     spilled: int | None = None,
-    fmt: Literal["text", "json", "mcp"] | None = None,
+    fmt: Literal["text", "json"] | None = None,
 ) -> None:
     row: dict[str, object] = {
         "at": timestamp(time.time()),

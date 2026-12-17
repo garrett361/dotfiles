@@ -67,8 +67,6 @@ class PromptKey(StrEnum):
     PLAN_CAPTURED = "plan_captured"
     STEER_SCHEMA = "steer_schema"
     TARGET_REQUIRED = "target_required"
-    WAIT_RANGE = "wait_range"
-    TOOL_ERROR = "tool_error"
     MODELS_UNLISTED = "models_unlisted"
     DOCTOR_ROW = "doctor_row"
     DOCTOR_HARNESS = "doctor_harness"
@@ -84,7 +82,6 @@ class PromptKey(StrEnum):
 
 Command = Literal[
     "capabilities",
-    "mcp",
     "models",
     "delegate",
     "status",
@@ -108,33 +105,6 @@ Command = Literal[
     "hook",
 ]
 COMMANDS: tuple[Command, ...] = get_args(Command)
-
-Tool = Literal[
-    "delegate",
-    "status",
-    "cancel",
-    "close",
-    "send",
-    "wait",
-    "answer",
-    "capabilities",
-    "ls",
-    "usage",
-    "models",
-]
-TOOLS: tuple[Tool, ...] = get_args(Tool)
-TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
-    "adopt_required",
-    "steer_unsupported",
-    "steer_rejected",
-    "no_request",
-    "send_blocked",
-    "request_required",
-    "no_running_turn",
-    "depth_limit",
-    "input_required",
-    "cannot_approve",
-)
 
 RESULT_FIELDS = frozenset({"task_id", "title", "status"})
 USAGE_FIELDS = frozenset(
@@ -215,8 +185,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.PLAN_CAPTURED: frozenset(),
     PromptKey.STEER_SCHEMA: frozenset(),
     PromptKey.TARGET_REQUIRED: frozenset(),
-    PromptKey.WAIT_RANGE: frozenset(),
-    PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
     PromptKey.DOCTOR_ROW: frozenset(
         {
@@ -261,14 +229,6 @@ def help_template(command: Command) -> str:
     return f"help/{command}"
 
 
-def tool_template(tool: Tool) -> str:
-    return f"tools/{tool}"
-
-
-def tool_error_template(kind: ErrorKind) -> str:
-    return f"tools/errors/{kind}"
-
-
 def template_fields() -> dict[str, frozenset[str]]:
     """Every template's name, the path under a prompts folder without .md, and its fields."""
     found = {key.value: fields for key, fields in FIELDS.items()}
@@ -277,6 +237,4 @@ def template_fields() -> dict[str, frozenset[str]]:
         found[next_template(kind)] = fields
     found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
     found |= {help_template(command): frozenset() for command in COMMANDS}
-    found |= {tool_template(tool): frozenset() for tool in get_args(Tool)}
-    found |= {tool_error_template(kind): ERROR_FIELDS[kind] for kind in TOOL_ERROR_KINDS}
     return found

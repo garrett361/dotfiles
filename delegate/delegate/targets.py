@@ -157,14 +157,14 @@ def resolve_effort(
 
 
 def discover_target_efforts(
-    target: Target, harnesses: Harnesses, routes: Mapping[str, Route], *, check_default: bool
+    target: Target, harnesses: Harnesses, routes: Mapping[str, Route]
 ) -> tuple[tuple[Effort, ...] | None, ConfigIssue | None]:
     try:
         accepted = target_efforts(target, harnesses, routes)
     except EffortDiscoveryError as error:
         accepted, detail = None, error.detail
     else:
-        if not check_default or target.effort is None:
+        if target.effort is None:
             return accepted, None
         checked = resolve_effort(target.effort, target, accepted)
         if not isinstance(checked, Refusal):
@@ -181,7 +181,7 @@ def target_effort_issues(
     found = []
     for target in available_targets(config, harnesses):
         if target.effort is not None:
-            _, issue = discover_target_efforts(target, harnesses, routes, check_default=True)
+            _, issue = discover_target_efforts(target, harnesses, routes)
             if issue is not None:
                 found.append(issue)
     return tuple(found)
@@ -299,16 +299,14 @@ def target_policies(
     harnesses: Harnesses,
     parent: tuple[Permissions | None, InteractionMode],
     limits: Limits,
-    name: str | None = None,
 ) -> list[tuple[Target, TargetPolicy]]:
     request = DelegateRequest(brief="", title="", cwd=Path("."))
     live = (parent[0], parent[1] == "plan")
     targets = []
     for target in available_targets(config, harnesses):
-        if name is None or target.name == name:
-            harness = harnesses[target.harness]
-            caps = harness.worker.capabilities(harness.version())
-            targets.append((target, target_policy(request, target, live, limits, caps)))
+        harness = harnesses[target.harness]
+        caps = harness.worker.capabilities(harness.version())
+        targets.append((target, target_policy(request, target, live, limits, caps)))
     return targets
 
 
@@ -375,22 +373,19 @@ def delivery(
     harnesses: Harnesses,
     task_ids: Sequence[str],
     config: Config,
-    *,
-    command: str | None = None,
 ) -> str:
     """Delivery mode, IDs and wait selection for unsettled tasks."""
     caps = orchestrator_caps(owner, harnesses)
     suffix = f" task_ids={','.join(task_ids)}" if task_ids else ""
     if caps is not None and caps.can_receive_push:
         return f"delivery=push{suffix}"
-    wait = command if command is not None else wait_command((), caps, config)
-    return f"delivery=pull wait={wait}{suffix}"
+    return f"delivery=pull wait={wait_command((), caps, config)}{suffix}"
 
 
-def doctor_next(config: Config, target: str, audience: str | None = None) -> str:
+def doctor_next(config: Config, target: str) -> str:
     return render(
         PromptKey.NEXT_DOCTOR_TARGET,
-        audience_harness=audience,
+        audience_harness=None,
         prompts_dir=config.prompts_dir,
         target=target if target in config.targets else "",
     ).rstrip()
@@ -684,9 +679,6 @@ class CapabilitiesSnapshot:
 async def capabilities_snapshot(
     services: Services,
     owner: Owner | None,
-    *,
-    target: str | None = None,
-    check_defaults: bool = False,
 ) -> CapabilitiesSnapshot:
     config = services.config
     harnesses = services.harnesses
@@ -696,7 +688,7 @@ async def capabilities_snapshot(
     live = parent_modes(owner, parent, harnesses) if owner else (None, "default")
     issues = list(config_issues(config, harnesses))
     resolved_targets = target_policies(
-        config, harnesses, live, parent.limits if parent else config.limits, target
+        config, harnesses, live, parent.limits if parent else config.limits
     )
     readiness_map = await probe_targets_readiness(
         resolved_targets, config, harnesses, routes, services.environ
@@ -704,7 +696,7 @@ async def capabilities_snapshot(
     targets: list[TargetCapabilities] = []
     for candidate, policy in resolved_targets:
         accepted, issue = await asyncio.to_thread(
-            discover_target_efforts, candidate, harnesses, routes, check_default=check_defaults
+            discover_target_efforts, candidate, harnesses, routes
         )
         if issue is not None:
             issues.append(issue)

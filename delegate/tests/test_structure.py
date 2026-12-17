@@ -57,7 +57,6 @@ RANK = {
     "supervisor": 5,
     "harnesses.agy": 5,
     "harnesses.prime_agent": 5,
-    "mcp_server": 8,
     "registry": 8,
     "cli": 10,
     "__main__": 11,
@@ -67,7 +66,6 @@ EXTENSION_PACKAGES = ("harnesses", "routes")
 EXTENSION_IMPORTS = frozenset(
     {"types", "config", "usage", "model", "harnesses.base", "routes.base"}
 )
-MCP_SERVER_FORBIDDEN = frozenset({"machine", "store", "control", "supervisor"})
 MACHINE_IMPORTS = frozenset({"types", "config", "model", "usage", "modes"})
 MACHINE_STDLIB = frozenset(
     {"dataclasses", "typing", "typing_extensions", "collections.abc", "enum"}
@@ -77,7 +75,7 @@ STATUS_FIELDS = frozenset({"status", "phase"})
 UNSCOPED_TASKS = frozenset({"create_task", "ensure_future"})
 MUTABLE = frozenset({"list", "dict", "set", "List", "Dict", "Set"})
 NOT_EXHAUSTIVE = "match does not end in case _: assert_never(subject)"
-HEAVY = frozenset({"acp", "claude_agent_sdk", "jsonschema", "mcp", "psutil", "pydantic"})
+HEAVY = frozenset({"acp", "claude_agent_sdk", "jsonschema", "psutil", "pydantic"})
 GIT_TIMEOUT_S = 30.0
 
 HARNESS_NAME = re.compile(
@@ -103,7 +101,6 @@ GENERIC: dict[str, re.Pattern[str]] = {
 }
 ARCHIVE_SKIP = frozenset({".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "build", "dist"})
 GENERIC_SKIP = frozenset({"tests/test_structure.py"})
-MODEL_DECORATORS = frozenset({"tool", "prompt", "resource"})
 
 Checker = Callable[[Path], list[str]]
 
@@ -187,8 +184,6 @@ def wiring_violations(root: Path) -> list[str]:
             and package != src_package
         ):
             out.append(f"{src} imports {dst}; {src_package}/ may not")
-        if src == "mcp_server" and dst in MCP_SERVER_FORBIDDEN:
-            out.append(f"mcp_server imports {dst}; it stays a thin layer")
     return out
 
 
@@ -365,26 +360,12 @@ def is_prose(text: str) -> bool:
     return sum(bool(WORD.fullmatch(token)) for token in text.split()) >= PROSE_MIN_WORDS
 
 
-def is_model_decorator(decorator: ast.expr) -> bool:
-    return (
-        isinstance(decorator, ast.Call)
-        and isinstance(decorator.func, ast.Attribute)
-        and decorator.func.attr in MODEL_DECORATORS
-    )
-
-
 def docstring_violations(tree: ast.Module) -> Iterator[tuple[int, str]]:
     for node in ast.walk(tree):
         if (isinstance(node, ast.Name) and node.id == "__doc__") or (
             isinstance(node, ast.Attribute) and node.attr == "__doc__"
         ):
             yield node.lineno, "__doc__ reaches a model"
-        if (
-            isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-            and ast.get_docstring(node) is not None
-            and any(is_model_decorator(d) for d in node.decorator_list)
-        ):
-            yield node.lineno, f"docstring of {node.name} becomes a model-facing description"
 
 
 def string_violations(root: Path) -> list[str]:
@@ -697,15 +678,6 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
         {"cli.py": "def build(help_text):\n    return ArgumentParser(description=help_text)\n"},
         ["cli.py:2: __doc__ reaches a model"],
     ),
-    "tool description from a docstring": (
-        string_violations,
-        {"mcp_server.py": '@server.tool()\ndef delegate_task():\n    """Start a worker."""\n'},
-        {
-            "mcp_server.py": "@server.tool(description=text)\ndef delegate_task():\n    pass\n",
-            "store.py": 'def save():\n    """Write a record."""\n',
-        },
-        ["mcp_server.py:2: docstring of delegate_task becomes a model-facing description"],
-    ),
     "plain dataclass": (
         dataclass_violations,
         {"types.py": "@dataclass\nclass A:\n    x: int\n"},
@@ -787,12 +759,6 @@ PLANTED: dict[str, tuple[Checker, dict[str, str], dict[str, str], list[str]]] = 
             "routes/native.py": "from delegate.harnesses import base\n",
         },
         ["harnesses.codex imports store; harnesses/ may not"],
-    ),
-    "mcp server imports the machine": (
-        wiring_violations,
-        {"machine.py": "", "mcp_server.py": "from delegate.machine import step\n"},
-        {"delegate.py": "", "mcp_server.py": "from delegate import delegate\n"},
-        ["mcp_server imports machine; it stays a thin layer"],
     ),
     "import by name outside registry": (
         call_violations,
