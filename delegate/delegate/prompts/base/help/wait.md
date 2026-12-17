@@ -6,4 +6,6 @@ By default, return every currently ready result, question, approval or stall not
 
 Use --group NAME to select the members of your named group.
 
+Use --tree to also watch every task delegated under the selected tasks' threads, at any depth, through threads that already settled, picking up descendants that appear during the wait. It wakes when a nested task is blocked on a permission approval, or when one goes silent, unless that task is itself waiting on its own delegated tasks. Nested questions, failures, completions and notes stay with the task that owns them. Each nested event prints one line naming the task, its parent thread, its target and what happened; an approval line names its request id, and only the user can decide it, from their own terminal, with dg approve ID --request R. A wake from nested events alone exits 3 when any is an approval, otherwise 0; when a direct event arrives in the same wake, the direct event decides the exit code. A repeated wait does not repeat a notice, and a new silent interval is a new one. From a shell without a coding agent above it, --tree is refused.
+
 --fields a,b prints each settled task as a pointer plus those top-level fields of its structured result, instead of the result; dg status ID prints the result whole.

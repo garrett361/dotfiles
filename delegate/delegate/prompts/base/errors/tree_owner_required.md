@@ -1,0 +1,1 @@
+dg wait --tree follows the delegations under your tasks, so it needs to know which orchestrator is waiting, and no coding agent was found among the parents of this command. Run it from a coding agent's shell, or wait without --tree, which works from any shell.

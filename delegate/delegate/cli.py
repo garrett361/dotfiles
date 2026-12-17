@@ -21,6 +21,7 @@ from delegate.prompts.render import (
     render_error,
     render_guide,
     render_help,
+    render_notice,
     sender_note_pattern,
 )
 from delegate.types import RUNTIME_MODES, Refusal, SendMode, ThreadId
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
     from delegate.machine import Sent
     from delegate.model import Owner, Task, Thread, WatchItem
     from delegate.store import Store
-    from delegate.types import Approval, Question, TaskId
+    from delegate.types import Approval, NestedNotice, Question, TaskId
     from delegate.usage import UsageTotals
 
 PROG = "dg"
@@ -212,6 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("--timeout", type=float)
     wait.add_argument("--group")
     wait.add_argument("--fields")
+    wait.add_argument("--tree", action="store_true")
     send = add("send")
     send.add_argument("task_id")
     send.add_argument("--brief-file", type=Path, action="append")
@@ -375,7 +377,9 @@ def read_text(command: str, path: list[Path] | None) -> str | Refusal:
     return text
 
 
-def exit_code(tasks: Sequence[Task], timed_out: bool) -> int:
+def exit_code(tasks: Sequence[Task], timed_out: bool, notices: Sequence[NestedNotice] = ()) -> int:
+    from delegate.model import TERMINAL
+
     statuses = {task.status for task in tasks}
     if "waiting" in statuses:
         return EXIT_WAITING
@@ -383,6 +387,10 @@ def exit_code(tasks: Sequence[Task], timed_out: bool) -> int:
         return EXIT_TIMEOUT
     if statuses - {"completed", *UNSETTLED}:
         return EXIT_FAILED
+    if any(task.status in TERMINAL or task.stall_at is not None for task in tasks) or not notices:
+        return EXIT_OK
+    if any(notice.kind == "approval" for notice in notices):
+        return EXIT_WAITING
     return EXIT_OK
 
 
@@ -399,7 +407,9 @@ def wait_for(ctx: Context, owner: Owner | None, task_ids: Sequence[str]) -> str:
     return wait_command(task_ids, orchestrator_caps(owner, ctx.harnesses), ctx.config)
 
 
-def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
+def follow(
+    ctx: Context, owner: Owner | None, tasks: Sequence[Task], notices: Sequence[NestedNotice] = ()
+) -> str:
     """The next command after reading tasks: answer, wait, or retry a rejected result."""
     from delegate.types import Question
 
@@ -410,6 +420,9 @@ def follow(ctx: Context, owner: Owner | None, tasks: Sequence[Task]) -> str:
                     ctx, PromptKey.NEXT_ANSWER, task_id=task.id, request_id=request.request_id
                 )
             return say(ctx, PromptKey.NEXT_STATUS, task_id=task.id)
+    for notice in notices:
+        if notice.kind == "approval":
+            return say(ctx, PromptKey.NEXT_STATUS, task_id=notice.task_id)
     unsettled = [task.id for task in tasks if task.status in UNSETTLED]
     if unsettled:
         return "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip()
@@ -557,13 +570,23 @@ def tasks_outcome(
     tasks: Sequence[Task],
     timed_out: bool,
     fields: Sequence[str] | None = None,
+    notices: Sequence[NestedNotice] | None = None,
 ) -> Outcome:
     from delegate.delegate import delivered
     from delegate.model import TERMINAL
     from delegate.prompts.render import selected_fields
 
     text = explained(ctx, owner, tasks, fields=fields)
-    after = follow(ctx, owner, tasks)
+    noticed = [
+        render_notice(
+            notice,
+            audience_harness=owner.harness if owner else None,
+            prompts_dir=ctx.config.prompts_dir,
+        )
+        for notice in notices or ()
+    ]
+    text = "\n\n".join(part for part in (text, *noticed) if part)
+    after = follow(ctx, owner, tasks, notices or ())
     records = [
         {**task_json(delivered(task)), "rejected": ctx.store.rejected(task.id)} for task in tasks
     ]
@@ -575,9 +598,17 @@ def tasks_outcome(
             else record
             for record, task in zip(records, tasks, strict=True)
         ]
-    envelope = {"ok": True, "tasks": records, "text": text, "timed_out": timed_out, "next": after}
+    envelope = {
+        "ok": True,
+        "tasks": records,
+        "text": text,
+        "timed_out": timed_out,
+        "next": after,
+    }
+    if notices is not None:
+        envelope["notices"] = [asdict(notice) for notice in notices]
     lines = "\n\n".join(part for part in (text, after and f"next: {after}") if part)
-    return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out))
+    return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out, notices or ()))
 
 
 def parse_effort(raw: str | None) -> str | int | None:
@@ -1293,6 +1324,8 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if keys is not None and not all(keys):
         raise BadArguments(args.fields)
     owner = agent_owner(ctx)
+    if args.tree and owner is None:
+        return Refusal(kind="tree_owner_required", fields={})
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
@@ -1309,11 +1342,14 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             any_=not args.all,
             timeout_s=args.timeout,
             services=services_for(ctx),
+            observer=owner if args.tree else None,
         )
     )
     if isinstance(result, Refusal):
         return result
-    return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out, keys)
+    return tasks_outcome(
+        ctx, agent_owner(ctx), result.tasks, result.timed_out, keys, result.notices
+    )
 
 
 def reply_outcome(

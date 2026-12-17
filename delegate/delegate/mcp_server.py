@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from functools import wraps
 from pathlib import Path
-from typing import Annotated, Any, Literal, ParamSpec, TypeVar
+from typing import Annotated, Any, Literal, NotRequired, ParamSpec, TypeVar
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -50,6 +50,7 @@ from delegate.prompts.render import (
     render,
     render_guide,
     render_issue,
+    render_notice,
     render_tool,
     render_tool_error,
     selected_fields,
@@ -60,6 +61,8 @@ from delegate.types import (
     Approval,
     Effort,
     InteractionMode,
+    NestedNotice,
+    NoticeKind,
     Question,
     Refusal,
     RequestId,
@@ -135,10 +138,25 @@ class SendResult(TypedDict):
     next: str | None
 
 
+class NestedNoticeResult(TypedDict):
+    taskId: str
+    threadId: str
+    parentThreadId: str
+    target: str
+    kind: NoticeKind
+    action: str
+    requestId: str | None
+    turnId: str | None
+    stallAt: float | None
+    silentSince: float | None
+    line: str
+
+
 class WaitResult(TypedDict):
     tasks: tuple[TaskResult, ...]
     timedOut: bool
     next: str | None
+    notices: NotRequired[tuple[NestedNoticeResult, ...]]
 
 
 class OrchestratorResult(TypedDict):
@@ -276,6 +294,23 @@ class Tools:
             self.services.config,
             template=PromptKey.TOOL_WAIT_ADVICE,
             command=WAIT_TOOL,
+        )
+
+    def notice_result(self, notice: NestedNotice) -> NestedNoticeResult:
+        return NestedNoticeResult(
+            taskId=notice.task_id,
+            threadId=notice.thread_id,
+            parentThreadId=notice.parent_thread,
+            target=notice.target,
+            kind=notice.kind,
+            action=notice.action,
+            requestId=notice.request_id,
+            turnId=notice.turn_id,
+            stallAt=notice.stall_at,
+            silentSince=notice.silent_since,
+            line=render_notice(
+                notice, audience_harness=self.audience, prompts_dir=self.prompts_dir
+            ),
         )
 
     def task_result(
@@ -478,6 +513,7 @@ class Tools:
         any: bool | None = None,
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
         fields: tuple[Text, ...] | None = None,
+        tree: bool = False,
     ) -> WaitResult:
         if fields is not None and not all(fields):
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
@@ -490,6 +526,7 @@ class Tools:
                 any_=True if any is None else any,
                 timeout_s=seconds(timeoutMs),
                 services=self.services,
+                observer=owner if tree else None,
             )
         )
         tasks = tuple(
@@ -510,9 +547,21 @@ class Tools:
             for task in waited.tasks
         )
         unsettled = [task.id for task in waited.tasks if task.status in UNSETTLED]
-        return WaitResult(
-            tasks=tasks, timedOut=waited.timed_out, next=self.advice(owner, unsettled)
-        )
+        after = self.advice(owner, unsettled)
+        if waited.notices:
+            for notice in waited.notices:
+                if notice.kind == "approval":
+                    after = render(
+                        PromptKey.NEXT_STATUS,
+                        audience_harness=self.audience,
+                        prompts_dir=self.prompts_dir,
+                        task_id=notice.task_id,
+                    )
+                    break
+        result = WaitResult(tasks=tasks, timedOut=waited.timed_out, next=after)
+        if waited.notices is not None:
+            result["notices"] = tuple(self.notice_result(notice) for notice in waited.notices)
+        return result
 
     @version_errors
     async def answer(
