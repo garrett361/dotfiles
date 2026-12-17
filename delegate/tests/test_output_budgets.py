@@ -173,6 +173,8 @@ def test_select_entries_rules() -> None:
     assert len(sel.shown) == 14
     assert sel.omitted_history == 86
     assert sel.overflow_actionable == 0
+    active = [(make_task(f"r{i}", status="running"), live_thread) for i in range(21)]
+    assert list(select_entries(active, owner_dead=dead_owners(active)).shown) == active
 
     sel_tight = select_entries(entries, owner_dead=dead, limit=2)
     assert [t.id for t, _ in sel_tight.shown] == ["w1", "r1"]
@@ -228,9 +230,10 @@ def test_captured_cli_budgets_and_spill(world: World) -> None:
         (("usage",), 100),
         (("ls",), 250),
         (("status", "missing-id"), 80),
+        (("note", "step"), 80),
     ):
         result = owner.dg(*args, json_output=False)
-        assert (result.code != 0) == (args[0] == "status")
+        assert (result.code != 0) == (args[0] in ("status", "note"))
         size = len(result.stdout) + len(result.stderr)
         assert 0 < size <= budget * 4, args
         row = list(read_output(world.store.root / "metrics"))[-1]

@@ -565,36 +565,31 @@ class Tools:
             )
             for task in waited.tasks
         )
-        unsettled = [task.id for task in waited.tasks if task.status in UNSETTLED]
-        after = self.advice(owner, unsettled)
         direct = next((task for task in waited.tasks if task.pending), None)
-        if direct is not None:
-            request = direct.pending[0]
-            if isinstance(request, Question):
-                after = render(
-                    PromptKey.NEXT_ANSWER,
-                    audience_harness=self.audience,
-                    prompts_dir=self.prompts_dir,
-                    task_id=direct.id,
-                    request_id=request.request_id,
-                )
-            else:
-                after = render(
-                    PromptKey.NEXT_STATUS,
-                    audience_harness=self.audience,
-                    prompts_dir=self.prompts_dir,
-                    task_id=direct.id,
-                )
-        elif waited.notices:
-            for notice in waited.notices:
-                if notice.kind == "approval":
-                    after = render(
-                        PromptKey.NEXT_STATUS,
-                        audience_harness=self.audience,
-                        prompts_dir=self.prompts_dir,
-                        task_id=notice.task_id,
-                    )
-                    break
+        approval = (
+            direct.id
+            if direct
+            else next((n.task_id for n in waited.notices or () if n.kind == "approval"), None)
+        )
+        if direct and isinstance(request := direct.pending[0], Question):
+            after = render(
+                PromptKey.NEXT_ANSWER,
+                audience_harness=self.audience,
+                prompts_dir=self.prompts_dir,
+                task_id=direct.id,
+                request_id=request.request_id,
+            )
+        elif approval:
+            after = render(
+                PromptKey.NEXT_STATUS,
+                audience_harness=self.audience,
+                prompts_dir=self.prompts_dir,
+                task_id=approval,
+            )
+        else:
+            after = self.advice(
+                owner, [task.id for task in waited.tasks if task.status in UNSETTLED]
+            )
         result = WaitResult(tasks=tasks, timedOut=waited.timed_out, next=after)
         if waited.notices is not None:
             result["notices"] = tuple(self.notice_result(notice) for notice in waited.notices)

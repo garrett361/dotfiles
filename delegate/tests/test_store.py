@@ -475,7 +475,6 @@ def test_the_latest_note_scans_back_past_the_tail(store: Store) -> None:
     assert store.latest_note(task) == "old note"
     store.append_event(task.thread_id, Note(text="new note"), task.id)
     assert store.latest_note(task) == "new note"
-    assert store.latest_note(task) == "new note"
 
 
 def test_the_latest_note_ignores_another_tasks_note(store: Store) -> None:

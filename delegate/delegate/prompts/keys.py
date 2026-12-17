@@ -89,7 +89,6 @@ class PromptKey(StrEnum):
     NEXT_EARLIER = "next_earlier"
     NOTE_RECORDED = "note_recorded"
     STATUS_NOTE = "status_note"
-    DELIVERY_NOTE = "delivery_note"
 
 
 Command = Literal[
@@ -283,7 +282,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
     PromptKey.NOTE_RECORDED: frozenset({"task_id"}),
     PromptKey.STATUS_NOTE: frozenset({"text"}),
-    PromptKey.DELIVERY_NOTE: frozenset({"text"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})

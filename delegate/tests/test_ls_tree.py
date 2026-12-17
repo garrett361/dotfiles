@@ -33,6 +33,7 @@ FIELD_ORDER = [
     "unsuccessful_inputs",
     "silent",
     "activity",
+    "note",
     "age_s",
     "started_at",
     "usage",
@@ -382,8 +383,7 @@ def test_json_rows_stay_flat_with_the_same_fields_and_order(
         middle_task.id,
         top_task.id,
     ]
-    keys = [key for key in result.envelope["tasks"][0] if key != "note"]
-    assert keys == FIELD_ORDER
+    assert list(result.envelope["tasks"][0]) == FIELD_ORDER
 
 
 def test_group_listing_keeps_its_digest_shape(

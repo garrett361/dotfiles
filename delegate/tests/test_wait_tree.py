@@ -660,6 +660,8 @@ def test_tree_without_an_owner_is_refused_before_side_effects(world: World) -> N
 @pytest.mark.slow
 def test_a_nested_task_on_an_older_build_still_notices(world: World) -> None:
     old = previous_project(world.root)
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text("[targets.fake]" + config.read_text().split("[targets.fake]")[1])
     launch = world.root / "launch.py"
     launch.write_text(LAUNCH)
     command = shlex.join(

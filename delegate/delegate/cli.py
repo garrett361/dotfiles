@@ -1796,9 +1796,6 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             ]
     envelope["tasks"] = json_rows
 
-    def indented(cell: tuple[str, ...], depth: int) -> tuple[str, ...]:
-        return ("  " * depth + cell[0], *cell[1:])
-
     def tree_lines() -> list[tuple[str, ...] | str]:
         by_thread: dict[ThreadId, list[tuple[Task, tuple[str, ...] | None]]] = {}
         threads: dict[ThreadId, Thread] = {}
@@ -1852,7 +1849,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             latest = float("-inf")
             for task, cell in by_thread[thread.id]:
                 if cell is not None:
-                    output.append(indented(cell, depth))
+                    output.append(("  " * depth + cell[0], *cell[1:]))
                 tokens += task.usage.input_tokens + task.usage.output_tokens
                 unsettled += int(task.status not in TERMINAL)
                 for moment in (task.last_event_at, task.finished_at, task.created):

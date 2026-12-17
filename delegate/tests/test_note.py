@@ -631,7 +631,7 @@ def test_mcp_wait_never_carries_a_note_for_a_cancelled_stall(world: World) -> No
     world.until(lambda: world.task(cancelled).stall_at is not None)
     orchestrator.dg("cancel", cancelled)
     world.settled(cancelled)
-    assert world.task(cancelled).stall_at is not None
+    assert world.task(cancelled).stall_at is None
 
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:

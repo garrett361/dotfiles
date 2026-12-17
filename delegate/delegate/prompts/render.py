@@ -256,7 +256,7 @@ def delivery_note(
         return []
     return [
         fill(
-            PromptKey.DELIVERY_NOTE,
+            PromptKey.STATUS_NOTE,
             {"text": text},
             audience_harness=audience_harness,
             prompts_dir=prompts_dir,
@@ -397,7 +397,7 @@ def render_notice(
     shared["note"] = ""
     if notice.note:
         shared["note"] = " " + fill(
-            PromptKey.DELIVERY_NOTE,
+            PromptKey.STATUS_NOTE,
             {"text": notice.note},
             audience_harness=audience_harness,
             prompts_dir=prompts_dir,
