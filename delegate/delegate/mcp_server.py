@@ -52,8 +52,8 @@ from delegate.prompts.render import (
 from delegate.targets import (
     DelegateRequest,
     TargetResult,
-    advice,
     capabilities_snapshot,
+    delivery,
     doctor_next,
     list_models,
     target_result,
@@ -265,11 +265,11 @@ class Tools:
         session = None if harness is None else harness.orchestrator.meta_session(meta)
         return owner if session is None else replace(owner, session=session)
 
-    def advice(self, owner: Owner, task_ids: Sequence[str]) -> str | None:
+    def delivery(self, owner: Owner, task_ids: Sequence[str]) -> str | None:
         """Delivery mode, IDs and wait selection for unsettled tasks."""
         if not task_ids:
             return None
-        return advice(
+        return delivery(
             owner,
             self.services.harnesses,
             task_ids,
@@ -340,7 +340,7 @@ class Tools:
             has_pending_question=bool(questions),
             questions=questions,
             pending_approval=next(approvals, None),
-            next=self.advice(owner, [task.id] if task.status in UNSETTLED else []),
+            next=self.delivery(owner, [task.id] if task.status in UNSETTLED else []),
         )
 
         if task.failure == "supervisor_lost":
@@ -408,7 +408,9 @@ class Tools:
         if len(targets) > 1:
             name, tasks = self.ok(await fanout(request, targets, owner=owner, services=services))
             ids = tuple(row["task_id"] for row in tasks)
-            return LaunchResult(group=name, task_ids=ids, next=self.advice(owner, ids), tasks=tasks)
+            return LaunchResult(
+                group=name, task_ids=ids, next=self.delivery(owner, ids), tasks=tasks
+            )
         started = self.ok(await delegate(request, owner=owner, services=services))
         result = self.task_result(owner, started)
         return LaunchResult(
@@ -498,7 +500,7 @@ class Tools:
             task_id=reply.task_id,
             delivery=reply.delivery,
             outcome=reply.outcome,
-            next=self.advice(owner, [reply.task_id]),
+            next=self.delivery(owner, [reply.task_id]),
         )
 
     async def wait(
@@ -543,21 +545,10 @@ class Tools:
             )
             for task in waited.tasks
         )
-        direct = next((task for task in waited.tasks if task.pending), None)
-        approval = (
-            direct.id
-            if direct
-            else next((n.task_id for n in waited.notices or () if n.kind == "approval"), None)
+        approval = next((t["task_id"] for t in tasks if t["pending_approval"]), None) or next(
+            (n.task_id for n in waited.notices or () if n.kind == "approval"), None
         )
-        if direct and isinstance(request := direct.pending[0], Question):
-            after = render(
-                PromptKey.NEXT_ANSWER,
-                audience_harness=self.audience,
-                prompts_dir=self.prompts_dir,
-                task_id=direct.id,
-                request_id=request.request_id,
-            )
-        elif approval:
+        if approval:
             after = render(
                 PromptKey.NEXT_STATUS,
                 audience_harness=self.audience,
@@ -565,7 +556,7 @@ class Tools:
                 task_id=approval,
             )
         else:
-            after = self.advice(
+            after = self.delivery(
                 owner, [task.id for task in waited.tasks if task.status in UNSETTLED]
             )
             if not after:

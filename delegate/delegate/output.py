@@ -127,15 +127,10 @@ def wait_for(ctx: Context, owner: Owner | None, task_ids: Sequence[str]) -> str:
 def follow(
     ctx: Context, owner: Owner | None, tasks: Sequence[Task], notices: Sequence[NestedNotice] = ()
 ) -> str:
-    """The next command after reading tasks: answer, wait, or retry a rejected result."""
-    from delegate.types import Question
+    from delegate.types import Approval
 
     for task in tasks:
-        for request in task.pending:
-            if isinstance(request, Question):
-                return say(
-                    ctx, PromptKey.NEXT_ANSWER, task_id=task.id, request_id=request.request_id
-                )
+        if any(isinstance(request, Approval) for request in task.pending):
             return say(ctx, PromptKey.NEXT_STATUS, task_id=task.id)
     for notice in notices:
         if notice.kind == "approval":

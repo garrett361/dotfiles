@@ -312,5 +312,32 @@ def test_a_stalled_task_without_delegated_work_keeps_the_plain_notice(
         prompts_dir=None,
         waiting=lambda task: (),
     )
-    assert "has been silent 1m. The worker is still running." in text
-    assert "waiting on" not in text
+    assert text == "Task 9ab5 has been silent 1m. The worker is still running."
+
+
+def test_tool_errors_map_to_actionable_tools_and_adopt_required_states_fact() -> None:
+    from delegate.prompts.render import render_tool_error
+
+    cases = [
+        (Refusal(kind="no_running_turn", fields={"task_id": "t1"}), "next: send"),
+        (
+            Refusal(
+                kind="send_blocked",
+                fields={"thread_id": "th1", "task_id": "t1", "request_id": "r1"},
+            ),
+            "next: status",
+        ),
+        (
+            Refusal(kind="request_required", fields={"task_id": "t1", "request_ids": "r1, r2"}),
+            "next: status",
+        ),
+    ]
+    for refusal, expected_next in cases:
+        rendered = render_tool_error(refusal, audience_harness=None, prompts_dir=None)
+        assert rendered.endswith(expected_next), (refusal.kind, rendered)
+    adopt = render_tool_error(
+        Refusal(kind="adopt_required", fields={"task_id": "t1"}),
+        audience_harness=None,
+        prompts_dir=None,
+    )
+    assert adopt == "adopt_required: Task t1 belongs to another orchestrator.\nnext: send"

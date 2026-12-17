@@ -106,10 +106,6 @@ def render(
     return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
 
 
-def refusal_template(refusal: Refusal) -> str:
-    return error_template(refusal.kind)
-
-
 def render_error(
     refusal: Refusal,
     *,
@@ -119,7 +115,7 @@ def render_error(
 ) -> ErrorText:
     """A refusal's message and its next step; wake is whether completion wakes the caller."""
     message = fill(
-        refusal_template(refusal),
+        error_template(refusal.kind),
         refusal.fields,
         audience_harness=audience_harness,
         prompts_dir=prompts_dir,
@@ -177,7 +173,7 @@ def render_tool_error(
 ) -> str:
     """A refusal as an MCP tool's error, worded for tools where the command wording differs."""
     kind = refusal.kind
-    name = tool_error_template(kind) if kind in TOOL_ERROR_KINDS else refusal_template(refusal)
+    name = tool_error_template(kind) if kind in TOOL_ERROR_KINDS else error_template(kind)
     message = fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
     fields = {
         "kind": kind,
@@ -187,7 +183,16 @@ def render_tool_error(
         else "wait"
         if kind == "running_limit"
         else "send"
-        if kind in ("steer_unsupported", "steer_rejected", "adopt_required", "request_conflict")
+        if kind
+        in (
+            "no_running_turn",
+            "steer_unsupported",
+            "steer_rejected",
+            "adopt_required",
+            "request_conflict",
+        )
+        else "status"
+        if kind in ("send_blocked", "request_required")
         else "delegate"
         if kind in ("thread_ended", "unresumable")
         else "capabilities",

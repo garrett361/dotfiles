@@ -391,7 +391,7 @@ def wait_command(
     return " ".join(command.split())
 
 
-def advice(
+def delivery(
     owner: Owner | None,
     harnesses: Harnesses,
     task_ids: Sequence[str],

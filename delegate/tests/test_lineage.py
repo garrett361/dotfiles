@@ -251,13 +251,11 @@ def test_a_worker_at_its_depth_limit_gets_no_config_variables(world: World) -> N
 
 
 def test_depth_limit_refusal_explains_only_parent_can_raise_max_depth() -> None:
-    from delegate.prompts.render import fill, refusal_template, render_tool_error
+    from delegate.prompts.render import render_error, render_tool_error
     from delegate.types import Refusal
 
     refusal = Refusal(kind="depth_limit", fields={"depth": "2", "max_depth": "1"})
-    message = fill(
-        refusal_template(refusal), refusal.fields, audience_harness=None, prompts_dir=None
-    )
+    message = render_error(refusal, audience_harness=None, prompts_dir=None).message
     assert "parent" in message and "cannot raise" in message
     tool_error = render_tool_error(refusal, audience_harness=None, prompts_dir=None)
     assert "parent" in tool_error and "cannot raise" in tool_error and "max_depth" in tool_error

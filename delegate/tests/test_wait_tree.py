@@ -583,7 +583,7 @@ def test_repeated_tree_waits_still_return_a_waiting_direct_task(world: World) ->
         assert [task["id"] for task in ran.json["tasks"]] == [direct]
         assert ran.json["tasks"][0]["status"] == "waiting"
         assert ran.json["notices"] == []
-        assert ran.json["next"] == f"dg answer {direct} --request r1"
+        assert ran.json["next"] == ""
 
 
 @pytest.mark.slow
@@ -689,8 +689,7 @@ def test_cli_and_mcp_report_the_same_nested_notice(world: World, question: bool)
     )
     assert result["line"] in ran.json["text"]
     assert result["note"] == notice["note"] == "deploying"
-    expected = f"dg answer {direct} --request r1" if question else f"dg status {child}"
-    assert ran.json["next"] == served["next"] == expected
+    assert ran.json["next"] == served["next"] == f"dg status {child}"
     assert notice["task_id"] == child
 
 

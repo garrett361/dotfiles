@@ -589,7 +589,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import delegate, fanout, title_of
-    from delegate.targets import DelegateRequest, advice
+    from delegate.targets import DelegateRequest, delivery
     from delegate.types import RequestId, TaskId
 
     owner = find_owner(ctx)
@@ -630,12 +630,12 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             return batch
         group, tasks = batch
         ids = [row["task_id"] for row in tasks]
-        line = advice(owner, ctx.harnesses, ids, ctx.config)
+        line = delivery(owner, ctx.harnesses, ids, ctx.config)
         return Outcome(
             envelope={
                 "ok": True,
                 "task_ids": ids,
-                "advice": line,
+                "delivery": line,
                 "next": "" if wakes(ctx, owner) else wait_for(ctx, owner, []),
                 "group": group,
                 "tasks": tasks,
@@ -655,7 +655,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         return task
     if task.status == "failed":
         return tasks_outcome(ctx, owner, [task], False)
-    line = advice(owner, ctx.harnesses, [task.id], ctx.config)
+    line = delivery(owner, ctx.harnesses, [task.id], ctx.config)
     after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
     thread = ctx.store.thread(task.thread_id)
     envelope = {
@@ -665,7 +665,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         "task_id": task.id,
         "thread_id": task.thread_id,
         "status": task.status,
-        "advice": line,
+        "delivery": line,
         "next": after,
     }
     return Outcome(
@@ -1075,15 +1075,7 @@ def decide_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return reply_outcome(ctx, agent_owner(ctx), reply)
 
 
-def cancel_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    return group_action(args, ctx, close=False)
-
-
-def close_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    return group_action(args, ctx, close=True)
-
-
-def group_action(args: argparse.Namespace, ctx: Context, *, close: bool) -> Outcome | Refusal:
+def group_action(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.tasks import act_on_tasks
 
     members = selected_group(args, ctx)
@@ -1093,7 +1085,9 @@ def group_action(args: argparse.Namespace, ctx: Context, *, close: bool) -> Outc
         raise BadArguments(args.command)
     replies = run(
         act_on_tasks(
-            services_for(ctx), (args.task_id,) if members is None else members, close=close
+            services_for(ctx),
+            (args.task_id,) if members is None else members,
+            close=args.command == "close",
         )
     )
     if isinstance(replies, Refusal):
@@ -1610,8 +1604,8 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "answer": answer_command,
     "approve": decide_command,
     "deny": decide_command,
-    "cancel": cancel_command,
-    "close": close_command,
+    "cancel": group_action,
+    "close": group_action,
     "note": note_command,
     "ls": ls_command,
     "usage": usage_command,

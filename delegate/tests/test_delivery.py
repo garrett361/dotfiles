@@ -257,15 +257,15 @@ def test_push_status_and_capabilities_do_not_advise_wait(world: World) -> None:
     assert caps["wait_command"] == ""
 
 
-def test_claude_advice_uses_pull_delivery_facts(tmp_path: Path) -> None:
+def test_claude_delivery_uses_pull_delivery_facts(tmp_path: Path) -> None:
     from delegate.config import Config
     from delegate.harnesses.claude import ClaudeHarness
     from delegate.model import Owner
     from delegate.owner import proc_ref
-    from delegate.targets import advice
+    from delegate.targets import delivery
 
     owner = Owner(proc=proc_ref(), harness="claude", session="s", parent_thread=None)
-    line = advice(owner, {"claude": ClaudeHarness(tmp_path)}, ["abcd"], Config())
+    line = delivery(owner, {"claude": ClaudeHarness(tmp_path)}, ["abcd"], Config())
     assert "delivery=pull" in line
     assert "wait=dg wait" in line
     assert "task_ids=abcd" in line
@@ -356,10 +356,10 @@ def test_mcp_running_limit_points_to_wait() -> None:
     assert woken.endswith("next: delivery=push") and "next: wait" not in woken
 
 
-def test_multi_delegation_reports_depth_and_advice(world: World) -> None:
+def test_multi_delegation_reports_depth_and_delivery(world: World) -> None:
     owner = world.orchestrator()
     result = owner.dg("delegate", "fake", "rigid", "--max-depth", "2", input="@say done")
-    assert result.json["advice"].startswith("delivery=push task_ids=")
+    assert result.json["delivery"].startswith("delivery=push task_ids=")
     assert result.json["next"] == ""
     assert all(task["depth"] == 1 and task["max_depth"] == 2 for task in result.json["tasks"])
 
