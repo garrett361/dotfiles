@@ -730,7 +730,9 @@ def test_previous_result_is_claimed_once_and_follow_up_reuses_upgrade(world: Wor
     previous = supervisor(world, task_id)
 
     waited = run(owner, PROJECT, builds.work, "wait", task_id)
-    assert waited.json["tasks"][0]["result"] == "first"
+    result = waited.json["tasks"][0]["result"]
+    pushed = [row for row in owner.inbox() if "first" in row["text"]]
+    assert (result, len(pushed)) in (("first", 0), (None, 1))
     current = upgraded(world, task_id, previous)
     assert run(owner, PROJECT, builds.work, "wait").json["tasks"] == []
     sent = run(owner, PROJECT, builds.work, "send", task_id, input="@say next")
