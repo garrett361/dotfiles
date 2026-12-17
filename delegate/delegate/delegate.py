@@ -18,7 +18,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from delegate.config import (
     NATIVE_ROUTE,
@@ -27,6 +27,7 @@ from delegate.config import (
     Limits,
     RouteConfig,
     Target,
+    config_dir,
     config_label,
 )
 from delegate.control import (
@@ -47,6 +48,7 @@ from delegate.control import (
 from delegate.harnesses.base import (
     EffortDiscoveryError,
     Harnesses,
+    ModelInfo,
     OrchestratorCapabilities,
     WorkerCapabilities,
     WorkerRole,
@@ -284,34 +286,34 @@ def resolve_effort(
     )
 
 
+def discover_target_efforts(
+    target: Target, harnesses: Harnesses, routes: Mapping[str, Route], *, check_default: bool
+) -> tuple[tuple[Effort, ...] | None, ConfigIssue | None]:
+    try:
+        accepted = target_efforts(target, harnesses, routes)
+    except EffortDiscoveryError as error:
+        accepted, detail = None, error.detail
+    else:
+        if not check_default or target.effort is None:
+            return accepted, None
+        checked = resolve_effort(target.effort, target, accepted)
+        if not isinstance(checked, Refusal):
+            return accepted, None
+        detail = f"{target.effort} not in {checked.fields['accepted']}"
+    return accepted, ConfigIssue(
+        kind="invalid_value", where=f"targets.{target.name}.effort", detail=detail
+    )
+
+
 def target_effort_issues(
     config: Config, harnesses: Harnesses, routes: Mapping[str, Route]
 ) -> tuple[ConfigIssue, ...]:
-    """Config issues for targets whose configured default effort is unaccepted or unchecked."""
-    found: list[ConfigIssue] = []
+    found = []
     for target in available_targets(config, harnesses):
-        if target.effort is None:
-            continue
-        try:
-            accepted = target_efforts(target, harnesses, routes)
-        except EffortDiscoveryError as error:
-            found.append(
-                ConfigIssue(
-                    kind="invalid_value",
-                    where=f"targets.{target.name}.effort",
-                    detail=error.detail,
-                )
-            )
-            continue
-        checked = resolve_effort(target.effort, target, accepted)
-        if isinstance(checked, Refusal):
-            found.append(
-                ConfigIssue(
-                    kind="invalid_value",
-                    where=f"targets.{target.name}.effort",
-                    detail=f"{target.effort} not in {checked.fields['accepted']}",
-                )
-            )
+        if target.effort is not None:
+            _, issue = discover_target_efforts(target, harnesses, routes, check_default=True)
+            if issue is not None:
+                found.append(issue)
     return tuple(found)
 
 
@@ -2322,6 +2324,143 @@ async def probe_targets_readiness(
             )
         results[target.name] = TargetReadiness(ready=False, reason=reason, next=next_hint)
     return results
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TargetCapabilities:
+    target: Target
+    policy: TargetPolicy
+    readiness: TargetReadiness
+    asks_questions: bool
+    may_request_approval: bool
+    accepted_efforts: tuple[Effort, ...] | None
+    effort_error: str | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class CapabilitiesSnapshot:
+    permissions: Permissions | None
+    depth: int
+    max_depth: int
+    push: bool
+    targets: tuple[TargetCapabilities, ...]
+    issues: tuple[ConfigIssue, ...]
+    harnesses: tuple[str, ...]
+    max_running: int
+    config_dir: Path
+    config_readme: Path | None
+    orchestrator_scratch: Path | None
+
+
+async def capabilities_snapshot(
+    services: Services,
+    owner: Owner | None,
+    *,
+    target: str | None = None,
+    check_defaults: bool = False,
+) -> CapabilitiesSnapshot:
+    config = services.config
+    harnesses = services.harnesses
+    routes = services.routes
+    caps = orchestrator_caps(owner, harnesses)
+    parent = services.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
+    live = parent_modes(owner, parent, harnesses) if owner else (None, "default")
+    issues = list(config_issues(config, harnesses))
+    resolved_targets = target_policies(
+        config, harnesses, live, parent.limits if parent else config.limits, target
+    )
+    readiness_map = await probe_targets_readiness(
+        resolved_targets, config, harnesses, routes, services.environ
+    )
+    targets: list[TargetCapabilities] = []
+    for candidate, policy in resolved_targets:
+        accepted, issue = await asyncio.to_thread(
+            discover_target_efforts, candidate, harnesses, routes, check_default=check_defaults
+        )
+        if issue is not None:
+            issues.append(issue)
+        harness = harnesses[candidate.harness]
+        targets.append(
+            TargetCapabilities(
+                target=candidate,
+                policy=policy,
+                readiness=readiness_map[candidate.name],
+                asks_questions=harness.worker.capabilities(harness.version()).can_ask_questions,
+                may_request_approval=may_request_approval(
+                    candidate, harnesses, limits=config.limits, owner=owner, parent=parent
+                ),
+                accepted_efforts=accepted,
+                effort_error=issue.detail if issue and accepted is None else None,
+            )
+        )
+    folder = config_dir(services.environ)
+    readme = folder / "README.md"
+    return CapabilitiesSnapshot(
+        permissions=live[0],
+        depth=parent.depth if parent else 0,
+        max_depth=parent.max_depth if parent else config.limits.max_depth,
+        push=bool(caps and caps.can_receive_push),
+        targets=tuple(targets),
+        issues=tuple(issues),
+        harnesses=tuple(sorted(harnesses)),
+        max_running=config.limits.max_running,
+        config_dir=folder,
+        config_readme=readme if readme.is_file() else None,
+        orchestrator_scratch=services.store.orchestrator_scratch(owner) if owner else None,
+    )
+
+
+def list_models(
+    services: Services, harness: str | None, search: str | None
+) -> tuple[list[tuple[str, ModelInfo]], list[str]]:
+    found = []
+    unlisted = []
+    for name, candidate in sorted(services.harnesses.items()):
+        if harness is not None and name != harness:
+            continue
+        defaults = services.config.harnesses.get(name)
+        route = services.routes.get(defaults.route if defaults else NATIVE_ROUTE)
+        if route is None:
+            continue
+        model_id = defaults.model if defaults and defaults.model else ""
+        try:
+            env = route.env(Target(name=name, harness=name, model=model_id))
+        except RouteDown:
+            env = RouteEnv()
+        models = candidate.worker.list_models(env)
+        if not models:
+            unlisted.append(name)
+        found.extend(
+            (name, model) for model in models if not search or search.lower() in model.id.lower()
+        )
+    return found, unlisted
+
+
+def validate_output_schema(schema: object) -> str | None:
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
+
+    try:
+        Draft202012Validator.check_schema(cast("Mapping[str, object] | bool", schema))
+    except SchemaError as error:
+        return str(error).splitlines()[0]
+    return None
+
+
+def usage_snapshot(
+    services: Services,
+    owner: Owner | None,
+    members: tuple[TaskId, ...] | None,
+    *,
+    output_owner: Owner | None,
+    verbose: bool,
+) -> tuple[Bucket, tuple[Bucket, ...], int, OutputSummary]:
+    total, buckets = usage(services.store, owner, members)
+    dg_output = output_summary(
+        services.config, services.store, services.environ, owner=output_owner, verbose=verbose
+    )
+    shown = buckets if verbose else buckets[:OUTPUT_COMMANDS_LIMIT]
+    return total, shown, len(buckets) - len(shown), dg_output
 
 
 LS_HISTORY_LIMIT = 10

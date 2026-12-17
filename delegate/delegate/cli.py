@@ -63,7 +63,6 @@ SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 if not SKILLS.is_dir():
     SKILLS = Path(__file__).parent / "skills" / "delegate"
 NOTES = "NOTES.md"
-README = "README.md"
 TOTAL = "total"
 Result = TypeVar("Result")
 COMPACT_COLUMNS = ("ID", "TARGET", "STATUS", "AGE", "TITLE")
@@ -712,19 +711,7 @@ def parse_effort(raw: str | None) -> str | int | None:
 
 
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate import registry
-    from delegate.config import ConfigIssue, config_dir
-    from delegate.delegate import (
-        config_issues,
-        may_request_approval,
-        orchestrator_caps,
-        parent_modes,
-        probe_targets_readiness,
-        resolve_effort,
-        target_efforts,
-        target_policies,
-    )
-    from delegate.harnesses.base import EffortDiscoveryError
+    from delegate.delegate import capabilities_snapshot
     from delegate.prompts.render import fields_text, render_issue
 
     owner = agent_owner(ctx)
@@ -732,244 +719,228 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if isinstance(found, Refusal):
         return found
     ctx = found
-    caps = orchestrator_caps(owner, ctx.harnesses)
-    scratch = ctx.store.orchestrator_scratch(owner) if owner is not None else None
-    folder = config_dir(ctx.environ)
-    readme = folder / README
-    parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
-    live = parent_modes(owner, parent, ctx.harnesses) if owner else (None, "default")
-    depth = parent.depth if parent is not None else 0
-    max_depth = parent.max_depth if parent is not None else ctx.config.limits.max_depth
+    snap = run(capabilities_snapshot(services_for(ctx), owner, check_defaults=True))
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES
         orchestrator = {
             "harness": owner.harness,
             "session": owner.session,
-            "permissions": live[0],
-            "depth": depth,
-            "max_depth": max_depth,
+            "permissions": snap.permissions,
+            "depth": snap.depth,
+            "max_depth": snap.max_depth,
             "notes": str(notes) if notes.exists() else None,
-            "push": bool(caps and caps.can_receive_push),
-            "wait_command": "" if caps and caps.can_receive_push else wait_for(ctx, owner, []),
+            "push": snap.push,
+            "wait_command": "" if snap.push else wait_for(ctx, owner, []),
             "wait_advice": say(ctx, PromptKey.WAKE_ADVICE, wait_command="")
-            if caps and caps.can_receive_push
+            if snap.push
             else say(ctx, PromptKey.BACKGROUND_WAIT),
         }
-    issues = list(config_issues(ctx.config, ctx.harnesses))
-    route_map = registry.routes(ctx.config, ctx.environ)
-    resolved_targets = target_policies(
-        ctx.config, ctx.harnesses, live, parent.limits if parent else ctx.config.limits
+    full_targets: list[dict[str, object]] = [
+        {
+            "name": item.target.name,
+            "harness": item.target.harness,
+            "model": item.target.model,
+            "route": item.target.route,
+            "permissions": {
+                "effective": item.policy.effective,
+                "ceiling": item.policy.ceiling,
+                "bound_by": item.policy.bound_by,
+                "supported": item.policy.supported,
+            },
+            "can_plan": item.policy.can_plan,
+            "can_steer": item.policy.can_steer,
+            **asdict(item.readiness),
+            "can_resume": item.policy.can_resume,
+            "asks_questions": item.asks_questions,
+            "may_request_approval": item.may_request_approval,
+            "effort": item.target.effort,
+            "accepted_efforts": None
+            if item.accepted_efforts is None
+            else list(item.accepted_efforts),
+            "effort_error": item.effort_error,
+            "note": item.target.note,
+        }
+        for item in snap.targets
+    ]
+    keys = args.fields.split(",") if args.fields is not None else None
+    if keys and (not all(keys) or set(keys) - {key for item in full_targets for key in item}):
+        raise BadArguments(f"--fields={args.fields}")
+    selected = (
+        [item for item in full_targets if item["name"] == args.target]
+        if args.target is not None
+        else full_targets
     )
-    readiness_map = run(
-        probe_targets_readiness(
-            resolved_targets,
-            ctx.config,
-            ctx.harnesses,
-            route_map,
-            ctx.environ,
-        )
-    )
-    targets = []
-    target_lines: list[str] = []
-    for target, policy in resolved_targets:
-        effort_error: str | None = None
-        try:
-            accepted = target_efforts(target, ctx.harnesses, route_map)
-        except EffortDiscoveryError as error:
-            accepted = None
-            effort_error = error.detail
-            issues.append(
-                ConfigIssue(
-                    kind="invalid_value",
-                    where=f"targets.{target.name}.effort",
-                    detail=error.detail,
-                )
-            )
-        else:
-            if target.effort is not None:
-                checked = resolve_effort(target.effort, target, accepted)
-                if isinstance(checked, Refusal):
-                    issues.append(
-                        ConfigIssue(
-                            kind="invalid_value",
-                            where=f"targets.{target.name}.effort",
-                            detail=f"{target.effort} not in {checked.fields['accepted']}",
-                        )
-                    )
-        readiness = readiness_map[target.name]
-        targets.append(
-            {
-                "name": target.name,
-                "harness": target.harness,
-                "model": target.model,
-                "route": target.route,
-                "permissions": {
-                    "effective": policy.effective,
-                    "ceiling": policy.ceiling,
-                    "bound_by": policy.bound_by,
-                    "supported": policy.supported,
-                },
-                "can_plan": policy.can_plan,
-                "can_steer": policy.can_steer,
-                "ready": readiness.ready,
-                "reason": readiness.reason,
-                "next": readiness.next,
-                "can_resume": policy.can_resume,
-                "asks_questions": ctx.harnesses[target.harness]
-                .worker.capabilities(ctx.harnesses[target.harness].version())
-                .can_ask_questions,
-                "may_request_approval": may_request_approval(
-                    target,
-                    ctx.harnesses,
-                    limits=ctx.config.limits,
-                    owner=owner,
-                    parent=parent,
-                ),
-                "effort": target.effort,
-                "accepted_efforts": None if accepted is None else list(accepted),
-                "effort_error": effort_error,
-                "note": target.note,
-            }
-        )
-        if args.target is not None and target.name != args.target:
-            continue
-        if args.fields:
-            target_lines.append(
-                "  " + fields_text({key: targets[-1].get(key) for key in args.fields.split(",")})
-            )
-            continue
-        parts = [target.name, target.harness, target.model]
-        parts.append(f"permissions={policy.effective}")
-        parts.append(f"can_plan={policy.can_plan}")
-        parts.append(f"can_steer={policy.can_steer}")
-        parts.append(f"approvals={targets[-1]['may_request_approval']}")
-        parts.append(f"questions={targets[-1]['asks_questions']}")
-        parts.append(f"can_resume={targets[-1]['can_resume']}")
-        if target.effort is not None:
-            parts.append(f"effort={target.effort}")
-        if accepted:
-            parts.append(f"efforts={','.join(str(v) for v in accepted)}")
-        elif effort_error is not None:
-            parts.append(f"effort_error={effort_error}")
-        if not readiness.ready:
-            parts.append("ready=False")
-            if readiness.reason:
-                parts.append(f"reason={readiness.reason}")
-            if readiness.next:
-                parts.append(f"next={readiness.next}")
-        if target.note:
-            parts.append(target.note)
-        target_lines.append("  " + "  ".join(parts))
+    projected = [{key: item.get(key) for key in keys} for item in selected] if keys else selected
     unavailable = {
         issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
-        for issue in issues
+        for issue in snap.issues
     }
     after = say(ctx, PromptKey.NEXT_DELEGATE)
-    envelope = {
+    if args.verbose:
+        plans = ctx.store.plans()
+        envelope: dict[str, object] = {
+            "ok": True,
+            "orchestrator": orchestrator,
+            "targets": projected,
+            "plans": plans,
+            "max_running": snap.max_running,
+            "harnesses": list(snap.harnesses),
+            "unavailable": unavailable,
+            "config_dir": str(snap.config_dir),
+            "config_readme": str(snap.config_readme) if snap.config_readme is not None else None,
+            "orchestrator_scratch": str(snap.orchestrator_scratch)
+            if snap.orchestrator_scratch is not None
+            else None,
+            "next": after,
+        }
+        lines = [
+            f"config: {snap.config_dir}",
+            f"max_running: {snap.max_running}",
+            f"orchestrator_scratch: {snap.orchestrator_scratch}",
+            *[f"{key}: {json.dumps(value)}" for key, value in plans.items()],
+        ]
+        if snap.config_readme is not None:
+            lines.append(f"readme: {snap.config_readme}")
+        if orchestrator is not None:
+            lines.append(
+                f"orchestrator: {orchestrator['harness']} session={orchestrator['session']} "
+                f"permissions={orchestrator['permissions'] or '-'} "
+                f"depth={orchestrator['depth']}/{orchestrator['max_depth']}"
+            )
+            lines.append(f"notes: {orchestrator['notes'] or '-'}")
+            lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
+            lines.append(f"wait: {orchestrator['wait_command']}")
+            lines.append(str(orchestrator["wait_advice"]))
+        lines.append("targets:")
+        for item in projected:
+            if keys:
+                lines.append("  " + fields_text(item))
+                continue
+            permissions = cast("dict[str, object]", item["permissions"])
+            parts = [
+                str(item["name"]),
+                str(item["harness"]),
+                str(item["model"]),
+                f"permissions={permissions['effective']}",
+                f"can_plan={item['can_plan']}",
+                f"can_steer={item['can_steer']}",
+                f"approvals={item['may_request_approval']}",
+                f"questions={item['asks_questions']}",
+                f"can_resume={item['can_resume']}",
+            ]
+            if item["effort"] is not None:
+                parts.append(f"effort={item['effort']}")
+            accepted = item["accepted_efforts"]
+            if isinstance(accepted, list) and accepted:
+                parts.append(f"efforts={','.join(str(v) for v in accepted)}")
+            elif item["effort_error"] is not None:
+                parts.append(f"effort_error={item['effort_error']}")
+            if not item["ready"]:
+                parts.append("ready=False")
+                if item["reason"]:
+                    parts.append(f"reason={item['reason']}")
+                if item["next"]:
+                    parts.append(f"next={item['next']}")
+            if item["note"]:
+                parts.append(str(item["note"]))
+            lines.append("  " + "  ".join(parts))
+        lines += [f"unavailable: {message}" for message in unavailable.values()]
+        lines.append(f"next: {after}")
+        return Outcome(envelope=envelope, text="\n".join(lines))
+
+    compact_source: dict[str, object] = {
         "ok": True,
-        "orchestrator": orchestrator,
-        "targets": targets,
-        "plans": ctx.store.plans(),
-        "max_running": ctx.config.limits.max_running,
-        "harnesses": sorted(ctx.harnesses),
+        "max_running": snap.max_running,
         "unavailable": unavailable,
-        "config_dir": str(folder),
-        "config_readme": str(readme) if readme.is_file() else None,
-        "orchestrator_scratch": str(scratch) if scratch is not None else None,
         "next": after,
     }
-    lines = [
-        f"config: {folder}",
-        f"max_running: {ctx.config.limits.max_running}",
-        f"orchestrator_scratch: {scratch}",
-        *[f"{key}: {json.dumps(value)}" for key, value in ctx.store.plans().items()],
-    ]
-    if readme.is_file():
-        lines.append(f"readme: {readme}")
-    if owner is not None and orchestrator is not None:
-        lines.append(
-            f"orchestrator: {owner.harness} session={owner.session} "
-            f"permissions={orchestrator['permissions'] or '-'} "
-            f"depth={orchestrator['depth']}/{orchestrator['max_depth']}"
+    envelope = {key: value for key, value in compact_source.items() if value}
+    header = f"max_running={snap.max_running} targets={len(selected)}"
+    if orchestrator is not None:
+        envelope["depth"] = orchestrator["depth"]
+        envelope["max_depth"] = orchestrator["max_depth"]
+        if orchestrator.get("permissions"):
+            header += f" permissions={orchestrator['permissions']}"
+        header += f" depth={orchestrator['depth']}/{orchestrator['max_depth']}"
+    lines = [header]
+    if keys:
+        targets = projected
+    else:
+        keep = (
+            "name",
+            "harness",
+            "model",
+            "ready",
+            "can_plan",
+            "can_steer",
+            "can_resume",
+            "permissions",
+            "effort",
+            "accepted_efforts",
         )
-        lines.append(f"notes: {orchestrator['notes'] or '-'}")
-        lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
-        lines.append(f"wait: {orchestrator['wait_command']}")
-        lines.append(str(orchestrator["wait_advice"]))
-    lines.append("targets:")
-    lines += target_lines
-    lines += [f"unavailable: {message}" for message in unavailable.values()]
-    lines.append(f"next: {after}")
+        targets = [
+            {
+                key: item[key]
+                for key in (keep if item["ready"] else (*keep, "reason", "next"))
+                if item.get(key) is not None
+            }
+            for item in selected
+        ]
+    for item in targets:
+        if keys:
+            lines.append("  " + fields_text(item))
+            continue
+        parts = [
+            str(item["name"]),
+            f"{item['harness']}/{item['model']}",
+            f"ready={'yes' if item['ready'] else 'no'}",
+        ]
+        permissions = item["permissions"]
+        if isinstance(permissions, dict):
+            parts.append(f"permissions={permissions['effective']}")
+        for key in ("effort", "reason"):
+            if key in item:
+                parts.append(f"{key}={item[key]}")
+        lines.append("  " + "  ".join(parts))
+    envelope["targets"] = targets
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
 def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.config import NATIVE_ROUTE, Target
-    from delegate.registry import routes
-    from delegate.routes.base import RouteDown, RouteEnv
+    from delegate.delegate import list_models
 
     if args.harness is not None and args.harness not in ctx.harnesses:
         return Refusal(
             kind="bad_arguments", fields={"detail": f"{args.harness}: {', '.join(ctx.harnesses)}"}
         )
-    found = []
-    unlisted = []
-    route_map = routes(ctx.config, ctx.environ)
-    for name, harness in sorted(ctx.harnesses.items()):
-        if args.harness and name != args.harness:
-            continue
-        defaults = ctx.config.harnesses.get(name)
-        route = route_map.get(defaults.route if defaults else NATIVE_ROUTE)
-        if route is None:
-            continue
-        model_id = defaults.model if defaults and defaults.model else ""
-        probe = Target(name=name, harness=name, model=model_id)
-        try:
-            route_env = route.env(probe)
-        except RouteDown:
-            route_env = RouteEnv()
-        listed = harness.worker.list_models(route_env)
-        if not listed:
-            unlisted.append(name)
-        for model in listed:
-            if args.search and args.search.lower() not in model.id.lower():
-                continue
-            price = None
-            if model.price is not None:
-                price = {"input": model.price.input, "output": model.price.output}
-            found.append(
-                {
-                    "harness": name,
-                    "id": model.id,
-                    "endpoint": model.endpoint,
-                    "price": price,
-                }
-            )
-    rows = [
-        "\t".join(
-            [
-                str(m["harness"]),
-                str(m["id"]),
-                str(m["endpoint"] or ""),
-            ]
-        ).rstrip("\t")
-        for m in found
+    matches, unlisted = list_models(services_for(ctx), args.harness, args.search)
+    found = [
+        {
+            "harness": name,
+            "id": model.id,
+            "endpoint": model.endpoint,
+            "price": {"input": model.price.input, "output": model.price.output}
+            if model.price
+            else None,
+        }
+        for name, model in matches
     ]
+    rows = [f"{name}\t{model.id}\t{model.endpoint or ''}".rstrip("\t") for name, model in matches]
     rows += [say(ctx, PromptKey.MODELS_UNLISTED, harness=name) for name in unlisted]
     envelope = {"ok": True, "models": found, "unlisted": unlisted}
     return Outcome(envelope=envelope, text="\n".join(rows))
 
 
 def load_schema(path: Path) -> Mapping[str, object]:
-    from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import SchemaError
+    from delegate.delegate import validate_output_schema
 
     try:
         schema = json.loads(path.read_text())
-        Draft202012Validator.check_schema(schema)
-    except (OSError, UnicodeError, json.JSONDecodeError, SchemaError) as error:
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise BadArguments(f"{path}: {str(error).splitlines()[0]}") from error
+    if (detail := validate_output_schema(schema)) is not None:
+        raise BadArguments(f"{path}: {detail}")
     if not isinstance(schema, dict):
         raise BadArguments(str(path))
     return schema
@@ -2006,11 +1977,9 @@ def dg_output_lines(
 
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import (
-        OUTPUT_COMMANDS_LIMIT,
-        output_summary,
         readable_tasks,
         root_owner,
-        usage,
+        usage_snapshot,
     )
 
     verbose = args.verbose
@@ -2034,20 +2003,14 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             and found.session == root.session
         )
         owner = None
-    total, buckets = usage(ctx.store, owner, members)
-    dg_output = output_summary(
-        ctx.config,
-        ctx.store,
-        ctx.environ,
-        owner=scope,
-        verbose=verbose,
+    total, buckets, omitted, dg_output = usage_snapshot(
+        services_for(ctx), owner, members, output_owner=scope, verbose=verbose
     )
-    omitted = 0 if verbose else max(0, len(buckets) - OUTPUT_COMMANDS_LIMIT)
-    buckets = buckets[: len(buckets) - omitted]
     labels = [f"{bucket.harness}/{bucket.model}" for bucket in buckets]
     width = max([30, *(len(label) for label in labels)])
     lines = [usage_row(ctx, TOTAL, total, width)]
-    lines += [f"{key}: {json.dumps(value)}" for key, value in ctx.store.plans().items()]
+    plans = ctx.store.plans()
+    lines += [f"{key}: {json.dumps(value)}" for key, value in plans.items()]
     lines += [
         usage_row(ctx, label, bucket, width) for label, bucket in zip(labels, buckets, strict=True)
     ]
@@ -2059,7 +2022,7 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "total": bucket_json(total),
         "buckets": [bucket_json(bucket) for bucket in buckets],
         "omitted": omitted,
-        "plans": ctx.store.plans(),
+        "plans": plans,
         "dg_output": dg_output,
         "unreadable": list(unreadable),
     }
@@ -2884,76 +2847,6 @@ def main(argv: list[str] | None = None) -> int:
             )
 
 
-def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace) -> Outcome:
-    if command != "capabilities" or (args.verbose and args.target is None and args.fields is None):
-        return outcome
-    from delegate.prompts.render import fields_text
-
-    source = outcome.envelope
-    targets = cast("list[dict[str, object]]", source["targets"])
-    keys = args.fields.split(",") if args.fields is not None else None
-    if keys and (not all(keys) or set(keys) - {key for item in targets for key in item}):
-        raise BadArguments(f"--fields={args.fields}")
-    if args.target is not None:
-        targets = [item for item in targets if item["name"] == args.target]
-    if keys:
-        targets = [{key: item.get(key) for key in keys} for item in targets]
-    if args.verbose:
-        return Outcome(envelope={**source, "targets": targets}, text=outcome.text)
-    else:
-        envelope = {
-            key: source[key] for key in ("ok", "max_running", "unavailable", "next") if source[key]
-        }
-        header = f"max_running={source['max_running']} targets={len(targets)}"
-        orch = source["orchestrator"]
-        if isinstance(orch, dict):
-            envelope["depth"] = orch["depth"]
-            envelope["max_depth"] = orch["max_depth"]
-            if orch.get("permissions"):
-                header += f" permissions={orch['permissions']}"
-            header += f" depth={orch['depth']}/{orch['max_depth']}"
-        lines = [header]
-        if not keys:
-            keep = (
-                "name",
-                "harness",
-                "model",
-                "ready",
-                "can_plan",
-                "can_steer",
-                "can_resume",
-                "permissions",
-                "effort",
-                "accepted_efforts",
-            )
-            targets = [
-                {
-                    key: item[key]
-                    for key in (keep if item["ready"] else (*keep, "reason", "next"))
-                    if item.get(key) is not None
-                }
-                for item in targets
-            ]
-    for item in targets:
-        if keys:
-            lines.append("  " + fields_text(item))
-            continue
-        parts = [
-            str(item["name"]),
-            f"{item['harness']}/{item['model']}",
-            f"ready={'yes' if item['ready'] else 'no'}",
-        ]
-        permissions = item["permissions"]
-        if isinstance(permissions, dict):
-            parts.append(f"permissions={permissions['effective']}")
-        for key in ("effort", "reason"):
-            if key in item:
-                parts.append(f"{key}={item[key]}")
-        lines.append("  " + "  ".join(parts))
-    envelope["targets"] = targets
-    return Outcome(envelope=envelope, text="\n".join(lines), code=outcome.code)
-
-
 def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = None) -> int:
     for index in range(len(args_list) - 2, -1, -1):
         value = args_list[index + 1]
@@ -3021,16 +2914,11 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
     if isinstance(result, Refusal):
         wake = result.kind == "running_limit" and wakes(ctx, agent_owner(ctx))
         return emit(error_outcome(result, ctx.config.prompts_dir, None, wake=wake), as_json)
-    try:
-        shaped = shape_output(args.command, result, args=args)
-    except BadArguments as error:
-        refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
-        return emit(error_outcome(refusal, None, None), as_json)
     if metrics_meta is not None:
-        items, spilled = envelope_counts(shaped.envelope)
+        items, spilled = envelope_counts(result.envelope)
         metrics_meta["items"] = items
         metrics_meta["spilled"] = spilled
-    code = emit(shaped, as_json)
+    code = emit(result, as_json)
     if (
         args.command == "watch"
         and getattr(args, "pane_child", False)

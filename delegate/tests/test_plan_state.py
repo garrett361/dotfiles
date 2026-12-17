@@ -41,7 +41,7 @@ def test_plan_state_is_visible_to_routing_callers(
     ctx = context(world.env)
     assert isinstance(ctx, Context)
     for command, handler in (("capabilities", capabilities), ("usage", usage_command)):
-        result = handler(build_parser().parse_args([command]), ctx)
+        result = handler(build_parser().parse_args([command, "--verbose"]), ctx)
         assert isinstance(result, Outcome)
         assert result.envelope["plans"]["fake"]["windows"][0]["status"] == "exhausted"
         assert result.envelope["plans"]["fake"]["observed_at"] == 100

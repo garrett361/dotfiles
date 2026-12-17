@@ -22,46 +22,38 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import Field
 from typing_extensions import TypedDict, override
 
-from delegate.config import NATIVE_ROUTE, ConfigIssue, Target, config_dir
 from delegate.delegate import (
-    OUTPUT_COMMANDS_LIMIT,
     DelegateRequest,
     Services,
     advice,
     caller_key,
     cancel,
+    capabilities_snapshot,
     close_thread,
-    config_issues,
     dead_owners,
     delegate,
     delivered,
     doctor_next,
     group_fields,
     group_members,
+    list_models,
     listed,
-    may_request_approval,
-    orchestrator_caps,
-    output_summary,
     outstanding,
-    parent_modes,
-    probe_targets_readiness,
     select_entries,
     send,
     spill_payload,
     status,
-    target_efforts,
-    target_policies,
     task_metadata,
     teardown,
     title_of,
-    usage,
+    usage_snapshot,
+    validate_output_schema,
     validate_send,
     wait_seconds,
 )
 from delegate.delegate import answer as answer_task
 from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
-from delegate.harnesses.base import EffortDiscoveryError
 from delegate.metrics import metrics_dir, record_output
 from delegate.model import TERMINAL, Failure, Owner, Status, Task
 from delegate.prompts.keys import TOOLS, PromptKey, Tool
@@ -74,7 +66,6 @@ from delegate.prompts.render import (
     render_tool_error,
     selected_fields,
 )
-from delegate.routes.base import RouteDown, RouteEnv
 from delegate.types import (
     Approval,
     BoundBy,
@@ -385,16 +376,10 @@ class Tools:
         return result
 
     def checked_schema(self, schema: Mapping[str, object] | None) -> Mapping[str, object] | None:
-        from jsonschema import Draft202012Validator
-        from jsonschema.exceptions import SchemaError
-
         if schema is None:
             return None
-        try:
-            Draft202012Validator.check_schema(schema)
-        except SchemaError as error:
-            detail = str(error).splitlines()[0]
-            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": detail})) from error
+        if (detail := validate_output_schema(schema)) is not None:
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": detail}))
         return schema
 
     async def delegate_task(
@@ -600,97 +585,58 @@ class Tools:
     ) -> CapabilitiesResult:
         owner = self.caller(ctx)
         services = self.services
-        config = services.config
-        caps = orchestrator_caps(owner, services.harnesses)
-        parent = services.store.thread(owner.parent_thread) if owner.parent_thread else None
-        live = parent_modes(owner, parent, services.harnesses)
+        snap = await capabilities_snapshot(services, owner, target=target)
         orchestrator = OrchestratorResult(
             harness=owner.harness,
             session=owner.session,
-            permissions=live[0],
-            depth=parent.depth if parent is not None else 0,
-            maxDepth=parent.max_depth if parent is not None else config.limits.max_depth,
-            push=caps is not None and caps.can_receive_push,
+            permissions=snap.permissions,
+            depth=snap.depth,
+            maxDepth=snap.max_depth,
+            push=snap.push,
             notes=str(notes)
             if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()
             else None,
         )
-        issues = list(config_issues(config, services.harnesses))
-        resolved_targets = target_policies(
-            config, services.harnesses, live, parent.limits if parent else config.limits, target
-        )
-        readiness_map = await probe_targets_readiness(
-            resolved_targets,
-            config,
-            services.harnesses,
-            services.routes,
-            services.environ,
-        )
-        targets = []
-        for candidate, policy in resolved_targets:
-            try:
-                accepted = await asyncio.to_thread(
-                    target_efforts, candidate, services.harnesses, services.routes
-                )
-            except EffortDiscoveryError as error:
-                accepted = None
-                issues.append(
-                    ConfigIssue(
-                        kind="invalid_value",
-                        where=f"targets.{candidate.name}.effort",
-                        detail=error.detail,
-                    )
-                )
-            readiness = readiness_map[candidate.name]
-            targets.append(
-                TargetResult(
-                    name=candidate.name,
-                    harness=candidate.harness,
-                    model=candidate.model,
-                    route=candidate.route,
-                    permissions=PermissionResult(
-                        effective=policy.effective,
-                        ceiling=policy.ceiling,
-                        boundBy=policy.bound_by,
-                        supported=policy.supported,
-                    ),
-                    canPlan=policy.can_plan,
-                    canSteer=policy.can_steer,
-                    canResume=policy.can_resume,
-                    asksQuestions=services.harnesses[candidate.harness]
-                    .worker.capabilities(services.harnesses[candidate.harness].version())
-                    .can_ask_questions,
-                    mayRequestApproval=may_request_approval(
-                        candidate,
-                        services.harnesses,
-                        limits=config.limits,
-                        owner=owner,
-                        parent=parent,
-                    ),
-                    ready=readiness.ready,
-                    reason=readiness.reason,
-                    next=readiness.next,
-                    effort=candidate.effort,
-                    acceptedEfforts=accepted,
-                    note=candidate.note,
-                )
+        targets = tuple(
+            TargetResult(
+                name=item.target.name,
+                harness=item.target.harness,
+                model=item.target.model,
+                route=item.target.route,
+                permissions=PermissionResult(
+                    effective=item.policy.effective,
+                    ceiling=item.policy.ceiling,
+                    boundBy=item.policy.bound_by,
+                    supported=item.policy.supported,
+                ),
+                canPlan=item.policy.can_plan,
+                canSteer=item.policy.can_steer,
+                canResume=item.policy.can_resume,
+                asksQuestions=item.asks_questions,
+                mayRequestApproval=item.may_request_approval,
+                ready=item.readiness.ready,
+                reason=item.readiness.reason,
+                next=item.readiness.next,
+                effort=item.target.effort,
+                acceptedEfforts=item.accepted_efforts,
+                note=item.target.note,
             )
+            for item in snap.targets
+        )
         return CapabilitiesResult(
-            maxRunning=config.limits.max_running,
-            orchestratorScratch=str(services.store.orchestrator_scratch(owner)),
+            maxRunning=snap.max_running,
+            orchestratorScratch=str(snap.orchestrator_scratch),
             plans=services.store.plans(),
             guide=render_guide(),
             orchestrator=orchestrator,
-            targets=tuple(targets),
-            harnesses=tuple(sorted(services.harnesses)),
+            targets=targets,
+            harnesses=snap.harnesses,
             unavailable=tuple(
                 render_issue(issue, audience_harness=self.audience, prompts_dir=self.prompts_dir)
-                for issue in issues
+                for issue in snap.issues
             ),
-            configDir=str(config_dir(services.environ)),
-            configReadme=str(readme)
-            if (readme := config_dir(services.environ) / "README.md").is_file()
-            else None,
+            configDir=str(snap.config_dir),
+            configReadme=str(snap.config_readme) if snap.config_readme is not None else None,
         )
 
     async def group_digest(
@@ -729,17 +675,11 @@ class Tools:
         members = (
             None if group is None else self.ok(group_members(self.services.store, owner, group))
         )
-        total, buckets = usage(self.services.store, owner, members)
-        dg_output = output_summary(
-            self.services.config,
-            self.services.store,
-            self.services.environ,
-            owner=owner,
-            verbose=verbose,
+        total, shown, omitted, dg_output = usage_snapshot(
+            self.services, owner, members, output_owner=owner, verbose=verbose
         )
-        shown = buckets if verbose else buckets[:OUTPUT_COMMANDS_LIMIT]
         return UsageResult(
-            omitted=len(buckets) - len(shown),
+            omitted=omitted,
             total=asdict(total),
             buckets=tuple(asdict(bucket) for bucket in shown),
             plans=self.services.store.plans(),
@@ -753,26 +693,10 @@ class Tools:
         services = self.services
         if harness is not None and harness not in services.harnesses:
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": harness}))
-        found = []
-        for name, candidate in sorted(services.harnesses.items()):
-            if harness is not None and name != harness:
-                continue
-            defaults = services.config.harnesses.get(name)
-            route = services.routes.get(defaults.route if defaults else NATIVE_ROUTE)
-            if route is None:
-                continue
-            probe = Target(name=name, harness=name, model=defaults.model or "" if defaults else "")
-            try:
-                env = route.env(probe)
-            except RouteDown:
-                env = RouteEnv()
-            models = await asyncio.to_thread(candidate.worker.list_models, env)
-            found.extend(
-                {"harness": name, **asdict(model)}
-                for model in models
-                if not search or search.lower() in model.id.lower()
-            )
-        return ModelsResult(models=tuple(found))
+        found, _ = await asyncio.to_thread(list_models, services, harness, search)
+        return ModelsResult(
+            models=tuple({"harness": name, **asdict(model)} for name, model in found)
+        )
 
 
 CAPABILITIES_OMIT_TOP = frozenset({"guide", "orchestratorScratch", "configDir", "configReadme"})
@@ -848,8 +772,7 @@ def shape_tool_result(
     if name == "capabilities":
         if fields is not None and (not fields or set(fields) - TargetResult.__annotations__.keys()):
             raise tools.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
-        target = arguments.get("target")
-        targets = [row for row in compact.pop("targets") if target is None or row["name"] == target]
+        targets = compact.pop("targets")
         if not arguments.get("verbose"):
             for key in CAPABILITIES_OMIT_TOP:
                 compact.pop(key, None)
