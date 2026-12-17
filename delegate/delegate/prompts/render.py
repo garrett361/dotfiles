@@ -238,7 +238,7 @@ def render_results(
     notes: Callable[[Task], str | None] | None = None,
     verbose: bool = False,
 ) -> str:
-    """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
+    """T3's delivery: each result whole within the shared byte budget, spilling the largest first.
 
     With refer False the pointer is a plain header, for a reader that is dg status itself.
     With fields, every result is a pointer followed by those fields of its structured result.
@@ -246,10 +246,9 @@ def render_results(
     pointer, naming the last activity the caller passed for its id.
     """
     now = time.time() if now is None else now
-    remaining = budget_bytes
-    parts = []
-    for task in tasks:
-        finished = task.finished_at if task.finished_at is not None else now
+    labels: list[dict[str, str]] = []
+    candidates: list[tuple[int, int, str]] = []
+    for index, task in enumerate(tasks):
         label = {
             "task_id": task.id,
             "title": task.title,
@@ -263,6 +262,25 @@ def render_results(
                 prompts_dir=prompts_dir,
             ),
         }
+        labels.append(label)
+        if not (pointers and task.id in pointers) and task.result is not None and fields is None:
+            whole = fill(
+                PromptKey.RESULT,
+                {**label, "result": task.result},
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
+            )
+            candidates.append((len(whole.encode()), index, whole))
+    wholes: dict[int, str] = {}
+    remaining = budget_bytes
+    for size, index, whole in sorted(candidates):
+        if size > remaining:
+            break
+        remaining -= size
+        wholes[index] = whole
+    parts = []
+    for index, (task, label) in enumerate(zip(tasks, labels, strict=True)):
+        finished = task.finished_at if task.finished_at is not None else now
         accounting = (
             [
                 fill(
@@ -295,18 +313,9 @@ def render_results(
             )
             parts.append("\n".join([header, pointers[task.id], *accounting, *note]))
             continue
-        if task.result is not None and fields is None:
-            whole = fill(
-                PromptKey.RESULT,
-                {**label, "result": task.result},
-                audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
-            )
-            size = len(whole.encode())
-            if size <= remaining:
-                remaining -= size
-                parts.append("\n".join([whole, *accounting, *note]))
-                continue
+        if index in wholes:
+            parts.append("\n".join([wholes[index], *accounting, *note]))
+            continue
         lost = task.failure == "supervisor_lost"
         if not lost and fields is None and empty is not None and task.id in empty:
             line = fill(
