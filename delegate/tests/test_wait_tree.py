@@ -773,10 +773,8 @@ def test_a_direct_result_wins_a_simultaneous_nested_wake_and_is_delivered_once(
         task_id: TaskId,
         waiter: asyncio.Task[Task | Refusal],
         caller: str | None,
-        *,
-        any_delivery: bool,
     ) -> bool:
-        drain = real_drainable(store, task_id, waiter, caller, any_delivery=any_delivery)
+        drain = real_drainable(store, task_id, waiter, caller)
         if drain:
             entered.set()
         return drain

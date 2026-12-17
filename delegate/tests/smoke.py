@@ -42,7 +42,12 @@ def main() -> int:
         steered = orchestrator.dg("send", asked, "--mode", "steer", input="also check the tests")
         check("steer", steered.json.get("delivery") == "steered", steered.json)
         done = orchestrator.dg("wait", asked, "--timeout", "10")
-        result = done.json["tasks"][0]["result"] or ""
+        task = done.json["tasks"][0]
+        result = (
+            orchestrator.dg("status", asked).json["task"]["result"]
+            if task["delivery"] == "pushed"
+            else task["result"]
+        ) or ""
         check("wait returns the result", done.code == 0 and "steered=" in result, result[:60])
         long = orchestrator.delegate("@sleep 60")
         cancelled = orchestrator.dg("cancel", long)

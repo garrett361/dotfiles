@@ -449,6 +449,24 @@ def tree_locks(store: Store, root: Owner, owner: Owner) -> Generator[None, None,
         yield
 
 
+def append_schema(
+    text: str,
+    output_schema: Mapping[str, object] | None,
+    *,
+    audience: str | None,
+    prompts_dir: Path | None,
+) -> str:
+    if output_schema is None:
+        return text
+    schema = render(
+        PromptKey.OUTPUT_SCHEMA,
+        audience_harness=audience,
+        prompts_dir=prompts_dir,
+        schema=json.dumps(output_schema, indent=2),
+    )
+    return text + SEPARATOR + schema
+
+
 def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Config) -> str:
     """The brief as the worker first reads it: skill, brief and schema, under T3's two lines."""
     audience, prompts_dir = target.harness, config.prompts_dir
@@ -471,14 +489,7 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
             for skill in others
         ]
         text = SEPARATOR.join([lead, *named, text])
-    if req.output_schema is not None:
-        schema = render(
-            PromptKey.OUTPUT_SCHEMA,
-            audience_harness=audience,
-            prompts_dir=prompts_dir,
-            schema=json.dumps(req.output_schema, indent=2),
-        )
-        text = text + SEPARATOR + schema
+    text = append_schema(text, req.output_schema, audience=audience, prompts_dir=prompts_dir)
     return render_brief(
         req.role,
         text,
@@ -1296,17 +1307,9 @@ async def send(
             adopt_and_send, task, thread, text, mode, owner, services, output_schema
         )
     task = settle_lost(store, task)
-    if output_schema is not None:
-        text = (
-            text
-            + SEPARATOR
-            + render(
-                PromptKey.OUTPUT_SCHEMA,
-                audience_harness=thread.target.harness,
-                prompts_dir=config.prompts_dir,
-                schema=json.dumps(output_schema, indent=2),
-            )
-        )
+    text = append_schema(
+        text, output_schema, audience=thread.target.harness, prompts_dir=config.prompts_dir
+    )
     if owner is not None:
         text = render_brief(
             "general",
@@ -1861,8 +1864,6 @@ def drainable(
     task_id: TaskId,
     waiter: asyncio.Task[Task | Refusal],
     caller: str | None,
-    *,
-    any_delivery: bool,
 ) -> bool:
     """Whether a still-pending direct waiter should be drained now rather than cancelled."""
     if waiter.done():
@@ -1870,7 +1871,7 @@ def drainable(
     task = store.task(task_id)
     if unseen(task, caller) and (task.pending or task.stall_at is not None):
         return True
-    return task.status in TERMINAL and (any_delivery or task.delivery == "pending")
+    return task.status in TERMINAL
 
 
 def caller_key(owner: Owner) -> str:
@@ -1976,8 +1977,7 @@ async def wait(
                 ready = {
                     waiter
                     for task_id, waiter in zip(ids, waits, strict=True)
-                    if waiter in pending
-                    and drainable(store, task_id, waiter, caller, any_delivery=bool(unseen))
+                    if waiter in pending and drainable(store, task_id, waiter, caller)
                 }
                 if ready:
                     drained, _ = await asyncio.wait(
@@ -2199,7 +2199,7 @@ async def probe_route(
         return DoctorRoute(name=name, state="down", detail="", next=started)
     except TimeoutError:
         return DoctorRoute(name=name, state="error", detail="timeout", next=next_config)
-    except (OSError, RuntimeError, ValueError, TypeError) as error:
+    except Exception as error:
         return DoctorRoute(name=name, state="error", detail=type(error).__name__, next=next_config)
     return DoctorRoute(name=name, state="ok", detail="", next="")
 

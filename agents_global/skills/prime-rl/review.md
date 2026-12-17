@@ -83,6 +83,7 @@ before weighing in on the user's points, and do not fold their views into it.
 - Write the review body for whoever acts on it, often another agent rather than the PR author: just enough to
   be actionable, no more, in plain, terse technical language.
   - Title each top-level item with the issue in a few plain words (e.g. "With more than one table, communication is serialized"), and open each inline comment with it in one sentence. In a comment longer than a couple of sentences (an explanation, a diagram, or code), put a short bold label first, e.g. "**Pickle safety:**"; a one-line comment needs none. Then the mechanism in one or two sentences, the permalink, and the fix. No side notes, estimates, or caveats about how a finding was verified. Phrase it as a friendly, direct colleague would: state the issue and its impact plainly, then propose the fix ("Suggest..."), never a verdict such as "this is wrong" and never as a question: check each proposed fix first (trace it, and run a minimal CPU reproduction when one is feasible) and say in chat, not in the comment, what stayed unverified. Be honest about severity: don't call a real problem "small" or a must-fix "a thought". Short sentences.
+  - Define every symbol and unit on first use, and give each quantity exactly one name, including in diagrams.
   - Describe only the code at head. Do not cite commit messages, earlier revisions, or where a claim was first
     written; link the current line that makes or contradicts it.
   - Every claim about another repo's code (vLLM, torch, ModelExpress, ...) carries a markdown hyperlink to the exact lines at the commit SHA of the pinned version: resolve the tag to its commit and check the file there matches the installed one. This applies to inline comments too.
@@ -107,7 +108,7 @@ copy it into an inline code comment, or drop it.
 - **Links into other repos:** markdown hyperlinks at a commit SHA, not a branch or tag. prime-rl links stay raw
   permalinks at the PR head SHA so GitHub renders them. Before citing a line in a repo not cloned locally, fetch it
   at that SHA (`gh api 'repos/<o>/<r>/contents/<path>?ref=<sha>' -q .content | base64 -d`) and check the numbers.
-- **Inline comments go into one pending review, which the user submits:**
+- **Inline comments go into one pending review:**
   - GitHub allows one pending review per user per PR; check for one first (`gh api repos/<o>/<r>/pulls/N/reviews`,
     state `PENDING`).
   - Create it with `gh api -X POST repos/<o>/<r>/pulls/N/reviews --input <json>`: `commit_id` = head SHA, a
@@ -115,7 +116,8 @@ copy it into an inline code comment, or drop it.
     so it stays pending.
   - Add later comments with the GraphQL `addPullRequestReviewThread` mutation (`pullRequestReviewId` = the review's
     `node_id`). The REST `pulls/N/comments` endpoint publishes immediately, so never use it here.
-  - Never submit the review; the user submits it from the GitHub UI.
+  - Always create the inline comments as a pending review first, even when the user asks to post the whole review, so they can be checked in the GitHub UI before anything is public.
+  - Never submit the review unless the user explicitly asks, in this conversation, for it to be submitted; then confirm the verdict (Comment, Approve, Request changes) first and submit the body with `gh api -X POST repos/<o>/<r>/pulls/N/reviews/<id>/events` (`body`, `event`). Otherwise the user submits it from the GitHub UI.
   - Keep each inline comment to one or two sentences, about as long as the matching bullet in the review file.
     Go longer only when pseudocode or a suggested replacement is needed to explain the change.
   - A comment's line must fall inside a diff hunk. When the code at fault is unchanged (outside the diff), anchor

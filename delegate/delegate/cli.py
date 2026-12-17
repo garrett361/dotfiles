@@ -1894,6 +1894,12 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.prompts.render import render, render_issue
     from delegate.routes.base import RouteDown, RouteEnv
 
+    owner = agent_owner(ctx)
+    found = rooted(ctx, owner)
+    if isinstance(found, Refusal):
+        return found
+    ctx = found
+    parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
     prompts_dir = ctx.config.prompts_dir
     issues = config_issues(ctx.config, ctx.harnesses)
     unavailable = {
@@ -2127,8 +2133,8 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                         target,
                         ctx.harnesses,
                         limits=ctx.config.limits,
-                        owner=None,
-                        parent=None,
+                        owner=owner,
+                        parent=parent,
                     )
                     if target is not None and harness is not None
                     else None,

@@ -31,6 +31,36 @@ def test_wait_drains_results_despite_different_socket_latencies(
     assert {task.id for task in result.tasks} == {first.id, second.id}
 
 
+def test_wait_drains_terminal_task_already_marked_read_by_supervisor(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _, first = in_process(world, "done", lambda: 1.0)
+    first = replace(first, status="completed", delivery="pending", result="first")
+    second = replace(first, id=store.new_task_id(), result="second")
+    store.save(first)
+    store.save(second)
+
+    async def ready(
+        store_arg: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+    ) -> Task:
+        if task_id == second.id:
+            claimed = replace(second, delivery="read")
+            store.save(claimed)
+            await asyncio.sleep(0.02)
+            return claimed
+        claimed = replace(first, delivery="read")
+        store.save(claimed)
+        return claimed
+
+    monkeypatch.setattr("delegate.delegate.wait_one", ready)
+    result = asyncio.run(wait(store, (first.id, second.id), any_=True, timeout_s=1, caller="owner"))
+    assert isinstance(result, WaitResult)
+    assert {task.id: task.result for task in result.tasks} == {
+        first.id: "first",
+        second.id: "second",
+    }
+
+
 @pytest.mark.slow
 def test_explicit_ids_default_to_draining_ready_events(world: World) -> None:
     owner = world.orchestrator()
