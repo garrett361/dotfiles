@@ -19,7 +19,7 @@ def test_multi_target_effort_validated_before_any_start(world: World, effort: st
         + '[targets.limited]\nharness = "fake"\nmodel = "scripted"\noptions = { efforts = "low" }\n'
     )
     owner = world.orchestrator()
-    result = owner.dg("delegate", "fake", "limited", "--effort", effort, input="@effort")
+    result = owner.dg("start", "fake", "limited", "--effort", effort, input="@effort")
     if effort == "high":
         assert result.json["error"]["kind"] == "effort_unsupported"
         assert world.store.tasks().tasks == ()

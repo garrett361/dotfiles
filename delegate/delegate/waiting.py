@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from delegate.control import WaitRequest
-from delegate.listing import spill_payload
+from delegate.listing import readable_tasks, spill_payload
 from delegate.machine import lost, unseen
 from delegate.model import TERMINAL, Owner, Task, Thread
 from delegate.store import Corrupt, NotFound, Store, owner_key, write_atomic
@@ -19,7 +19,6 @@ from delegate.tasks import (
     Spawner,
     Upgrader,
     ask,
-    find_task,
     is_outstanding,
     own_build_id,
     supervisor_alive,
@@ -310,9 +309,8 @@ def drainable(
 def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
     return tuple(
         task.id
-        for task in store.tasks().tasks
-        if owner_key(store.thread(task.thread_id).owner) == owner_key(owner)
-        and is_outstanding(task)
+        for task, thread in readable_tasks(store)[0]
+        if owner_key(thread.owner) == owner_key(owner) and is_outstanding(task)
     )
 
 
@@ -331,9 +329,13 @@ async def wait(
         return Refusal(kind="bad_arguments", fields={"detail": str(timeout_s)})
     ids = []
     for task_id in task_ids:
-        found = find_task(store, task_id)
-        if isinstance(found, Refusal):
-            return found
+        try:
+            found = store.task(TaskId(task_id))
+            store.thread(found.thread_id)
+        except Corrupt:
+            continue
+        except NotFound:
+            return Refusal(kind="unknown_task", fields={"task_id": task_id})
         if caller is None or not any_ or is_outstanding(found):
             ids.append(found.id)
     if ids:

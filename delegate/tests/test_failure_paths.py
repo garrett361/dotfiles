@@ -3,6 +3,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -12,21 +13,31 @@ from typing import IO
 import pytest
 from conftest import Orchestrator, World, exited
 from support import idle_out, in_process, until
+from test_store import created, owner
 
 from delegate import supervisor as supervisor_module
+from delegate import tasks
 from delegate.config import RouteConfig, load_config
-from delegate.control import SendRequest, call, socket_path
+from delegate.control import (
+    CloseRequest,
+    ReownRequest,
+    Response,
+    SendRequest,
+    call,
+    serve,
+    socket_path,
+)
 from delegate.delegate import delegate
 from delegate.harnesses.fake import FakeHarness
 from delegate.machine import IdleTick, Input
-from delegate.model import Owner, Task
+from delegate.model import Owner, Task, Thread
 from delegate.routes.native import NativeRoute
 from delegate.routes.pricing import route_prices
 from delegate.store import Store, is_running, proc_ref
-from delegate.supervisor import Deps, Shell, supervise
+from delegate.supervisor import Deps, Supervisor, supervise
 from delegate.targets import DelegateRequest
 from delegate.tasks import Services
-from delegate.types import ProcRef, ThreadId, TurnStarted
+from delegate.types import ProcRef, Refusal, ThreadId, TurnStarted
 
 RESET_AT = 1797400000.0
 
@@ -126,7 +137,7 @@ def test_a_cancel_drains_the_interrupted_turn_before_the_next_prompt(world: Worl
         assert time.monotonic() < deadline
         time.sleep(0.02)
     world.until(lambda: "first" in world.thread_file(task_id, "events.jsonl"))
-    ran = orchestrator.dg("send", task_id, input="@say second")
+    ran = orchestrator.dg("queue", task_id, input="@say second")
     assert orchestrator.dg("cancel", task_id).code == 0
     task = world.settled(ran.json["task_id"])
     assert (task.status, task.result) == ("completed", "second")
@@ -259,7 +270,7 @@ def turn_started(store: Store, thread_id: str) -> bool:
 
 @pytest.mark.slow
 def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    from delegate.control import CancelRequest, CloseRequest
+    from delegate.control import CancelRequest
 
     monkeypatch.setattr(supervisor_module, "EFFECT_TIMEOUT_S", 0.5, raising=False)
     store, deps, task = in_process(world, "@hang", time.time)
@@ -330,7 +341,7 @@ def test_a_send_after_a_supervisor_died_settles_the_old_task_as_lost(world: Worl
     while is_running(supervisor):
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    ran = orchestrator.dg("send", old, input="@say resumed")
+    ran = orchestrator.dg("queue", old, input="@say resumed")
     assert ran.json["outcome"] == "started", ran
     assert (world.task(old).status, world.task(old).failure) == ("failed", "supervisor_lost")
     assert world.settled(ran.json["task_id"]).result == "resumed"
@@ -366,8 +377,6 @@ def test_open_records_procs_even_when_native_id_save_fails(
     import io
     from collections.abc import Iterable
 
-    from delegate.model import Thread
-
     store, deps, task = in_process(world, "@gate", time.time)
     original_save = store.save
     original_record = store.record_procs
@@ -387,7 +396,7 @@ def test_open_records_procs_even_when_native_id_save_fails(
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            shell = supervisor_module.Shell(
+            shell = supervisor_module.Supervisor(
                 store.thread(task.thread_id), deps, group, io.StringIO()
             )
             try:
@@ -409,7 +418,6 @@ def test_close_leaves_a_shared_daemon_and_its_sessions_alone(
 ) -> None:
     import contextlib
     import io
-    import subprocess
     from contextlib import AsyncExitStack
     from types import SimpleNamespace
 
@@ -535,7 +543,7 @@ def test_close_leaves_a_shared_daemon_and_its_sessions_alone(
 
         async def scenario() -> None:
             async with asyncio.TaskGroup() as group:
-                shell = supervisor_module.Shell(
+                shell = supervisor_module.Supervisor(
                     store.thread(task.thread_id), deps, group, io.StringIO(), own_process=True
                 )
                 shell.live = supervisor_module.Live(
@@ -578,7 +586,7 @@ def test_owner_exit_notification_waits_for_process_death(
     async def scenario() -> None:
         store, deps, task = prepared
         async with asyncio.TaskGroup() as group:
-            shell = supervisor_module.Shell(
+            shell = supervisor_module.Supervisor(
                 store.thread(task.thread_id), deps, group, io.StringIO()
             )
             probes = iter((True, False))
@@ -680,6 +688,18 @@ def test_a_follow_up_its_session_cannot_take_is_refused_before_it_starts(
     assert reply.sent is None, reply
     assert reply.refusal is not None and reply.refusal.kind == "unresumable"
     assert reply.refusal.fields == {"thread_id": thread_id, "task_id": first.id}
+    assert store.thread(thread_id).native_id
+    store.save(replace(store.task(first.id), supervisor=replace(proc_ref(), start_key="old")))
+    services = Services(
+        store=store,
+        config=deps.config,
+        harnesses=deps.harnesses,
+        routes=deps.routes,
+        environ=deps.environ,
+        spawn=lambda _: pytest.fail("unexpected spawn"),
+    )
+    refused = asyncio.run(tasks.send(first.id, "again", "queue", owner=None, services=services))
+    assert refused.kind == "thread_ended"
     assert [task.id for task in store.tasks().tasks if task.thread_id == thread_id] == [first.id]
     assert (store.task(first.id).status, store.task(first.id).result) == ("completed", "one")
 
@@ -755,7 +775,6 @@ def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
 
 @pytest.mark.linux
 def test_adopted_zombies_are_reaped_and_workers_and_helpers_left() -> None:
-    import subprocess
 
     import psutil
 
@@ -787,7 +806,7 @@ def test_adopted_zombies_are_reaped_and_workers_and_helpers_left() -> None:
 def test_interrupt_timeout_reopens_before_the_next_prompt(
     world: World, monkeypatch: pytest.MonkeyPatch, expire: bool
 ) -> None:
-    from delegate.control import CancelRequest, CloseRequest
+    from delegate.control import CancelRequest
     from delegate.harnesses.fake import FakeSession
 
     async def ignored(session: FakeSession) -> None:
@@ -822,10 +841,16 @@ def test_interrupt_timeout_reopens_before_the_next_prompt(
     asyncio.run(asyncio.wait_for(scenario(), 20))
 
 
+@pytest.mark.parametrize(("idle", "interval"), [(3600, 12), (0, 0.05)])
 def test_running_heartbeat_does_not_load_historical_tasks(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, idle: int, interval: float
 ) -> None:
+    from unittest.mock import AsyncMock
+
+    if not idle:
+        world.configure("idle_close_s = 0")
     store, deps, task = in_process(world, "unused", lambda: 1.0)
+    assert store.thread(task.thread_id).limits.idle_close_s == idle
     store.save(replace(task, status="running"))
 
     def scan(*args: object) -> None:
@@ -833,13 +858,16 @@ def test_running_heartbeat_does_not_load_historical_tasks(
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
             shell.follow(task.id)
             monkeypatch.setattr(Store, "tasks", scan)
-            ticking = group.create_task(shell.tick())
+            shell.deps = replace(deps, tick_s=None)
+            sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
+            monkeypatch.setattr(asyncio, "sleep", sleep)
+            group.create_task(shell.tick())
             event = await asyncio.wait_for(shell.inputs.get(), 1)
             assert isinstance(event, IdleTick)
-            ticking.cancel()
+            assert sleep.await_args_list[0].args == (interval,)
 
     asyncio.run(scenario())
 
@@ -989,24 +1017,24 @@ def test_price_fetch_does_not_block_shell_input(
     import time
 
     from delegate.machine import CloseCmd, initial_state
-    from delegate.supervisor import Shell
+    from delegate.supervisor import Supervisor
     from delegate.types import CallId
 
     store, deps, task = in_process(world, "@say done", lambda: 1)
     started = threading.Event()
     release = threading.Event()
 
-    def prices(self: Shell) -> dict:
+    def prices(self: Supervisor) -> dict:
         started.set()
         release.wait(0.5)
         return {}
 
-    monkeypatch.setattr(Shell, "model_prices", prices)
+    monkeypatch.setattr(Supervisor, "model_prices", prices)
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
             before = time.monotonic()
-            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
             shell.inputs.put_nowait(CloseCmd(call=CallId("ready")))
             shell.calls[CallId("ready")] = asyncio.get_running_loop().create_future()
             group.create_task(shell.run(initial_state(task)))
@@ -1188,7 +1216,7 @@ def test_drain_persists_final_usage(world: World) -> None:
     from test_machine import CAPS
 
     from delegate.machine import Deadline, ThreadState, step
-    from delegate.supervisor import Shell
+    from delegate.supervisor import Supervisor
     from delegate.types import TurnEnded, UsageUpdated
 
     store, deps, task = in_process(world, "@say done", lambda: 1)
@@ -1200,7 +1228,7 @@ def test_drain_persists_final_usage(world: World) -> None:
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
             shell.inputs.put_nowait(TurnEnded(turn_id="t1", outcome="completed", usage=usage))
             await shell.drain(state)
         assert store.task(task.id).usage.turns == 1
@@ -1217,7 +1245,7 @@ def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
     from test_machine import CAPS
 
     from delegate.machine import CloseCmd, SendCmd, ThreadState, step
-    from delegate.supervisor import Shell
+    from delegate.supervisor import Supervisor
     from delegate.types import TurnEnded, TurnStarted, UsageUpdated
 
     store, deps, task = in_process(world, "@say done", lambda: 1)
@@ -1245,7 +1273,7 @@ def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
             await shell.pricing
             shell.inputs.put_nowait(TurnEnded(turn_id="t1", outcome="completed", usage=report(90)))
             shell.inputs.put_nowait(CloseCmd(call="close"))
@@ -1262,7 +1290,6 @@ def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
 def test_failed_send_log_does_not_repeat_work(
     world: World, monkeypatch: pytest.MonkeyPatch, delivery: str, reserve: bool
 ) -> None:
-    from delegate.control import CloseRequest
     from delegate.types import Event, Send, SendReserved, TaskId
 
     store, deps, task = in_process(world, "@gate", time.time)
@@ -1298,10 +1325,154 @@ def test_failed_send_log_does_not_repeat_work(
                 assert first.sent == retry.sent and first.sent.outcome == "queued"
                 assert len(store.tasks().tasks) == 2
             else:
-                assert first.refusal == retry.refusal and first.refusal.kind == "send_unknown"
+                assert first.refusal == retry.refusal and first.refusal.kind == "queue_unknown"
                 world.gate(task.id)
                 await until(lambda: store.task(task.id).status == "completed")
                 assert store.task(task.id).result == "turns=1 steered=again"
             await call(path, CloseRequest())
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["placeholder", "settled", "missing", "self", "remote"])
+def test_close_requires_a_published_local_supervisor(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    store = world.store
+    ref = proc_ref()
+    if kind in ("placeholder", "settled"):
+        ref = replace(ref, pid=99999999)
+    elif kind == "remote":
+        ref = replace(ref, host="elsewhere")
+    task = created(store, None if kind == "missing" else ref)
+    if kind == "settled":
+        task = replace(task, status="completed", result="done")
+        store.save(task)
+    if kind in ("self", "remote"):
+        store.record_build(task.thread_id, ref, "build")
+    monkeypatch.setattr(tasks, "stop", lambda _: pytest.fail("unexpected stop"))
+    monkeypatch.setattr(tasks, "call", lambda *_: pytest.fail("unexpected RPC"))
+    result = asyncio.run(tasks.close_thread(store, task.id))
+    assert result.kind == ("remote_host" if kind == "remote" else "close_incomplete")
+    if kind != "remote":
+        assert result.fields == {"task_id": task.id, "reason": "supervisor_unpublished"}
+    assert store.task(task.id) == task
+
+
+@pytest.mark.parametrize(
+    ("operation", "reply"),
+    [
+        *(("close", case) for case in ("silent", "replaced", "survivor", "late", "superseded")),
+        *(
+            ("adopt", case)
+            for case in ("silent", "replaced", "survivor", "refused", "mode", "committed")
+        ),
+    ],
+)
+def test_verified_retirement(
+    world: World, monkeypatch: pytest.MonkeyPatch, operation: str, reply: str
+) -> None:
+    store = world.store
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    monkeypatch.setattr(tasks, "CLOSE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(tasks, "TEARDOWN_TIMEOUT_S", 0.1)
+    children = [subprocess.Popen(["sleep", "30"], start_new_session=True) for _ in range(2)]
+    supervisor, worker = (proc_ref(child.pid) for child in children)
+    task = created(store, supervisor)
+    thread = store.thread(task.thread_id)
+    store.record_build(thread.id, supervisor, "old")
+    save = store.save
+    calls = []
+
+    async def handle(request: object, peer: object) -> Response:
+        calls.append(request)
+        if reply in ("replaced", "superseded"):
+            store.save(replace(task, supervisor=worker))
+            store.record_build(thread.id, worker, "new")
+        if reply == "superseded":
+            return Response(task=replace(task, supervisor=replace(worker, start_key="other")))
+        if reply == "committed":
+            save(replace(request.thread, native_id="latest"))
+            raise asyncio.CancelledError
+        if reply in ("silent", "replaced"):
+            await asyncio.sleep(3)
+        if isinstance(request, ReownRequest):
+            return Response(refusal=Refusal(kind="thread_ended", fields={"thread_id": thread.id}))
+        return Response(task=task)
+
+    def checked_save(record: Thread | Task) -> None:
+        if isinstance(record, Thread):
+            assert not is_running(supervisor) and not is_running(worker)
+        save(record)
+
+    def late(procs: list[ProcRef], timeout: float) -> list[ProcRef]:
+        store.record_procs(thread.id, [worker])
+        return procs
+
+    async def scenario() -> object:
+        async with serve(socket_path(store.root, thread.id), handle), asyncio.timeout(2):
+            if operation == "close":
+                return await tasks.close_thread(store, task.id)
+            limits = (
+                replace(thread.limits, max_permissions="approval-required")
+                if reply == "mode"
+                else None
+            )
+            return await tasks.adopt(store, thread, owner(51123), limits)
+
+    try:
+        monkeypatch.setattr(store, "save", checked_save)
+        if reply == "late":
+            monkeypatch.setattr(tasks, "wait_gone", late)
+        else:
+            store.record_procs(thread.id, [worker])
+        if reply == "survivor":
+            monkeypatch.setattr(tasks, "stop", list)
+        result = asyncio.run(scenario())
+        assert len(calls) == (0 if reply == "mode" else 1)
+        if reply in ("replaced", "survivor", "superseded"):
+            reason = "process_survived" if reply == "survivor" else "teardown_unverified"
+            assert result.kind == "close_incomplete" and result.fields["reason"] == reason
+            assert store.thread(thread.id) == thread and is_running(worker)
+            if reply != "survivor":
+                assert store.task(task.id) == replace(task, supervisor=worker)
+        elif operation == "close":
+            assert result.id == task.id and not is_running(supervisor) and not is_running(worker)
+        else:
+            assert result == store.thread(thread.id) and result.owner == owner(51123)
+            if reply == "committed":
+                assert result.native_id == "latest" and is_running(supervisor)
+    finally:
+        for child in children:
+            child.kill()
+            child.wait()
+
+
+def test_close_waits_for_open_prompt_and_interrupt(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.machine import Effect, Interrupt, Open, Prompt, ThreadState
+
+    store, deps, task = in_process(world, "@gate", time.time)
+    opening = asyncio.Event()
+    effects = []
+    carry = Supervisor.carry_out
+
+    async def delayed(shell: Supervisor, effect: Effect, state: ThreadState, item: Input) -> None:
+        if isinstance(effect, Open | Prompt | Interrupt):
+            opening.set()
+            effects.append(type(effect))
+            await asyncio.sleep(0.1)
+        await carry(shell, effect, state, item)
+
+    monkeypatch.setattr(Supervisor, "carry_out", delayed)
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(supervise(task.thread_id, deps))
+            await opening.wait()
+            reply = await call(socket_path(store.root, task.thread_id, world.env), CloseRequest())
+            assert effects == [Open, Prompt, Interrupt]
+            assert reply.task.status == "cancelled" and reply.task == store.task(task.id)
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))

@@ -210,15 +210,7 @@ def render_results(
         label = {
             "task_id": task.id,
             "title": task.title,
-            "status": task.status
-            if not task.unsuccessful_inputs
-            else f"{task.status} "
-            + fill(
-                PromptKey.UNSUCCESSFUL_INPUTS,
-                {"tasks": ", ".join(task.unsuccessful_inputs)},
-                audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
-            ),
+            "status": task.status,
         }
         labels.append(label)
         if not (pointers and task.id in pointers) and task.result is not None and fields is None:

@@ -31,8 +31,6 @@ FIELD_ORDER = [
     "plan",
     "pinned_permissions",
     "status",
-    "waiting_inputs",
-    "unsuccessful_inputs",
     "silent",
     "activity",
     "note",

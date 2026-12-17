@@ -52,6 +52,9 @@ def test_the_sidecar_names_the_only_supervisor_whose_build_it_records(world: Wor
     sidecar = world.store.thread_dir(settled.thread_id) / "build.json"
     sidecar.unlink()
     assert world.store.build_of(settled.thread_id, supervisor) is None
+    sent = owner.dg("queue", task_id, input="again")
+    followup = world.settled(sent.json["task_id"])
+    assert (followup.supervisor, followup.result) == (supervisor, "turns=2")
     sidecar.write_text("not json")
     assert world.store.build_of(settled.thread_id, supervisor) is None
     sidecar.write_text(
@@ -102,8 +105,7 @@ def test_an_idle_thread_moves_to_the_installed_build(
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator()
     task_id = owner.delegate("@say done")
-    settled = world.settled(task_id)
-    assert settled.thread_phase == "closed"
+    world.settled(task_id)
     old = stale_supervisor(world, task_id)
 
     async def scenario() -> Response:
@@ -258,3 +260,73 @@ def test_a_running_task_on_a_thread_that_cannot_resume_keeps_working(
     assert isinstance(reply, Response) and reply.sent is not None
     world.gate(task_id)
     world.settled(reply.sent.task_id)
+
+
+@pytest.mark.parametrize(
+    "action", ["upgrade", "loss", "startup", "close", "recovered", "unpublished"]
+)
+def test_owner_change_before_lock_acquisition(
+    world: World, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    from support import in_process
+
+    from delegate import tasks
+    from delegate.store import proc_ref
+    from delegate.supervisor import Supervisor, shell_up
+
+    store, deps, task = in_process(world, "one", lambda: 1.0)
+    thread = store.thread(task.thread_id)
+    old = replace(proc_ref(), pid=2147483646)
+    new = replace(
+        thread, owner=replace(thread.owner, proc=old), limits=replace(thread.limits, idle_close_s=0)
+    )
+    task = replace(task, supervisor=old, status="completed" if action == "upgrade" else "starting")
+    store.save(task)
+    lock = store.lock
+
+    def transfer(owner: object) -> object:
+        if owner == thread.owner:
+            store.save(new)
+            if action == "recovered":
+                store.save(replace(task, supervisor=proc_ref()))
+                store.record_build(thread.id, proc_ref(), build_id())
+            elif action != "unpublished":
+                store.record_build(thread.id, old, OLD_BUILD)
+        return lock(owner)
+
+    def stop(procs: object) -> list[ProcRef]:
+        assert action not in ("recovered", "unpublished")
+        store.require_lock(new.owner)
+        return []
+
+    monkeypatch.setattr(store, "lock", transfer)
+    monkeypatch.setattr(tasks, "stop", stop)
+    if action == "upgrade":
+        spawned = []
+
+        def spawn(thread_id: str) -> bool:
+            assert not store.held
+            spawned.append(thread_id)
+            return True
+
+        tasks.upgrade_supervisor(store, thread.id, spawn, build_id())
+        with store.lock(new.owner):
+            tasks.upgrade_supervisor(store, thread.id, spawn, build_id())
+        assert spawned == [thread.id]
+    elif action == "recovered":
+        assert tasks.settle_lost(store, task) == replace(task, supervisor=proc_ref())
+    elif action in ("loss", "unpublished"):
+        assert tasks.settle_lost(store, task).failure == "supervisor_lost"
+    elif action == "close":
+        assert asyncio.run(tasks.close_thread(store, task.id)).failure == "supervisor_lost"
+        with store.lock(new.owner):
+            assert asyncio.run(tasks.close_thread(store, task.id)) == store.task(task.id)
+    else:
+
+        async def run(shell: Supervisor, state: object) -> object:
+            assert shell.thread == new
+            return state
+
+        monkeypatch.setattr(Supervisor, "run", run)
+
+        asyncio.run(shell_up(thread.id, deps, lambda: None))

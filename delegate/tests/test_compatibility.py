@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
 from conftest import World
 
 from delegate.control import CloseRequest, call
@@ -46,6 +47,26 @@ def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -
         assert request_adapter().validate_python(raw) == request
 
 
+@pytest.mark.parametrize("record", ["task", "thread"])
+def test_unreadable_history_is_skipped(world: World, record: str) -> None:
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    good, bad = (owner.delegate("@say done") for _ in range(2))
+    task = world.settled(bad)
+    assert owner.dg("close", bad).code == 0
+    folder = (
+        world.store.task_dir(task.id)
+        if record == "task"
+        else world.store.thread_dir(task.thread_id)
+    )
+    (folder / f"{record}.json").write_text("{")
+    listing = owner.dg("ls").json
+    assert [row["task_id"] for row in listing["tasks"]] == [good]
+    assert listing["unreadable"] == [bad]
+    assert [row["id"] for row in owner.dg("wait", good, bad, "--all").json["tasks"]] == [good]
+    assert owner.dg("status", bad).json["error"]["kind"] == "unknown_task"
+    assert owner.dg("wait", "--all").json["tasks"] == []
+
+
 def test_gc_removes_unreadable_tasks_and_their_threads(world: World) -> None:
     from delegate.store import proc_adapter, proc_ref
 
@@ -67,11 +88,15 @@ def test_gc_removes_unreadable_tasks_and_their_threads(world: World) -> None:
     assert not thread.exists()
 
 
-def test_previous_supervisor_refuses_with_upgrade_guidance() -> None:
+@pytest.mark.parametrize("eof", [True, False])
+def test_previous_supervisor_refuses_with_upgrade_guidance(eof: bool) -> None:
+    from delegate.control import CancelRequest, Unreachable
+
     async def scenario() -> None:
         async def previous(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             await reader.readline()
-            writer.write(b'{"task":null}\n')
+            if not eof:
+                writer.write(b'{"task":null}\n')
             await writer.drain()
             writer.close()
 
@@ -79,7 +104,12 @@ def test_previous_supervisor_refuses_with_upgrade_guidance() -> None:
             path = Path(folder) / "control.sock"
             server = await asyncio.start_unix_server(previous, path=str(path))
             async with server:
-                result = await call(path, CloseRequest())
+                if eof:
+                    with pytest.raises(Unreachable):
+                        await call(path, CloseRequest())
+                result = await call(
+                    path, CancelRequest(task_id=TaskId("abcd")) if eof else CloseRequest()
+                )
         assert result.refusal is not None
         assert result.refusal.kind == "control_version"
 
@@ -87,7 +117,6 @@ def test_previous_supervisor_refuses_with_upgrade_guidance() -> None:
 
 
 def test_control_requires_an_addressed_task() -> None:
-    import pytest
     from pydantic import ValidationError
 
     from delegate.control import request_adapter, response_adapter

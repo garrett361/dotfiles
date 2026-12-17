@@ -9,7 +9,7 @@ import pytest
 from conftest import World
 
 PYTHON = shlex.quote(sys.executable)
-DG = f"{PYTHON} -m delegate delegate fake --title nested --json"
+DG = f"{PYTHON} -m delegate start fake --title nested --json"
 DETACH = (
     "import os, subprocess, sys, time\n"
     "out = sys.argv[1]\n"

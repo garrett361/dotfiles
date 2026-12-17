@@ -1,9 +1,9 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from conftest import World
-from support import in_process
 
 
 def pushes(inbox: list[dict]) -> list[str]:
@@ -82,7 +82,7 @@ def test_cancel_preserves_fifo_and_settled_predecessor(world: World) -> None:
     first = owner.delegate("@gate")
     world.started(first)
     second, third = [
-        owner.dg("send", first, input=text).json["task_id"]
+        owner.dg("queue", first, input=text).json["task_id"]
         for text in ("@gate\n@say second", "@say third")
     ]
     assert len({first, second, third}) == 3
@@ -146,11 +146,11 @@ def test_running_limit_names_all_counts_and_waits(world: World) -> None:
     owner = world.orchestrator()
     for _ in range(8):
         owner.delegate("@gate")
-    result = owner.dg("delegate", "fake", input="@say unused")
+    result = owner.dg("start", "fake", input="@say unused")
     assert result.json["error"]["kind"] == "running_limit"
     message = result.json["error"]["message"]
     assert "8 running" in message and "1 requested" in message and "max_running (8)" in message
-    assert "--after" in message and "0 free" in message
+    assert "0 free" in message
     assert result.json["error"]["next"] == "delivery=push"
     assert "dg wait" not in result.json["error"]["next"]
 
@@ -171,43 +171,6 @@ def test_capabilities_exposes_running_limit(world: World) -> None:
     assert world.orchestrator().dg("capabilities").json["max_running"] == 8
 
 
-def test_reducer_consumed_results_are_not_pushed(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import asyncio
-    import io
-    import time
-    from dataclasses import replace
-
-    from delegate.supervisor import Shell, Undelivered
-
-    store, deps, member = in_process(world, "@say member", time.time)
-    _, _, reducer = in_process(world, "@say reducer", time.time)
-    store.save(replace(reducer, after=(member.id,), status="starting"))
-    member = replace(member, status="completed", result="member result")
-    store.save(member)
-    sent = []
-
-    def no_scan() -> None:
-        raise AssertionError("delivery must not scan every task")
-
-    monkeypatch.setattr(store, "tasks", no_scan)
-
-    async def push(owner: object, text: str) -> None:
-        sent.append(text)
-
-    monkeypatch.setattr(deps.harnesses["fake"].orchestrator, "push", push)
-
-    async def run() -> None:
-        async with asyncio.TaskGroup() as group:
-            shell = Shell(store.thread(member.thread_id), deps, group, io.StringIO())
-            with pytest.raises(Undelivered):
-                await shell.push(member)
-
-    asyncio.run(run())
-    assert sent == []
-
-
 def test_digest_bounds_long_fields(world: World) -> None:
     import json
 
@@ -215,7 +178,7 @@ def test_digest_bounds_long_fields(world: World) -> None:
     schema = world.root / "output.json"
     schema.write_text('{"type":"object"}')
     task = owner.dg(
-        "delegate",
+        "start",
         "fake",
         "--group",
         "g",
@@ -262,13 +225,14 @@ def test_ended_thread_hint_names_a_fresh_delegation(world: World) -> None:
     task = owner.delegate("@say done")
     world.settled(task)
     owner.dg("close", task)
-    result = owner.dg("send", task, input="again")
-    assert result.json["error"]["next"] == "dg delegate TARGET --title TITLE --brief-file FILE"
+    world.store.save(replace(world.store.thread(world.task(task).thread_id), native_id=None))
+    result = owner.dg("queue", task, input="again")
+    assert result.json["error"]["next"] == "dg start TARGET --title TITLE --brief-file FILE"
 
 
 def test_delegation_reports_effective_depth(world: World) -> None:
     owner = world.orchestrator()
-    result = owner.dg("delegate", "fake", "--max-depth", "2", input="@say done")
+    result = owner.dg("start", "fake", "--max-depth", "2", input="@say done")
     assert result.json["depth"] == 1
     assert result.json["max_depth"] == 2
 
@@ -314,7 +278,7 @@ def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
 
 def test_multi_delegation_reports_depth_and_delivery(world: World) -> None:
     owner = world.orchestrator()
-    result = owner.dg("delegate", "fake", "rigid", "--max-depth", "2", input="@say done")
+    result = owner.dg("start", "fake", "rigid", "--max-depth", "2", input="@say done")
     assert result.json["delivery"].startswith("delivery=push task_ids=")
     assert result.json["next"] == ""
     assert all(task["depth"] == 1 and task["max_depth"] == 2 for task in result.json["tasks"])
@@ -335,41 +299,3 @@ def test_unpriced_result_labels_are_explicit() -> None:
         [task], budget_bytes=1000, audience_harness=None, prompts_dir=None, verbose=True
     )
     assert "unpriced" in text and "$0.0000" not in text
-
-
-def test_reducer_can_finish_after_input_garbage_collection(world: World) -> None:
-    import shutil
-    import time
-    from dataclasses import replace
-
-    store, _, member = in_process(world, "@say member", time.time)
-    _, _, reducer = in_process(world, "@say reducer", time.time)
-    reducer = replace(reducer, after=(member.id,))
-    store.save(reducer)
-    shutil.rmtree(store.task_dir(member.id))
-    store.save(replace(reducer, status="completed", result="reduced"))
-    assert store.task(reducer.id).result == "reduced"
-
-
-def test_a_reducer_waiting_on_inputs_takes_a_running_slot(world: World) -> None:
-    owner = world.orchestrator()
-    first = owner.delegate("@gate")
-    reducer = owner.dg("delegate", "fake", "--after", first, input="@say reduced")
-    assert reducer.code == 0, reducer
-    assert world.task(reducer.json["task_id"]).status == "starting"
-    for _ in range(6):
-        owner.delegate("@gate")
-    refused = owner.dg("delegate", "fake", input="@say unused")
-    assert refused.json["error"]["kind"] == "running_limit"
-    assert "8 running" in refused.json["error"]["message"]
-
-
-def test_a_member_finishing_after_its_reducer_exists_stays_readable(world: World) -> None:
-    owner = world.orchestrator()
-    member = owner.delegate("@gate\n@say member result")
-    reducer = owner.dg("delegate", "fake", "--after", member, input="@say reducer")
-    assert reducer.code == 0, reducer
-    world.gate(member)
-    world.settled(reducer.json["task_id"])
-    assert world.task(member).delivery != "pushed"
-    assert owner.dg("status", member).json["task"]["result"] == "member result"

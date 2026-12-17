@@ -159,10 +159,26 @@ def test_malformed_or_unknown_ids_are_not_found(store: Store, bad: str) -> None:
         store.thread(ThreadId(bad))
 
 
+def test_old_records_ignore_removed_fields_and_default_missing_ones(store: Store) -> None:
+    task = created(store)
+    path = store.task_dir(task.id) / "task.json"
+    raw = json.loads(path.read_text())
+    del raw["dropped_sends"]
+    path.write_text(json.dumps(dict(raw, thread_phase="ended")))
+    assert store.task(task.id) == task
+    thread = store.thread(task.thread_id)
+    path = store.thread_dir(thread.id) / "thread.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), removed=True)))
+    assert store.thread(thread.id) == thread
+    store.record_procs(thread.id, [owner().proc])
+    path = path.with_name("procs.jsonl")
+    path.write_text("{\n" + json.dumps(dict(json.loads(path.read_text()), removed=True)))
+    assert store.procs(thread.id) == [owner().proc]
+
+
 CORRUPTIONS: dict[str, Callable[[dict[str, object]], object]] = {
     "not JSON": lambda _: "{",
-    "a misspelled field": lambda r: {**r, "stauts": r.pop("status")},
-    "an extra field": lambda r: {**r, "colour": "red"},
+    "a missing status": lambda r: {k: v for k, v in r.items() if k != "status"},
     "a failure on a completed task": lambda r: {**r, "status": "completed", "failure": "crashed"},
     "a question on a running task": lambda r: {
         **r,

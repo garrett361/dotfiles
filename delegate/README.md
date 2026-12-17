@@ -1,17 +1,16 @@
 # dg
 
-Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Launch returns task IDs immediately. Queue follow-ups, steer a live turn, cancel one task or close its whole thread. Sends and named answers support retries.
+Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Launch returns task IDs immediately. Queue follow-ups, steer a running task, cancel one task or stop its worker. Queued follow-ups, steers and named answers support retries.
 
-`dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review with a reducer:
+`dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review:
 
 ```
 orchestrator (codex)
 ├── reviewer-a  [claude / opus]          group=pr-review  (running)
-├── reviewer-b  [agy / gemini-2.5-pro]   group=pr-review  (completed)
-└── reducer     [codex / gpt-5]          --after a,b      (waiting for inputs)
+└── reviewer-b  [agy / gemini-2.5-pro]   group=pr-review  (completed)
 ```
 
-Both reviewers run in parallel while you keep working, and the reducer starts automatically with their results once both settle. When a task settles, stalls, or asks a question, `dg` pushes a summary into the orchestrator's session where the harness allows it; otherwise `dg wait` returns it. Workers can record progress with `dg note`. A wait can report nested permission requests and stalls. Only the user can approve a worker's permission request.
+Both reviewers run in parallel while you keep working. When a task settles, stalls, or asks a question, `dg` pushes a summary into the orchestrator's session where the harness allows it; otherwise `dg wait` returns it. Workers can record progress with `dg note`. A wait can report nested permission requests and stalls. Only the user can approve a worker's permission request.
 
 By design `dg` is a **thin delegation layer around the terminal harnesses you already run**: no web UI and no central daemon. Each worker runs under its own supervisor process and records plain JSON and Markdown files in a local state folder. `dg` does not create git worktrees; pass `--cwd` to run a worker in one you prepared. State any worker role in the brief. Briefs are stored verbatim, so keep secrets out of them.
 
@@ -38,6 +37,8 @@ dg skills --install
 This links the skill into `~/.claude/skills` and `~/.agents/skills`, merges Claude Code's mode-tracking hook into its settings, and refuses to overwrite anything it did not write; re-running it repairs an interrupted install. The Codex exec-policy rule is printed for you to apply. `dg skills` previews all of this without writing anything.
 
 ## Configure
+
+`limits.idle_close_s` defaults to 3600 seconds for new threads.
 
 Targets, routes, harness defaults, and limits live in `config.toml` in `${XDG_CONFIG_HOME:-~/.config}/delegate/`, or `DG_CONFIG_DIR`, or `dg --config-dir DIR` (the flag wins). An optional `config.local.toml` in the same folder is deep-merged over `config.toml` before variable expansion and validation for per-host overrides. The folder may also hold a `README.md` of delegation preferences that orchestrators read before their first delegation; `dg capabilities` prints its path.
 
@@ -86,9 +87,9 @@ Check the config with `dg config check`, and run `dg doctor` before a first dele
 dg capabilities                  # targets, permissions, efforts and delegation depth
 dg models                        # available models (only Codex lists them)
 
-dg delegate [target ...]         # start workers with a self-contained brief
-dg send <task_id>                # queue a follow-up task on the same thread
-dg steer <task_id>               # redirect a running task
+dg start [target ...]            # start workers with a self-contained brief
+dg queue <task_id>               # queue a follow-up task on the same thread
+dg steer <task_id>               # add input to a running task
 dg status <task_id>              # task status, pending requests and result
 dg messages <task_id> [slice]    # raw worker messages
 dg note <text>                   # record worker progress on its current task
@@ -99,7 +100,7 @@ dg answer <task_id>              # answer a pending question (text, --brief-file
 dg approve <task_id>             # approve from the user's terminal
 dg deny <task_id>                # deny from the user's terminal
 dg cancel [task_id]              # cancel one task, keeping queued follow-ups
-dg close [task_id]               # end a thread and stop its workers
+dg close [task_id]               # stop a worker and cancel running and queued tasks
 
 dg ls                            # bounded thread tree and subtree totals
 dg group <name>                  # group digest and structured result fields
@@ -122,13 +123,13 @@ Group waits return outstanding events by default. Status and wait can select res
 
 ## Examples
 
-Sends queue separate tasks in order. Steering joins only the named running turn and can be refused. Closing a thread cancels its queue.
+`dg queue` queues separate tasks in order. `dg steer` adds input to a running task and can be refused. After close or idle shutdown, `dg queue` can resume the conversation if the harness supports resume and saved a session ID. Results and request receipts survive until thread GC.
 
-Delegate a task, steer it while it runs, and answer its question:
+Start a task, steer it while it runs, and answer its question:
 
 ```sh
 # Returns the task id immediately.
-dg delegate coder --title "fix retry backoff" <<'EOF'
+dg start coder --title "fix retry backoff" <<'EOF'
 Update the retry backoff in src/client.py to cap at 30s and add a unit test.
 Report the files changed and test output.
 EOF
@@ -141,29 +142,24 @@ dg wait
 dg answer a1b2 --option "Use exponential base 2"
 ```
 
-Fan a review out to two targets with a shared output schema, then reduce both results:
+Fan a review out to two targets with a shared output schema:
 
 ```sh
-dg delegate reviewer reader --group pr-review --title "review diff" \
+dg start reviewer reader --group pr-review --title "review diff" \
     --output-schema review-schema.json --brief-file review-brief.md
 
-# Starts once both inputs settle.
-dg delegate coder --group pr-review --after a1b2,c3d4 --title "merge findings" <<'EOF'
-Read every input report in the task inputs folder and produce one deduplicated action list.
-EOF
-
-dg wait --group pr-review --fields verdict,risk_count
+dg wait --group pr-review --all --fields verdict,risk_count
 ```
 
 ## How it works
 
-**One supervisor per worker thread.** Each `dg delegate` spawns a detached supervisor that owns the worker's harness session. Commands talk to it over a per-thread Unix socket under `$DG_RUNTIME_DIR` (default `/tmp/dg-<uid>/`), in an owner-only folder with peer UID checks; a runtime folder too long for a Unix socket path is refused before anything starts, and only the supervisor writes its thread and task records. Running tasks keep their supervisor. After a compatible upgrade, dg can replace an idle supervisor if the harness supports resume.
+**One supervisor per worker thread.** Each `dg start` spawns a detached supervisor that owns the worker's harness session. Commands talk to it over a per-thread Unix socket under `$DG_RUNTIME_DIR` (default `/tmp/dg-<uid>/`), in an owner-only folder with peer UID checks; a runtime folder too long for a Unix socket path is refused before anything starts, and only the supervisor writes its thread and task records. Running tasks keep their supervisor. After a compatible upgrade, dg can replace an idle supervisor if the harness supports resume.
 
 **A pure state machine.** Thread lifecycle lives in `delegate/machine.py`, which does no I/O: `step()` takes the current state and one input and returns `(new_state, effects)`. `delegate/supervisor.py` is the async shell that feeds it inputs and runs each effect under a timeout.
 
-**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task. Task, turn and dg output metrics go to `metrics/` there, are never pruned automatically (see `dg gc --help`), and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats --help` covers summaries. For large results, replies include a preview and the path to a private task file.
+**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task. Record reads ignore unknown fields. Listing and waiting skip unreadable history. Task, turn and dg output metrics go to `metrics/` there, are never pruned automatically (see `dg gc --help`), and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats --help` covers summaries. For large results, replies include a preview and the path to a private task file.
 
-**Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all --verbose`. Adoption preserves stricter permissions and plan mode from either side. To adopt a resumable orphan, see `dg send --help --verbose`. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
+**Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all --verbose`. Adoption preserves stricter permissions and plan mode from either side. To adopt a resumable orphan, see `dg queue --help --verbose`. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
 
 **Clean worker environments.** Workers receive an allowlisted environment, not the orchestrator's whole shell, and credentials never appear on a command line. A worker allowed to delegate further also gets the variables `config.toml` references.
 

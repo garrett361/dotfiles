@@ -90,7 +90,7 @@ def test_a_stall_notice_names_the_delegated_task_the_worker_waits_on(world: Worl
     owner = world.orchestrator()
     inner = (
         f"echo '@sleep 30' | {shlex.quote(sys.executable)} -m delegate "
-        "delegate fake --title child --json"
+        "start fake --title child --json"
     )
     overseer = owner.delegate(f"@shell {inner}\n@say waiting\n@sleep 25", "--max-depth", "2")
     thread = world.task(overseer).thread_id

@@ -399,8 +399,6 @@ LS_FIELDS = {
     "permissions",
     "plan",
     "pinned_permissions",
-    "waiting_inputs",
-    "unsuccessful_inputs",
     "silent",
     "activity",
     "started_at",
@@ -415,14 +413,6 @@ def started_at(created: float) -> str:
 
 def request_text(request: Question | Approval) -> str:
     return request.text if isinstance(request, Question) else request.action
-
-
-def waiting_inputs(store: Store, task: Task) -> tuple[TaskId, ...]:
-    return tuple(
-        task_id
-        for task_id in task.after
-        if task.status == "starting" and store.task(task_id).status not in TERMINAL
-    )
 
 
 def silence(config: Config, task: Task) -> str:
@@ -458,8 +448,6 @@ def listing_row(
         "plan": thread.interaction_mode == "plan",
         "pinned_permissions": thread.target.permissions,
         "status": task.status,
-        "waiting_inputs": list(waiting_inputs(store, task)),
-        "unsuccessful_inputs": list(task.unsuccessful_inputs),
         "silent": silence(config, task),
         "activity": asdict(latest) if latest is not None else None,
         "note": note,

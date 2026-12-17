@@ -17,7 +17,6 @@ from delegate.machine import (
     Close,
     CloseCmd,
     Deadline,
-    DependenciesReady,
     Effect,
     EffectFailed,
     IdleTick,
@@ -37,6 +36,7 @@ from delegate.machine import (
     SendCmd,
     Sent,
     SessionOpened,
+    StartTask,
     Steer,
     ThreadState,
     WaitCmd,
@@ -189,7 +189,7 @@ def failed(kind: FailureKind, *, reset_at: float | None = None) -> Task:
 
 QUEUED = (Record(task=FOLLOW_UP), sent("queued", NEXT_ID))
 NO_TURN = refused("no_running_turn", task_id=TASK_ID)
-BLOCKED = refused("send_blocked", thread_id=THREAD_ID, task_id=TASK_ID, request_id="q1")
+BLOCKED = refused("queue_blocked", thread_id=THREAD_ID, task_id=TASK_ID, request_id="q1")
 THREAD_ENDED = refused("thread_ended", thread_id=THREAD_ID)
 NEW_TASK = replace(FOLLOW_UP, status="running")
 
@@ -203,7 +203,6 @@ NEW_TASK = replace(FOLLOW_UP, status="running")
         OPENING,
         UNSTARTED,
         CHECKING,
-        initial_state(replace(STARTING, after=(NEXT_ID,))),
     ],
 )
 def test_busy_queue_preserves_the_active_task(state: ThreadState) -> None:
@@ -218,7 +217,6 @@ def test_busy_queue_preserves_the_active_task(state: ThreadState) -> None:
         CHECKING,
         IDLE,
         CLOSED_SETTLED,
-        initial_state(replace(STARTING, after=(NEXT_ID,))),
     ],
 )
 def test_steer_requires_a_live_turn(state: ThreadState) -> None:
@@ -240,7 +238,7 @@ def test_steer_binds_the_named_task_and_turn() -> None:
     assert step(WAITING, command, CAPS) == (WAITING, (BLOCKED,))
     assert step(APPROVING, command, CAPS) == (
         APPROVING,
-        (refused("send_blocked", thread_id=THREAD_ID, task_id=TASK_ID, request_id="p1"),),
+        (refused("queue_blocked", thread_id=THREAD_ID, task_id=TASK_ID, request_id="p1"),),
     )
 
 
@@ -265,7 +263,7 @@ def test_a_send_needing_a_new_task_without_an_id_fails_the_thread(name: str) -> 
 
 
 def test_the_brief_opens_a_new_thread_and_is_prompted_once_open() -> None:
-    state, effects = run(CLOSED, DependenciesReady(task_id=TASK_ID, text="more"))
+    state, effects = run(CLOSED, StartTask(task_id=TASK_ID, text="more"))
     assert (state, effects) == (OPENING, [Open(text="more")])
     state, effects = run(state, SessionOpened(text="more"))
     assert (state, effects) == (UNSTARTED, [Record(task=RUNNING), Prompt(text="more")])
@@ -498,7 +496,7 @@ def test_a_reply_that_fits_no_open_request_is_refused(
 
 def test_a_blocked_steer_names_one_valid_request() -> None:
     state = replace(WAITING, task=replace(ASKED, pending=(A1, Q2, Q1)))
-    blocked = refused("send_blocked", thread_id=THREAD_ID, task_id=TASK_ID, request_id="p1")
+    blocked = refused("queue_blocked", thread_id=THREAD_ID, task_id=TASK_ID, request_id="p1")
     assert step(state, send("steer"), CAPS) == (state, (blocked,))
 
 
@@ -567,7 +565,6 @@ CANCELLED = replace(RUNNING, status="cancelled", delivery="read")
         CHECKING,
         OPENING,
         CLOSED,
-        initial_state(replace(STARTING, after=(NEXT_ID,))),
     ],
 )
 @pytest.mark.parametrize("item", [CancelCmd(call=CALL, task_id=TASK_ID), Deadline()])
@@ -588,7 +585,7 @@ def test_cancel_or_expiry_settles_once_then_advances_fifo(state: ThreadState, it
     assert (Interrupt() in effects) == (state.phase == "running")
     assert not any(isinstance(e, Close | Push) for e in effects)
     assert after.task.id == NEXT_ID
-    if state.phase in ("dependencies", "closed"):
+    if state.phase == "closed":
         assert effects[-1] == Open(text="more")
         after, effects = step(after, SessionOpened(text="more"), CAPS)
     assert effects[-1] == Prompt(text="more")
@@ -608,19 +605,41 @@ def test_cancel_queued_removes_only_its_waiters() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        *STATES.values(),
+        step(replace(IDLE, idle_since=0), IdleTick(now=200), CAPS)[0],
+    ],
+)
+def test_close_stops_the_session_once(state: ThreadState) -> None:
+    after, effects = step(state, CloseCmd(call=CALL), CAPS)
+    assert after.phase == "ended" and not after.task.pending
+    answer = AnswerCaller(call=CALL, answer=after.task)
+    expected = () if state.phase in ("closed", "ended") else (Close(),)
+    if state.task.status in TERMINAL:
+        assert after.task == state.task and effects == (answer, *expected)
+    else:
+        assert after.task.status == "cancelled"
+        interrupt = (Interrupt(),) if state.phase == "running" else ()
+        assert effects == (*interrupt, Record(task=after.task), answer, *expected)
+
+
 def test_close_cancels_the_active_task_and_queue() -> None:
-    after, effects = step(holding(TURN), CloseCmd(call=CALL), CAPS)
-    assert step(after, CloseCmd(call=CALL), CAPS) == (
-        after,
-        (AnswerCaller(call=CALL, answer=after.task),),
+    state = replace(holding(TURN), waiters=((TASK_ID, CALL, None), (NEXT_ID, OTHER_CALL, None)))
+    after, effects = step(state, CloseCmd(call=CALL), CAPS)
+    assert after.phase == "ended" and not after.queue and not after.waiters
+    assert after.task == replace(RUNNING, status="cancelled", delivery="read", dropped_sends=1)
+    queued = replace(FOLLOW_UP, status="cancelled")
+    assert effects == (
+        Interrupt(),
+        Record(task=after.task),
+        Notify(calls=(CALL,), task=after.task),
+        Record(task=queued),
+        Notify(calls=(OTHER_CALL,), task=queued),
+        AnswerCaller(call=CALL, answer=after.task),
+        Close(),
     )
-    assert after.phase == "ended" and not after.queue
-    assert {
-        e.task.id
-        for e in effects
-        if isinstance(e, Record) and e.task.status == "cancelled" and e.task.thread_phase == "ended"
-    } == {TASK_ID, NEXT_ID}
-    assert effects[-1] == Close()
 
 
 @pytest.mark.parametrize("state", [IDLE, CLOSED_SETTLED])
@@ -861,7 +880,7 @@ EVENTS_AND_SIGNALS: list[Input] = [
 SAMPLE_INPUTS: list[Input] = [
     *EVENTS_AND_SIGNALS,
     *(send(mode) for mode in get_args(SendDelivery)),
-    DependenciesReady(task_id=TASK_ID, text="more"),
+    StartTask(task_id=TASK_ID, text="more"),
     replace(send("queue"), new_task_id=None),
     reply(ANSWER_Q1),
     reply(ALLOW_P1),
@@ -1199,14 +1218,6 @@ def test_deadline_is_unread_and_distinct_from_manual_cancel() -> None:
     assert manual.task.delivery == "read"
     assert manual.task.failure is None
     assert not any(isinstance(effect, Push) for effect in effects)
-
-
-def test_send_before_dependency_ready_does_not_open() -> None:
-    state = initial_state(replace(STARTING, after=(NEXT_ID,)))
-    after, effects = step(state, send("queue"), CAPS)
-    assert not any(isinstance(effect, Open | Prompt) for effect in effects)
-    assert after.task.id == TASK_ID
-    assert after.queue[0].task.id == NEXT_ID
 
 
 def test_observers_register_without_consuming_delivery() -> None:

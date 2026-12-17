@@ -111,15 +111,12 @@ class Task:
     reset_at: float | None = None
     finished_at: float | None = None
     timeout_s: float | None = None
-    after: tuple[TaskId, ...] = ()
-    unsuccessful_inputs: tuple[TaskId, ...] = ()
     answered: tuple[tuple[str, str], ...] = ()
     seen_requests: tuple[tuple[str, str], ...] = ()
     last_event_at: float | None = None
     stall_at: float | None = None
     seen_stalls: tuple[tuple[str, float], ...] = ()
     dropped_sends: int = 0
-    thread_phase: Literal["closed", "ended"] = "closed"
 
     def __post_init__(self) -> None:
         if (

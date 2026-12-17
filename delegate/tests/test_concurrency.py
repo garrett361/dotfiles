@@ -7,9 +7,9 @@ from conftest import Orchestrator, World
 
 
 def parallel(orchestrator: Orchestrator, briefs: list[str], *flags: str) -> list[dict]:
-    """Run one dg delegate per brief at once under one owner; their envelopes in any order."""
+    """Run one dg start per brief at once under one owner; their envelopes in any order."""
     pids = {
-        orchestrator.background("delegate", "fake", "--title", "p", *flags, input=brief)
+        orchestrator.background("start", "fake", "--title", "p", *flags, input=brief)
         for brief in briefs
     }
     deadline = time.monotonic() + 60
@@ -69,7 +69,7 @@ def test_a_repeated_request_id_yields_one_task(world: World) -> None:
 @pytest.mark.slow
 def test_group_launch_returns_both_ids_before_either_finishes(world: World) -> None:
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
-    launched = owner.dg("delegate", "fake", "fake", "--group", "pair", input="@gate")
+    launched = owner.dg("start", "fake", "fake", "--group", "pair", input="@gate")
     first, second = launched.json["task_ids"]
     assert first != second
     assert owner.dg("wait", "--group", "pair", "--timeout", "0.01s").code == 4

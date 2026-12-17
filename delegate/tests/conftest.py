@@ -220,7 +220,7 @@ class Orchestrator(Shell):
         return found
 
     def delegate(self, brief: str, *flags: str, target: str = "fake") -> str:
-        ran = self.dg("delegate", target, "--title", "t", *flags, input=brief)
+        ran = self.dg("start", target, "--title", "t", *flags, input=brief)
         assert ran.code == 0, ran
         return ran.json["task_id"]
 

@@ -1,3 +1,3 @@
-Redirect a running task from stdin or --brief-file FILE. Reports steered for a mid-turn redirect or prompt for a new prompt after the previous one settled.
+Add input to dg's running task from stdin or --brief-file FILE. outcome reports how the harness took it: steered into the open turn, or prompt while the task is held for background work.
 
 Repeat --brief-file to join files with a blank line. Reuse --request-id ID in this thread to recover the original outcome.

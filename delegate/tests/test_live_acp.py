@@ -97,7 +97,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
     assert task.usage.turns == 1 and task.usage.input_tokens > 0
 
     brief = "Run the shell command `sleep 15` with your bash tool, then reply with the word DONE."
-    sent = orchestrator.dg("send", first, input=brief)
+    sent = orchestrator.dg("queue", first, input=brief)
     assert sent.code == 0, sent
     second = sent.json["task_id"]
     steered = steer_after_tool(world, orchestrator, second)
@@ -181,7 +181,7 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
             ),
         },
     )
-    down = orchestrator.dg("delegate", "neon", "--title", "t", input="Reply with: pong")
+    down = orchestrator.dg("start", "neon", "--title", "t", input="Reply with: pong")
     assert down.code != 0 and down.json["error"]["kind"] == "route_down", down
     assert down.json["error"]["next"] == "dg route start live"
     started = orchestrator.dg("route", "start", "live")
@@ -199,7 +199,7 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
             "Use your ask_question tool to ask me which color I prefer, red or blue. "
             "After I answer, reply with only my answer."
         )
-        second = orchestrator.dg("send", first, input=question).json["task_id"]
+        second = orchestrator.dg("queue", first, input=question).json["task_id"]
         settled_status(world, second, "waiting")
         asked = world.task(second).pending[0]
         assert isinstance(asked, Question), asked
@@ -212,7 +212,7 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         assert done.status == "completed" and "blue" in (done.result or "").lower(), done
 
         brief = "Run the shell command `sleep 10`, then reply with the word DONE."
-        third = orchestrator.dg("send", second, input=brief).json["task_id"]
+        third = orchestrator.dg("queue", second, input=brief).json["task_id"]
         steered = steer_after_tool(world, orchestrator, third)
         assert steered is not None and steered.json["outcome"] == "steered", steered
         finished = world.settled(third, TURN_S)

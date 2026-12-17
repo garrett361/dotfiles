@@ -82,7 +82,7 @@ def task_json(task: Task, verbose: bool) -> dict[str, object]:
     from delegate.listing import TASK_METADATA, task_metadata
     from delegate.store import task_adapter
 
-    exclude = {"thread_phase", "live_usage"} | TASK_METADATA
+    exclude = {"live_usage"} | TASK_METADATA
     if not verbose:
         exclude = exclude | {"usage"}
     data = task_adapter().dump_python(task, mode="json", exclude=exclude)
@@ -140,7 +140,7 @@ def follow(
         return "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
     rejected = [task.id for task in tasks if task.failure == "output_invalid"]
     if rejected:
-        return say(ctx, PromptKey.NEXT_SEND, task_id=rejected[0])
+        return say(ctx, PromptKey.NEXT_QUEUE, task_id=rejected[0])
     for task in tasks:
         if task.failure == "supervisor_lost":
             target = ctx.store.thread(task.thread_id).target.name
@@ -361,21 +361,6 @@ def tasks_outcome(
 
 def request_json(request: Question | Approval) -> dict[str, object]:
     return {"kind": type(request).__name__.lower(), **asdict(request)}
-
-
-def task_status(ctx: Context, task: Task) -> str:
-    from delegate.listing import waiting_inputs
-
-    inputs = waiting_inputs(ctx.store, task)
-    if inputs:
-        return say(ctx, PromptKey.WAITING_INPUTS, tasks=", ".join(inputs))
-    if task.unsuccessful_inputs:
-        return (
-            task.status
-            + " "
-            + say(ctx, PromptKey.UNSUCCESSFUL_INPUTS, tasks=", ".join(task.unsuccessful_inputs))
-        )
-    return task.status
 
 
 def reply_outcome(

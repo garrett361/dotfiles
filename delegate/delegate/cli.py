@@ -44,7 +44,6 @@ from delegate.output import (
     say,
     start_time,
     task_json,
-    task_status,
     tasks_outcome,
     tree_lines,
     usage_field,
@@ -201,11 +200,10 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     models = add("models")
     models.add_argument("--harness")
     models.add_argument("--search")
-    delegate = add("delegate")
+    delegate = add("start")
     delegate.add_argument("targets", nargs="*")
     delegate.add_argument("--title")
     delegate.add_argument("--group")
-    delegate.add_argument("--after")
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
     delegate.add_argument("--permissions", choices=get_args(Permissions))
     delegate.add_argument("--plan", action="store_true")
@@ -238,7 +236,7 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     wait.add_argument("--group")
     wait.add_argument("--fields")
     wait.add_argument("--tree", action="store_true")
-    send = add("send")
+    send = add("queue")
     send.add_argument("task_id")
     send.add_argument("--adopt", action="store_true")
     send.add_argument("--request-id")
@@ -444,7 +442,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
         for issue in snap.issues
     }
-    after = say(ctx, PromptKey.NEXT_DELEGATE)
+    after = say(ctx, PromptKey.NEXT_START)
     if args.verbose:
         plans = ctx.store.plans()
         envelope: dict[str, object] = {
@@ -616,7 +614,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import delegate, delegate_many, title_of
     from delegate.targets import DelegateRequest, delivery
-    from delegate.types import RequestId, TaskId
+    from delegate.types import RequestId
 
     owner = find_owner(ctx)
     if isinstance(owner, Refusal):
@@ -625,9 +623,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(found, Refusal):
         return found
     ctx = found
-    if args.after == "":
-        raise BadArguments(args.after)
-    brief = read_text("delegate", args.brief_file)
+    brief = read_text("start", args.brief_file)
     if isinstance(brief, Refusal):
         return brief
     schema = load_schema(args.output_schema) if args.output_schema is not None else None
@@ -637,7 +633,6 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         title=title,
         group=args.group,
         deadline_s=args.deadline,
-        after=tuple(TaskId(value) for value in args.after.split(",")) if args.after else (),
         cwd=args.cwd.resolve(),
         target=args.targets[0] if args.targets else None,
         harness=args.harness,
@@ -711,7 +706,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
 
 
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.listing import activity, silence, waiting_inputs
+    from delegate.listing import activity, silence
     from delegate.tasks import status
 
     keys = output_fields(args)
@@ -721,7 +716,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
     latest_note = ctx.store.latest_note(task)
-    head_parts = [task.id, task_status(ctx, task)]
+    head_parts = [task.id, task.status]
     if args.verbose:
         head_parts.append(usage_field(ctx, task.usage))
     if silent := silence(ctx.config, task):
@@ -736,7 +731,6 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "target": thread.target.name,
         "pinned_permissions": thread.target.permissions,
         "pending": [request_json(request) for request in task.pending],
-        "waiting_inputs": list(waiting_inputs(ctx.store, task)),
         "note": latest_note,
         "next": after,
     }
@@ -1058,7 +1052,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
 def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.tasks import send
 
-    text = read_text("send", args.brief_file)
+    text = read_text("queue", args.brief_file)
     if isinstance(text, Refusal):
         return text
     schema = load_schema(args.output_schema) if args.output_schema is not None else None
@@ -1230,7 +1224,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         cells = []
         for row, (task, thread) in zip(rows, shown_entries, strict=True):
             task_id = "  " * (thread.depth - 1) + task.id if args.pending else task.id
-            status = f"{task_status(ctx, task)} {row['silent']}".rstrip()
+            status = f"{task.status} {row['silent']}".rstrip()
             common = (thread.target.name, status, age(now - task.created))
             if verbose:
                 cells.append(
@@ -1260,8 +1254,6 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             keys = LS_COMPACT
             if args.pending:
                 keys += (
-                    "waiting_inputs",
-                    "unsuccessful_inputs",
                     "fields",
                     "result",
                     "result_path",
@@ -1358,7 +1350,7 @@ def group_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 result = (task.result or "").split("\n", 1)[0]
                 row.update(result=result, fields={})
         lines.append(
-            f"{task.id} {task_status(ctx, task)} "
+            f"{task.id} {task.status} "
             f"{age((task.finished_at or now) - task.created)} "
             f"{start_time(task.created, now)} "
             f"{usage_field(ctx, task.usage)} {row['silent']} {labels[task.id]} {result}"
@@ -1685,12 +1677,12 @@ def services_for(ctx: Context) -> Services:
 COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal]] = {
     "capabilities": capabilities,
     "models": models,
-    "delegate": delegate_command,
+    "start": delegate_command,
     "status": status_command,
     "messages": messages_command,
     "watch": watch_command,
     "wait": wait_command_run,
-    "send": send_command,
+    "queue": send_command,
     "steer": steer_command,
     "answer": answer_command,
     "approve": decide_command,
@@ -1925,9 +1917,9 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
         args = build_parser(verbose_help="--verbose" in args_list).parse_args(args_list)
-        if args.command == "delegate" and args.deadline is not None and args.deadline <= 0:
+        if args.command == "start" and args.deadline is not None and args.deadline <= 0:
             raise BadArguments(str(args.deadline))
-        if args.command == "delegate" and (
+        if args.command == "start" and (
             bool(args.targets) == (args.harness is not None)
             or (args.model is not None and args.harness is None)
         ):

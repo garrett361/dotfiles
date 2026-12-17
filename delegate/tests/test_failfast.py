@@ -75,32 +75,30 @@ def local_cli(
 
 CLI_GREEN = [
     ("capabilities", "--fields", "bogus"),
-    ("delegate", "missing"),
-    ("delegate", "--harness", "fake", "--model", "missing"),
-    ("delegate", "--harness", "fake", "--model", "script"),
-    ("delegate", "--harness", "missing", "--model", "scripted"),
-    ("delegate", "fake", "--group", " "),
-    ("delegate", "fake", "--group", "x" * 129),
-    ("delegate", "fake", "--after", "ffff"),
-    ("delegate", "fake", "--after", ""),
-    ("delegate", "fake", "--request-id", "../bad"),
-    ("delegate", "fake", "--permissions", "bad"),
-    ("delegate", "fake", "--max-depth", "0"),
-    ("delegate", "fake", "--max-depth", "abc"),
-    ("delegate", "fake", "--deadline", "0"),
-    ("delegate", "fake", "--deadline", "nan"),
-    ("delegate", "fake", "--deadline", "2w"),
-    ("delegate", "fake", "--cwd", "/nonexistent-example"),
-    ("delegate", "fake", "--skill", "missing"),
-    ("delegate", "fake", "--brief-file", "/nonexistent-example"),
-    ("delegate", "fake", "--output-schema", "/nonexistent-example"),
-    ("send", "ffff", "--delivery", "bad"),
+    ("start", "missing"),
+    ("start", "--harness", "fake", "--model", "missing"),
+    ("start", "--harness", "fake", "--model", "script"),
+    ("start", "--harness", "missing", "--model", "scripted"),
+    ("start", "fake", "--group", " "),
+    ("start", "fake", "--group", "x" * 129),
+    ("start", "fake", "--request-id", "../bad"),
+    ("start", "fake", "--permissions", "bad"),
+    ("start", "fake", "--max-depth", "0"),
+    ("start", "fake", "--max-depth", "abc"),
+    ("start", "fake", "--deadline", "0"),
+    ("start", "fake", "--deadline", "nan"),
+    ("start", "fake", "--deadline", "2w"),
+    ("start", "fake", "--cwd", "/nonexistent-example"),
+    ("start", "fake", "--skill", "missing"),
+    ("start", "fake", "--brief-file", "/nonexistent-example"),
+    ("start", "fake", "--output-schema", "/nonexistent-example"),
+    ("queue", "ffff", "--delivery", "bad"),
     ("steer", "ffff", "--output-schema", "missing"),
-    ("send", "ffff", "--brief-file", "/nonexistent-example"),
-    ("send", "ffff", "--output-schema", "/nonexistent-example"),
+    ("queue", "ffff", "--brief-file", "/nonexistent-example"),
+    ("queue", "ffff", "--output-schema", "/nonexistent-example"),
     *(
         (command, "../bad")
-        for command in ("status", "wait", "send", "answer", "approve", "deny", "cancel", "close")
+        for command in ("status", "wait", "queue", "answer", "approve", "deny", "cancel", "close")
     ),
     *((command, "--group", "missing") for command in ("wait", "cancel", "close", "ls", "usage")),
     ("ls", "--fields", "score"),
@@ -140,9 +138,9 @@ def test_cli_invalid_input_is_read_only(
 
 
 CLI_BUGS = [
-    ("delegate", "fake", "--request-id", ""),
-    ("delegate", "fake", "--harness", "missing"),
-    ("delegate", "fake", "--model", "missing"),
+    ("start", "fake", "--request-id", ""),
+    ("start", "fake", "--harness", "missing"),
+    ("start", "fake", "--model", "missing"),
     ("models", "--harness", "missing"),
     ("wait", "--timeout", "-1"),
     ("wait", "--timeout", "nan"),
@@ -170,7 +168,7 @@ def test_refusal_does_not_initialize_state(world: World) -> None:
     world.env["DG_STATE_DIR"] = str(world.root / "absent-state")
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("delegate", "missing", input="unused")
+    result = owner.dg("start", "missing", input="unused")
     assert result.code == 5
     assert snapshot(world) == before
 
@@ -181,7 +179,7 @@ def test_invalid_file_encoding_is_refused(world: World, flag: str) -> None:
     path.write_bytes(b"\xff")
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("delegate", "fake", flag, str(path), input="unused")
+    result = owner.dg("start", "fake", flag, str(path), input="unused")
     assert result.json["error"]["kind"] == "bad_arguments"
     assert str(path) in result.json["error"]["message"]
     assert snapshot(world) == before
@@ -330,7 +328,7 @@ def test_invalid_price_rates_are_refused(world: World, price: str) -> None:
     )
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("delegate", "fake", input="unused")
+    result = owner.dg("start", "fake", input="unused")
     assert result.code in (2, 5), result
     assert snapshot(world) == before
 
@@ -349,7 +347,7 @@ def test_invalid_file_contents_are_read_only(world: World, flag: str, content: s
     path.write_text(content)
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("delegate", "fake", flag, str(path), input="unused")
+    result = owner.dg("start", "fake", flag, str(path), input="unused")
     assert result.code == 2, result
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
@@ -358,7 +356,7 @@ def test_invalid_file_contents_are_read_only(world: World, flag: str, content: s
 def test_empty_title_is_refused(world: World) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("delegate", "fake", "--title", "", input="unused")
+    result = owner.dg("start", "fake", "--title", "", input="unused")
     assert result.code == 2
     assert snapshot(world) == before
 
@@ -395,7 +393,7 @@ def test_missing_route_credential_is_refused(world: World) -> None:
     world.env.pop("EXAMPLE_ABSENT_CREDENTIAL", None)
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("delegate", "fake", input="unused")
+    result = owner.dg("start", "fake", input="unused")
     assert result.code in (2, 5), result
     assert "EXAMPLE_ABSENT_CREDENTIAL" in result.json["error"]["message"]
     assert snapshot(world) == before
@@ -435,8 +433,8 @@ def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
 @pytest.mark.parametrize(
     "args,accepted",
     [
-        (("delegate", "missing"), ("fake", "rigid")),
-        (("delegate", "--harness", "missing", "--model", "scripted"), ("fake",)),
+        (("start", "missing"), ("fake", "rigid")),
+        (("start", "--harness", "missing", "--model", "scripted"), ("fake",)),
         (("route", "start", "missing"), ("native",)),
     ],
 )
@@ -457,14 +455,14 @@ def test_unknown_names_list_choices(
     "args",
     [
         ("capabilities", "--json=bad"),
-        ("delegate", "fake", "--plan=bad"),
+        ("start", "fake", "--plan=bad"),
         ("wait", "--all=bad"),
         ("ls", "--all=bad"),
         ("ls", "--pending=bad"),
         ("usage", "--session=bad"),
         ("usage", "--all=bad"),
         ("gc", "scratch", "--apply=bad"),
-        ("delegate", "--help=bad"),
+        ("start", "--help=bad"),
         ("models", "--search"),
     ],
 )
@@ -506,14 +504,14 @@ def test_invalid_target_configuration_is_read_only(world: World, change: str) ->
     config.write_text(contents)
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("delegate", "fake", input="unused")
+    result = owner.dg("start", "fake", input="unused")
     assert result.code in (2, 5), result
     assert ("model" if change == "model" else "unknown") in result.json["error"]["message"]
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.parametrize("command", ["delegate", "config"])
+@pytest.mark.parametrize("command", ["start", "config"])
 @pytest.mark.parametrize("content", [b"{missing}", b"\xff", b"{"])
 def test_invalid_prompt_configuration_is_read_only(
     world: World, command: str, content: bytes
@@ -525,7 +523,7 @@ def test_invalid_prompt_configuration_is_read_only(
     config.write_text(f'prompts_dir = "{folder}"\n' + config.read_text())
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg(command, "fake" if command == "delegate" else "check", input="unused")
+    result = owner.dg(command, "fake" if command == "start" else "check", input="unused")
     assert result.code == 5, result
     assert result.json["error"]["kind"] == "config_invalid"
     assert snapshot(world) == before
@@ -559,6 +557,6 @@ def test_invalid_route_kind_lists_choices(world: World) -> None:
 
 
 def test_send_help_explains_busy_thread_queueing(world: World) -> None:
-    ran = world.orchestrator().dg("send", "--help", json_output=False)
+    ran = world.orchestrator().dg("queue", "--help", json_output=False)
     assert ran.code == 0
     assert "after the current task" in ran.stdout
