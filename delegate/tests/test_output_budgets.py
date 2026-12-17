@@ -14,12 +14,7 @@ from conftest import World
 
 from delegate.cli import COMMANDS, main
 from delegate.config import Target
-from delegate.delegate import (
-    dead_owners,
-    select_entries,
-    spill_payload,
-    spill_result,
-)
+from delegate.listing import dead_owners, select_entries, spill_payload, spill_result
 from delegate.metrics import record_output
 from delegate.model import Owner, ProcRef, Task, Thread
 from delegate.prompts.render import SPILL_CHARS, selected_fields

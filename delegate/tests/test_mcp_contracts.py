@@ -9,14 +9,14 @@ import pytest
 
 from delegate import cli, mcp_server
 from delegate import owner as ownership
-from delegate.cli import Context
 from delegate.config import load_config
-from delegate.delegate import Services
 from delegate.harnesses.fake import FakeHarness
 from delegate.mcp_server import Tools
 from delegate.model import Owner
+from delegate.output import Context
 from delegate.routes.native import NativeRoute
 from delegate.store import Store, proc_ref
+from delegate.tasks import Services
 
 
 @pytest.fixture
@@ -117,7 +117,7 @@ def test_wait_passes_seconds_and_rejects_out_of_range_before_waiting(
 ) -> None:
     from mcp import Client
 
-    from delegate.delegate import WaitResult
+    from delegate.waiting import WaitResult
 
     owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
     wait = AsyncMock(return_value=WaitResult(tasks=(), timed_out=True))

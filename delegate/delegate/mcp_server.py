@@ -23,43 +23,20 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import Field
 from typing_extensions import TypedDict, override
 
-from delegate.delegate import (
+from delegate.delegate import Launch, delegate, fanout, title_of, validate_output_schema
+from delegate.listing import (
     LS_COMPACT,
     LS_FIELDS,
-    DelegateRequest,
-    Launch,
-    Services,
-    TargetResult,
-    act_on_tasks,
-    advice,
-    caller_key,
-    capabilities_snapshot,
     dead_owners,
-    delegate,
-    delivered,
-    doctor_next,
-    fanout,
     group_members,
-    list_models,
     listing_entries,
     listing_row,
-    outstanding,
     select_entries,
-    send,
     spill_payload,
-    status,
-    target_result,
     task_metadata,
-    teardown,
-    title_of,
     usage_snapshot,
-    validate_output_schema,
-    validate_send,
-    wait_seconds,
 )
-from delegate.delegate import answer as answer_task
-from delegate.delegate import messages as task_messages
-from delegate.delegate import wait as wait_tasks
+from delegate.listing import messages as task_messages
 from delegate.metrics import metrics_dir, record_output
 from delegate.model import TERMINAL, Failure, Owner, Status, Task
 from delegate.prompts.keys import TOOLS, PromptKey, Tool
@@ -72,6 +49,17 @@ from delegate.prompts.render import (
     render_tool_error,
     selected_fields,
 )
+from delegate.targets import (
+    DelegateRequest,
+    TargetResult,
+    advice,
+    capabilities_snapshot,
+    doctor_next,
+    list_models,
+    target_result,
+)
+from delegate.tasks import Services, act_on_tasks, delivered, send, status, teardown, validate_send
+from delegate.tasks import answer as answer_task
 from delegate.types import (
     Approval,
     BadArguments,
@@ -87,6 +75,8 @@ from delegate.types import (
     TaskId,
     task_duration,
 )
+from delegate.waiting import caller_key, outstanding, wait_seconds
+from delegate.waiting import wait as wait_tasks
 
 NAME = "dg"
 NOTES_ROOT = Path(__file__).resolve().parents[1] / "skills" / "delegate"
@@ -845,7 +835,7 @@ def shape_tool_result(
             and isinstance(msgs := row.get("messages"), (list, tuple))
             and len(msgs) == 1
         ):
-            from delegate.delegate import spill_result
+            from delegate.listing import spill_result
             from delegate.prompts.render import SPILL_CHARS
 
             row.pop("summary", None)

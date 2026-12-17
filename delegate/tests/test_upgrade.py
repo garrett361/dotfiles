@@ -13,15 +13,12 @@ from delegate.control import (
     SendRequest,
     build_id,
 )
-from delegate.delegate import (
-    Upgrader,
-    ask,
-    start_supervisor,
-    wait_one,
-)
+from delegate.delegate import start_supervisor
 from delegate.model import Task
 from delegate.store import Store, is_running
+from delegate.tasks import Upgrader, ask
 from delegate.types import ProcRef, Refusal, TaskId
+from delegate.waiting import wait_one
 
 OLD_BUILD = "0" * 12
 

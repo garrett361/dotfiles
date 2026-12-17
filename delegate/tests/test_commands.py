@@ -282,7 +282,7 @@ def test_every_next_command_parses(key: PromptKey) -> None:
     command = fill(key, fields, audience_harness=None, prompts_dir=None)
     parses(command)
     if key == PromptKey.NEXT_EARLIER:
-        from delegate.delegate import messages
+        from delegate.listing import messages
 
         events = [{"type": "Message", "text": text} for text in "abcd"]
         assert messages(events, command.split("=")[-1]) == ("b", "c", "d")
@@ -292,7 +292,9 @@ DELEGATE_AND_DIE = """
 import asyncio, os, sys
 from pathlib import Path
 from delegate.config import load_config
-from delegate.delegate import DelegateRequest, Services, delegate
+from delegate.delegate import delegate
+from delegate.targets import DelegateRequest
+from delegate.tasks import Services
 from delegate.harnesses.fake import FakeHarness
 from delegate.model import Owner
 from delegate.routes.native import NativeRoute
@@ -382,7 +384,7 @@ def test_cancel_with_a_live_supervisor_that_does_not_answer_is_refused(
 ) -> None:
     from dataclasses import replace
 
-    from delegate import delegate as operations
+    from delegate import tasks as operations
     from delegate.cli import main
     from delegate.store import proc_ref
 

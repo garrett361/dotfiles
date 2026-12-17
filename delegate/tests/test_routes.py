@@ -15,7 +15,6 @@ from typing import ClassVar
 import pytest
 
 from delegate.config import Config, Limits, RouteConfig, Target
-from delegate.delegate import DelegateRequest, resolve_modes
 from delegate.harnesses.base import WorkerCapabilities
 from delegate.routes.base import RouteDown
 from delegate.routes.gemini_translator import (
@@ -29,6 +28,7 @@ from delegate.routes.gemini_translator import (
     gemini_stream,
     openai_request,
 )
+from delegate.targets import DelegateRequest, resolve_modes
 from delegate.types import Refusal
 from tests.conftest import World
 
@@ -270,8 +270,8 @@ def test_translator_forwards_thinking_level_and_budgets_as_reasoning_effort() ->
 
 
 def test_route_health_can_run_inside_an_event_loop() -> None:
-    from delegate.delegate import route_up
     from delegate.routes.native import NativeRoute
+    from delegate.targets import route_up
 
     async def run() -> None:
         assert await route_up(NativeRoute())

@@ -5,8 +5,8 @@ import pytest
 from conftest import World
 from test_failure_paths import in_process
 
-from delegate.delegate import WaitResult, wait
 from delegate.model import Task
+from delegate.waiting import WaitResult, wait
 
 
 def test_wait_drains_results_despite_different_socket_latencies(
@@ -25,7 +25,7 @@ def test_wait_drains_results_despite_different_socket_latencies(
             await asyncio.sleep(0.02)
         return first if task_id == first.id else second
 
-    monkeypatch.setattr("delegate.delegate.wait_one", ready)
+    monkeypatch.setattr("delegate.waiting.wait_one", ready)
     result = asyncio.run(wait(store, (first.id, second.id), any_=True, timeout_s=1, caller="owner"))
     assert isinstance(result, WaitResult)
     assert {task.id for task in result.tasks} == {first.id, second.id}
@@ -52,7 +52,7 @@ def test_wait_drains_terminal_task_already_marked_read_by_supervisor(
         store.save(claimed)
         return claimed
 
-    monkeypatch.setattr("delegate.delegate.wait_one", ready)
+    monkeypatch.setattr("delegate.waiting.wait_one", ready)
     result = asyncio.run(wait(store, (first.id, second.id), any_=True, timeout_s=1, caller="owner"))
     assert isinstance(result, WaitResult)
     assert {task.id: task.result for task in result.tasks} == {
@@ -98,7 +98,7 @@ def test_wait_drains_ready_results_even_when_a_refusal_arrives(
         drained.append(task_id)
         return ready
 
-    monkeypatch.setattr("delegate.delegate.wait_one", outcome)
+    monkeypatch.setattr("delegate.waiting.wait_one", outcome)
     result = asyncio.run(
         wait(store, (refused.id, ready.id), any_=True, timeout_s=1, caller="owner")
     )
@@ -130,7 +130,7 @@ def test_drain_does_not_wait_again_for_a_seen_question(
             await asyncio.Event().wait()
         return first
 
-    monkeypatch.setattr("delegate.delegate.wait_one", ready)
+    monkeypatch.setattr("delegate.waiting.wait_one", ready)
 
     async def scenario() -> None:
         result = await asyncio.wait_for(

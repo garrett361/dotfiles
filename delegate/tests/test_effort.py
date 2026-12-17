@@ -553,12 +553,14 @@ def test_invalid_effort_refuses_fail_fast_with_accepted_in_next_and_no_side_effe
     tmp_path: Path,
 ) -> None:
     from delegate.config import Config
-    from delegate.delegate import DelegateRequest, Services, delegate
+    from delegate.delegate import delegate
     from delegate.harnesses.fake import FakeHarness
     from delegate.model import Owner
     from delegate.prompts.render import render_error
     from delegate.routes.native import NativeRoute
     from delegate.store import Store
+    from delegate.targets import DelegateRequest
+    from delegate.tasks import Services
     from delegate.types import ProcRef, Refusal
 
     target = Target(
@@ -606,12 +608,14 @@ def test_discovery_failure_refuses_effort_unchecked_without_side_effects(
     tmp_path: Path,
 ) -> None:
     from delegate.config import Config
-    from delegate.delegate import DelegateRequest, Services, delegate
+    from delegate.delegate import delegate
     from delegate.harnesses.base import EffortDiscoveryError
     from delegate.harnesses.fake import FakeHarness
     from delegate.model import Owner
     from delegate.routes.native import NativeRoute
     from delegate.store import Store
+    from delegate.targets import DelegateRequest
+    from delegate.tasks import Services
     from delegate.types import Effort, ProcRef, Refusal
 
     class FailingHarness(FakeHarness):

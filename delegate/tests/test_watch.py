@@ -14,7 +14,7 @@ import pytest
 from conftest import World
 from test_store import created, fresh_task, thread
 
-from delegate.delegate import watch_item
+from delegate.listing import watch_item
 from delegate.store import EventTail, hostname, is_running, proc_ref
 from delegate.types import (
     Approval,
@@ -600,7 +600,7 @@ def test_watch_preserves_sender_like_user_content(world: World) -> None:
 
 
 def test_a_starting_task_without_a_recorded_supervisor_is_not_lost(world: World) -> None:
-    from delegate.delegate import watch_lost
+    from delegate.listing import watch_lost
 
     task = created(world.store)
     assert task.status == "starting" and task.supervisor is None
@@ -608,7 +608,7 @@ def test_a_starting_task_without_a_recorded_supervisor_is_not_lost(world: World)
 
 
 def test_a_foreign_supervisor_is_not_lost(world: World) -> None:
-    from delegate.delegate import watch_lost
+    from delegate.listing import watch_lost
 
     supervisor = replace(dead_ref(), host=hostname() + "-elsewhere")
     task = replace(created(world.store, supervisor=supervisor), status="running")
@@ -617,7 +617,7 @@ def test_a_foreign_supervisor_is_not_lost(world: World) -> None:
 
 
 def test_a_dead_supervisor_is_lost(world: World) -> None:
-    from delegate.delegate import watch_lost
+    from delegate.listing import watch_lost
 
     task = replace(created(world.store, supervisor=dead_ref()), status="running")
     world.store.save(task)
@@ -625,7 +625,7 @@ def test_a_dead_supervisor_is_lost(world: World) -> None:
 
 
 def test_a_live_latest_supervisor_keeps_an_older_task_from_being_lost(world: World) -> None:
-    from delegate.delegate import watch_lost
+    from delegate.listing import watch_lost
 
     task = replace(created(world.store, supervisor=dead_ref()), status="running")
     world.store.save(task)

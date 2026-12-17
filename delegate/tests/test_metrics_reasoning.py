@@ -38,9 +38,9 @@ def test_stream_preserves_provider_model_identity() -> None:
 def test_mixed_reasoning_cost_text_agrees_with_json() -> None:
     from types import SimpleNamespace
 
-    from delegate.cli import bucket_json, usage_row
     from delegate.config import Config
-    from delegate.delegate import Bucket
+    from delegate.listing import Bucket
+    from delegate.output import bucket_json, usage_row
     from delegate.usage import UsageTotals
 
     bucket = Bucket(

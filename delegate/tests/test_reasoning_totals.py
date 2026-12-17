@@ -1,5 +1,5 @@
-from delegate.cli import bucket_json
-from delegate.delegate import Bucket
+from delegate.listing import Bucket
+from delegate.output import bucket_json
 from delegate.usage import UsageTotals, replace_snapshot, turn_totals
 from tests.test_usage import PRICES, usage
 

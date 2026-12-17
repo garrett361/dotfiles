@@ -321,8 +321,8 @@ def test_mcp_notes_points_to_installed_harness_notes(
     import time
     from dataclasses import replace
 
-    from delegate.delegate import Services
     from delegate.mcp_server import Tools
+    from delegate.tasks import Services
     from tests.test_failure_paths import in_process
 
     store, deps, task = in_process(world, "@say unused", time.time)

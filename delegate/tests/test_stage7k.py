@@ -125,10 +125,10 @@ def test_push_status_and_capabilities_do_not_advise_wait(world: World) -> None:
 
 def test_claude_advice_uses_pull_delivery_facts(tmp_path: Path) -> None:
     from delegate.config import Config
-    from delegate.delegate import advice
     from delegate.harnesses.claude import ClaudeHarness
     from delegate.model import Owner
     from delegate.owner import proc_ref
+    from delegate.targets import advice
 
     owner = Owner(proc=proc_ref(), harness="claude", session="s", parent_thread=None)
     line = advice(owner, {"claude": ClaudeHarness(tmp_path)}, ["abcd"], Config())
@@ -176,7 +176,7 @@ def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
     from dataclasses import replace
     from pathlib import Path
 
-    from delegate.delegate import collect
+    from delegate.listing import collect
     from delegate.store import proc_adapter, write_atomic
 
     owner = world.orchestrator()

@@ -34,8 +34,8 @@ async def connected(world: World) -> AsyncIterator[Client]:
 def memory_client(world: World) -> Client:
     from test_failure_paths import in_process
 
-    from delegate.delegate import Services
     from delegate.mcp_server import build
+    from delegate.tasks import Services
 
     store, deps, task = in_process(world, "unused", lambda: 1.0)
     services = Services(

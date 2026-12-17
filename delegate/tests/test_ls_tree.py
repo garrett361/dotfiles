@@ -6,10 +6,11 @@ from types import SimpleNamespace
 import pytest
 from conftest import World
 
-from delegate.cli import COMPACT_COLUMNS, Context, Outcome, build_parser, context, ls_command
+from delegate.cli import COMPACT_COLUMNS, build_parser, context, ls_command
 from delegate.config import Target
 from delegate.machine import new_task
 from delegate.model import Owner, Task, Thread
+from delegate.output import Context, Outcome
 from delegate.store import Store, hostname
 from delegate.types import ProcRef
 from delegate.usage import UsageTotals
