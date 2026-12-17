@@ -477,6 +477,7 @@ class Shell:
         match effect:
             case Reown(thread=thread):
                 self.thread = replace(thread, native_id=self.thread.native_id)
+                self.metrics.thread = self.thread
                 self.store.save(self.thread)
                 self.can_push = self.owner_can_push()
             case Open(text=text):
@@ -490,7 +491,11 @@ class Shell:
                     await self.close()
                     await self.open(state.task.id)
                 await self.session().prompt(text, self.store.schema(state.task.id))
-                self.metrics.record_brief(state.task.id, len(text))
+                self.metrics.record_brief(
+                    state.task.id,
+                    len(text),
+                    command="correction" if isinstance(item, OutputChecked) else "brief",
+                )
             case Steer(send=send, turn_id=turn_id):
                 steering = self.session().steering
                 if steering is None:
@@ -698,6 +703,7 @@ class Shell:
             notes=self.store.latest_note,
         )
         await harness.orchestrator.push(owner, text)
+        self.metrics.record_push(len(text), items=1, task_id=task.id)
 
     def waiting_on(self, task: Task) -> tuple[Task, ...]:
         return self.store.delegated_running(task.thread_id)
@@ -732,6 +738,7 @@ class Shell:
                 notes=self.store.latest_note,
             )
             await self.deps.harnesses[owner.harness or ""].orchestrator.push(owner, text)
+            self.metrics.record_push(len(text), items=len(tasks))
             for candidate in tasks:
                 write_atomic(self.store.task_dir(candidate.id) / "push-receipt", candidate.id)
         finally:

@@ -31,15 +31,23 @@ def timestamp(value: float) -> str:
     )
 
 
+def _host() -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", hostname())
+
+
 def append(
-    root: Path, kind: Literal["tasks", "turns", "output"], record: Mapping[str, object]
+    root: Path,
+    kind: Literal["tasks", "turns", "output"],
+    record: Mapping[str, object],
+    *,
+    now: float | None = None,
 ) -> None:
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = root / kind
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    host = re.sub(r"[^A-Za-z0-9._-]", "_", hostname())
+    day = datetime.fromtimestamp(time.time() if now is None else now, UTC).strftime("%Y-%m-%d")
     data = (json.dumps({"v": METRICS_VERSION, **record}, allow_nan=False) + "\n").encode()
-    fd = os.open(folder / f"{host}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(folder / f"{_host()}-{day}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         if os.write(fd, data) != len(data):
             raise OSError("metrics_short_write")
@@ -47,33 +55,71 @@ def append(
         os.close(fd)
 
 
+def prune_metrics(
+    root: Path,
+    older_than_s: float,
+    *,
+    apply: bool = False,
+    now: float | None = None,
+) -> list[str]:
+    """List or delete closed local dated metrics files wholly before the cutoff date."""
+    ts = time.time() if now is None else now
+    cutoff = datetime.fromtimestamp(ts - max(0.0, older_than_s), UTC).date()
+    pattern = re.compile(rf"^{re.escape(_host())}-(\d{{4}}-\d{{2}}-\d{{2}})\.jsonl$")
+    candidates: list[Path] = []
+    for kind in ("tasks", "turns", "output"):
+        for path in sorted((root / kind).glob("*.jsonl")):
+            matched = pattern.match(path.name)
+            if not matched:
+                continue
+            try:
+                file_day = datetime.strptime(matched.group(1), "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if file_day < cutoff:
+                candidates.append(path)
+    if apply:
+        for path in candidates:
+            path.unlink(missing_ok=True)
+    return [str(path) for path in candidates]
+
+
 def record_output(
     root: Path,
     *,
     surface: Literal["cli", "mcp", "internal"],
-    kind: Literal["call", "brief", "discovery"],
+    kind: Literal["call", "brief", "discovery", "push"],
     command: str,
     chars: int,
     owner: str | None = None,
     session: str | None = None,
     task_id: str | None = None,
+    outcome: Literal["ok", "error", "timeout", "refused"] | None = None,
+    items: int | None = None,
+    spilled: int | None = None,
+    fmt: Literal["text", "json", "mcp"] | None = None,
 ) -> None:
+    row: dict[str, object] = {
+        "at": timestamp(time.time()),
+        "surface": surface,
+        "kind": kind,
+        "command": command,
+        "owner": owner,
+        "session": session,
+        "task_id": task_id,
+        "chars": chars,
+        "approx_tokens": math.ceil(chars / 4),
+    }
+    if outcome is not None:
+        row["outcome"] = outcome
+    if items is not None:
+        row["items"] = items
+    if spilled is not None:
+        row["spilled"] = spilled
+    if fmt is not None:
+        row["format"] = fmt
     try:
-        append(
-            root,
-            "output",
-            {
-                "at": timestamp(time.time()),
-                "surface": surface,
-                "kind": kind,
-                "command": command,
-                "owner": owner,
-                "session": session,
-                "task_id": task_id,
-                "chars": chars,
-                "approx_tokens": math.ceil(chars / 4),
-            },
-        )
+        append(root, "output", row)
     except OSError:
         return
 
@@ -126,16 +172,41 @@ class Recorder:
             "failure_kind": task.failure,
         }
 
-    def record_brief(self, task_id: TaskId, chars: int) -> None:
+    def record_brief(
+        self,
+        task_id: TaskId,
+        chars: int,
+        *,
+        command: Literal["brief", "correction"] = "brief",
+    ) -> None:
         record_output(
             self.root,
             surface="internal",
             kind="brief",
-            command="brief",
+            command=command,
             chars=chars,
             owner=self.thread.owner.harness,
             session=self.thread.owner.session,
             task_id=task_id,
+        )
+
+    def record_push(
+        self,
+        chars: int,
+        *,
+        items: int,
+        task_id: TaskId | None = None,
+    ) -> None:
+        record_output(
+            self.root,
+            surface="internal",
+            kind="push",
+            command="push",
+            chars=chars,
+            owner=self.thread.owner.harness,
+            session=self.thread.owner.session,
+            task_id=task_id,
+            items=items,
         )
 
     def event(

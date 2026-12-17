@@ -218,6 +218,7 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     stats = add("stats")
     stats.add_argument("--by", type=stats_by, default=())
     stats.add_argument("--since", type=stats_since)
+    stats.add_argument("--export", action="store_true")
     add("capabilities")
     models = add("models")
     models.add_argument("--harness")
@@ -290,6 +291,8 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     gc = add("gc")
     gc.add_argument("--older-than")
     gc.add_argument("--scratch", action="store_true")
+    gc.add_argument("--metrics", action="store_true")
+    gc.add_argument("--apply", action="store_true")
     add("config").add_argument("action", choices=("check",), nargs="?")
     doctor = add("doctor")
     doctor.add_argument("targets", nargs="*")
@@ -1897,14 +1900,26 @@ def stats_cell(row: Mapping[str, object], key: str) -> str:
     return f"{cell} (+{missing} unknown)" if missing else cell
 
 
-def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
+def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import OUTPUT_COMMANDS_LIMIT
     from delegate.metrics import metrics_dir
-    from delegate.stats import InvalidMetrics, aggregate, aggregate_output, read, read_output
+    from delegate.stats import (
+        InvalidMetrics,
+        aggregate,
+        aggregate_output,
+        export_metrics,
+        read,
+        read_output,
+    )
 
     verbose = args.verbose
     root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
+    if args.export and args.by:
+        return Refusal(kind="bad_arguments", fields={"detail": "--export/--by"})
     try:
+        if args.export:
+            exported = export_metrics(root, args.since)
+            return Outcome(envelope={"ok": True, **exported}, text=compact_json(exported))
         rows = aggregate(read(root, args.since), args.by)
         dg_output = aggregate_output(
             read_output(root, args.since), limit=None if verbose else OUTPUT_COMMANDS_LIMIT
@@ -1933,7 +1948,7 @@ def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     table = [columns, *(tuple(stats_cell(row, key) for key in columns) for row in rows)]
     lines = format_table(table)
     lines.extend(omission_lines(omitted, 0))
-    lines.extend(dg_output_lines(dg_output))
+    lines.extend(dg_output_lines(dg_output, verbose=verbose))
     return Outcome(
         envelope={
             "ok": True,
@@ -1946,23 +1961,34 @@ def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
     )
 
 
-def dg_output_lines(summary: OutputSummary) -> list[str]:
+def dg_output_lines(
+    summary: OutputSummary, *, verbose: bool = False, scope: str | None = None
+) -> list[str]:
     calls = summary["calls"]
     chars = summary["chars"]
     tokens = summary["approx_tokens"]
     brief_tokens = summary["briefs"]["approx_tokens"]
     disc_tokens = summary["discovery"]["approx_tokens"]
-    if calls == 0 and brief_tokens == 0 and disc_tokens == 0:
+    push_tokens = summary["pushes"]["approx_tokens"]
+    if calls == 0 and brief_tokens == 0 and disc_tokens == 0 and push_tokens == 0:
         return []
     lines = [
-        f"dg_output(approx,upper_bound): calls={calls} chars={chars} ~{tokens}tok"
-        + (f" briefs=~{brief_tokens}tok" if brief_tokens else "")
-        + (f" discovery=~{disc_tokens}tok" if disc_tokens else "")
+        f"dg_output(est_emitted,upper_bound): calls={calls} chars={chars} ~{tokens}tok"
+        + (f" scope={scope}" if scope is not None else "")
+        + (f" pushes=~{push_tokens}tok" if push_tokens else "")
+        + (f" worker_prompts=~{brief_tokens}tok" if brief_tokens else "")
+        + (f" discovery(startup_est)=~{disc_tokens}tok" if disc_tokens else "")
     ]
     for item in summary["commands"]:
+        spills = (
+            f"{item['spilled_calls']}/{item['spilled_known']}"
+            if item["spilled_known"]
+            else "unknown"
+        )
+        extra = f" mean={item['mean_chars']} spills={spills}" if verbose else ""
         lines.append(
             f"  {item['surface']}:{item['command']} "
-            f"calls={item['calls']} chars={item['chars']} ~{item['approx_tokens']}tok"
+            f"calls={item['calls']} chars={item['chars']} ~{item['approx_tokens']}tok{extra}"
         )
     omitted = summary["omitted_commands"]
     if omitted:
@@ -2018,7 +2044,8 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         usage_row(ctx, label, bucket, width) for label, bucket in zip(labels, buckets, strict=True)
     ]
     lines.extend(omission_lines(omitted, 0))
-    lines.extend(dg_output_lines(dg_output))
+    output_scope = ("session" if scope is not None else "all") if args.group is not None else None
+    lines.extend(dg_output_lines(dg_output, verbose=verbose, scope=output_scope))
     envelope = {
         "ok": True,
         "total": bucket_json(total),
@@ -2053,7 +2080,21 @@ def duration_s(text: str) -> float:
 
 def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import clear_scratch, collect
+    from delegate.metrics import metrics_dir, prune_metrics
 
+    if args.metrics:
+        if args.scratch:
+            return Refusal(kind="bad_arguments", fields={"detail": "--metrics/--scratch"})
+        if args.older_than is None:
+            return Refusal(kind="bad_arguments", fields={"detail": "--older-than"})
+        root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
+        deleted = prune_metrics(root, duration_s(args.older_than), apply=args.apply)
+        return Outcome(
+            envelope={"ok": True, "dry_run": not args.apply, "deleted": deleted},
+            text="\n".join(deleted),
+        )
+    if args.apply:
+        return Refusal(kind="bad_arguments", fields={"detail": "--apply"})
     if args.scratch and args.older_than is not None:
         return Refusal(kind="bad_arguments", fields={"detail": "--scratch/--older-than"})
     deleted = (
@@ -2764,6 +2805,28 @@ def early_owner_session(
     return None, None
 
 
+def envelope_counts(envelope: Mapping[str, object]) -> tuple[int | None, int | None]:
+    if isinstance(tasks := envelope.get("tasks"), (list, tuple)):
+        spilled = sum(1 for row in tasks if isinstance(row, dict) and "result_path" in row)
+        return len(tasks), spilled
+    if isinstance(task := envelope.get("task"), dict):
+        return 1, int("result_path" in task)
+    for key in ("rows", "targets", "deleted"):
+        if isinstance(seq := envelope.get(key), (list, tuple)):
+            return len(seq), None
+    return None, None
+
+
+def cli_outcome(code: int) -> Literal["ok", "error", "timeout", "refused"]:
+    if code in (EXIT_OK, EXIT_WAITING):
+        return "ok"
+    if code == EXIT_TIMEOUT:
+        return "timeout"
+    if code in (EXIT_USAGE, EXIT_REFUSED):
+        return "refused"
+    return "error"
+
+
 def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     if args_list[:1] == [SUPERVISE]:
@@ -2771,33 +2834,44 @@ def main(argv: list[str] | None = None) -> int:
     out_stream = CountingStream(sys.stdout)
     err_stream = CountingStream(sys.stderr)
     meta: dict[str, object] = {}
+    code = EXIT_FAILED
     try:
         with (
             contextlib.redirect_stdout(out_stream),
             contextlib.redirect_stderr(err_stream),
         ):
-            return dispatch(args_list, metrics_meta=meta)
+            code = dispatch(args_list, metrics_meta=meta)
+            return code
+    except SystemExit as exit_error:
+        code = exit_error.code if isinstance(exit_error.code, int) else EXIT_FAILED
+        raise
     finally:
-        from delegate.metrics import record_output
-
         command = canonical_cli_command(args_list)
-        root = cast("Path | None", meta.get("root"))
-        if root is None:
-            root = early_metrics_root(args_list, os.environ)
-        owner = cast("str | None", meta.get("owner"))
-        session = cast("str | None", meta.get("session"))
-        if owner is None and session is None:
-            owner, session = early_owner_session(os.environ, is_help=command.endswith("help"))
-        record_output(
-            root,
-            surface="cli",
-            kind="call",
-            command=command,
-            chars=out_stream.chars + err_stream.chars,
-            owner=owner,
-            session=session,
-            task_id=os.environ.get("DG_TASK_ID") or None,
-        )
+        chars = out_stream.chars + err_stream.chars
+        if not (command == "hook" and chars == 0):
+            from delegate.metrics import record_output
+
+            root = cast("Path | None", meta.get("root"))
+            if root is None:
+                root = early_metrics_root(args_list, os.environ)
+            owner = cast("str | None", meta.get("owner"))
+            session = cast("str | None", meta.get("session"))
+            if owner is None and session is None:
+                owner, session = early_owner_session(os.environ, is_help=command.endswith("help"))
+            record_output(
+                root,
+                surface="cli",
+                kind="call",
+                command=command,
+                chars=chars,
+                owner=owner,
+                session=session,
+                task_id=os.environ.get("DG_TASK_ID") or None,
+                outcome=cli_outcome(code),
+                items=cast("int | None", meta.get("items")),
+                spilled=cast("int | None", meta.get("spilled")),
+                fmt="json" if "--json" in args_list or "--export" in args_list else "text",
+            )
 
 
 def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace) -> Outcome:
@@ -2971,6 +3045,10 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
     except BadArguments as error:
         refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
         return emit(error_outcome(refusal, None, None), as_json)
+    if metrics_meta is not None:
+        items, spilled = envelope_counts(shaped.envelope)
+        metrics_meta["items"] = items
+        metrics_meta["spilled"] = spilled
     code = emit(shaped, as_json)
     if (
         args.command == "watch"
