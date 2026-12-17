@@ -279,6 +279,7 @@ class EffectFailed:
     effect: Effect
     kind: Failure
     detail: str = ""
+    unaccepted: tuple[ThreadState, SendCmd] | None = None
 
     @classmethod
     def from_error(cls, effect: Effect, error: Exception) -> "EffectFailed":
@@ -1070,6 +1071,11 @@ def effect_failed(state: ThreadState, failed: EffectFailed, caps: Caps) -> Step:
         case Steer(send=send):
             return state, answer(
                 send.call, Refusal(kind="steer_rejected", fields={"task_id": send.task_id})
+            )
+        case Record() if failed.unaccepted:
+            previous, send = failed.unaccepted
+            return previous, answer(
+                send.call, Refusal(kind="send_unknown", fields={"task_id": send.task_id})
             )
         case AddNote(call=call):
             return state, answer(call, Refusal(kind="note_unrecorded", fields={}))

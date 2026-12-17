@@ -100,6 +100,7 @@ from delegate.types import (
     Refusal,
     Reply,
     Send,
+    SendReserved,
     TaskId,
     ThreadId,
     TurnEnded,
@@ -412,7 +413,11 @@ class Shell:
                             if not isinstance(pending, Event):
                                 self.backlog.append(pending)
                     self.failure(error)
-                    failures.append(EffectFailed.from_error(effect, error))
+                    failed = EffectFailed.from_error(effect, error)
+                    if isinstance(item, SendCmd) and item.receipt and isinstance(effect, Record):
+                        failures.append(replace(failed, unaccepted=(previous, item)))
+                        break
+                    failures.append(failed)
                     if not isinstance(effect, BEST_EFFORT):
                         break
             self.backlog.extendleft(reversed(failures))
@@ -491,6 +496,9 @@ class Shell:
                 steering = self.session().steering
                 if steering is None:
                     raise HarnessError("steer_rejected")
+                if send.receipt:
+                    reserved = SendReserved(receipt=send.receipt, delivery="steer")
+                    self.store.append_event(self.thread.id, reserved, send.task_id)
                 outcome = await steering.steer_turn(turn_id, send.text)
                 self.sent(
                     send, Sent(task_id=send.task_id, delivery="steer", outcome=outcome or "steered")
@@ -504,7 +512,7 @@ class Shell:
             case Close():
                 await self.close()
             case Record(task=task):
-                self.record(task, item)
+                self.record(task, item, task.id == state.task.id)
                 if task.id == state.task.id:
                     self.follow(task.id)
             case Push(task=task):
@@ -531,8 +539,14 @@ class Shell:
 
     def sent(self, send: SendCmd, answer: Sent) -> None:
         event = Send(text=send.text, delivery=answer.outcome, receipt=send.receipt)
-        self.store.append_event(self.thread.id, event, answer.task_id)
-        self.answer(send.call, response(answer))
+        reply = response(answer)
+        try:
+            self.store.append_event(self.thread.id, event, answer.task_id)
+        except Exception as error:
+            self.failure(error)
+            if send.receipt and send.delivery == "steer":
+                reply = response(Refusal(kind="send_unknown", fields={"task_id": send.task_id}))
+        self.answer(send.call, reply)
 
     async def open(self, task_id: TaskId) -> None:
         self.follow(task_id)
@@ -661,15 +675,24 @@ class Shell:
             await asyncio.to_thread(stop, [*children, *adopted])
             reap([*children, *adopted])
 
-    def record(self, task: Task, item: Input) -> None:
+    def record(self, task: Task, item: Input, active: bool) -> None:
         """Save the task; a follow-up's folder is created exclusively, never over another task."""
         if not self.store.exists(task.id):
             assert isinstance(item, SendCmd)
-            self.store.follow_up(task, item.text, item.schema)
+            reserved = None
+            if item.receipt:
+                reserved = SendReserved(
+                    receipt=item.receipt, delivery="started" if active else "queued"
+                )
+            self.store.follow_up(task, item.text, item.schema, reserved)
         elif self.store.task(task.id).thread_id == task.thread_id:
             self.store.save(task)
         else:
             raise FileExistsError(task.id)
+        if isinstance(item, CloseCmd) and active:
+            latest = self.store.latest(task.thread_id)
+            if latest.thread_phase != "ended":
+                self.store.save(replace(latest, thread_phase="ended"))
         self.measure_settled(task)
 
     def consumed_by_reducer(self, task: Task) -> bool:

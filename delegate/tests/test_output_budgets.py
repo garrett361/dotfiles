@@ -408,6 +408,15 @@ def test_captured_mcp_budgets(world: World) -> None:
     asyncio.run(scenario())
 
 
+def test_status_reads_a_result_over_the_shared_budget(world: World) -> None:
+    world.configure("result_budget_bytes = 100")
+    owner = world.orchestrator()
+    body = "x" * 500
+    task = owner.delegate("@say " + body)
+    world.settled(task)
+    assert body in owner.dg("status", task, json_output=False).stdout
+
+
 def test_status_projects_before_spilling(world: World) -> None:
     owner = world.orchestrator()
     schema = world.root / "schema.json"
@@ -430,6 +439,20 @@ def test_rejection_spills(world: World, large: str) -> None:
     task = owner.delegate("@say invalid", "--output-schema", str(schema_file(world)))
     world.settled(task)
     rejected = {"output": "bad", "problem": "invalid", large: "z" * 5000}
+    world.store.reject(task, **rejected)
+
+    from test_mcp import call, connected
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            waited = await call(client, "wait", task_ids=[task], fields=["score"])
+            path = waited["tasks"][0]["result_path"]
+            assert json.loads(await asyncio.to_thread(Path(path).read_text)) == rejected
+            world.store.reject(task, "bad", "invalid")
+            status = await call(client, "status", task_id=task, fields=["score"])
+            assert status["rejected"] == {"output": "bad", "problem": "invalid"}
+
+    asyncio.run(scenario())
     world.store.reject(task, **rejected)
     for command in ("status", "wait"):
         result = owner.dg(command, task)

@@ -26,6 +26,7 @@ from delegate.types import (
     ProcRef,
     RequestId,
     Send,
+    SendReserved,
     TaskId,
     ThreadId,
 )
@@ -183,10 +184,10 @@ def proc_adapter() -> "TypeAdapter[ProcRef]":
 
 
 @cache
-def event_adapter() -> "TypeAdapter[Event | Send]":
+def event_adapter() -> "TypeAdapter[Event | Send | SendReserved]":
     from pydantic import TypeAdapter
 
-    return TypeAdapter(Event | Send)
+    return TypeAdapter(Event | Send | SendReserved)
 
 
 class Store:
@@ -372,7 +373,13 @@ class Store:
         self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
         self.save(task)
 
-    def follow_up(self, task: Task, brief: str, schema: Mapping[str, object] | None = None) -> None:
+    def follow_up(
+        self,
+        task: Task,
+        brief: str,
+        schema: Mapping[str, object] | None = None,
+        reserved: SendReserved | None = None,
+    ) -> None:
         """Create a follow-up task's folder exclusively, then its brief, prompt and record."""
         folder = self.task_dir(task.id)
         folder.mkdir(mode=0o700)
@@ -381,6 +388,8 @@ class Store:
         if schema is not None:
             write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
         self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
+        if reserved:
+            self.append_event(task.thread_id, reserved, task.id)
         self.save(task)
 
     def scratch(self, task_id: TaskId) -> Path:
@@ -541,7 +550,7 @@ class Store:
         )
 
     def append_event(
-        self, thread_id: ThreadId, event: Event | Send, task_id: TaskId | None = None
+        self, thread_id: ThreadId, event: Event | Send | SendReserved, task_id: TaskId | None = None
     ) -> None:
         record = {
             "type": type(event).__name__,

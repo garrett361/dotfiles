@@ -49,6 +49,12 @@ NoticeKind = Literal["approval", "stall"]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class SendReserved:
+    receipt: tuple[str, str]
+    delivery: Literal["started", "queued", "steer"]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Send:
     text: str
     delivery: RecordedSendOutcome
@@ -76,6 +82,7 @@ ErrorKind = Literal[
     "owner_alive",
     "adopt_required",
     "request_conflict",
+    "send_unknown",
     "tree_owner_required",
     "depth_limit",
     "budget_exceeded",
@@ -134,6 +141,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "owner_not_found": frozenset(),
     "adopt_required": frozenset({"task_id"}),
     "request_conflict": frozenset({"request_id"}),
+    "send_unknown": frozenset({"task_id"}),
     "owner_alive": frozenset({"thread_id"}),
     "tree_owner_required": frozenset(),
     "depth_limit": frozenset({"depth", "max_depth"}),

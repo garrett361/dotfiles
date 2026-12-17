@@ -143,7 +143,8 @@ def test_a_follow_up_can_require_a_structured_result(world: World) -> None:
     second = followed.json["task_id"]
     assert world.settled(second).result_json == {"x": 3}
     waited = orchestrator.dg("wait", second, "--fields", "x")
-    assert waited.json["tasks"][0]["fields"] == {"x": 3}
+    assert waited.json["tasks"][0]["fields"] is None
+    assert orchestrator.dg("status", second, "--fields", "x").json["task"]["fields"] == {"x": 3}
 
 
 def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None:
@@ -161,7 +162,7 @@ def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None
 
 
 def test_a_queued_schema_is_isolated_from_the_running_task(world: World) -> None:
-    orchestrator = world.orchestrator()
+    orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
     sent = orchestrator.dg(
@@ -1049,7 +1050,7 @@ def test_gc_refuses_an_explicitly_empty_age(world: World) -> None:
 
 @pytest.mark.slow
 def test_wait_fields_prints_the_selected_fields_instead_of_the_result(world: World) -> None:
-    owner = world.orchestrator()
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     schema = world.root / "schema.json"
     schema.write_text('{"type":"object"}')
     brief = '@json {"score": 7, "report": "LONG_REPORT_TEXT"}'

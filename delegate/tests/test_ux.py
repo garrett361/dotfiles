@@ -24,7 +24,7 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
     result = orchestrator.dg("status", task_id, f"--messages={selection}")
     assert result.code == 0, result
     assert result.json["messages"] == expected
-    assert result.json["task"]["result"] == "third"
+    assert result.json["task"].get("result") == ("third" if ":" in selection else None)
     text = orchestrator.dg("status", task_id, f"--messages={selection}", json_output=False)
     for message in expected:
         assert message in text.stdout
@@ -148,6 +148,23 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
     assert store.thread(thread.id).owner.proc.pid == second.proc.pid
 
 
+@pytest.mark.slow
+def test_live_adoption_reopens_with_narrower_modes(world: World) -> None:
+    from dataclasses import replace
+
+    task = world.orchestrator().delegate("@say old")
+    thread = world.store.thread(world.settled(task).thread_id)
+    dead = replace(thread.owner.proc, pid=99999999)
+    world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
+    before = world.store.procs(thread.id)
+    owner = world.orchestrator("--plan", "--mode", "approval-required")
+    sent = owner.dg("send", task, "--adopt", input="@say new")
+    assert world.settled(sent.json["task_id"]).result == "new"
+    adopted = world.store.thread(thread.id)
+    assert (adopted.runtime_mode, adopted.interaction_mode) == ("approval-required", "plan")
+    assert world.store.procs(thread.id) != before
+
+
 def test_send_reads_a_brief_file(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first")
@@ -167,6 +184,7 @@ def test_answer_option_is_case_insensitive(world: World) -> None:
     answer = orchestrator.dg("answer", task_id, "--option", "yEs")
     assert answer.code == 0, answer
     assert world.settled(task_id).result == "answer=Yes"
+    assert "answered" not in orchestrator.dg("status", task_id).json["task"]
 
 
 def test_capabilities_flags_approval_capable_workers(world: World) -> None:
@@ -364,12 +382,16 @@ def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_close_with_a_queue_cannot_resume(world: World) -> None:
+@pytest.mark.parametrize("cancel", [True, False])
+def test_close_with_a_queue_cannot_resume(world: World, cancel: bool) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
     queued = owner.dg("send", first, input="@say second").json["task_id"]
+    if cancel:
+        assert owner.dg("cancel", queued).code == 0
     assert owner.dg("close", first).code == 0
+    assert world.task(queued).thread_phase == "ended"
     assert owner.dg("close", queued).code == 0
     result = owner.dg("send", queued, input="@say reopened")
     assert result.json["error"]["kind"] == "thread_ended"
@@ -604,7 +626,10 @@ def test_adoption_inherits_parent_limits(world: World) -> None:
     store = world.store
     parent = store.thread(world.task(parent_id).thread_id)
     parent = replace(
-        parent, limits=replace(parent.limits, max_cost_usd=0.1), runtime_mode="approval-required"
+        parent,
+        limits=replace(parent.limits, max_cost_usd=0.1),
+        runtime_mode="approval-required",
+        interaction_mode="plan",
     )
     store.save(parent)
     thread = store.thread(world.task(old).thread_id)
@@ -615,10 +640,12 @@ def test_adoption_inherits_parent_limits(world: World) -> None:
     assert adopted.depth == parent.depth + 1
     assert adopted.max_depth == parent.max_depth
     assert adopted.runtime_mode == "approval-required"
+    assert adopted.interaction_mode == "plan"
 
 
-def test_nonresumable_adoption_refuses_without_writes(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("reason", ["thread_ended", "permissions_unsupported", "plan_unsupported"])
+def test_unsupported_adoption_refuses_without_writes(
+    world: World, monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
     from dataclasses import replace
 
@@ -633,12 +660,17 @@ def test_nonresumable_adoption_refuses_without_writes(
         thread,
         owner=replace(adopter, proc=replace(adopter.proc, pid=99999999)),
         native_id=NativeSessionId("old"),
+        interaction_mode="plan",
     )
     store.save(old)
     caps = FakeWorker().capabilities("")
-    monkeypatch.setattr(
-        FakeWorker, "capabilities", lambda self, version: replace(caps, can_resume=False)
+    restricted = replace(
+        caps,
+        can_resume=reason != "thread_ended",
+        can_plan=reason != "plan_unsupported",
+        modes=() if reason == "permissions_unsupported" else caps.modes,
     )
+    monkeypatch.setattr(FakeWorker, "capabilities", lambda self, version: restricted)
     services = Services(
         config=deps.config,
         store=store,
@@ -651,7 +683,7 @@ def test_nonresumable_adoption_refuses_without_writes(
         send(task.id, "resume", "queue", adopt=True, owner=adopter, services=services)
     )
     assert isinstance(result, Refusal)
-    assert result.kind == "thread_ended"
+    assert result.kind == reason
     assert store.thread(thread.id) == old
     assert store.task(task.id) == task
 

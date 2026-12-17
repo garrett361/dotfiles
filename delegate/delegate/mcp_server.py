@@ -32,6 +32,7 @@ from delegate.listing import (
     listing_entries,
     listing_row,
     select_entries,
+    spill_message,
     spill_payload,
     task_metadata,
     usage_snapshot,
@@ -117,6 +118,7 @@ class TaskResult(TypedDict):
     summary: str | None
     messages: tuple[str, ...]
     output: Mapping[str, object] | None
+    rejected: NotRequired[Mapping[str, str | None] | None]
     failure: Failure | None
     failure_detail: str | None
     usage: NotRequired[Mapping[str, int | float | str]]
@@ -343,6 +345,8 @@ class Tools:
             next=self.advice(owner, [task.id] if task.status in UNSETTLED else []),
         )
 
+        if task.failure == "output_invalid":
+            result["rejected"] = self.services.store.rejected(task.id)
         if task.failure == "supervisor_lost":
             result["next"] = doctor_next(self.services.config, thread.target.name, owner.harness)
         if verbose:
@@ -733,7 +737,7 @@ def prune_structured(data: Mapping[str, Any], *, top: bool = True) -> dict[str, 
     for key, value in data.items():
         if value is None or (not top and key != "output" and value in ([], {}, ())):
             continue
-        if key != "output":
+        if key not in ("output", "rejected"):
             if isinstance(value, dict):
                 value = prune_structured(value, top=False)
             elif isinstance(value, list):
@@ -825,42 +829,33 @@ def shape_tool_result(
     rows = [
         row
         for row in compact.get("tasks", [compact])
-        if "summary" in row or "output" in row or "messages" in row
+        if "summary" in row or "output" in row or "messages" in row or "rejected" in row
     ]
     for row in rows:
-        if (
-            name == "status"
-            and arguments.get("messages") is not None
-            and ":" not in str(arguments["messages"])
-            and isinstance(msgs := row.get("messages"), (list, tuple))
-            and len(msgs) == 1
-        ):
-            from delegate.listing import spill_result
-            from delegate.prompts.render import SPILL_CHARS
-
+        selection = arguments.get("messages")
+        if name == "status" and isinstance(selection, str) and ":" not in selection:
             row.pop("summary", None)
             row.pop("output", None)
-            if len(msgs[0]) > SPILL_CHARS:
-                path, preview = spill_result(
-                    tools.services.store.task_dir(row["task_id"]),
-                    msgs[0],
-                    suffix=".txt",
-                    tag=f"message:{arguments['messages']}",
-                )
-                row.pop("messages", None)
-                row.update(result_path=path, preview=preview)
+            row.pop("rejected", None)
+            msgs = row.get("messages")
+            if msgs and (
+                spill := spill_message(tools.services.store, row["task_id"], msgs[0], selection)
+            ):
+                row.pop("messages")
+                row.update(result_path=spill[0], preview=spill[1])
             continue
         pointer = spill_payload(
             tools.services.store,
             row["task_id"],
             row.get("summary"),
-            row.get("output"),
+            row.get("rejected", row.get("output")),
             fields,
         )
         if pointer:
             path, preview = pointer
             row.pop("summary", None)
             row.pop("output", None)
+            row.pop("rejected", None)
             row.update(result_path=path, preview=preview)
     return CallToolResult(
         content=[TextContent(type="text", text=one_line_summary(name, compact))],
