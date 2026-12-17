@@ -31,12 +31,12 @@ from delegate.types import (
     ThreadId,
 )
 
-OVERRIDE_FOLDERS = sorted(
+OVERRIDE_FOLDERS = {
     path.name
     for path in PROMPTS.iterdir()
     if path.is_dir() and path.name not in ("base", "__pycache__")
-)
-AUDIENCES = (None, *OVERRIDE_FOLDERS)
+}
+AUDIENCES = (None, *sorted(OVERRIDE_FOLDERS | {"prime-agent"}))
 TEMPLATES = template_fields()
 
 
