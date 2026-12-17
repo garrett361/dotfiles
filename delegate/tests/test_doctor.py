@@ -343,7 +343,7 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
     assert doc_targets["boxed"]["sandbox"]["state"] == "error"
     assert doc_targets["boxed"]["sandbox"]["detail"] == error_line
     assert doc_targets["boxed"]["next"] != "dg config check"
-    assert 'mode = "full-access"' in doc_targets["boxed"]["next"]
+    assert 'targets.boxed.permissions = "full-access"' in doc_targets["boxed"]["next"]
     assert doc.json["next"] == doc_targets["boxed"]["next"]
     assert doc_targets["unboxed"]["ready"] is True
 

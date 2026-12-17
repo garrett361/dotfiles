@@ -1,4 +1,6 @@
-List the tree of threads and tasks newest first: target, modes, status, age, start time, host and pending question. --all includes every owner; from a plain shell every thread is listed.
+List up to 20 active tasks and pending deliveries first, then up to ten recent settled tasks. --all includes every owner (the default in a plain shell). --verbose removes display limits.
+
+Filter with --target or --status, cap the list with --limit or select task fields with --fields a,b.
 
 Use --group NAME to select the members of your named group.
 

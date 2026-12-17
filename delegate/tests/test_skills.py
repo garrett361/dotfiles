@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from delegate.cli import BadArguments, build_parser
+from delegate.cli import BadArguments, build_parser, main
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 MAX_WORDS = 500
@@ -44,8 +44,18 @@ def test_the_skill_stays_short() -> None:
     assert len((SKILL / "SKILL.md").read_text().split()) <= MAX_WORDS
 
 
-def test_every_harness_has_notes() -> None:
-    assert all(path.is_file() for path in DOCUMENTS)
+def test_installed_skill_opens_the_full_guide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("DG_FAKE", raising=False)
+    assert main(["skills", "--install"]) == 0
+    capsys.readouterr()
+    (command,) = invocations(tmp_path / ".agents/skills/delegate/SKILL.md")
+    with pytest.raises(SystemExit) as exit_info:
+        main(command)
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.startswith(GUIDE.read_text().strip())
 
 
 @pytest.mark.parametrize(
@@ -61,7 +71,7 @@ def test_every_documented_command_parses(path: Path) -> None:
         try:
             parser.parse_args(argv)
         except SystemExit as error:
-            assert argv == ["--help"] and error.code == 0
+            assert argv == ["--help", "--verbose"] and error.code == 0
         except BadArguments as error:
             pytest.fail(f"{path.name}: dg {shlex.join(argv)}: {error.detail}")
 

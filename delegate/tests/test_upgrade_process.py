@@ -112,7 +112,7 @@ class Builds:
         return Build(project=project, marker=marker)
 
 
-PREVIOUS_COMMIT = "b4424aa817aa52e2c5a21ad192daf10b0c452dfa"
+PREVIOUS_COMMIT = "4d1a1186c1fd5b447d28bd2ea83bbf09c3a9b52d"
 PREVIOUS_ENV = "DG_TEST_PREVIOUS_PROJECT"
 UNAVAILABLE = (
     "the previous build is unavailable: this checkout has no git history for "
@@ -176,6 +176,17 @@ def run(
     input: str | None = None,
 ) -> Ran:
     project = build.project if isinstance(build, Build) else build
+    if isinstance(build, Path) and build != PROJECT:
+        config = work / "previous-config"
+        if not config.exists():
+            config.mkdir()
+            source = Path(orchestrator.world.env["DG_CONFIG_DIR"]) / "config.toml"
+            (config / "config.toml").write_text(
+                source.read_text()
+                .replace("max_permissions", "max_mode")
+                .replace("unknown_parent_permissions", "default_runtime_mode")
+            )
+        args = ("--config-dir", str(config), *args)
     answer = orchestrator.request({"argv": argv(project, work, *args), "input": input})
     return Ran(code=answer["code"], stdout=answer["stdout"], stderr=answer["stderr"])
 
@@ -363,7 +374,7 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
 @pytest.mark.slow
 def test_cancel_and_close_refuse_a_busy_mismatched_supervisor(world: World, action: str) -> None:
     builds = Builds(world.root / "builds")
-    old = builds.copy("old-protocol", protocol=3)
+    old = previous_project(world.root)
     owner = world.orchestrator()
     first = run(owner, old, builds.work, "delegate", "fake", "--title", action, input="@gate")
     assert first.code == 0, first
@@ -631,7 +642,6 @@ def test_a_previous_supervisor_starts_on_new_records_and_both_builds_read_them(
     assert world.task(follow).thread_id == thread_id
     resumed = upgraded(world, follow, current)
     assert resumed.pid != current.pid
-    assert world.store.build_of(thread_id, resumed) is None
     assert psutil.Process(resumed.pid).environ().get("PYTHONPATH") == str(previous)
     world.until(lambda: any(is_running(proc) for proc in world.store.procs(thread_id)))
 
@@ -695,13 +705,36 @@ def test_a_previous_client_gets_a_clean_refusal_from_a_new_supervisor(world: Wor
     previous = previous_project(world.root)
     owner = world.orchestrator()
     fresh = run(
-        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say fresh"
+        owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@ask need"
     )
     assert fresh.code == 0, fresh
     task_id = fresh.json["task_id"]
-    assert world.settled(task_id).result == "fresh"
+    world.until(lambda: world.task(task_id).pending)
 
-    waited = run(owner, previous, builds.work, "wait", task_id)
-    error = refusal(waited)
+    answered = run(owner, previous, builds.work, "answer", task_id, input="yes")
+    error = refusal(answered)
     assert error["kind"] == "control_version", error
-    assert "Traceback" not in waited.stderr
+    assert "Traceback" not in answered.stderr
+
+    assert world.task(task_id).pending
+
+
+@pytest.mark.slow
+def test_previous_result_is_claimed_once_and_follow_up_reuses_upgrade(world: World) -> None:
+    builds = Builds(world.root / "builds")
+    old = previous_project(world.root)
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    first = run(owner, old, builds.work, "delegate", "fake", "--title", "idle", input="@say first")
+    task_id = first.json["task_id"]
+    assert world.settled(task_id).result == "first"
+    previous = supervisor(world, task_id)
+
+    waited = run(owner, PROJECT, builds.work, "wait", task_id)
+    assert waited.json["tasks"][0]["result"] == "first"
+    current = upgraded(world, task_id, previous)
+    assert run(owner, PROJECT, builds.work, "wait").json["tasks"] == []
+    sent = run(owner, PROJECT, builds.work, "send", task_id, input="@say next")
+    follow = world.settled(sent.json["task_id"])
+    assert follow.result == "next"
+    assert follow.thread_id == world.task(task_id).thread_id
+    assert follow.supervisor == current

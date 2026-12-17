@@ -53,7 +53,7 @@ def test_an_unknown_task_is_refused_with_its_kind_and_next(
     code, envelope = run_main(["status", "ffff"], capsys, monkeypatch)
     assert code == 5
     assert envelope["error"]["kind"] == "unknown_task"
-    assert envelope["error"]["next"] == "dg ls --all"
+    assert envelope["error"]["next"] == "dg ls --all --verbose"
 
 
 def test_bad_arguments_exit_two_with_an_envelope(

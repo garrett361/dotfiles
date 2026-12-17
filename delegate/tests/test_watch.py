@@ -244,7 +244,7 @@ def test_watch_refuses_an_unknown_id_before_touching_tmux(world: World) -> None:
     world.env["TMUX"] = "/tmp/tmux,1,0"
     ran = world.shell().dg("watch", "ffff", "--pane")
     assert (ran.code, ran.json["error"]["kind"]) == (5, "unknown_task")
-    assert ran.json["error"]["next"] == "dg ls --all"
+    assert ran.json["error"]["next"] == "dg ls --all --verbose"
     assert not recorded.exists()
 
 

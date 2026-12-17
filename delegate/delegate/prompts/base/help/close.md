@@ -1,4 +1,4 @@
-End a thread now, cancelling its running task and stopping its processes.
+End a thread now, cancelling its running and queued tasks and stopping its processes.
 
 dg close TASK_ID
 

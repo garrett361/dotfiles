@@ -1,1 +1,1 @@
-dg ls --all
+dg ls --all --verbose

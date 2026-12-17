@@ -4,4 +4,4 @@ Routes accept prices = "upstream" to read per-token pricing from their upstream 
 
 Set limits.stall_s (default 600 seconds) to warn when a running worker is silent. A target's stall_s overrides this interval. Values must be positive and finite. Waiting for an answer or approval does not count as worker silence. A stall notice names the delegated tasks the worker is still waiting on, with how long each was last active, when there are any.
 
-Set metrics_dir to store private append-only measurements outside the default state folder; DG_METRICS_DIR overrides it. Run dg stats --help for the files, schema and aggregate columns.
+Set metrics_dir to store private append-only measurements outside the default state folder; DG_METRICS_DIR overrides it. Run dg stats --help --verbose for the files, schema and aggregate columns.

@@ -1,1 +1,1 @@
-Child {axis} mode {mode} is broader than {limit} (bound by {cause}). Pin `mode` for the target or raise the limit in `config.toml` or `config.local.toml`.
+Child {axis} mode {mode} is broader than {limit} (bound by {cause}). Check the target's `permissions` and `limits.max_permissions` in `config.toml` or `config.local.toml`.

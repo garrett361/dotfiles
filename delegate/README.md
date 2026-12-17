@@ -2,7 +2,7 @@
 
 Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Launch returns task IDs immediately. Queue follow-ups, steer a live turn, cancel one task or close its whole thread.
 
-`dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history. It ports [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review with a reducer:
+`dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review with a reducer:
 
 ```
 orchestrator (codex)
@@ -29,7 +29,7 @@ On a single-architecture machine, `uv tool install --editable /path/to/dotfiles/
 
 ### Agent skills
 
-`dg` bundles an Agent Skill at [skills/delegate/SKILL.md](skills/delegate/SKILL.md), with per-harness notes beside it. The skill is tiny and points the agent to `dg --help`, so its instructions cannot drift from the CLI. Install it and the orchestrator hooks once:
+`dg` bundles an Agent Skill at [skills/delegate/SKILL.md](skills/delegate/SKILL.md), with per-harness notes beside it. The skill is tiny and points the agent to `dg --help --verbose`, so its instructions cannot drift from the CLI. Install it and the orchestrator hooks once:
 
 ```sh
 dg skills --install
@@ -80,10 +80,10 @@ Check the config with `dg config check`, and run `dg doctor` before a first dele
 
 ## Usage
 
-`dg --help` opens with the full workflow guide and `dg <command> --help` documents every flag; they are the single source of truth, and every refusal names a concrete `next` command.
+`dg --help` opens with a quickstart. Add `--verbose` for the workflow guide or full command help (`dg <command> --help --verbose`).
 
 ```sh
-dg capabilities                  # targets, modes, efforts and orchestrator capabilities
+dg capabilities                  # targets, permissions, efforts and orchestrator capabilities
 dg models                        # available models (only Codex lists them)
 
 dg delegate [target ...]         # start workers with a self-contained brief
@@ -126,7 +126,7 @@ Update the retry backoff in src/client.py to cap at 30s and add a unit test.
 Report the files changed and test output.
 EOF
 
-echo "Keep jitter deterministic in tests by injecting the RNG." | dg send a1b2 --mode steer
+echo "Keep jitter deterministic in tests by injecting the RNG." | dg send a1b2 --delivery steer
 
 # Collect the next unread event.
 dg wait
@@ -154,9 +154,9 @@ dg wait --group pr-review --fields verdict,risk_count
 
 **A pure state machine.** Thread lifecycle lives in `delegate/machine.py`, which does no I/O: `step()` takes the current state and one input and returns `(new_state, effects)`. `delegate/supervisor.py` is the async shell that feeds it inputs and runs each effect under a timeout.
 
-**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task, and records carry a `schema_version`. Task, turn and dg output metrics go to `metrics/` there, survive cleanup, and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats` summarizes them. Large results stay in private task files. See `dg --help` for how to narrow or expand replies.
+**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task, and records carry a `schema_version`. Task, turn and dg output metrics go to `metrics/` there, survive cleanup, and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats` summarizes them. Large results stay in private task files. Replies include a preview and file path for large results.
 
-**Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all`, and another orchestrator can adopt one with `dg send <task_id>` where the harness can resume. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
+**Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all --verbose`, and another orchestrator can adopt one with `dg send <task_id>` where the harness can resume. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
 
 **Clean worker environments.** Workers receive an allowlisted environment, not the orchestrator's whole shell, and credentials never appear on a command line. A worker allowed to delegate further also gets the variables `config.toml` references.
 
@@ -164,11 +164,11 @@ For layer boundaries, invariants, and how to add a harness, see [AGENTS.md](AGEN
 
 ## Harness support
 
-| Harness | Push channel | Steering | Questions | Modes |
+| Harness | Push channel | Steering | Questions | Permissions and features |
 | --- | --- | --- | --- | --- |
 | `claude` | None (background `dg wait`) | Yes | Yes | All 4 + plan, resume |
 | `codex` | `codex queue` (batched) | Yes | Yes | All 4 + plan, resume |
-| `agy` | `agy agentapi send-message` | Yes (>= 1.5.0) | Yes | All 4 + plan, resume |
+| `agy` | `agy agentapi send-message` | If advertised | Yes | All 4 + plan, resume |
 | `prime-agent` | `prime-agent send` | If advertised | No | `full-access` only |
 
 For prime-agent, dg stops the session a worker opened when the worker ends and leaves prime-agent's sessions in its normal store; after a failed start, the task result names `prime-agent list` and `prime-agent stop ID`.
@@ -195,9 +195,9 @@ The full gate adds the slow lifecycle tests, `tests/smoke.py`, and the performan
 
 ## Agent mode (`--json` and `dg mcp`)
 
-With `--json`, commands print an `ok` result or a structured error with its kind, message, and next step; `dg wait --help` lists wait exit codes.
+With `--json`, commands print an `ok` result or a structured error with its kind, message, and next step; `dg wait --help --verbose` lists wait exit codes.
 
-`dg mcp` serves the delegation verbs as typed MCP tools over stdio, reloads `config.toml` on each call, and tears down its threads when stdin closes or it receives `SIGTERM` or `SIGHUP`. It omits `approve` and `deny`, which require a real terminal with no agent in its ancestry.
+`dg mcp` serves the delegation verbs as typed MCP tools over stdio, reloads `config.toml` on each call, and tears down its threads when stdin closes or it receives `SIGTERM` or `SIGHUP`. It omits `approve` and `deny`, which require a real terminal with no agent in its ancestry. Results pair a short text summary with structuredContent. Restart MCP servers and refresh tool discovery after upgrading.
 
 ### Codex MCP approvals
 

@@ -20,7 +20,7 @@ One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, confi
 
 ## Principles and invariants
 
-- T3 Code is the reference: port its behavior and wording, citing file and line (`tests/test_modes.py`, `tests/test_prompts.py`, `tests/test_machine.py`).
+- T3 Code is the reference where its behavior and wording fit agent callers, citing file and line (`tests/test_modes.py`, `tests/test_prompts.py`, `tests/test_machine.py`).
 - Push when the orchestrator's harness can be woken and no `dg wait` is attached; otherwise `dg wait` pulls. Results reserved for an `--after` reducer are not pushed; Codex batches results per idle period (`tests/test_machine.py`, `tests/test_delivery.py`).
 - Parallelism is a core goal: `dg delegate` returns at once, and `dg wait` with no ids returns the next event among the caller's tasks (`tests/test_concurrency.py`, `tests/test_perf.py`).
 - Fail fast at the boundary: every invalid CLI or MCP input is refused before any side effect (no task, folder or process), naming the accepted values and a `next` (`tests/test_failfast.py`).
@@ -32,7 +32,7 @@ One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, confi
 - When an orchestrator exits, its workers stop and its threads become adoptable: `dg send ID` from another orchestrator adopts one and resumes the worker where the harness can resume (`tests/test_ux.py`).
 - Depth and limits come from process ancestry plus `dg`'s records: a `dg` supervisor in the caller's ancestry with no matching record gets `lineage_mismatch`, a detached caller `owner_not_found`, and nested delegations read the root thread's recorded config. A road bump against accidental recursion, not a barrier against a same-user agent (`tests/test_lineage.py`).
 - State survives upgrades: versioned state uses `schema_version`, metrics lines use `v`, and additive fields have defaults. Metrics readers ignore unknown fields; persisted dataclass readers remain strict. Unknown newer versions and mismatched control `protocol_version` values are refused (`tests/test_compatibility.py`, `tests/test_stats.py`). Each supervisor records its build id in a thread sidecar at startup, a file no older build reads; a CLI reading a different or unrecorded one treats it as stale, so an idle thread's supervisor is replaced under the owner's lock, or retired when its harness cannot resume so a wait consumes the settled result once, while a running task keeps the supervisor it started with (`tests/test_upgrade.py`).
-- Help is the single source of truth: `dg --help` opens with the workflow guide (`prompts/help/guide.md`, also returned by MCP capabilities) and each command's help documents its flags. Features (groups, reducers, digests, scratch folders, effort, usage, metrics, `dg stats`, plan state) are described only there: `SKILL.md` points to it, a harness's `NOTES.md` holds facts about that harness only, and this file does not restate flags (`tests/test_skills.py`).
+- Help is authoritative. `dg --help` opens with a quickstart. Add `--verbose` for the workflow guide (`prompts/help/guide.md`, also returned by verbose MCP capabilities) or full command help. `SKILL.md` points to the guide and each `NOTES.md` covers only its harness (`tests/test_skills.py`).
 - `README.md` is the overview for people: a change that adds or changes something a user sees (a command, a config key, a harness, a metrics file) updates the README's high-level description in the same change. The README summarizes and points to `--help`; it never copies flags.
 
 ## Structure
@@ -52,7 +52,7 @@ ty treats warnings as errors and requires `@override` (from `typing_extensions` 
 
 ## Model-facing text
 
-Everything a model or agent reads (briefs, results, questions, errors, `next` hints, help, MCP descriptions) is a template under `delegate/prompts/`: `base/`, with overrides in `<harness>/`. Code produces typed values; `prompts/render.py` turns them into text. Base wording follows T3 Code's, with `dg`'s command names.
+Everything a model or agent reads (briefs, results, questions, errors, `next` hints, help, MCP descriptions) is a template under `delegate/prompts/`: `base/`, with overrides in `<harness>/`. Code produces typed values; `prompts/render.py` turns them into text.
 
 ## Generic only, no secrets
 

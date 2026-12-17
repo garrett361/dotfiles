@@ -32,9 +32,9 @@ def main() -> int:
     }
     world = World(root=root, runtime=runtime, env=env)
     world.configure()
-    orchestrator = world.orchestrator()
+    orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     try:
-        asked = orchestrator.delegate("@ask continue? | yes | no\n@sleep 1\n@say finished")
+        asked = orchestrator.delegate("@ask continue? | yes | no\n@gate\n@say finished")
         waited = orchestrator.dg("wait", asked, "--timeout", "10")
         check("wait returns on a question", waited.code == 3, waited.json["next"])
         answered = orchestrator.dg("answer", asked, "--option", "yes")
@@ -43,13 +43,10 @@ def main() -> int:
             "send", asked, "--delivery", "steer", input="also check the tests"
         )
         check("steer", steered.json.get("outcome") == "steered", steered.json)
+        world.gate(asked)
         done = orchestrator.dg("wait", asked, "--timeout", "10")
         task = done.json["tasks"][0]
-        result = (
-            orchestrator.dg("status", asked).json["task"]["result"]
-            if task["delivery"] == "pushed"
-            else task["result"]
-        ) or ""
+        result = task["result"] or ""
         check("wait returns the result", done.code == 0 and "steered=" in result, result[:60])
         long = orchestrator.delegate("@sleep 60")
         cancelled = orchestrator.dg("cancel", long)

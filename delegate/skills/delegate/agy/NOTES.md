@@ -1,1 +1,1 @@
-agy uses the native mode when advertised: a full-access worker's permission requests are answered by dg, and the other modes forward them for approval; only sessions missing the requested native mode use default mode with dg answering permissions from the resolved runtime mode.
+agy uses the requested native permissions when available. dg handles approval requests for full-access workers and forwards other requests to the user.

@@ -1,3 +1,3 @@
-Stop one delegated task by id: its running and queued turns, its delegates, and later tasks on its thread. A finished task keeps its result.
+Cancel one task by id, leaving other tasks on its thread intact. Use dg close to end the thread.
 
 Use --group NAME to select the members of your named group.
