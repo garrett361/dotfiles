@@ -77,7 +77,7 @@ note = "broad reading and test checks"
 
 The config folder may be checked in, so keep secrets out of it. Any string value or table key may reference `$NAME` or `${NAME}`, expanded only in memory, and API keys appear only as `key_env`, naming the variable that holds the key. An unset variable disables only the target, route, or harness entry that uses it; anywhere else it refuses the config. Credential-looking values are refused.
 
-Check the config with `dg config check`, and run `dg doctor` before a first delegation to check each target's binary, login, route, sandbox, and credential variables. A `gemini-translator` route serves a local Gemini-compatible proxy in front of an OpenAI-compatible endpoint and forwards Gemini's thinking level or budget as the upstream `reasoning_effort`, so `--effort` reaches agy models. Start and stop one with `dg route start NAME` and `dg route stop NAME`.
+Check the config with `dg config check`, and run `dg doctor` before a first delegation to check each target's binary, login, route, sandbox, and credential variables. Codex and Claude forward `direct` route headers on model requests. A `gemini-translator` route serves a local Gemini-compatible proxy in front of an OpenAI-compatible endpoint and forwards Gemini's thinking level or budget as the upstream `reasoning_effort`, so `--effort` reaches agy models. Start and stop one with `dg route start NAME` and `dg route stop NAME`.
 
 ## Usage
 

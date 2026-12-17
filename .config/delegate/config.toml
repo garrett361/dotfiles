@@ -22,6 +22,7 @@ kind = "direct"
 upstream = "$DG_PI_URL/.."
 key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
+prices = "upstream"
 
 [targets.astra]
 harness = "codex"
@@ -78,8 +79,8 @@ options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = 
 [targets.pi-astra]
 harness = "codex"
 route = "pi-responses"
-model = "openai/gpt-6.3-astra"
-note = "paid ($8/$40 per million input/output tokens): complex implementation and correctness reviews through Prime"
+model = "openai/gpt-6-astra"
+note = "paid ($10/$50 per million input/output tokens): complex implementation and correctness reviews through Prime"
 
 [targets.opus]
 harness = "claude"
