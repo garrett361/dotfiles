@@ -199,6 +199,13 @@ def launch(spec: SessionSpec, command: Sequence[str]) -> tuple[list[str], dict[s
         if route.api_key:
             env[ROUTE_KEY_ENV] = route.api_key
             argv += ["-c", f"{prefix}.env_key={json.dumps(ROUTE_KEY_ENV)}"]
+        if route.headers:
+            headers = []
+            for index, (name, value) in enumerate(route.headers.items()):
+                variable = f"CODEX_ROUTE_HEADER_{index}"
+                env[variable] = value
+                headers.append(f'{json.dumps(name)}="{variable}"')
+            argv += ["-c", f"{prefix}.env_http_headers={{{','.join(headers)}}}"]
     elif route.api_key:
         env[KEY_ENV] = route.api_key
     return argv, env

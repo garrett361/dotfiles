@@ -1147,10 +1147,14 @@ def sdk_efforts() -> tuple[Effort, ...]:
 
 
 def route_env(spec: SessionSpec) -> SessionSpec:
-    """The route's endpoint and key as the variables claude reads."""
+    """The route as the variables claude reads."""
     route = spec.route
     extra = {BASE_URL_ENV: route.base_url} if route.base_url else {}
     extra |= {API_KEY_ENV: route.api_key} if route.api_key else {}
+    if route.headers:
+        extra["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(
+            f"{name}: {value}" for name, value in route.headers.items()
+        )
     return replace(spec, env={**spec.env, **extra}) if extra else spec
 
 

@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import sys
+import tomllib
 import uuid
 from collections.abc import Callable
 from datetime import datetime
@@ -306,9 +307,17 @@ def test_a_routed_endpoint_becomes_a_provider_whose_key_stays_off_the_command_li
     tmp_path: Path,
 ) -> None:
     canary = "canary-value-1234567890"
-    route = RouteEnv(base_url="https://llm.example.com/v1", api_key=canary)
+    route = RouteEnv(
+        base_url="https://llm.example.com/v1",
+        api_key=canary,
+        headers={"X-One": "first-value", "X.Two": "second-value"},
+    )
     argv, env = launch(session_spec(route, tmp_path), ("codex",))
     assert not any(canary in arg for arg in argv)
+    config = tomllib.loads("\n".join(argv[i + 1] for i, arg in enumerate(argv) if arg == "-c"))
+    headers = config["model_providers"]["dg"]["env_http_headers"]
+    assert {name: env[var] for name, var in headers.items()} == route.headers
+    assert not any(value in arg for arg in argv for value in route.headers.values())
     assert env[ROUTE_KEY_ENV] == canary
     assert 'model_providers.dg.base_url="https://llm.example.com/v1"' in argv
     assert f'model_providers.dg.env_key="{ROUTE_KEY_ENV}"' in argv

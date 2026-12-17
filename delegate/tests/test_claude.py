@@ -639,8 +639,13 @@ def test_the_native_route_keeps_the_users_login_not_an_api_key_from_the_shell(
     shell = {"PATH": "/usr/bin", "HOME": "/home/you", "ANTHROPIC_API_KEY": "SHELL_VALUE"}
     env = worker_env(ClaudeWorker(), RouteEnv(), thread, TaskId("a41c"), shell)
     assert "ANTHROPIC_API_KEY" not in env
-    routed = replace(base_spec(tmp_path, env), route=RouteEnv(api_key="ROUTE_VALUE"))
-    assert route_env(routed).env["ANTHROPIC_API_KEY"] == "ROUTE_VALUE"
+    headers = {"X-One": "first-value", "X-Two": "second-value"}
+    route = RouteEnv(api_key="ROUTE_VALUE", headers=headers)
+    routed = route_env(replace(base_spec(tmp_path, env), route=route))
+    assert routed.env["ANTHROPIC_API_KEY"] == "ROUTE_VALUE"
+    assert routed.env["ANTHROPIC_CUSTOM_HEADERS"] == "X-One: first-value\nX-Two: second-value"
+    argv = command(routed, NativeSessionId("s"))
+    assert not any(value in arg for arg in argv for value in headers.values())
 
 
 def fed(tmp_path: Path, **changes: str) -> tuple[ClaudeSession, FakeClient]:
