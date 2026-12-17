@@ -6,7 +6,7 @@ from typing import IO
 import pytest
 from conftest import World
 
-from delegate.config import RouteConfig
+from delegate.config import RouteConfig, load_config
 from delegate.routes.pricing import route_prices
 
 
@@ -188,14 +188,15 @@ def test_mtok_upstream_prices_and_translator_mapping(
     monkeypatch.setattr(
         "urllib.request.urlopen", lambda *a, **k: io.BytesIO(json.dumps(payload).encode())
     )
-    config = RouteConfig(
-        name="tr",
-        kind="gemini-translator",
-        upstream="https://example.com",
-        prices="upstream",
-        models=(("model-a", "provider/model-a"),),
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[routes.tr]\n"
+        'kind = "gemini-translator"\n'
+        'upstream = "https://example.com"\n'
+        'prices = "upstream"\n'
+        'models = { "model-a" = "provider/model-a" }\n'
     )
-    prices = GeminiTranslatorRoute(config, tmp_path).prices()
+    prices = GeminiTranslatorRoute(load_config(path).routes["tr"], tmp_path).prices()
     assert prices["model-a"] == Price(input=3.0, output=15.0)
     assert prices["provider/model-a"] == Price(input=3.0, output=15.0)
 
