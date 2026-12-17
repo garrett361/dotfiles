@@ -8,7 +8,6 @@ dependencies = [
     "agent-client-protocol>=1.1,<2",
     "claude-agent-sdk==0.2.194",
     "jsonschema>=4.26",
-    "mcp>=2.3,<3",
     "psutil>=7.2,<8",
     "pydantic>=2.14",
     "typing-extensions>=4.4",

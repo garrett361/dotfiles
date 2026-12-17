@@ -1278,7 +1278,6 @@ class ClaudeOrchestrator(OrchestratorRole):
         ),
     )
     skill_directories = (".claude/skills",)
-    setup_advice = True
 
     session_env = SESSION_ENV
 

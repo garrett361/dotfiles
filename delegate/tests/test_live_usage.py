@@ -75,9 +75,7 @@ def test_live_snapshots_replace_and_settle_without_double_counting() -> None:
 
 
 @pytest.mark.slow
-def test_running_usage_visible_in_cli_and_mcp(world: World) -> None:
-    from test_mcp import call, connected
-
+def test_running_usage_visible_in_cli(world: World) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@usage 20 2 0.25 metered\n@burst 1\n@gate", "--group", "workers")
     world.until(
@@ -87,14 +85,6 @@ def test_running_usage_visible_in_cli_and_mcp(world: World) -> None:
     )
     assert owner.dg("status", task_id, "--verbose").json["task"]["usage"]["input_tokens"] == 20
     assert owner.dg("ls", "--group", "workers").json["tasks"][0]["usage"]["input_tokens"] == 20
-
-    async def check() -> None:
-        async with connected(world) as client:
-            result = await call(client, "status", task_id=task_id, verbose=True)
-            assert result["usage"]["input_tokens"] == 20
-            assert result["usage"]["output_tokens"] == 2
-
-    asyncio.run(check())
     world.gate(task_id)
     world.settled(task_id)
     assert world.task(task_id).usage.input_tokens == 20

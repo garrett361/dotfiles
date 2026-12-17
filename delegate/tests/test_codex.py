@@ -174,15 +174,6 @@ def test_modes_are_unknown_without_a_thread_or_its_log(
     assert role.modes(proc("codex"), "missing") == (None, None)
 
 
-def test_an_mcp_call_names_its_thread_in_meta() -> None:
-    role = CodexHarness().orchestrator
-    thread_id = "01a277fd-2f38-74d1-b256-2996656ad1e7"
-    turn = {"thread_id": thread_id, "turn_id": "t1", "sandbox_mode": "workspace-write"}
-    assert role.meta_session({"threadId": thread_id, "x-codex-turn-metadata": turn}) == thread_id
-    assert role.meta_session({"threadId": 7}) is None
-    assert role.meta_session({}) is None
-
-
 def test_push_queues_the_text_on_the_owner_thread(tmp_path: Path) -> None:
     role = CodexHarness(fake_codex(tmp_path)).orchestrator
     asyncio.run(role.push(owner("t-1"), "Delegated task a41c completed"))

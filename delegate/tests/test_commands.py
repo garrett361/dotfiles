@@ -1115,88 +1115,6 @@ def test_answer_without_request_points_to_send(world: World) -> None:
     assert result.json["error"]["next"] == f"dg send {task}"
 
 
-@pytest.mark.slow
-def test_mcp_capabilities_reports_questions(world: World) -> None:
-    import asyncio
-
-    from tests.test_mcp import call, connected
-
-    async def scenario() -> None:
-        async with connected(world) as client:
-            result = await call(client, "capabilities", fields=["asks_questions"])
-            assert result["targets"][0]["asks_questions"] is True
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("feature", ["readme", "notes", "reload"])
-@pytest.mark.slow
-def test_mcp_reloads_config_and_reports_paths(world: World, feature: str) -> None:
-    import asyncio
-
-    from tests.test_mcp import call, connected
-
-    path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    readme = path.with_name("README.md")
-    readme.write_text("Example guidance")
-
-    async def scenario() -> None:
-        async with connected(world) as client:
-            before = await call(client, "capabilities")
-            if feature == "readme":
-                assert "config_readme" not in before
-                return
-            if feature == "notes":
-                assert "notes" not in before["orchestrator"]
-                return
-            path.write_text(
-                path.read_text() + '\n[targets.new]\nharness = "fake"\nmodel = "scripted"\n'
-            )
-            after = await call(client, "capabilities")
-            assert "new" in {target["name"] for target in after["targets"]}
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("feature", ["annotations", "models", "usage", "digest", "refusal"])
-def test_mcp_read_tools_and_refusal_hints(world: World, feature: str) -> None:
-    import asyncio
-
-    from tests.test_mcp import call, connected, text
-
-    async def scenario() -> None:
-        async with connected(world) as client:
-            if feature == "annotations":
-                tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-                assert tools["status"].annotations.read_only_hint is True
-                return
-            if feature == "models":
-                assert (await call(client, "models"))["models"]
-                return
-            if feature == "usage":
-                assert (await call(client, "usage"))["total"]["tasks"] == 0
-                return
-            task = await call(
-                client,
-                "delegate",
-                targets=["fake"],
-                brief="@say done",
-                group="example",
-            )
-            await call(client, "wait", task_ids=[task["task_id"]])
-            if feature == "digest":
-                digest = await call(client, "ls", group="example")
-                assert digest["tasks"][0]["task_id"] == task["task_id"]
-                assert digest["tasks"][0]["summary"] == "done"
-                return
-            refused = await client.call_tool("answer", {"task_id": task["task_id"], "option": "x"})
-            assert refused.is_error
-            assert "send" in text(refused)
-            assert "dg " not in text(refused)
-
-    asyncio.run(scenario())
-
-
 def test_capabilities_waits_for_next_event(world: World) -> None:
     owner = world.orchestrator()
     assert owner.dg("capabilities", "--verbose").json["orchestrator"]["wait_command"] == ""
@@ -1374,34 +1292,6 @@ def test_claude_waits_for_background_shell(tmp_path: Path) -> None:
         assert isinstance(event, TurnEnded) and event.outcome == "completed"
 
     asyncio.run(scenario())
-
-
-def test_mcp_notes_points_to_installed_harness_notes(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import asyncio
-    import time
-    from dataclasses import replace
-
-    from delegate.mcp_server import Tools
-    from delegate.tasks import Services
-
-    store, deps, task = in_process(world, "@say unused", time.time)
-    owner = replace(store.thread(task.thread_id).owner, harness="claude")
-    services = Services(
-        config=deps.config,
-        store=store,
-        harnesses=deps.harnesses,
-        routes=deps.routes,
-        spawn=lambda _: True,
-        environ=world.env,
-    )
-    tools = Tools(services, owner)
-    monkeypatch.setattr(tools, "caller", lambda _: owner)
-    result = asyncio.run(tools.capabilities(None))
-    assert result["orchestrator"]["notes"] == str(
-        Path(__file__).resolve().parents[1] / "skills" / "delegate" / "claude" / "NOTES.md"
-    )
 
 
 @pytest.mark.parametrize("live", [False, True])

@@ -1,4 +1,3 @@
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -10,7 +9,6 @@ from delegate.harnesses.prime_agent import PrimeAgentWorker
 from delegate.routes.base import RouteEnv
 from tests.conftest import World
 from tests.test_effort import write_fake_acp_agent
-from tests.test_mcp import META_SESSION, SESSION, call, connected
 
 
 @pytest.mark.parametrize("effort", ["high", "low"])
@@ -42,25 +40,6 @@ def test_capabilities_effective_mode_respects_inheritance_and_pinning(world: Wor
     owner = world.orchestrator("--mode", "approval-required")
     targets = {target["name"]: target for target in owner.dg("capabilities").json["targets"]}
     assert targets["fake"]["permissions"]["effective"] == "approval-required"
-    assert targets["pinned"]["permissions"]["effective"] == "full-access"
-
-
-def test_mcp_effective_mode(world: World) -> None:
-    path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    path.write_text(
-        path.read_text().replace(
-            'unknown_parent_permissions = "full-access"', 'unknown_parent_permissions = "auto"'
-        )
-        + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\npermissions = "full-access"\n'
-    )
-
-    async def scenario() -> dict:
-        async with connected(world) as client:
-            return await call(client, "capabilities", {META_SESSION: SESSION})
-
-    caps = asyncio.run(scenario())
-    targets = {target["name"]: target for target in caps["targets"]}
-    assert targets["fake"]["permissions"]["effective"] == "auto"
     assert targets["pinned"]["permissions"]["effective"] == "full-access"
 
 

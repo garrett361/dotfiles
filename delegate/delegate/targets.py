@@ -387,10 +387,10 @@ def delivery(
     return f"delivery=pull wait={wait}{suffix}"
 
 
-def doctor_next(config: Config, target: str, audience: str | None = None) -> str:
+def doctor_next(config: Config, target: str) -> str:
     return render(
         PromptKey.NEXT_DOCTOR_TARGET,
-        audience_harness=audience,
+        audience_harness=None,
         prompts_dir=config.prompts_dir,
         target=target if target in config.targets else "",
     ).rstrip()
@@ -685,7 +685,6 @@ async def capabilities_snapshot(
     services: Services,
     owner: Owner | None,
     *,
-    target: str | None = None,
     check_defaults: bool = False,
 ) -> CapabilitiesSnapshot:
     config = services.config
@@ -696,7 +695,7 @@ async def capabilities_snapshot(
     live = parent_modes(owner, parent, harnesses) if owner else (None, "default")
     issues = list(config_issues(config, harnesses))
     resolved_targets = target_policies(
-        config, harnesses, live, parent.limits if parent else config.limits, target
+        config, harnesses, live, parent.limits if parent else config.limits, None
     )
     readiness_map = await probe_targets_readiness(
         resolved_targets, config, harnesses, routes, services.environ

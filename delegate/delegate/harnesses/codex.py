@@ -72,7 +72,6 @@ APP_SERVER = ("app-server",)
 CLIENT = wire.ClientInfo(name="dg", version="1")
 HOME_ENV = "CODEX_HOME"
 THREAD_ENV = "CODEX_THREAD_ID"
-META_THREAD = "threadId"
 RECORD_ENV = "DG_RECORD_DIR"
 ROUTE_KEY_ENV = "CODEX_ROUTE_API_KEY"
 KEY_ENV = "OPENAI_API_KEY"
@@ -1146,11 +1145,6 @@ class CodexOrchestrator(OrchestratorRole):
             return None, None
         mode = context.collaboration_mode.mode if context.collaboration_mode else None
         return runtime_mode(context), "plan" if mode == "plan" else "default"
-
-    @override
-    def meta_session(self, meta: Mapping[str, object]) -> str | None:
-        thread_id = meta.get(META_THREAD)
-        return thread_id if isinstance(thread_id, str) else None
 
     @override
     async def push(self, owner: Owner, text: str) -> None:

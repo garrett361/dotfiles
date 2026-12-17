@@ -149,13 +149,6 @@ def find_owner(
     return NOT_FOUND
 
 
-def server_owner(
-    harnesses: Harnesses, store: Store, environ: Mapping[str, str] | None = None
-) -> Owner | Refusal:
-    """Use the same detected orchestrator or worker owner as delegation."""
-    return find_owner(harnesses, store, environ)
-
-
 def is_agent(proc: ProcInfo, harnesses: Harnesses) -> bool:
     return supervised_thread(proc.argv) is not None or orchestrator_of(proc, harnesses) is not None
 

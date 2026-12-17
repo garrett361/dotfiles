@@ -35,7 +35,7 @@ On a single-architecture machine, `uv tool install --editable /path/to/dotfiles/
 dg skills --install
 ```
 
-This links the skill into `~/.claude/skills` and `~/.agents/skills`, merges Claude Code's mode-tracking hook into its settings, and refuses to overwrite anything it did not write; re-running it repairs an interrupted install. MCP entries and the Codex exec-policy rule are printed for you to apply. `dg skills` previews all of this without writing anything.
+This links the skill into `~/.claude/skills` and `~/.agents/skills`, merges Claude Code's mode-tracking hook into its settings, and refuses to overwrite anything it did not write; re-running it repairs an interrupted install. The Codex exec-policy rule is printed for you to apply. `dg skills` previews all of this without writing anything.
 
 ## Configure
 
@@ -109,7 +109,6 @@ dg doctor                        # check targets without starting a worker
 dg route <start|stop> <name>     # manage a configured translator
 dg skills                        # preview skill installation and setup
 dg hook <harness> <event>        # receive a harness hook payload
-dg mcp                           # serve MCP tools over stdio
 ```
 
 Group waits return outstanding events by default. Status and wait can select result fields or show extra task metadata. Large results and rejected responses include a preview and a private file path.
@@ -198,19 +197,6 @@ uv run pytest -q -m "not live and not perf and not slow" -n auto --dist workstea
 
 The full gate adds the slow lifecycle tests, `tests/smoke.py`, and the performance tests; see [AGENTS.md](AGENTS.md) for the commands and testing conventions.
 
-## Agent mode (`--json` and `dg mcp`)
+## Agent mode (`--json`)
 
 With `--json`, commands print an `ok` result or a structured error with its kind, message, and next step; `dg wait --help --verbose` lists wait exit codes.
-
-`dg mcp` serves typed MCP tools over stdio with CLI verb names, snake_case fields and CLI durations (MCP waits default to 30 seconds and allow up to 45), reloads `config.toml` on each call, and tears down its threads when stdin closes or it receives `SIGTERM` or `SIGHUP`. It omits `approve` and `deny`, which require a real terminal with no agent in its ancestry. Results pair a short text summary with structuredContent. Restart MCP servers and refresh tool discovery after upgrading.
-
-### Codex MCP approvals
-
-For a Codex orchestrator, preapprove dg's tools so each call skips Codex's approval review (Codex 0.154.0 accepts this key; per-tool overrides and managed policy still apply):
-
-```toml
-[mcp_servers.dg]
-command = "dg"
-args = ["mcp"]
-default_tools_approval_mode = "approve"
-```

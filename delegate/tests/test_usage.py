@@ -287,25 +287,6 @@ def test_top_level_help_omits_subcommand_descriptions() -> None:
     assert "positional arguments:" not in flat_top
 
 
-def test_mcp_capabilities_returns_the_same_workflow_guide(world: World) -> None:
-    import asyncio
-
-    from test_mcp import call, connected
-
-    async def scenario() -> tuple[dict, dict]:
-        async with connected(world) as client:
-            return await call(client, "capabilities"), await call(
-                client, "capabilities", verbose=True
-            )
-
-    compact, verbose = asyncio.run(scenario())
-    assert "guide" not in compact
-    from delegate.prompts.render import render_guide
-
-    assert verbose["guide"] == render_guide()
-    assert "dg send ID" in verbose["guide"]
-
-
 def test_upstream_prices_are_cached_and_used_for_mapped_models(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

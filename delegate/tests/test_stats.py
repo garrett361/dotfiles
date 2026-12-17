@@ -195,7 +195,21 @@ def test_output_bounded_fields_verbose_labels_and_pushes(tmp_path: Path) -> None
     record_output(root, surface="internal", kind="brief", command="brief", chars=400)
     record_output(root, surface="internal", kind="brief", command="correction", chars=200)
     record_output(root, surface="internal", kind="push", command="push", chars=300, items=2)
-    record_output(root, surface="mcp", kind="discovery", command="list_tools", chars=800)
+    append(
+        root,
+        "output",
+        {
+            "at": "2026-04-01T00:00:00Z",
+            "surface": "mcp",
+            "kind": "discovery",
+            "command": "list_tools",
+            "owner": None,
+            "session": None,
+            "task_id": None,
+            "chars": 800,
+            "approx_tokens": 200,
+        },
+    )
 
     rows = list(read_output(root))
     assert any(r["command"] == "correction" for r in rows)

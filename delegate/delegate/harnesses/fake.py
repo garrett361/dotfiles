@@ -72,7 +72,6 @@ ORCHESTRATOR = "orchestrator"
 SESSION_ENV = "DG_FAKE_SESSION"
 INBOX_ENV = "DG_FAKE_INBOX"
 NO_PUSH_ENV = "DG_FAKE_NO_PUSH"
-META_SESSION = "dg.fake/session"
 KEY_ENV = "DG_FAKE_API_KEY"
 DROPPED_KEY_ENV = "DG_FAKE_UNPASSED_KEY"
 BINARY_ENV = "DG_FAKE_BINARY"
@@ -284,11 +283,6 @@ class FakeOrchestrator(OrchestratorRole):
         mode = flag_value(proc.argv, "--mode")
         runtime = next((known for known in RUNTIME_MODES if known == mode), None)
         return runtime, "plan" if "--plan" in proc.argv else "default"
-
-    @override
-    def meta_session(self, meta: Mapping[str, object]) -> str | None:
-        session = meta.get(META_SESSION)
-        return session if isinstance(session, str) else None
 
     @override
     async def push(self, owner: Owner, text: str) -> None:
@@ -547,11 +541,9 @@ def report_background(process: "subprocess.Popen[str]", text: str | None, inbox:
 
 
 def serve_orchestrator(args: argparse.Namespace) -> int:
-    """Run each JSON line on stdin as its shell tool would, or one MCP server on this stdio."""
+    """Run each JSON line on stdin as its shell tool would."""
     os.environ[SESSION_ENV] = uuid.uuid4().hex[:12]
     os.environ[INBOX_ENV] = args.inbox
-    if args.mcp:
-        return subprocess.run(args.mcp, check=False).returncode
     for line in sys.stdin:
         request = json.loads(line)
         if request.get("background"):
@@ -594,7 +586,6 @@ def main(argv: list[str]) -> int:
     orchestrator.add_argument("--inbox", required=True)
     orchestrator.add_argument("--mode")
     orchestrator.add_argument("--plan", action="store_true")
-    orchestrator.add_argument("--mcp", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.role == WORKER:
         return start_worker(args)

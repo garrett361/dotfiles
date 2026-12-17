@@ -114,7 +114,7 @@ def proc_ref(pid: int | None = None) -> ProcRef:
 
 def is_running(proc: ProcRef) -> bool:
     """False only when the process is provably gone: no such pid, a pid reused since, or a
-    zombie, which a long-lived parent such as dg mcp holds until it reaps it."""
+    zombie, which a long-lived parent holds until it reaps it."""
     import psutil
 
     try:

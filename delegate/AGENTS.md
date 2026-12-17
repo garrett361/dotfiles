@@ -16,14 +16,14 @@ Set `DG_PRIVATE_PATTERNS` to a file of regexes outside the repo, one per line, t
 
 ## Architecture
 
-One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, config, modes, usage, prompt keys, metrics aggregation (`stats.py`) and the records (`model.py`). Above them `machine.py`, the thread state machine: pure, no I/O, `step()` returns `(state, effects)`. Beside it `store.py`, `prompts/render.py` and `harnesses/base.py`. Above those, `skills.py` installs skills and hooks, and `metrics.py` writes task and turn measurements. Beside them are process and protocol modules (`control.py`, `env.py`, `owner.py`, `procs.py`, `routes/`, one module per harness, `acp.py` shared by agy and prime-agent, `fake.py` for tests). On top, `supervisor.py`, the I/O shell that feeds `step()` and runs its effects, and `delegate.py`, the async operations that `cli.py` and `mcp_server.py` both call. `registry.py`, the composition root, wires harnesses, routes, store and spawner; the core takes `Harnesses`, `Spawner` and `Deps`, never `registry`.
+One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, config, modes, usage, prompt keys, metrics aggregation (`stats.py`) and the records (`model.py`). Above them `machine.py`, the thread state machine: pure, no I/O, `step()` returns `(state, effects)`. Beside it `store.py`, `prompts/render.py` and `harnesses/base.py`. Above those, `skills.py` installs skills and hooks, and `metrics.py` writes task and turn measurements. Beside them are process and protocol modules (`control.py`, `env.py`, `owner.py`, `procs.py`, `routes/`, one module per harness, `acp.py` shared by agy and prime-agent, `fake.py` for tests). On top, `supervisor.py`, the I/O shell that feeds `step()` and runs its effects, and `delegate.py`, the async operations that `cli.py` calls. `registry.py`, the composition root, wires harnesses, routes, store and spawner; the core takes `Harnesses`, `Spawner` and `Deps`, never `registry`.
 
 ## Principles and invariants
 
 - T3 Code is the reference where its behavior and wording fit agent callers, citing file and line (`tests/test_modes.py`, `tests/test_prompts.py`, `tests/test_machine.py`).
 - Push when the orchestrator's harness can be woken and no `dg wait` is attached; otherwise `dg wait` pulls. Results reserved for an `--after` reducer are not pushed; Codex batches results per idle period (`tests/test_machine.py`, `tests/test_delivery.py`).
 - Parallelism is a core goal: `dg delegate` returns at once, and `dg wait` with no ids returns the next event among the caller's tasks (`tests/test_concurrency.py`, `tests/test_perf.py`).
-- Fail fast at the boundary: every invalid CLI or MCP input is refused before any side effect (no task, folder or process), naming the accepted values and a `next` (`tests/test_failfast.py`).
+- Fail fast at the boundary: every invalid CLI input is refused before any side effect (no task, folder or process), naming the accepted values and a `next` (`tests/test_failfast.py`).
 - Status and phase change only in `machine.py`: in `step()` and the pure `new_task()` and `lost()` (`tests/test_structure.py`).
 - Every effect and every session open has a timeout. A failure is stepped as `EffectFailed` before the next input; a failed gating effect drops the rest of its batch, a `BEST_EFFORT` one does not; every caller is answered (`tests/test_failure_paths.py`).
 - The supervisor owns `thread.json` and `task.json` after creation. Once it dies, commands can mark its task lost or claim its result under the owner lock (`tests/test_store.py`).
@@ -32,7 +32,7 @@ One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, confi
 - When an orchestrator exits, its workers stop and its threads become adoptable: `dg send ID --adopt` from another orchestrator adopts one and resumes the worker where the harness can resume (`tests/test_ux.py`).
 - Depth and limits come from process ancestry plus `dg`'s records: a `dg` supervisor in the caller's ancestry with no matching record gets `lineage_mismatch`, a detached caller `owner_not_found`, and nested delegations read the root thread's recorded config. A road bump against accidental recursion, not a barrier against a same-user agent (`tests/test_lineage.py`).
 - While dg iterates, it makes no compatibility promises. A commit that breaks on-disk state or the control protocol names the break and gives the one-time cleanup command in its message.
-- Help is authoritative. `dg --help` opens with a quickstart. Add `--verbose` for the workflow guide (`prompts/help/guide.md`, also returned by verbose MCP capabilities) or full command help. `SKILL.md` points to the guide and each `NOTES.md` covers only its harness (`tests/test_skills.py`).
+- Help is authoritative. `dg --help` opens with a quickstart. Add `--verbose` for the workflow guide (`prompts/help/guide.md`) or full command help. `SKILL.md` points to the guide and each `NOTES.md` covers only its harness (`tests/test_skills.py`).
 - `README.md` is the overview for people: a change that adds or changes something a user sees (a command, a config key, a harness, a metrics file) updates the README's high-level description in the same change. The README summarizes and points to `--help`; it never copies flags.
 
 ## Structure
@@ -40,11 +40,11 @@ One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, confi
 `tests/test_structure.py` enforces these:
 
 - A module imports only from a strictly lower rank in `RANK`, counting imports inside functions and under `if TYPE_CHECKING:`; a new module needs a rank.
-- Only `cli` imports `registry`; only `registry` and same-subpackage modules import a specific harness or route, or use `importlib`. `harnesses/` and `routes/` import only `types`, `config`, `usage`, `model`, `harnesses.base`, `routes.base` and their own package. `mcp_server.py` never imports `machine`, `store`, `control` or `supervisor`.
+- Only `cli` imports `registry`; only `registry` and same-subpackage modules import a specific harness or route, or use `importlib`. `harnesses/` and `routes/` import only `types`, `config`, `usage`, `model`, `harnesses.base`, `routes.base` and their own package.
 - `machine.py` is pure: allowlisted imports, no `async`. Tasks come only from `asyncio.TaskGroup`, never `create_task` or `ensure_future`.
 - `__init__.py` files are empty. No comments anywhere, which also bars `noqa` and `ty: ignore`.
-- No harness name in a string literal outside `harnesses/` and `prompts/`; no prose-like literal (three or more words) outside `prompts/`, except, in `harnesses/` only, a literal passed directly to `re.compile`. Docstrings are exempt unless they reach a model (`__doc__`, or an MCP `tool`, `prompt` or `resource`). Log lines use `key=value` fields.
-- Records are `@dataclass(frozen=True, kw_only=True, slots=True)` with no `list`, `dict` or `set` field, validated through `TypeAdapter` with `__pydantic_config__ = FORBID`; nothing subclasses `BaseModel`. MCP tool results are `TypedDict`s, since the MCP SDK derives output schemas from them.
+- No harness name in a string literal outside `harnesses/` and `prompts/`; no prose-like literal (three or more words) outside `prompts/`, except, in `harnesses/` only, a literal passed directly to `re.compile`. Docstrings are exempt unless they reach a model (`__doc__`). Log lines use `key=value` fields.
+- Records are `@dataclass(frozen=True, kw_only=True, slots=True)` with no `list`, `dict` or `set` field, validated through `TypeAdapter` with `__pydantic_config__ = FORBID`; nothing subclasses `BaseModel`.
 - Every `match` ends in `case _: assert_never(subject)` with exactly the subject (`assert_never((state.phase, item))` for a tuple); parse open protocol input into closed types first.
 - `dg --help` loads no runtime dependency: import inside the function that needs it.
 
@@ -64,7 +64,7 @@ Metrics belong in the private state folder, or a private `metrics_dir` / `DG_MET
 
 - Implement `Harness`, the two roles and `Session` (and `Steering` if it can steer) in `harnesses/<name>.py`, protocol mechanics only; ACP harnesses share `acp.py`.
 - `Session` methods return once the harness accepts or rejects the call (a rejected steer raises `HarnessError(kind="steer_rejected")`); a turn ends only as `TurnEnded`, with a unique turn id. `pids` lists every process it starts (use `harnesses.base.spawn` and `end`).
-- Expose orchestrator `skill_directories` and `setup_hooks` for `dg skills --install`, worker `effort_values()` for accepted effort values, and orchestrator `meta_session()` when MCP metadata identifies the session.
+- Expose orchestrator `skill_directories` and `setup_hooks` for `dg skills --install`, and worker `effort_values()` for accepted effort values.
 - Ignore progress-free heartbeats as activity. Hold tasks for commands that outlive the prompt and their continuation replies; preserve usage and cancellation across continuations.
 - Record in the transport; commit scrubbed replay fixtures, one scenario per file. Add a `@pytest.mark.live` test that skips without the binary or credentials.
 - Wire it in `registry.harnesses()` and rank it in `RANK`.

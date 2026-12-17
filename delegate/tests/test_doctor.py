@@ -380,66 +380,6 @@ def test_capabilities_reports_down_route_and_ready_target(world: World) -> None:
     assert targets["down"]["next"] == "dg route start gt"
 
 
-@pytest.mark.linux
-def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -> None:
-    import asyncio
-    from types import SimpleNamespace
-    from typing import Any, cast
-
-    from delegate import registry
-    from delegate.config import load_config
-    from delegate.mcp_server import Tools
-    from delegate.model import Owner
-    from delegate.store import Store
-    from delegate.tasks import Services
-    from delegate.types import ProcRef
-
-    error_line = "bwrap: Failed to make / slave: Permission denied"
-    sessions = world.root / "sessions"
-    bindir = world.root / "bin"
-    bindir.mkdir()
-    write_codex(bindir / "codex", CODEX_LOGGED_IN, sandbox_error=f"{error_line}\n")
-    env = {
-        **world.env,
-        "PATH": f"{bindir}:/usr/bin:/bin",
-        "DG_FAKE": "codex",
-        "EXAMPLE_API_KEY": ROUTE_KEY,
-    }
-    add_config(
-        world,
-        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
-        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
-        '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
-        f'options = {{ sessions = "{sessions}" }}\n'
-        '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\npermissions = "auto"\n',
-    )
-    config = load_config(environ=env)
-    services = Services(
-        config=config,
-        store=Store(Path(env["DG_STATE_DIR"])),
-        harnesses=registry.harnesses(env),
-        routes=registry.routes(config, env),
-        spawn=lambda _: True,
-        environ=env,
-    )
-    owner = Owner(
-        proc=ProcRef(pid=1, start_key="k", started=0.0, pgid=1, host="localhost"),
-        harness="fake",
-        parent_thread=None,
-        session="s",
-    )
-    ctx: Any = SimpleNamespace(request_context=SimpleNamespace(meta=None))
-    result = asyncio.run(Tools(services, owner).capabilities(cast(Any, ctx)))
-    targets = {target["name"]: target for target in result["targets"]}
-    assert targets["fake"]["ready"] is True
-    assert targets["down"]["ready"] is False
-    assert targets["down"]["reason"] == "route:down"
-    assert targets["down"]["next"] == "dg route start gt"
-    assert targets["boxed"]["ready"] is False
-    assert error_line in (targets["boxed"]["reason"] or "")
-    assert targets["boxed"]["next"] == "dg doctor boxed"
-
-
 def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None:
     import asyncio
     import time

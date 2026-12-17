@@ -9,7 +9,6 @@ from delegate.modes import permission_bound, resolve_permissions, resolve_plan
 from delegate.targets import DelegateRequest, target_policy
 from delegate.tasks import validate_send
 from delegate.types import HarnessError, Refusal
-from delegate.waiting import wait_seconds
 
 
 def test_permission_bounds_and_refusals() -> None:
@@ -40,17 +39,6 @@ def test_inherited_plan_and_send_validation() -> None:
     assert validate_send("queue", {}) is None
     assert validate_send("steer", None) is None
     assert validate_send("steer", {}).kind == "bad_arguments"
-
-
-@pytest.mark.parametrize("duration", ["0", "-1", "45.001s", "1m", "nan"])
-def test_wait_refuses_out_of_range_instead_of_clamping(duration: str) -> None:
-    assert wait_seconds(duration).kind == "bad_arguments"
-
-
-def test_wait_default_and_inclusive_bounds() -> None:
-    assert wait_seconds() == 30
-    assert wait_seconds(".001s") == 0.001
-    assert wait_seconds(".75m") == 45
 
 
 def test_policy_keeps_capabilities_when_both_requests_fail() -> None:
