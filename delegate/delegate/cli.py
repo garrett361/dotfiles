@@ -127,6 +127,7 @@ class Outcome:
     envelope: Mapping[str, object]
     text: str
     code: int = EXIT_OK
+    raw: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -394,9 +395,10 @@ def task_json(task: Task, verbose: bool) -> dict[str, object]:
     from delegate.delegate import TASK_METADATA, task_metadata
     from delegate.store import task_adapter
 
-    data = task_adapter().dump_python(
-        task, mode="json", exclude={"thread_phase", "live_usage"} | TASK_METADATA
-    )
+    exclude = {"thread_phase", "live_usage"} | TASK_METADATA
+    if not verbose:
+        exclude = exclude | {"usage"}
+    data = task_adapter().dump_python(task, mode="json", exclude=exclude)
     if task.failure_detail is None:
         data.pop("failure_detail")
     if verbose:
@@ -481,9 +483,6 @@ def follow(
             from delegate.delegate import doctor_next
 
             return doctor_next(ctx.config, ctx.store.thread(task.thread_id).target.name)
-    earlier = [task.id for task in tasks if task.earlier_report]
-    if earlier:
-        return say(ctx, PromptKey.NEXT_EARLIER, task_id=earlier[0])
     from delegate.delegate import empty_result
 
     empty = [task.id for task in tasks if empty_result(ctx.store, task)]
@@ -598,6 +597,7 @@ def explained(
             pointers=pointers,
             waiting=lambda task: ctx.store.delegated_running(task.thread_id),
             notes=ctx.store.latest_note if include_notes else None,
+            verbose=verbose,
         )
     ]
     if verbose:
@@ -624,8 +624,6 @@ def project_record(
     task: Task,
     record: dict[str, object],
     fields: Sequence[str] | None = None,
-    *,
-    force: bool = False,
 ) -> str:
     from delegate.delegate import spill_payload
     from delegate.prompts.render import selected_fields
@@ -638,7 +636,7 @@ def project_record(
         text = None
         data = selected_fields(task, fields) if data is not None else None
         record["fields"] = data
-    pointer = spill_payload(store, task.id, text, data, fields, force_spill=force)
+    pointer = spill_payload(store, task.id, text, data, fields)
     if fields is not None or pointer:
         record.pop("result", None)
         record.pop("result_json", None)
@@ -683,18 +681,14 @@ def tasks_outcome(
     if notices is not None:
         envelope["notices"] = [asdict(notice) for notice in notices]
     pointers: dict[str, str] = {}
-    text = ""
-    for force in (False, True):
-        for task, record in zip(shown, records, strict=True):
-            if task.status not in TERMINAL or task.id in pointers:
-                continue
-            if pointer := project_record(ctx.store, task, record, fields, force=force):
-                pointers[task.id] = pointer
-        text = explained(ctx, owner, shown, fields=fields, pointers=pointers, verbose=verbose)
-        text = "\n\n".join(part for part in (text, *noticed) if part)
-        envelope["text"] = text
-        if force or len(compact_json(envelope)) < (2000 if len(tasks) == 1 else 1200):
-            break
+    for task, record in zip(shown, records, strict=True):
+        if task.status not in TERMINAL:
+            continue
+        if pointer := project_record(ctx.store, task, record, fields):
+            pointers[task.id] = pointer
+    text = explained(ctx, owner, shown, fields=fields, pointers=pointers, verbose=verbose)
+    text = "\n\n".join(part for part in (text, *noticed) if part)
+    envelope["text"] = text
     lines = "\n\n".join(part for part in (text, after and f"next: {after}") if part)
     return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out, notices or ()))
 
@@ -734,10 +728,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "max_depth": snap.max_depth,
             "notes": str(notes) if notes.exists() else None,
             "push": snap.push,
+            "delivery": "push" if snap.push else "pull",
             "wait_command": "" if snap.push else wait_for(ctx, owner, []),
-            "wait_advice": say(ctx, PromptKey.WAKE_ADVICE, wait_command="")
-            if snap.push
-            else say(ctx, PromptKey.BACKGROUND_WAIT),
         }
     full_targets = [dict(target_result(item)) for item in snap.targets]
     selected = (
@@ -783,9 +775,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 f"depth={orchestrator['depth']}/{orchestrator['max_depth']}"
             )
             lines.append(f"notes: {orchestrator['notes'] or '-'}")
-            lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
+            lines.append(f"delivery: {orchestrator['delivery']}")
             lines.append(f"wait: {orchestrator['wait_command']}")
-            lines.append(str(orchestrator["wait_advice"]))
         lines.append("targets:")
         for item in projected:
             if keys:
@@ -1040,10 +1031,12 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
     latest_note = ctx.store.latest_note(task)
-    head = (
-        f"{task.id} {task_status(ctx, task)} {usage_field(ctx, task.usage)} "
-        f"{silence(ctx.config, task)}"
-    ).rstrip()
+    head_parts = [task.id, task_status(ctx, task)]
+    if args.verbose:
+        head_parts.append(usage_field(ctx, task.usage))
+    if silent := silence(ctx.config, task):
+        head_parts.append(silent)
+    head = " ".join(head_parts)
     note_line = say(ctx, PromptKey.STATUS_NOTE, text=latest_note) if latest_note else ""
     after = follow(ctx, owner, [task])
     record = task_json(task, args.verbose)
@@ -1066,12 +1059,31 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         if isinstance(selected, Refusal):
             return selected
         envelope["messages"] = list(selected)
+        if ":" not in args.messages:
+            message = selected[0] if selected else ""
+            from delegate.delegate import spill_result
+            from delegate.prompts.render import SPILL_CHARS
+
+            if len(message) > SPILL_CHARS:
+                path, preview = spill_result(
+                    ctx.store.task_dir(task.id),
+                    message,
+                    suffix=".txt",
+                    tag=f"message:{args.messages}",
+                )
+                envelope["messages"] = []
+                envelope["result_path"] = path
+                envelope["preview"] = preview
+                return Outcome(
+                    envelope=envelope,
+                    text=f"result_path={path}",
+                    code=exit_code([task], False),
+                )
+            return Outcome(envelope=envelope, text=message, code=exit_code([task], False), raw=True)
         from delegate.prompts.render import failure_text
 
         text = "\n\n".join(filter(None, (failure_text(task), *selected)))
     pointer = project_record(ctx.store, task, record, keys)
-    if not pointer and len(compact_json(envelope)) >= 2000:
-        pointer = project_record(ctx.store, task, record, keys, force=True)
     envelope["rejected"] = record.pop("rejected", None)
     if args.messages is None:
         text = explained(
@@ -2486,7 +2498,7 @@ def emit(outcome: Outcome, as_json: bool) -> int:
         print(compact_json(outcome.envelope))
     elif outcome.text:
         stream = sys.stdout if outcome.envelope.get("ok") else sys.stderr
-        print(outcome.text, file=stream)
+        print(outcome.text, file=stream, end="" if outcome.raw else "\n")
     return outcome.code
 
 

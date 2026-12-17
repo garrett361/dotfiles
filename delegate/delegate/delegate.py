@@ -902,24 +902,15 @@ def advice(
     task_ids: Sequence[str],
     config: Config,
     *,
-    template: PromptKey = PromptKey.WAIT_ADVICE,
     command: str | None = None,
 ) -> str:
-    """T3's line after a delegation: completion wakes you, or how to wait for it."""
+    """Delivery mode, IDs and wait selection for unsettled tasks."""
     caps = orchestrator_caps(owner, harnesses)
-    pushed = caps is not None and caps.can_receive_push
-    key = PromptKey.WAKE_ADVICE if pushed else template
-    fields = (
-        {"task_ids": ", ".join(task_ids)}
-        if key == PromptKey.TOOL_WAIT_ADVICE
-        else {"wait_command": command if command is not None else wait_command((), caps, config)}
-    )
-    return render(
-        key,
-        audience_harness=owner.harness if owner else None,
-        prompts_dir=config.prompts_dir,
-        **fields,
-    )
+    suffix = f" task_ids={','.join(task_ids)}" if task_ids else ""
+    if caps is not None and caps.can_receive_push:
+        return f"delivery=push{suffix}"
+    wait = command if command is not None else wait_command((), caps, config)
+    return f"delivery=pull wait={wait}{suffix}"
 
 
 def doctor_next(config: Config, target: str, audience: str | None = None) -> str:
@@ -1903,7 +1894,7 @@ def claim_notices(
             except (NotFound, Corrupt):
                 continue
             if receipt_key(notice) in {receipt_key(found) for found in current}:
-                pointer = spill_payload(store, task.id, notice.action, None, None, force_spill=True)
+                pointer = spill_payload(store, task.id, notice.action, None, None)
                 if pointer:
                     path, preview = pointer
                     notice = replace(notice, action=preview, result_path=path)
@@ -2617,14 +2608,18 @@ def spill_payload(
     text: str | None,
     data: Mapping[str, object] | None,
     fields: Sequence[str] | None,
-    *,
-    force_spill: bool = False,
 ) -> tuple[str, str] | None:
-    from delegate.prompts.render import PREVIEW_CHARS, SPILL_CHARS
+    from delegate.prompts.render import SPILL_CHARS
 
     payload = json.dumps(data, ensure_ascii=False) if data is not None else text
-    if payload is None or max(len(payload), len(text or "")) <= (
-        PREVIEW_CHARS if force_spill else SPILL_CHARS
+    if (
+        payload is None
+        or max(
+            len(payload.encode()),
+            len(json.dumps(payload, ensure_ascii=False)) - 2,
+            len(text or ""),
+        )
+        <= SPILL_CHARS
     ):
         return None
     return spill_result(

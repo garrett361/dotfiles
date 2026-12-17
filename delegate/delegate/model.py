@@ -103,7 +103,6 @@ class Task:
     pending: tuple[Question | Approval, ...] = ()
     result: str | None = None
     result_json: Mapping[str, object] | None = None
-    earlier_report: bool = False
     delivery: Delivery = "pending"
     usage: UsageTotals = field(default_factory=UsageTotals)
     live_usage: tuple[tuple[str, UsageTotals], ...] = ()

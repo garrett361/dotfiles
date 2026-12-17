@@ -85,12 +85,12 @@ def test_running_usage_visible_in_cli_and_mcp(world: World) -> None:
             event["type"] == "Message" for event in world.store.task_events(world.task(task_id))
         )
     )
-    assert owner.dg("status", task_id).json["task"]["usage"]["input_tokens"] == 20
+    assert owner.dg("status", task_id, "--verbose").json["task"]["usage"]["input_tokens"] == 20
     assert owner.dg("ls", "--group", "workers").json["tasks"][0]["usage"]["input_tokens"] == 20
 
     async def check() -> None:
         async with connected(world) as client:
-            result = await call(client, "status", task_id=task_id)
+            result = await call(client, "status", task_id=task_id, verbose=True)
             assert result["usage"]["input_tokens"] == 20
             assert result["usage"]["output_tokens"] == 2
 

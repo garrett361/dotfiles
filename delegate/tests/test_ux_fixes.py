@@ -449,17 +449,13 @@ def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> Non
     assert (world.store.task_dir(task_id) / "brief.md").read_text().strip() == "@say stored brief"
 
 
-def test_status_and_mcp_name_the_earlier_message_when_the_last_is_short(world: World) -> None:
-    from dataclasses import replace
-
+def test_status_returns_final_payload_without_earlier_report_notice(world: World) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@say " + "report " * 60 + "\n@shell true\n@say ok")
-    done = world.settled(task_id)
-    world.store.save(replace(done, earlier_report=True))
+    world.settled(task_id)
     shown = owner.dg("status", task_id)
-    assert shown.json["next"] == f"dg status {task_id} --messages=-3:"
-    text = owner.dg("status", task_id, json_output=False).stdout
-    assert "may be there" in text
+    assert shown.json["task"]["result"] == "ok"
+    assert shown.json["next"] == ""
 
 
 @pytest.mark.slow
@@ -477,9 +473,9 @@ def test_wait_and_status_explain_a_task_that_settled_without_a_final_message(
     )
     for args in [("wait", task_id), ("status", task_id)]:
         shown = owner.dg(*args, json_output=False).stdout
-        assert "finished without a final message" in shown
-        assert "Last activity: search: scanning" in shown
-        assert "Use dg status" not in shown
+        assert "no final message" in shown
+        assert "last activity: search: scanning" in shown
+        assert "use dg status" not in shown
         assert f"dg status {task_id} --messages=-3:" in shown
     assert owner.dg("wait", task_id).json["next"] == f"dg status {task_id} --messages=-3:"
     assert owner.dg("status", task_id).json["next"] == f"dg status {task_id} --messages=-3:"
@@ -500,8 +496,8 @@ def test_an_empty_result_names_only_the_last_message_or_tool_call(world: World) 
     world.store.append_event(done.thread_id, UsageUpdated(turn_id="t1", usage=report(5)), task_id)
     for args in [("wait", task_id), ("status", task_id)]:
         shown = owner.dg(*args, json_output=False).stdout
-        assert "Last activity: search: scanning" in shown
-        assert "Last activity: usage" not in shown
+        assert "last activity: search: scanning" in shown
+        assert "last activity: usage" not in shown
 
 
 def test_wait_command_strips_trailing_and_duplicate_spaces() -> None:

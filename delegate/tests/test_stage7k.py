@@ -13,7 +13,7 @@ def test_running_limit_names_all_counts_and_waits(world: World) -> None:
     message = result.json["error"]["message"]
     assert "8 running" in message and "1 requested" in message and "max_running (8)" in message
     assert "--after" in message and "0 free" in message
-    assert result.json["error"]["next"].startswith("Completion wakes this session")
+    assert result.json["error"]["next"] == "delivery=push"
     assert "dg wait" not in result.json["error"]["next"]
 
 
@@ -119,11 +119,11 @@ def test_push_status_and_capabilities_do_not_advise_wait(world: World) -> None:
     task = owner.delegate("@gate")
     assert owner.dg("status", task).json["next"] == ""
     caps = owner.dg("capabilities", "--verbose").json["orchestrator"]
-    assert "wakes" in caps["wait_advice"]
+    assert caps["delivery"] == "push"
     assert caps["wait_command"] == ""
 
 
-def test_claude_advice_uses_background_wait_without_ids(tmp_path: Path) -> None:
+def test_claude_advice_uses_pull_delivery_facts(tmp_path: Path) -> None:
     from delegate.config import Config
     from delegate.delegate import advice
     from delegate.harnesses.claude import ClaudeHarness
@@ -132,8 +132,9 @@ def test_claude_advice_uses_background_wait_without_ids(tmp_path: Path) -> None:
 
     owner = Owner(proc=proc_ref(), harness="claude", session="s", parent_thread=None)
     line = advice(owner, {"claude": ClaudeHarness(tmp_path)}, ["abcd"], Config())
-    assert "abcd" not in line
-    assert "run_in_background" in line
+    assert "delivery=pull" in line
+    assert "wait=dg wait" in line
+    assert "task_ids=abcd" in line
 
 
 def test_targets_advertise_late_followups(world: World) -> None:
@@ -218,13 +219,13 @@ def test_mcp_running_limit_points_to_wait() -> None:
         prompts_dir=None,
         wake=True,
     )
-    assert "end your turn" in woken and "next: wait" not in woken
+    assert woken.endswith("next: delivery=push") and "next: wait" not in woken
 
 
 def test_multi_delegation_reports_depth_and_advice(world: World) -> None:
     owner = world.orchestrator()
     result = owner.dg("delegate", "fake", "rigid", "--max-depth", "2", input="@say done")
-    assert "wakes" in result.json["advice"]
+    assert result.json["advice"].startswith("delivery=push task_ids=")
     assert result.json["next"] == ""
     assert all(task["depth"] == 1 and task["max_depth"] == 2 for task in result.json["tasks"])
 
@@ -240,7 +241,9 @@ def test_unpriced_result_labels_are_explicit() -> None:
     task = replace(
         TURN.task, status="completed", result="done", usage=UsageTotals(unpriced_turns=1)
     )
-    text = render_delivery([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    text = render_delivery(
+        [task], budget_bytes=1000, audience_harness=None, prompts_dir=None, verbose=True
+    )
     assert "unpriced" in text and "$0.0000" not in text
 
 
