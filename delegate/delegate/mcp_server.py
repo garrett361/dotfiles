@@ -51,6 +51,7 @@ from delegate.delegate import (
     status,
     target_efforts,
     target_policies,
+    task_metadata,
     teardown,
     title_of,
     usage,
@@ -119,6 +120,7 @@ class ApprovalResult(TypedDict):
 
 
 class TaskResult(TypedDict):
+    metadata: NotRequired[Mapping[str, object]]
     depth: int
     maxDepth: int
     taskId: str
@@ -299,6 +301,7 @@ class Tools:
         task: Task,
         *,
         fields: Sequence[str] | None = None,
+        verbose: bool = False,
     ) -> TaskResult:
         questions = tuple(
             QuestionResult(
@@ -316,7 +319,7 @@ class Tools:
         data = task.result_json
         if fields is not None and data is not None:
             data = selected_fields(task, fields)
-        return TaskResult(
+        result = TaskResult(
             depth=thread.depth,
             maxDepth=thread.max_depth,
             taskId=task.id,
@@ -344,6 +347,10 @@ class Tools:
             else None,
             next=self.advice(owner, [task.id] if task.status in UNSETTLED else []),
         )
+
+        if verbose:
+            result["metadata"] = task_metadata(task)
+        return result
 
     def checked_schema(self, schema: Mapping[str, object] | None) -> Mapping[str, object] | None:
         from jsonschema import Draft202012Validator
@@ -418,7 +425,7 @@ class Tools:
         if messages is not None:
             self.ok(task_messages((), messages))
         task = self.ok(status(self.services.store, taskId))
-        result = self.task_result(self.caller(ctx), task, fields=fields)
+        result = self.task_result(self.caller(ctx), task, fields=fields, verbose=verbose)
         if messages is not None:
             result["messages"] = self.ok(
                 task_messages(self.services.store.task_events(task), messages)
@@ -503,6 +510,7 @@ class Tools:
             self.task_result(
                 owner,
                 delivered(task),
+                verbose=verbose,
                 fields=fields if task.status in TERMINAL else None,
             )
             for task in waited.tasks
@@ -722,7 +730,7 @@ CAPABILITIES_OMIT_TOP = frozenset({"guide", "orchestratorScratch", "configDir", 
 def prune_structured(data: Mapping[str, Any], *, top: bool = True) -> dict[str, Any]:
     result = {}
     for key, value in data.items():
-        if value is None or (not top and value in ([], {}, ())):
+        if value is None or (not top and key != "output" and value in ([], {}, ())):
             continue
         if key != "output":
             if isinstance(value, dict):

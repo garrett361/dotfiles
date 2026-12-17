@@ -377,3 +377,89 @@ def test_captured_mcp_budgets(world: World) -> None:
             assert invalid.is_error
 
     asyncio.run(scenario())
+
+
+def test_status_projects_before_spilling(world: World) -> None:
+    owner = world.orchestrator()
+    schema = world.root / "schema.json"
+    schema.write_text('{"type":"object"}')
+    body = json.dumps({"score": 3, "other": "z" * 3000})
+    task = owner.delegate("@json " + body, "--output-schema", str(schema))
+    world.settled(task)
+    args = ("status", task, "--fields")
+    assert owner.dg(*args, "score,").json["error"]["kind"] == "bad_arguments"
+    assert owner.dg(*args, "score").json["task"]["fields"] == {"score": 3}
+    text = owner.dg(*args, "score", json_output=False).stdout
+    assert "score=3" in text and "other" not in text
+
+
+@pytest.mark.parametrize("large", ["output", "problem"])
+def test_rejection_spills(world: World, large: str) -> None:
+    from test_commands import schema_file
+
+    owner = world.orchestrator()
+    task = owner.delegate("@say invalid", "--output-schema", str(schema_file(world)))
+    world.settled(task)
+    rejected = {"output": "bad", "problem": "invalid", large: "z" * 5000}
+    world.store.reject(task, **rejected)
+    for command in ("status", "wait"):
+        result = owner.dg(command, task)
+        row = result.json["task"] if command == "status" else result.json["tasks"][0]
+        path = row["result_path"]
+        assert json.loads(Path(path).read_text()) == rejected
+        text = owner.dg(command, task, json_output=False).stdout
+        assert path in text and row["preview"] in text
+        assert "z" * 500 not in text + result.stdout
+
+
+@pytest.mark.parametrize("command", ["status", "wait"])
+def test_verbose_task_metadata(world: World, command: str) -> None:
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    for flags in ((), ("--verbose",)):
+        task = owner.delegate("@say " + "z" * 3000)
+        created = world.settled(task).created
+        result = owner.dg(command, task, *flags).json
+        row = result["task"] if command == "status" else result["tasks"][0]
+        assert row.get("created") == (created if flags else None)
+        assert Path(row["result_path"]).read_text() == "z" * 3000
+        text = owner.dg(command, task, *flags, json_output=False).stdout
+        assert (f"created={created}" in text) == bool(flags)
+
+
+def test_verbose_target_keeps_context(world: World) -> None:
+    configure_five_targets(world)
+    text = (
+        world.orchestrator()
+        .dg("capabilities", "--verbose", "--target", "alpha", json_output=False)
+        .stdout
+    )
+    assert "config: " in text and "orchestrator: " in text and "next: " in text
+    assert "alpha" in text and "beta" not in text
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_mcp_empty_output_and_metadata(world: World, verbose: bool) -> None:
+    from test_mcp import call, connected
+
+    async def scenario() -> None:
+        async with connected(world) as client:
+            start = await call(
+                client,
+                "delegate_task",
+                target="fake",
+                task="@json {}",
+                group="g",
+                outputSchema={"type": "object"},
+            )
+            task = start["taskId"]
+            wait = await call(client, "wait", taskIds=[task], verbose=verbose)
+            status = await call(client, "task_status", taskId=task, verbose=verbose)
+            for row in (status, wait["tasks"][0]):
+                assert row["output"] == {}
+                assert row.get("metadata", {}).get("created") == (
+                    world.store.task(task).created if verbose else None
+                )
+            digest = await call(client, "group_digest", group="g")
+            assert digest["tasks"][0]["output"] == {}
+
+    asyncio.run(scenario())

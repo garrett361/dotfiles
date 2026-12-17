@@ -1047,6 +1047,27 @@ def watch_lost(store: Store, task: Task) -> bool:
     return latest.supervisor is None or provably_dead(latest.supervisor)
 
 
+TASK_METADATA = {
+    "created",
+    "finished_at",
+    "last_event_at",
+    "timeout_s",
+    "supervisor",
+    "role",
+    "seen_requests",
+    "seen_stalls",
+    "dropped_sends",
+}
+
+
+def task_metadata(task: Task) -> dict[str, object]:
+    data = task_adapter().dump_python(task, mode="json", include=TASK_METADATA, exclude_none=True)
+    supervisor = data.get("supervisor")
+    if isinstance(supervisor, dict) and supervisor.get("host") == hostname():
+        supervisor.pop("host")
+    return data
+
+
 def delivered(task: Task) -> Task:
     """The task as a reader gets it: a result already pushed is a pointer, never sent twice."""
     return replace(task, result=None) if task.delivery == "pushed" else task
@@ -1723,12 +1744,16 @@ def caller_key(owner: Owner) -> str:
     return owner_key(owner)
 
 
+def is_outstanding(task: Task) -> bool:
+    return task.status not in TERMINAL or task.delivery == "pending"
+
+
 def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
     return tuple(
         task.id
         for task in store.tasks().tasks
         if owner_key(store.thread(task.thread_id).owner) == owner_key(owner)
-        and (task.status not in TERMINAL or task.delivery == "pending")
+        and is_outstanding(task)
     )
 
 
@@ -1744,11 +1769,13 @@ async def wait(
     """Until the tasks settle or ask something, or until timeout_s passes."""
     if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s < 0):
         return Refusal(kind="bad_arguments", fields={"detail": str(timeout_s)})
+    ids = []
     for task_id in task_ids:
         found = find_task(store, task_id)
         if isinstance(found, Refusal):
             return found
-    ids = [TaskId(task_id) for task_id in task_ids]
+        if caller is None or not any_ or is_outstanding(found):
+            ids.append(found.id)
     if ids:
         await asyncio.to_thread(own_build_id)
     async with asyncio.TaskGroup() as group:

@@ -430,9 +430,12 @@ def test_wait_with_fields_returns_only_the_selected_output(world: World) -> None
 
 @pytest.mark.slow
 def test_group_wait_timeout_leaves_the_task_collectible(world: World) -> None:
+    world.env["DG_FAKE_NO_PUSH"] = "1"
+
     async def scenario() -> None:
         async with connected(world) as client:
             start = await call(client, "delegate_task", task="@gate", target="fake", group="g")
+            second = await call(client, "delegate_task", task="@gate", target="fake", group="g")
             assert (await call(client, "wait", group="g", timeoutMs=1))["timedOut"]
             world.started(start["taskId"])
             world.gate(start["taskId"])
@@ -440,6 +443,8 @@ def test_group_wait_timeout_leaves_the_task_collectible(world: World) -> None:
             assert [(t["taskId"], t["status"]) for t in result["tasks"]] == [
                 (start["taskId"], "completed")
             ]
+            assert (await call(client, "wait", group="g", timeoutMs=1000))["timedOut"]
+            world.gate(second["taskId"])
 
     asyncio.run(scenario())
 

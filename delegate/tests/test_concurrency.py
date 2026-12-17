@@ -68,7 +68,7 @@ def test_a_repeated_request_id_yields_one_task(world: World) -> None:
 
 @pytest.mark.slow
 def test_group_launch_returns_both_ids_before_either_finishes(world: World) -> None:
-    owner = world.orchestrator()
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     launched = owner.dg("delegate", "fake", "fake", "--group", "pair", input="@gate")
     first, second = launched.json["task_ids"]
     assert first != second
@@ -76,4 +76,6 @@ def test_group_launch_returns_both_ids_before_either_finishes(world: World) -> N
     for task_id in (first, second):
         world.started(task_id)
         world.gate(task_id)
+        waited = owner.dg("wait", "--group", "pair")
+        assert [row["id"] for row in waited.json["tasks"]] == [task_id]
     assert owner.dg("wait", "--group", "pair", "--all").code == 0

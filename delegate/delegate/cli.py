@@ -386,14 +386,23 @@ def say(ctx: Context, key: PromptKey, **fields: object) -> str:
     return render(key, audience_harness=None, prompts_dir=ctx.config.prompts_dir, **fields)
 
 
-def task_json(task: Task) -> dict[str, object]:
-    from delegate.store import hostname, task_adapter
+def task_json(task: Task, verbose: bool) -> dict[str, object]:
+    from delegate.delegate import TASK_METADATA, task_metadata
+    from delegate.store import task_adapter
 
-    data = task_adapter().dump_python(task, mode="json", exclude={"thread_phase", "live_usage"})
-    supervisor = data.get("supervisor")
-    if isinstance(supervisor, dict) and supervisor.get("host") == hostname():
-        supervisor.pop("host")
+    data = task_adapter().dump_python(
+        task, mode="json", exclude={"thread_phase", "live_usage"} | TASK_METADATA
+    )
+    if verbose:
+        data.update(task_metadata(task))
     return data
+
+
+def output_fields(args: argparse.Namespace) -> list[str] | None:
+    keys = None if args.fields is None else args.fields.split(",")
+    if keys is not None and not all(keys):
+        raise BadArguments(args.fields)
+    return keys
 
 
 def read_text(command: str, path: list[Path] | None) -> str | Refusal:
@@ -546,16 +555,13 @@ def explained(
     refer: bool = True,
     fields: Sequence[str] | None = None,
     pointers: Mapping[str, str] | None = None,
+    verbose: bool = False,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
-    from delegate.delegate import delivered, empty_result, last_message_or_tool
-    from delegate.prompts.render import render_delivery
+    from delegate.delegate import empty_result, last_message_or_tool, task_metadata
+    from delegate.prompts.render import fields_text, render_delivery
 
-    ready = [
-        delivered(task)
-        for task in tasks
-        if task.status not in UNSETTLED or task.stall_at is not None
-    ]
+    ready = [task for task in tasks if task.status not in UNSETTLED or task.stall_at is not None]
     empty: dict[str, str] = {
         task.id: say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s))
         if (latest := last_message_or_tool(ctx.store.task_events(task))) is not None
@@ -576,9 +582,13 @@ def explained(
             waiting=lambda task: ctx.store.delegated_running(task.thread_id),
         )
     ]
+    if verbose:
+        parts.extend(f"{task.id} {fields_text(task_metadata(task))}" for task in tasks)
     for task in ready:
+        if task.failure != "output_invalid" or (pointers and task.id in pointers):
+            continue
         rejected = ctx.store.rejected(task.id)
-        if task.failure == "output_invalid" and rejected is not None:
+        if rejected is not None:
             parts.append(
                 say(
                     ctx,
@@ -603,7 +613,10 @@ def project_record(
     from delegate.prompts.render import selected_fields
 
     data, text = task.result_json, task.result
-    if fields is not None:
+    if task.failure == "output_invalid":
+        data = store.rejected(task.id)
+        record["rejected"] = data
+    elif fields is not None:
         text = None
         data = selected_fields(task, fields) if data is not None else None
         record["fields"] = data
@@ -614,6 +627,7 @@ def project_record(
     if pointer:
         path, preview = pointer
         record.pop("fields", None)
+        record.pop("rejected", None)
         record.update(result_path=path, preview=preview)
         return f"result_path={path}\n{preview}"
     return ""
@@ -625,12 +639,13 @@ def tasks_outcome(
     tasks: Sequence[Task],
     timed_out: bool,
     fields: Sequence[str] | None = None,
+    verbose: bool = False,
 ) -> Outcome:
     from delegate.delegate import delivered
     from delegate.model import TERMINAL
 
     shown = [delivered(task) for task in tasks]
-    records = [{**task_json(task), "rejected": ctx.store.rejected(task.id)} for task in shown]
+    records = [task_json(task, verbose) for task in shown]
     after = follow(ctx, owner, tasks)
     envelope: dict[str, object] = {
         "ok": True,
@@ -646,7 +661,7 @@ def tasks_outcome(
                 continue
             if pointer := project_record(ctx.store, task, record, fields, force=force):
                 pointers[task.id] = pointer
-        text = explained(ctx, owner, shown, fields=fields, pointers=pointers)
+        text = explained(ctx, owner, shown, fields=fields, pointers=pointers, verbose=verbose)
         envelope["text"] = text
         if force or len(compact_json(envelope)) < (2000 if len(tasks) == 1 else 1200):
             break
@@ -679,7 +694,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         target_policies,
     )
     from delegate.harnesses.base import EffortDiscoveryError
-    from delegate.prompts.render import render_issue
+    from delegate.prompts.render import fields_text, render_issue
 
     owner = agent_owner(ctx)
     found = rooted(ctx, owner)
@@ -784,6 +799,13 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 "note": target.note,
             }
         )
+        if args.target is not None and target.name != args.target:
+            continue
+        if args.fields:
+            target_lines.append(
+                "  " + fields_text({key: targets[-1].get(key) for key in args.fields.split(",")})
+            )
+            continue
         parts = [target.name, target.harness, target.model]
         parts.append(f"permissions={policy.effective}")
         parts.append(f"can_plan={policy.can_plan}")
@@ -1056,6 +1078,8 @@ def silence(ctx: Context, task: Task) -> str:
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import activity, messages, status
 
+    keys = output_fields(args)
+
     if args.messages is not None:
         checked = messages((), args.messages)
         if isinstance(checked, Refusal):
@@ -1069,7 +1093,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         f"{task.id} {task_status(ctx, task)} {usage_field(ctx, task.usage)} {silence(ctx, task)}"
     ).rstrip()
     after = follow(ctx, owner, [task])
-    record = task_json(task)
+    record = task_json(task, args.verbose)
     envelope: dict[str, object] = {
         "ok": True,
         "task": record,
@@ -1077,7 +1101,6 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "pinned_mode": thread.target.permissions,
         "pending": [request_json(request) for request in task.pending],
         "waiting_inputs": list(waiting_inputs(ctx, task)),
-        "rejected": ctx.store.rejected(task.id),
         "next": after,
     }
     events = ctx.store.task_events(task)
@@ -1090,14 +1113,22 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             return selected
         envelope["messages"] = list(selected)
         text = "\n\n".join(selected)
-    result = project_record(ctx.store, task, record, force=len(compact_json(envelope)) >= 2000)
-    if args.messages is not None:
-        result = ""
-    elif not result and task.status not in UNSETTLED:
-        text = explained(ctx, owner, [task], refer=False)
-        result = task.result if task.result and task.delivery == "pushed" else ""
+    pointer = project_record(ctx.store, task, record, keys)
+    if not pointer and len(compact_json(envelope)) >= 2000:
+        pointer = project_record(ctx.store, task, record, keys, force=True)
+    envelope["rejected"] = record.pop("rejected", None)
+    if args.messages is None:
+        text = explained(
+            ctx,
+            owner,
+            [task],
+            refer=False,
+            fields=keys,
+            pointers={task.id: pointer} if pointer else None,
+            verbose=args.verbose,
+        )
     peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
-    lines = [head, peek, text, result, after and f"next: {after}"]
+    lines = [head, peek, text, after and f"next: {after}"]
     return Outcome(
         envelope=envelope,
         text="\n\n".join(line for line in lines if line),
@@ -1303,9 +1334,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     from delegate.delegate import outstanding, wait
     from delegate.store import owner_key
 
-    keys = None if args.fields is None else args.fields.split(",")
-    if keys is not None and not all(keys):
-        raise BadArguments(args.fields)
+    keys = output_fields(args)
     owner = agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
@@ -1327,7 +1356,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     )
     if isinstance(result, Refusal):
         return result
-    return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out, keys)
+    return tasks_outcome(ctx, agent_owner(ctx), result.tasks, result.timed_out, keys, args.verbose)
 
 
 def reply_outcome(
@@ -2563,8 +2592,7 @@ def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace
     if keys:
         targets = [{key: item.get(key) for key in keys} for item in targets]
     if args.verbose:
-        envelope = dict(source)
-        lines = []
+        return Outcome(envelope={**source, "targets": targets}, text=outcome.text)
     else:
         envelope = {
             key: source[key] for key in ("ok", "max_running", "unavailable", "next") if source[key]
@@ -2596,7 +2624,7 @@ def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace
                 for item in targets
             ]
     for item in targets:
-        if keys or args.verbose:
+        if keys:
             lines.append("  " + fields_text(item))
             continue
         parts = [
