@@ -1512,7 +1512,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
     cells = [
         (
-            "  " * (thread.depth - 1) + task.id,
+            task.id,
             task.title,
             thread.target.name,
             " ".join(part for part in (task_status(ctx, task), silence(ctx, task)) if part),
@@ -1526,11 +1526,96 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
         for task, thread in entries
     ]
-    table = [COLUMNS, *cells]
+
+    def indented(cell: tuple[str, ...], depth: int) -> tuple[str, ...]:
+        return ("  " * depth + cell[0], *cell[1:])
+
+    def tree_lines() -> list[tuple[str, ...] | str]:
+        by_thread: dict[ThreadId, list[tuple[Task, tuple[str, ...]]]] = {}
+        threads: dict[ThreadId, Thread] = {}
+        for (task, thread), cell in zip(entries, cells, strict=True):
+            by_thread.setdefault(thread.id, []).append((task, cell))
+            threads[thread.id] = thread
+        parent_of: dict[ThreadId, ThreadId | None] = {}
+        for thread in threads.values():
+            parent = thread.owner.parent_thread
+            parent_of[thread.id] = parent if parent in threads and parent != thread.id else None
+        verified: set[ThreadId] = set()
+        for start in threads:
+            if start in verified:
+                continue
+            path: list[ThreadId] = []
+            index: dict[ThreadId, int] = {}
+            node: ThreadId | None = start
+            while node is not None and node not in verified:
+                if node in index:
+                    cycle = path[index[node] :]
+                    newest = max(cycle, key=lambda member: (threads[member].created, member))
+                    parent_of[newest] = None
+                    break
+                index[node] = len(path)
+                path.append(node)
+                node = parent_of[node]
+            verified.update(path)
+        children: dict[ThreadId, list[Thread]] = {}
+        roots: list[Thread] = []
+        for thread in threads.values():
+            parent = parent_of[thread.id]
+            if parent is not None:
+                children.setdefault(parent, []).append(thread)
+            else:
+                roots.append(thread)
+        roots.sort(key=lambda found: found.created, reverse=True)
+        for found in children.values():
+            found.sort(key=lambda child: child.created)
+
+        output: list[tuple[str, ...] | str] = []
+
+        def walk(thread: Thread, depth: int) -> tuple[int, int, float]:
+            tokens = 0
+            unsettled = 0
+            latest = float("-inf")
+            for task, cell in by_thread[thread.id]:
+                output.append(indented(cell, depth))
+                tokens += task.usage.input_tokens + task.usage.output_tokens
+                unsettled += int(task.status not in TERMINAL)
+                for moment in (task.last_event_at, task.finished_at, task.created):
+                    if moment is not None:
+                        latest = max(latest, moment)
+            for child in children.get(thread.id, []):
+                child_tokens, child_unsettled, child_latest = walk(child, depth + 1)
+                tokens += child_tokens
+                unsettled += child_unsettled
+                latest = max(latest, child_latest)
+            if thread.id in children:
+                output.append(
+                    "  " * depth
+                    + say(
+                        ctx,
+                        PromptKey.LS_TOTALS,
+                        tokens=compact(tokens),
+                        unsettled=unsettled,
+                        activity=age(now - latest),
+                    )
+                )
+            return tokens, unsettled, latest
+
+        for root in roots:
+            walk(root, 0)
+        return output
+
+    rendered: list[tuple[str, ...] | str] = (
+        [indented(cell, thread.depth - 1) for (_, thread), cell in zip(entries, cells, strict=True)]
+        if args.pending
+        else tree_lines()
+    )
+    table = [COLUMNS, *(row for row in rendered if isinstance(row, tuple))]
     widths = [max(len(line[index]) for line in table) for index in range(len(COLUMNS))]
     lines = [
-        "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
-        for line in table
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        if isinstance(row, tuple)
+        else row
+        for row in (COLUMNS, *rendered)
     ]
     total, _ = usage(ctx.store, owner, members, config=ctx.config)
     lines.append(usage_row(ctx, TOTAL, total))

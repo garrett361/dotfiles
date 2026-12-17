@@ -63,6 +63,7 @@ class PromptKey(StrEnum):
     NEXT_ANSWER = "next_answer"
     NEXT_SEND = "next_send"
     OUTPUT_INVALID = "output_invalid"
+    LS_TOTALS = "ls_totals"
     USAGE_ROW = "usage_row"
     USAGE_FLAGS = "usage_flags"
     TASK_USAGE = "task_usage"
@@ -206,6 +207,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.NEXT_ANSWER: frozenset({"task_id", "request_id"}),
     PromptKey.NEXT_SEND: frozenset({"task_id"}),
     PromptKey.OUTPUT_INVALID: frozenset({"task_id", "output", "problem"}),
+    PromptKey.LS_TOTALS: frozenset({"tokens", "unsettled", "activity"}),
     PromptKey.USAGE_ROW: USAGE_FIELDS,
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
