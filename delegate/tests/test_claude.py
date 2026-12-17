@@ -16,7 +16,7 @@ from typing import Any, cast
 import pytest
 
 from delegate.config import Config, Target
-from delegate.delegate import DelegateRequest, first_prompt
+from delegate.delegate import first_prompt
 from delegate.env import worker_env
 from delegate.harnesses.base import ProcInfo, Session, SessionSpec, WorkerCapabilities
 from delegate.harnesses.claude import (
@@ -41,6 +41,7 @@ from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render
 from delegate.routes.base import RouteEnv
 from delegate.store import proc_ref
+from delegate.targets import DelegateRequest
 from delegate.types import (
     RUNTIME_MODES,
     Answer,

@@ -4,10 +4,12 @@ from pathlib import Path
 import pytest
 
 from delegate.config import Limits, Target
-from delegate.delegate import DelegateRequest, target_policy, validate_send, wait_seconds
 from delegate.harnesses.base import Steering, WorkerCapabilities
 from delegate.modes import permission_bound, resolve_permissions, resolve_plan
+from delegate.targets import DelegateRequest, target_policy
+from delegate.tasks import validate_send
 from delegate.types import HarnessError, Refusal
+from delegate.waiting import wait_seconds
 
 
 def test_permission_bounds_and_refusals() -> None:

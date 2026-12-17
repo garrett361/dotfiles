@@ -21,11 +21,11 @@ from delegate.control import (
     socket_path,
     version_refusal,
 )
-from delegate.delegate import note
 from delegate.machine import AddNote, Effect, Input, NoteCmd, Prompt, ThreadState
 from delegate.model import Owner, Task
 from delegate.store import Store
 from delegate.supervisor import Deps, Shell, supervise
+from delegate.tasks import note
 from delegate.types import CallId, Event, Note, Refusal, Send, TaskId, ThreadId
 
 
@@ -204,7 +204,7 @@ def test_a_note_processed_after_expiry_is_refused_without_an_event(world: World)
 def test_a_reply_during_grace_reports_the_recorded_note(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import delegate.delegate as delegate_module
+    import delegate.tasks as delegate_module
 
     store, deps, task = in_process(world, "@gate", time.time)
     thread_id = task.thread_id
@@ -250,7 +250,7 @@ def test_a_reply_during_grace_reports_the_recorded_note(
 def test_a_lost_acknowledgement_reports_note_unrecorded(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import delegate.delegate as delegate_module
+    import delegate.tasks as delegate_module
 
     store, deps, task = in_process(world, "@gate", time.time)
     thread_id = task.thread_id
@@ -321,7 +321,7 @@ def test_a_note_timeout_refuses_without_waiting_for_the_supervisor(
 ) -> None:
     from test_failfast import snapshot
 
-    import delegate.delegate as delegate_module
+    import delegate.tasks as delegate_module
 
     store, _, task = in_process(world, "unused", time.time)
     thread = store.thread(task.thread_id)
@@ -650,7 +650,7 @@ def test_mcp_wait_never_carries_a_note_for_a_cancelled_stall(world: World) -> No
 def test_an_expired_queued_note_is_refused_without_a_cli_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import delegate.delegate as delegate_module
+    import delegate.tasks as delegate_module
 
     store, deps, task = in_process(world, "@gate", time.time)
     thread_id = task.thread_id

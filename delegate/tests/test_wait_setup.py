@@ -6,8 +6,9 @@ import time
 import pytest
 from conftest import World
 
-import delegate.delegate as operations
-from delegate.delegate import WaitResult, own_build_id, wait
+import delegate.tasks as operations
+from delegate.tasks import own_build_id
+from delegate.waiting import WaitResult, wait
 
 SETUP_S = 0.3
 TIMEOUT_S = 0.1

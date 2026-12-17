@@ -182,8 +182,8 @@ def test_unknown_route_kind_is_a_config_issue(world: World) -> None:
 
 
 def test_reply_rendering_is_shared() -> None:
-    from delegate.delegate import answered
     from delegate.machine import Sent
+    from delegate.tasks import answered
     from delegate.types import TaskId
 
     envelope, text = answered(
@@ -216,7 +216,7 @@ def test_concurrent_adoptions_share_the_new_owner(
     import asyncio
     import importlib
 
-    operations = importlib.import_module("delegate.delegate")
+    operations = importlib.import_module("delegate.tasks")
     first = world.orchestrator()
     second = world.orchestrator()
     task_id = first.delegate("@say original")

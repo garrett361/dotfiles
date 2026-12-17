@@ -252,7 +252,7 @@ def test_agy_requires_the_advertised_config_option_model_path() -> None:
 
 def test_agy_under_full_access_does_not_step_down_from_the_auto_ceiling(tmp_path: Path) -> None:
     from delegate.config import Limits, Target
-    from delegate.delegate import DelegateRequest, resolve_modes
+    from delegate.targets import DelegateRequest, resolve_modes
 
     request = DelegateRequest(brief="b", title="t", cwd=tmp_path)
     target = Target(name="a", harness="agy", model="m")
@@ -266,7 +266,7 @@ def test_agy_inherits_every_runtime_mode_when_the_ceiling_allows_it(
     tmp_path: Path, mode: str
 ) -> None:
     from delegate.config import Limits, Target
-    from delegate.delegate import DelegateRequest, resolve_modes
+    from delegate.targets import DelegateRequest, resolve_modes
 
     request = DelegateRequest(brief="b", title="t", cwd=tmp_path)
     target = Target(name="a", harness="agy", model="m")

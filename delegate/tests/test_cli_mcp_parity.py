@@ -8,9 +8,8 @@ from mcp import Client
 from mcp.types import TextContent
 from typing_extensions import override
 
-from delegate.cli import BadArguments, Context, Outcome, capabilities, load_schema, models
+from delegate.cli import BadArguments, capabilities, load_schema, models
 from delegate.config import Config, HarnessDefaults, Target
-from delegate.delegate import Services
 from delegate.harnesses.base import (
     EffortDiscoveryError,
     Harness,
@@ -22,8 +21,10 @@ from delegate.harnesses.base import (
 )
 from delegate.mcp_server import build
 from delegate.model import Owner, ProcRef
+from delegate.output import Context, Outcome
 from delegate.routes.base import Route, RouteDown, RouteEnv
 from delegate.store import Store
+from delegate.tasks import Services
 from delegate.types import Refusal
 from delegate.usage import Price
 

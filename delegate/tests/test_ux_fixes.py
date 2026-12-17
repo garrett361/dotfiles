@@ -22,7 +22,7 @@ def test_wait_surfaces_socket_refusal(world: World, monkeypatch: pytest.MonkeyPa
     from delegate.control import Response
     from delegate.types import Refusal
 
-    operations = importlib.import_module("delegate.delegate")
+    operations = importlib.import_module("delegate.waiting")
     owner = world.orchestrator()
     task_id = owner.delegate("@gate")
     refusal = Refusal(kind="task_settled", fields={"task_id": task_id})
@@ -55,7 +55,7 @@ def test_cancel_queued_leaves_predecessor_running(world: World) -> None:
 def test_outstanding_is_only_the_callers_direct_tasks(world: World) -> None:
     from dataclasses import replace
 
-    from delegate.delegate import outstanding
+    from delegate.waiting import outstanding
 
     root = world.orchestrator()
     worker = world.orchestrator()
@@ -74,7 +74,7 @@ def test_outstanding_is_only_the_callers_direct_tasks(world: World) -> None:
 def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
     from dataclasses import replace
 
-    from delegate.delegate import wait_one
+    from delegate.waiting import wait_one
 
     owner = world.orchestrator()
     task_id = owner.delegate("@say unique")
@@ -171,7 +171,7 @@ def test_disconnected_peer_is_unreachable(world: World, monkeypatch: pytest.Monk
 def test_adoption_checks_new_tree_before_mutation(world: World, reason: str) -> None:
     from dataclasses import replace
 
-    from delegate.delegate import adopt
+    from delegate.tasks import adopt
     from delegate.types import Refusal
 
     world.configure("max_running = 1")
@@ -215,7 +215,7 @@ def test_negative_float_argument_reaches_validation() -> None:
 
 
 def test_empty_message_activity_stays_empty(world: World) -> None:
-    from delegate.delegate import activity
+    from delegate.listing import activity
     from delegate.types import Message
 
     owner = world.orchestrator()
@@ -268,10 +268,10 @@ def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
 
 def test_approval_capability_uses_resolved_target_mode() -> None:
     from delegate.config import Limits, Target
-    from delegate.delegate import may_request_approval
     from delegate.harnesses.agy import AgyHarness
     from delegate.harnesses.codex import CodexHarness
     from delegate.harnesses.prime_agent import PrimeAgentHarness
+    from delegate.targets import may_request_approval
 
     harnesses = {h.name: h for h in (AgyHarness(), CodexHarness(), PrimeAgentHarness())}
     targets = [
@@ -322,8 +322,8 @@ def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
 def test_adoption_inherits_parent_limits(world: World) -> None:
     from dataclasses import replace
 
-    from delegate.delegate import adopt
     from delegate.model import Thread
+    from delegate.tasks import adopt
 
     world.configure("max_depth = 3")
     first = world.orchestrator()
@@ -356,8 +356,8 @@ def test_nonresumable_adoption_refuses_without_writes(
 
     from test_failure_paths import in_process
 
-    from delegate.delegate import Services, send
     from delegate.harnesses.fake import FakeWorker
+    from delegate.tasks import Services, send
     from delegate.types import NativeSessionId, Refusal
 
     store, deps, task = in_process(world, "@say old", lambda: 1.0)
@@ -511,8 +511,8 @@ def test_an_empty_result_names_only_the_last_message_or_tool_call(world: World) 
 
 def test_wait_command_strips_trailing_and_duplicate_spaces() -> None:
     from delegate.config import Config
-    from delegate.delegate import wait_command
     from delegate.harnesses.base import OrchestratorCapabilities
+    from delegate.targets import wait_command
 
     config = Config()
     assert wait_command([], None, config) == "dg wait"

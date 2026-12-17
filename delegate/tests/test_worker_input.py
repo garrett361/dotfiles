@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import TypeVar, cast
 
 from delegate.config import Config, Target
-from delegate.delegate import DelegateRequest, append_schema, first_prompt
+from delegate.delegate import first_prompt
 from delegate.harnesses.codex import CodexSession
 from delegate.registry import harnesses
 from delegate.routes.base import RouteEnv
+from delegate.targets import DelegateRequest
+from delegate.tasks import append_schema
 from delegate.types import NativeSessionId
 from tests.conftest import World
 

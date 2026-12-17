@@ -289,7 +289,9 @@ def test_invalid_request_never_discovers_prices(
 
     from test_failure_paths import in_process
 
-    from delegate.delegate import DelegateRequest, Services, delegate, delegate_many
+    from delegate.delegate import delegate, delegate_many
+    from delegate.targets import DelegateRequest
+    from delegate.tasks import Services
     from delegate.types import Refusal
 
     store, deps, task = in_process(world, "unused", lambda: 1.0)

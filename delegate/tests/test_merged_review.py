@@ -196,7 +196,8 @@ def test_usage_skips_unreadable_threads(
 
     from test_failure_paths import in_process
 
-    from delegate.cli import Context, Outcome, build_parser, context, ls_command, usage_command
+    from delegate.cli import build_parser, context, ls_command, usage_command
+    from delegate.output import Context, Outcome
     from delegate.usage import UsageTotals
 
     store, _, good = in_process(world, "done", lambda: 1.0)
@@ -229,7 +230,8 @@ def test_ls_skips_terminal_event_history(world: World, monkeypatch: pytest.Monke
 
     from test_failure_paths import in_process
 
-    from delegate.cli import Context, Outcome, build_parser, context, ls_command
+    from delegate.cli import build_parser, context, ls_command
+    from delegate.output import Context, Outcome
     from delegate.store import Store
 
     store, _, task = in_process(world, "done", lambda: 1.0)
@@ -313,7 +315,8 @@ def test_batch_limits_are_evaluated_once(
     from test_failure_paths import in_process
 
     from delegate import delegate as operations
-    from delegate.delegate import DelegateRequest, Services
+    from delegate.targets import DelegateRequest
+    from delegate.tasks import Services
     from delegate.types import Refusal
 
     store, deps, task = in_process(world, "@say done", lambda: 1)
@@ -342,7 +345,8 @@ def test_route_model_mapping_preserves_frozen_usage(world: World) -> None:
 
     from test_failure_paths import in_process
 
-    from delegate.delegate import mapped_model, usage
+    from delegate.listing import usage
+    from delegate.targets import mapped_model
 
     store, deps, task = in_process(world, "@say done", lambda: 1)
     thread = store.thread(task.thread_id)

@@ -388,10 +388,10 @@ def test_mcp_capabilities_reports_down_route_and_failing_sandbox(world: World) -
 
     from delegate import registry
     from delegate.config import load_config
-    from delegate.delegate import Services
     from delegate.mcp_server import Tools
     from delegate.model import Owner
     from delegate.store import Store
+    from delegate.tasks import Services
     from delegate.types import ProcRef
 
     error_line = "bwrap: Failed to make / slave: Permission denied"
@@ -448,8 +448,8 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
 
     from delegate import registry
     from delegate.config import Target, load_config
-    from delegate.delegate import probe_targets_readiness
     from delegate.routes.base import Route, RouteEnv
+    from delegate.targets import probe_targets_readiness
 
     class SlowRoute(Route):
         async def health(self) -> None:
@@ -505,8 +505,8 @@ def test_route_health_http_exception_reports_route_error(world: World) -> None:
 
     from delegate import registry
     from delegate.config import Target, load_config
-    from delegate.delegate import probe_route, probe_targets_readiness
     from delegate.routes.base import Route, RouteEnv
+    from delegate.targets import probe_route, probe_targets_readiness
 
     class BrokenRoute(Route):
         async def health(self) -> None:

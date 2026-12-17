@@ -38,7 +38,8 @@ def test_agy_adds_scratch_workspace(tmp_path: Path) -> None:
 def test_group_scratch_folder(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     from test_failure_paths import in_process
 
-    from delegate.cli import Context, Outcome, build_parser, context, ls_command
+    from delegate.cli import build_parser, context, ls_command
+    from delegate.output import Context, Outcome
     from delegate.store import owner_key
 
     store, _, task = in_process(world, "unused", lambda: 1.0)
@@ -61,7 +62,7 @@ def test_collected_group_task_removes_its_scratch(tmp_path: Path) -> None:
 
     from test_store import created
 
-    from delegate.delegate import collect
+    from delegate.listing import collect
     from delegate.store import Store
 
     store = Store(tmp_path)
@@ -93,7 +94,7 @@ def test_scratch_gc_does_not_follow_external_symlinks(tmp_path: Path) -> None:
 
     from test_store import created
 
-    from delegate.delegate import clear_scratch
+    from delegate.listing import clear_scratch
     from delegate.store import Store
 
     store = Store(tmp_path / "state")

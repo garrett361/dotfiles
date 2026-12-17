@@ -10,22 +10,50 @@ import os
 import sys
 import time
 import traceback
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NoReturn, TextIO, TypeVar, assert_never, cast, get_args
+from typing import TYPE_CHECKING, Literal, NoReturn, TextIO, assert_never, cast, get_args
 
 from typing_extensions import override
 
-from delegate.prompts.keys import SETTINGS_OPTION, Command, PromptKey
-from delegate.prompts.render import (
-    render,
-    render_error,
-    render_guide,
-    render_help,
-    render_notice,
-    render_quickstart,
+from delegate.output import (
+    EXIT_FAILED,
+    EXIT_OK,
+    EXIT_REFUSED,
+    EXIT_TIMEOUT,
+    EXIT_USAGE,
+    EXIT_WAITING,
+    Context,
+    Outcome,
+    age,
+    bucket_json,
+    compact_json,
+    emit,
+    error_outcome,
+    exit_code,
+    explained,
+    follow,
+    format_table,
+    omission_lines,
+    output_fields,
+    project_record,
+    reply_outcome,
+    request_json,
+    run,
+    say,
+    start_time,
+    task_json,
+    task_status,
+    tasks_outcome,
+    tree_lines,
+    usage_field,
+    usage_row,
+    wait_for,
+    wakes,
 )
+from delegate.prompts.keys import SETTINGS_OPTION, Command, PromptKey
+from delegate.prompts.render import render, render_guide, render_help, render_quickstart
 from delegate.types import (
     DURATION_UNITS,
     BadArguments,
@@ -37,30 +65,17 @@ from delegate.types import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
-    from delegate.config import Config, ConfigIssue, RouteConfig, Target
-    from delegate.delegate import Bucket, DoctorRoute, DoctorSandbox, Services
-    from delegate.harnesses.base import Harness, Harnesses, WorkerRole
-    from delegate.machine import Sent
-    from delegate.model import Owner, Task, Thread, WatchItem
+    from delegate.config import ConfigIssue
+    from delegate.model import Owner, WatchItem
     from delegate.stats import OutputSummary
-    from delegate.store import Store
-    from delegate.types import Approval, NestedNotice, Question, TaskId
-    from delegate.usage import UsageTotals
+    from delegate.tasks import Services
+    from delegate.types import TaskId
 
 PROG = "dg"
 SUPERVISE = "supervise"
 VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once", "deny": "deny"}
-EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = range(6)
-USAGE_KINDS = (
-    "bad_arguments",
-    "input_required",
-    "invalid_choice",
-    "group_unknown",
-    "fields_unknown",
-)
-UNSETTLED = ("starting", "running")
 WATCH_SLEEP_S = 0.25
 WATCH_RECENT = 20
 WATCH_CHARS = 160
@@ -70,7 +85,6 @@ if not SKILLS.is_dir():
     SKILLS = Path(__file__).parent / "skills" / "delegate"
 NOTES = "NOTES.md"
 TOTAL = "total"
-Result = TypeVar("Result")
 COMPACT_COLUMNS = ("ID", "TARGET", "STATUS", "AGE", "TITLE")
 COLUMNS = (
     "ID",
@@ -118,38 +132,6 @@ class Parser(argparse.ArgumentParser):
     @override
     def error(self, message: str) -> NoReturn:
         raise BadArguments(message)
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class Outcome:
-    """What one command prints: a JSON envelope and its plain-text form, and the exit code."""
-
-    envelope: Mapping[str, object]
-    text: str
-    code: int = EXIT_OK
-    raw: bool = False
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class DoctorBinary:
-    name: str
-    path: str | None
-    version: str
-    state: str
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class DoctorCredential:
-    name: str
-    passed: bool
-    via: str | None
-
-
-def run(awaitable: Coroutine[object, object, Result]) -> Result:
-    """Run one operation to completion; dg --help never loads asyncio."""
-    import asyncio
-
-    return asyncio.run(awaitable)
 
 
 def help_text(command: Command) -> str:
@@ -302,16 +284,6 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     return parser
 
 
-@dataclass(frozen=True, kw_only=True, slots=True)
-class Context:
-    """What every command reads: environment, config, store and harnesses."""
-
-    environ: Mapping[str, str]
-    config: Config
-    store: Store
-    harnesses: Harnesses
-
-
 def environment(flag: Path | None) -> dict[str, str]:
     """This process's environment, with the config folder resolved for supervisors and workers."""
     from delegate.config import CONFIG_DIR_ENV, config_dir
@@ -378,43 +350,6 @@ def agent_owner(ctx: Context) -> Owner | None:
     return None if isinstance(found, Refusal) else found
 
 
-def error_outcome(
-    refusal: Refusal, prompts_dir: Path | None, next_command: str | None, *, wake: bool = False
-) -> Outcome:
-    text = render_error(refusal, audience_harness=None, prompts_dir=prompts_dir, wake=wake)
-    after = text.next if next_command is None else next_command
-    error = {"kind": refusal.kind, "message": text.message, "next": after}
-    line = render(PromptKey.ERROR, audience_harness=None, prompts_dir=prompts_dir, **error)
-    code = EXIT_USAGE if refusal.kind in USAGE_KINDS else EXIT_REFUSED
-    return Outcome(envelope={"ok": False, "error": error}, text=line, code=code)
-
-
-def say(ctx: Context, key: PromptKey, **fields: object) -> str:
-    return render(key, audience_harness=None, prompts_dir=ctx.config.prompts_dir, **fields)
-
-
-def task_json(task: Task, verbose: bool) -> dict[str, object]:
-    from delegate.delegate import TASK_METADATA, task_metadata
-    from delegate.store import task_adapter
-
-    exclude = {"thread_phase", "live_usage"} | TASK_METADATA
-    if not verbose:
-        exclude = exclude | {"usage"}
-    data = task_adapter().dump_python(task, mode="json", exclude=exclude)
-    if task.failure_detail is None:
-        data.pop("failure_detail")
-    if verbose:
-        data.update(task_metadata(task))
-    return data
-
-
-def output_fields(args: argparse.Namespace) -> list[str] | None:
-    keys = None if args.fields is None else args.fields.split(",")
-    if keys is not None and not all(keys):
-        raise BadArguments(args.fields)
-    return keys
-
-
 def read_text(command: str, path: list[Path] | None) -> str | Refusal:
     """The command's text from a file or stdin; refused rather than waiting on a terminal."""
     if path is not None:
@@ -434,267 +369,6 @@ def read_text(command: str, path: list[Path] | None) -> str | Refusal:
     return text
 
 
-def exit_code(tasks: Sequence[Task], timed_out: bool, notices: Sequence[NestedNotice] = ()) -> int:
-    statuses = {task.status for task in tasks}
-    if "waiting" in statuses or any(notice.kind == "approval" for notice in notices):
-        return EXIT_WAITING
-    if timed_out:
-        return EXIT_TIMEOUT
-    if statuses - {"completed", *UNSETTLED}:
-        return EXIT_FAILED
-    return EXIT_OK
-
-
-def wakes(ctx: Context, owner: Owner | None) -> bool:
-    from delegate.delegate import orchestrator_caps
-
-    caps = orchestrator_caps(owner, ctx.harnesses)
-    return caps is not None and caps.can_receive_push
-
-
-def wait_for(ctx: Context, owner: Owner | None, task_ids: Sequence[str]) -> str:
-    from delegate.delegate import orchestrator_caps, wait_command
-
-    return wait_command(task_ids, orchestrator_caps(owner, ctx.harnesses), ctx.config)
-
-
-def follow(
-    ctx: Context, owner: Owner | None, tasks: Sequence[Task], notices: Sequence[NestedNotice] = ()
-) -> str:
-    """The next command after reading tasks: answer, wait, or retry a rejected result."""
-    from delegate.types import Question
-
-    for task in tasks:
-        for request in task.pending:
-            if isinstance(request, Question):
-                return say(
-                    ctx, PromptKey.NEXT_ANSWER, task_id=task.id, request_id=request.request_id
-                )
-            return say(ctx, PromptKey.NEXT_STATUS, task_id=task.id)
-    for notice in notices:
-        if notice.kind == "approval":
-            return say(ctx, PromptKey.NEXT_STATUS, task_id=notice.task_id)
-    unsettled = [task.id for task in tasks if task.status in UNSETTLED]
-    if unsettled:
-        return "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
-    rejected = [task.id for task in tasks if task.failure == "output_invalid"]
-    if rejected:
-        return say(ctx, PromptKey.NEXT_SEND, task_id=rejected[0])
-    for task in tasks:
-        if task.failure == "supervisor_lost":
-            from delegate.delegate import doctor_next
-
-            return doctor_next(ctx.config, ctx.store.thread(task.thread_id).target.name)
-    from delegate.delegate import empty_result
-
-    empty = [task.id for task in tasks if empty_result(ctx.store, task)]
-    if empty:
-        return say(ctx, PromptKey.NEXT_EARLIER, task_id=empty[0])
-    return ""
-
-
-def compact(count: int) -> str:
-    for size, suffix in ((1_000_000, "M"), (1_000, "k")):
-        if count >= size:
-            return f"{count / size:.1f}{suffix}"
-    return str(count)
-
-
-def usage_field(ctx: Context, usage: UsageTotals) -> str:
-    from delegate.prompts.render import cost_text
-
-    tokens = compact(usage.input_tokens + usage.output_tokens)
-    cost = cost_text(usage.cost_usd, usage.unpriced_turns > 0, 2)
-    notional = cost_text(usage.notional_usd, usage.unpriced_turns > 0, 2)
-    return say(ctx, PromptKey.TASK_USAGE, tokens=tokens, cost_usd=cost, notional_usd=notional)
-
-
-def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
-    from delegate.prompts.render import cost_text
-    from delegate.usage import reasoning_details
-
-    usage = bucket.usage
-    reasoning = reasoning_details(usage)
-    flags = ""
-    if usage.unpriced_turns or usage.incomplete_turns:
-        flags = say(
-            ctx,
-            PromptKey.USAGE_FLAGS,
-            unpriced=usage.unpriced_turns,
-            incomplete=usage.incomplete_turns,
-        )
-    return say(
-        ctx,
-        PromptKey.USAGE_ROW,
-        label=label.ljust(width),
-        tasks=bucket.tasks,
-        turns=usage.turns,
-        input_tokens=usage.input_tokens,
-        cache_read_tokens=usage.cache_read_tokens,
-        cache_write_tokens=usage.cache_write_tokens,
-        output_tokens=usage.output_tokens,
-        reasoning_tokens=reasoning["reasoning_tokens"]
-        if reasoning["reasoning_tokens"] is not None
-        else "unknown",
-        reasoning_cost_usd=(
-            "unknown"
-            if reasoning["reasoning_tokens"] is None
-            else cost_text(usage.reasoning_cost_usd, bool(usage.unpriced_reasoning_turns))
-        ),
-        reasoning_output_share=(
-            f"{reasoning['reasoning_output_share']:.1%}"
-            if reasoning["reasoning_output_share"] is not None
-            else "unknown"
-        ),
-        cost_usd=cost_text(usage.cost_usd, usage.unpriced_turns > 0),
-        notional_usd=cost_text(usage.notional_usd, usage.unpriced_turns > 0),
-        flags=flags,
-    )
-
-
-def bucket_json(bucket: Bucket) -> dict[str, object]:
-    from delegate.usage import reasoning_details
-
-    return {
-        "harness": bucket.harness,
-        "model": bucket.model,
-        "tasks": bucket.tasks,
-        **asdict(bucket.usage),
-        **reasoning_details(bucket.usage),
-    }
-
-
-def explained(
-    ctx: Context,
-    owner: Owner | None,
-    tasks: Sequence[Task],
-    *,
-    refer: bool = True,
-    fields: Sequence[str] | None = None,
-    pointers: Mapping[str, str] | None = None,
-    verbose: bool = False,
-    include_notes: bool = True,
-) -> str:
-    """The tasks as their reader gets them: results, open requests and rejected output."""
-    from delegate.delegate import empty_result, last_message_or_tool, task_metadata
-    from delegate.prompts.render import fields_text, render_delivery
-
-    ready = [task for task in tasks if task.status not in UNSETTLED or task.stall_at is not None]
-    empty: dict[str, str] = {
-        task.id: say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s))
-        if (latest := last_message_or_tool(ctx.store.task_events(task))) is not None
-        else say(ctx, PromptKey.ACTIVITY_NONE)
-        for task in ready
-        if empty_result(ctx.store, task)
-    }
-    parts = [
-        render_delivery(
-            ready,
-            budget_bytes=ctx.config.limits.result_budget_bytes,
-            audience_harness=owner.harness if owner else None,
-            prompts_dir=ctx.config.prompts_dir,
-            refer=refer,
-            fields=fields,
-            empty=empty,
-            pointers=pointers,
-            waiting=lambda task: ctx.store.delegated_running(task.thread_id),
-            notes=ctx.store.latest_note if include_notes else None,
-            verbose=verbose,
-        )
-    ]
-    if verbose:
-        parts.extend(f"{task.id} {fields_text(task_metadata(task))}" for task in tasks)
-    for task in ready:
-        if task.failure != "output_invalid" or (pointers and task.id in pointers):
-            continue
-        rejected = ctx.store.rejected(task.id)
-        if rejected is not None:
-            parts.append(
-                say(
-                    ctx,
-                    PromptKey.OUTPUT_INVALID,
-                    task_id=task.id,
-                    output=rejected.get("output") or "",
-                    problem=rejected.get("problem") or "",
-                )
-            )
-    return "\n\n".join(part for part in parts if part)
-
-
-def project_record(
-    store: Store,
-    task: Task,
-    record: dict[str, object],
-    fields: Sequence[str] | None = None,
-) -> str:
-    from delegate.delegate import spill_payload
-    from delegate.prompts.render import selected_fields
-
-    data, text = task.result_json, task.result
-    if task.failure == "output_invalid":
-        data = store.rejected(task.id)
-        record["rejected"] = data
-    elif fields is not None:
-        text = None
-        data = selected_fields(task, fields) if data is not None else None
-        record["fields"] = data
-    pointer = spill_payload(store, task.id, text, data, fields)
-    if fields is not None or pointer:
-        record.pop("result", None)
-        record.pop("result_json", None)
-    if pointer:
-        path, preview = pointer
-        record.pop("fields", None)
-        record.pop("rejected", None)
-        record.update(result_path=path, preview=preview)
-        return f"result_path={path}\n{preview}"
-    return ""
-
-
-def tasks_outcome(
-    ctx: Context,
-    owner: Owner | None,
-    tasks: Sequence[Task],
-    timed_out: bool,
-    fields: Sequence[str] | None = None,
-    verbose: bool = False,
-    notices: Sequence[NestedNotice] | None = None,
-) -> Outcome:
-    from delegate.delegate import delivered
-    from delegate.model import TERMINAL
-
-    noticed = [
-        render_notice(
-            notice,
-            audience_harness=owner.harness if owner else None,
-            prompts_dir=ctx.config.prompts_dir,
-        )
-        for notice in notices or ()
-    ]
-    shown = [delivered(task) for task in tasks]
-    records = [task_json(task, verbose) for task in shown]
-    after = follow(ctx, owner, tasks, notices or ())
-    envelope: dict[str, object] = {
-        "ok": True,
-        "tasks": records,
-        "timed_out": timed_out,
-        "next": after,
-    }
-    if notices is not None:
-        envelope["notices"] = [asdict(notice) for notice in notices]
-    pointers: dict[str, str] = {}
-    for task, record in zip(shown, records, strict=True):
-        if task.status not in TERMINAL:
-            continue
-        if pointer := project_record(ctx.store, task, record, fields):
-            pointers[task.id] = pointer
-    text = explained(ctx, owner, shown, fields=fields, pointers=pointers, verbose=verbose)
-    text = "\n\n".join(part for part in (text, *noticed) if part)
-    envelope["text"] = text
-    lines = "\n\n".join(part for part in (text, after and f"next: {after}") if part)
-    return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out, notices or ()))
-
-
 def parse_effort(raw: str | None) -> str | int | None:
     if raw is None:
         return None
@@ -707,8 +381,8 @@ def parse_effort(raw: str | None) -> str | int | None:
 
 
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import TargetResult, capabilities_snapshot, target_result
     from delegate.prompts.render import fields_text, render_issue
+    from delegate.targets import TargetResult, capabilities_snapshot, target_result
 
     keys = output_fields(args)
     if keys and set(keys) - TargetResult.__annotations__.keys():
@@ -875,7 +549,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import list_models
+    from delegate.targets import list_models
 
     if args.harness is not None and args.harness not in ctx.harnesses:
         return Refusal(
@@ -914,7 +588,8 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import DelegateRequest, advice, delegate, fanout, title_of
+    from delegate.delegate import delegate, fanout, title_of
+    from delegate.targets import DelegateRequest, advice
     from delegate.types import RequestId, TaskId
 
     owner = find_owner(ctx)
@@ -999,27 +674,9 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     )
 
 
-def request_json(request: Question | Approval) -> dict[str, object]:
-    return {"kind": type(request).__name__.lower(), **asdict(request)}
-
-
-def task_status(ctx: Context, task: Task) -> str:
-    from delegate.delegate import waiting_inputs
-
-    inputs = waiting_inputs(ctx.store, task)
-    if inputs:
-        return say(ctx, PromptKey.WAITING_INPUTS, tasks=", ".join(inputs))
-    if task.unsuccessful_inputs:
-        return (
-            task.status
-            + " "
-            + say(ctx, PromptKey.UNSUCCESSFUL_INPUTS, tasks=", ".join(task.unsuccessful_inputs))
-        )
-    return task.status
-
-
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import activity, messages, silence, status, waiting_inputs
+    from delegate.listing import activity, messages, silence, waiting_inputs
+    from delegate.tasks import status
 
     keys = output_fields(args)
 
@@ -1063,7 +720,7 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         envelope["messages"] = list(selected)
         if ":" not in args.messages:
             message = selected[0] if selected else ""
-            from delegate.delegate import spill_result
+            from delegate.listing import spill_result
             from delegate.prompts.render import SPILL_CHARS
 
             if len(message) > SPILL_CHARS:
@@ -1116,7 +773,7 @@ def note_refusal(refusal: Refusal) -> Refusal:
 
 
 def note_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import note
+    from delegate.tasks import note
 
     found = find_owner(ctx)
     if isinstance(found, Refusal):
@@ -1212,9 +869,10 @@ def watch_json(item: WatchItem) -> dict[str, object]:
 
 
 def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import find_task, watch_item, watch_lost, watch_pane
+    from delegate.listing import watch_item, watch_lost, watch_pane
     from delegate.model import TERMINAL
     from delegate.store import EventTail
+    from delegate.tasks import find_task
 
     task = find_task(ctx.store, args.task_id)
     if isinstance(task, Refusal):
@@ -1312,7 +970,7 @@ def watch_hold(ctx: Context, as_json: bool) -> None:
 
 
 def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...] | Refusal | None:
-    from delegate.delegate import group_members
+    from delegate.listing import group_members
 
     if args.group is None:
         return None
@@ -1326,8 +984,8 @@ def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...]
 
 
 def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import outstanding, wait
     from delegate.store import owner_key
+    from delegate.waiting import outstanding, wait
 
     keys = output_fields(args)
     owner = agent_owner(ctx)
@@ -1359,26 +1017,8 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     )
 
 
-def reply_outcome(
-    ctx: Context, owner: Owner | None, reply: Sent | Task | Refusal
-) -> Outcome | Refusal:
-    from delegate.delegate import answered
-    from delegate.machine import Sent
-
-    if isinstance(reply, Refusal):
-        return reply
-    if isinstance(reply, Sent):
-        after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
-    else:
-        after = follow(ctx, owner, [reply])
-        if reply.status in UNSETTLED and wakes(ctx, owner):
-            after = ""
-    envelope, text = answered(reply, after)
-    return Outcome(envelope=envelope, text=text)
-
-
 def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import send, validate_send
+    from delegate.tasks import send, validate_send
 
     refusal = validate_send(args.delivery, {} if args.output_schema is not None else None)
     if refusal is not None:
@@ -1405,7 +1045,7 @@ def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def answer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import answer
+    from delegate.tasks import answer
 
     text = None
     if args.option is not None and args.brief_file is not None:
@@ -1421,7 +1061,7 @@ def answer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def decide_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import decide
+    from delegate.tasks import decide
 
     reply = run(
         decide(
@@ -1444,7 +1084,7 @@ def close_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def group_action(args: argparse.Namespace, ctx: Context, *, close: bool) -> Outcome | Refusal:
-    from delegate.delegate import act_on_tasks
+    from delegate.tasks import act_on_tasks
 
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
@@ -1463,38 +1103,8 @@ def group_action(args: argparse.Namespace, ctx: Context, *, close: bool) -> Outc
     return tasks_outcome(ctx, agent_owner(ctx), replies, False)
 
 
-def age(seconds: float) -> str:
-    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
-        if seconds >= size:
-            return f"{int(seconds // size)}{unit}"
-    return f"{int(seconds)}s"
-
-
-def start_time(created: float, now: float) -> str:
-    moment = time.localtime(created)
-    pattern = "%H:%M" if moment[:3] == time.localtime(now)[:3] else "%b %d %H:%M"
-    return time.strftime(pattern, moment)
-
-
-def format_table(rows: Sequence[Sequence[str]]) -> list[str]:
-    widths = [max(len(line[index]) for line in rows) for index in range(len(rows[0]))]
-    return [
-        "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
-        for line in rows
-    ]
-
-
-def omission_lines(omitted_history: int, overflow_actionable: int) -> list[str]:
-    lines: list[str] = []
-    if overflow_actionable:
-        lines.append(f"+{overflow_actionable} actionable (dg ls --verbose)")
-    if omitted_history:
-        lines.append(f"+{omitted_history} omitted (dg ls --verbose)")
-    return lines
-
-
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import (
+    from delegate.listing import (
         LS_COMPACT,
         LS_FIELDS,
         dead_owners,
@@ -1503,7 +1113,6 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         select_entries,
         usage,
     )
-    from delegate.model import TERMINAL
     from delegate.prompts.render import fields_text
 
     verbose = args.verbose
@@ -1640,88 +1249,17 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             ]
     envelope["tasks"] = json_rows
 
-    def tree_lines() -> list[tuple[str, ...] | str]:
-        by_thread: dict[ThreadId, list[tuple[Task, tuple[str, ...] | None]]] = {}
-        threads: dict[ThreadId, Thread] = {}
+    if args.pending or field_keys is not None:
+        rendered = cells
+    else:
         visible = {task.id: cell for (task, _), cell in zip(shown_entries, cells, strict=True)}
-        for task, thread in entries:
-            if (args.status and task.status != args.status) or (
-                args.target and thread.target.name != args.target
-            ):
-                continue
-            by_thread.setdefault(thread.id, []).append((task, visible.get(task.id)))
-            threads[thread.id] = thread
-        parent_of: dict[ThreadId, ThreadId | None] = {}
-        for thread in threads.values():
-            parent = thread.owner.parent_thread
-            parent_of[thread.id] = parent if parent in threads and parent != thread.id else None
-        verified: set[ThreadId] = set()
-        for start in threads:
-            if start in verified:
-                continue
-            path: list[ThreadId] = []
-            index: dict[ThreadId, int] = {}
-            node: ThreadId | None = start
-            while node is not None and node not in verified:
-                if node in index:
-                    cycle = path[index[node] :]
-                    newest = max(cycle, key=lambda member: (threads[member].created, member))
-                    parent_of[newest] = None
-                    break
-                index[node] = len(path)
-                path.append(node)
-                node = parent_of[node]
-            verified.update(path)
-        children: dict[ThreadId, list[Thread]] = {}
-        roots: list[Thread] = []
-        for thread in threads.values():
-            parent = parent_of[thread.id]
-            if parent is not None:
-                children.setdefault(parent, []).append(thread)
-            else:
-                roots.append(thread)
-        roots.sort(key=lambda found: found.created, reverse=True)
-        for found in children.values():
-            found.sort(key=lambda child: child.created)
-
-        output: list[tuple[str, ...] | str] = []
-
-        def walk(thread: Thread, depth: int) -> tuple[int, int, float]:
-            displayed = any(cell for _, cell in by_thread[thread.id])
-            tokens = 0
-            unsettled = 0
-            latest = float("-inf")
-            for task, cell in by_thread[thread.id]:
-                if cell is not None:
-                    output.append(("  " * depth + cell[0], *cell[1:]))
-                tokens += task.usage.input_tokens + task.usage.output_tokens
-                unsettled += int(task.status not in TERMINAL)
-                for moment in (task.last_event_at, task.finished_at, task.created):
-                    if moment is not None:
-                        latest = max(latest, moment)
-            for child in children.get(thread.id, []):
-                child_tokens, child_unsettled, child_latest = walk(child, depth + int(displayed))
-                tokens += child_tokens
-                unsettled += child_unsettled
-                latest = max(latest, child_latest)
-            if displayed and thread.id in children:
-                output.append(
-                    "  " * depth
-                    + say(
-                        ctx,
-                        PromptKey.LS_TOTALS,
-                        tokens=compact(tokens),
-                        unsettled=unsettled,
-                        activity=age(now - latest),
-                    )
-                )
-            return tokens, unsettled, latest
-
-        for root in roots:
-            walk(root, 0)
-        return output
-
-    rendered = cells if args.pending or field_keys is not None else tree_lines()
+        matched = [
+            (task, thread)
+            for task, thread in entries
+            if (not args.status or task.status == args.status)
+            and (not args.target or thread.target.name == args.target)
+        ]
+        rendered = tree_lines(ctx, matched, visible, now)
     table = iter(
         format_table([active_columns, *(row for row in rendered if isinstance(row, tuple))])
     )
@@ -1742,7 +1280,7 @@ def stats_cell(row: Mapping[str, object], key: str) -> str:
 
 
 def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import OUTPUT_COMMANDS_LIMIT
+    from delegate.listing import OUTPUT_COMMANDS_LIMIT
     from delegate.metrics import metrics_dir
     from delegate.stats import (
         InvalidMetrics,
@@ -1838,9 +1376,7 @@ def dg_output_lines(
 
 
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import (
-        usage_snapshot,
-    )
+    from delegate.listing import usage_snapshot
 
     verbose = args.verbose
     owner = None if args.all else agent_owner(ctx)
@@ -1884,7 +1420,7 @@ def duration_s(text: str) -> float:
 
 
 def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import clear_scratch, collect
+    from delegate.listing import clear_scratch, collect
     from delegate.metrics import metrics_dir, prune_metrics
 
     if args.metrics:
@@ -1915,8 +1451,8 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
     from delegate import registry
     from delegate.config import check_config, failed_config_path
-    from delegate.delegate import config_issues, target_effort_issues
     from delegate.prompts.render import override_issues, render_issue
+    from delegate.targets import config_issues, target_effort_issues
 
     config, issues = check_config(environ=environ)
     if config is not None:
@@ -1954,386 +1490,14 @@ def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outc
 
 
 def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    """Check targets and installed harnesses without starting a worker."""
-    import asyncio
-    import shutil
-
     from delegate import registry
-    from delegate.config import NATIVE_ROUTE
-    from delegate.delegate import (
-        DOCTOR_PROBE_TIMEOUT_S,
-        config_issues,
-        effective_mode,
-        probe_route,
-        probe_sandbox,
-    )
-    from delegate.env import probe_env
-    from delegate.prompts.render import render, render_issue
-    from delegate.routes.base import RouteDown, RouteEnv
+    from delegate.doctor import diagnose
 
     owner = agent_owner(ctx)
     found = rooted(ctx, owner)
     if isinstance(found, Refusal):
         return found
-    ctx = found
-    parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
-    prompts_dir = ctx.config.prompts_dir
-    issues = config_issues(ctx.config, ctx.harnesses)
-    unavailable = {
-        where.removeprefix("targets."): detail
-        for where, detail in ctx.config.unavailable.items()
-        if where.startswith("targets.")
-    }
-    known = sorted({*ctx.config.targets, *unavailable})
-    if args.targets:
-        missing = [name for name in args.targets if name not in known]
-        if missing:
-            return Refusal(
-                kind="unknown_target",
-                fields={"target": missing[0], "targets": ", ".join(known)},
-            )
-        selected = list(dict.fromkeys(args.targets))
-    else:
-        selected = known
-    routes = registry.routes(ctx.config, ctx.environ)
-    next_config = render(
-        PromptKey.NEXT_CONFIG_CHECK, audience_harness=None, prompts_dir=prompts_dir
-    )
-
-    def target_issues(name: str) -> tuple[ConfigIssue, ...]:
-        prefix = f"targets.{name}"
-        return tuple(
-            issue
-            for issue in issues
-            if issue.where == prefix or issue.where.startswith(prefix + ".")
-        )
-
-    async def binary_probe(harness: Harness | None) -> DoctorBinary:
-        if harness is None:
-            return DoctorBinary(name="", path=None, version="", state="unknown")
-        try:
-            executable = harness.binary(ctx.environ)
-        except Exception:
-            return DoctorBinary(name="", path=None, version="", state="unknown")
-        if not executable:
-            return DoctorBinary(name="", path=None, version="", state="unknown")
-
-        def resolve() -> tuple[str | None, str]:
-            path = shutil.which(executable, path=ctx.environ.get("PATH"))
-            return path, harness.version() if path is not None else ""
-
-        try:
-            path, version = await asyncio.wait_for(
-                asyncio.to_thread(resolve), DOCTOR_PROBE_TIMEOUT_S
-            )
-        except Exception:
-            return DoctorBinary(name=executable, path=None, version="", state="unknown")
-        return DoctorBinary(
-            name=executable,
-            path=path,
-            version=version,
-            state="ok" if path is not None else "missing",
-        )
-
-    async def login_probe(
-        worker: WorkerRole | None, route_env: RouteEnv, route_key: str | None
-    ) -> str:
-        if worker is None:
-            return "unknown"
-        env = probe_env(worker, route_env, ctx.environ)
-        if route_key is not None and (key := ctx.environ.get(route_key)) is not None:
-            env[route_key] = key
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(worker.login_status, route_env, env, route_key),
-                DOCTOR_PROBE_TIMEOUT_S,
-            )
-        except Exception:
-            return "unknown"
-
-    def credential_rows(
-        worker: WorkerRole | None,
-        target: Target | None,
-        configured: RouteConfig | None,
-        route_env: RouteEnv,
-    ) -> tuple[tuple[DoctorCredential, ...], str]:
-        rows: list[DoctorCredential] = []
-        parts: list[str] = []
-        if worker is None:
-            return (), "-"
-        named = worker.passed_env_names(target) if target is not None else ()
-        for variable in dict.fromkeys((*worker.credential_names, *named)):
-            if variable not in ctx.environ:
-                continue
-            if variable in worker.credential_env:
-                via: str | None = "credential_env"
-            elif variable in named:
-                via = "target_option"
-            elif (configured is not None and configured.key_env == variable) or (
-                variable in route_env.env
-            ):
-                via = "route"
-            else:
-                via = None
-            rows.append(DoctorCredential(name=variable, passed=via is not None, via=via))
-            parts.append(
-                f"{variable}=passed:via={via}" if via is not None else f"{variable}=dropped"
-            )
-        return tuple(rows), ", ".join(parts) or "-"
-
-    def binary_text(binary: DoctorBinary) -> str:
-        if not binary.name:
-            return "-"
-        return (
-            f"{binary.name} path={binary.path or '-'} "
-            f"version={binary.version or '-'} state={binary.state}"
-        )
-
-    def route_text(route: DoctorRoute) -> str:
-        text = f"{route.name or '-'} state={route.state}"
-        return f"{text} detail={route.detail}" if route.detail else text
-
-    def sandbox_text(sandbox: DoctorSandbox) -> str:
-        text = f"state={sandbox.state}"
-        return f"{text} detail={sandbox.detail}" if sandbox.detail else text
-
-    def target_row(
-        name: str,
-        target: Target | None,
-        harness: Harness | None,
-        binary: DoctorBinary,
-        login: str,
-        route: DoctorRoute,
-        sandbox: DoctorSandbox,
-        credentials: tuple[DoctorCredential, ...],
-        credentials_text: str,
-    ) -> tuple[dict[str, object], dict[str, object]]:
-        found = target_issues(name)
-        rendered = [
-            {
-                "kind": issue.kind,
-                "where": issue.where,
-                "message": render_issue(issue, audience_harness=None, prompts_dir=prompts_dir),
-            }
-            for issue in found
-        ]
-        problems: list[str] = []
-        if found:
-            problems.append("config")
-        if target is not None and harness is not None:
-            if binary.state == "missing":
-                problems.append("binary")
-            if route.state != "ok":
-                problems.append("route")
-            if sandbox.state == "error":
-                problems.append("sandbox")
-            if login == "logged_out" and target.route == NATIVE_ROUTE:
-                problems.append("login")
-        status = problems[0] if problems else "ready"
-        ready = not problems
-        if route.next:
-            next_hint = route.next
-        elif problems == ["sandbox"]:
-            next_hint = render(
-                PromptKey.DOCTOR_SANDBOX_REMEDY,
-                audience_harness=None,
-                prompts_dir=prompts_dir,
-                target=name,
-            )
-        else:
-            next_hint = "" if ready else next_config
-        harness_name = target.harness if target is not None else None
-        row = {
-            "name": name,
-            "harness": harness_name,
-            "model": target.model if target is not None else None,
-            "ready": ready,
-            "status": status,
-            "config": rendered,
-            "binary": asdict(binary),
-            "login": login,
-            "route": asdict(route),
-            "sandbox": asdict(sandbox),
-            "credentials": [asdict(credential) for credential in credentials],
-            "next": next_hint,
-        }
-        fields = {
-            "target": name,
-            "harness": harness_name or "-",
-            "status": status,
-            "config": "; ".join(str(issue["message"]) for issue in rendered) or "-",
-            "binary": binary_text(binary),
-            "login": login,
-            "route": route_text(route),
-            "sandbox": sandbox_text(sandbox),
-            "credentials": credentials_text,
-        }
-        return row, fields
-
-    async def probe_target(
-        name: str, target: Target | None
-    ) -> tuple[dict[str, object], dict[str, object]]:
-        harness = ctx.harnesses.get(target.harness) if target is not None else None
-        route_name = target.route if target is not None else ""
-        route = routes.get(route_name) if target is not None else None
-        configured = ctx.config.routes.get(route_name) if target is not None else None
-        route_env = RouteEnv()
-        if target is not None and route is not None:
-            try:
-                route_env = route.env(target)
-            except RouteDown:
-                route_env = RouteEnv()
-        worker = harness.worker if harness is not None else None
-        async with asyncio.TaskGroup() as group:
-            binary_task = group.create_task(binary_probe(harness))
-            login_task = group.create_task(
-                login_probe(
-                    worker,
-                    route_env,
-                    configured.key_env if configured is not None else None,
-                )
-            )
-            route_task = group.create_task(
-                probe_route(
-                    route_name,
-                    route,
-                    configured,
-                    ctx.environ,
-                    prompts_dir=prompts_dir,
-                )
-            )
-            sandbox_task = group.create_task(
-                probe_sandbox(
-                    worker,
-                    ctx.environ,
-                    mode=effective_mode(
-                        target,
-                        ctx.harnesses,
-                        limits=ctx.config.limits,
-                        owner=owner,
-                        parent=parent,
-                    )
-                    if target is not None and harness is not None
-                    else None,
-                )
-            )
-        binary = binary_task.result()
-        login = login_task.result()
-        route_result = route_task.result()
-        sandbox = sandbox_task.result()
-        credentials, credentials_text = credential_rows(worker, target, configured, route_env)
-        return target_row(
-            name,
-            target,
-            harness,
-            binary,
-            login,
-            route_result,
-            sandbox,
-            credentials,
-            credentials_text,
-        )
-
-    async def harness_probe(harness: Harness) -> dict[str, object] | None:
-        binary = await binary_probe(harness)
-        if binary.path is None:
-            return None
-        return {"harness": harness.name, "binary": binary.path, "version": binary.version}
-
-    async def probe_all() -> tuple[
-        list[tuple[dict[str, object], dict[str, object]]], list[dict[str, object]]
-    ]:
-        used = {target.harness for target in ctx.config.targets.values()}
-        async with asyncio.TaskGroup() as group:
-            target_tasks = {
-                name: group.create_task(probe_target(name, ctx.config.targets.get(name)))
-                for name in selected
-            }
-            harness_tasks = {
-                name: group.create_task(harness_probe(harness))
-                for name, harness in ctx.harnesses.items()
-                if name not in used
-            }
-        rows = [target_tasks[name].result() for name in selected]
-        harness_rows = [
-            row
-            for name in sorted(harness_tasks)
-            if (row := harness_tasks[name].result()) is not None
-        ]
-        return rows, harness_rows
-
-    rows, harness_rows = run(probe_all())
-    targets = [row for row, _ in rows]
-    verbose = args.verbose
-    displayed = rows if verbose else [(row, fields) for row, fields in rows if not row["ready"]]
-    ready = [str(row["name"]) for row in targets if row["ready"]]
-    ok = len(ready) == len(targets)
-    lines = (
-        [] if verbose else [f"doctor: passed={len(ready)}/{len(targets)} failed={len(displayed)}"]
-    )
-    lines += [
-        render(PromptKey.DOCTOR_ROW, audience_harness=None, prompts_dir=prompts_dir, **fields)
-        for _, fields in displayed
-    ]
-    if verbose:
-        lines += [
-            render(
-                PromptKey.DOCTOR_HARNESS,
-                audience_harness=None,
-                prompts_dir=prompts_dir,
-                harness=row["harness"],
-                path=row["binary"],
-                version=row["version"],
-            )
-            for row in harness_rows
-        ]
-    problem_next = next(
-        (
-            str(row["next"])
-            for row in targets
-            if row["status"] in ("route", "sandbox") and row["next"]
-        ),
-        "",
-    )
-    if problem_next:
-        after = problem_next
-    elif not ok:
-        after = next_config
-    elif ready:
-        after = render(
-            PromptKey.NEXT_DOCTOR,
-            audience_harness=None,
-            prompts_dir=prompts_dir,
-            target=ready[0],
-        )
-    else:
-        after = next_config
-    if after:
-        lines.append(
-            render(
-                PromptKey.DOCTOR_NEXT, audience_harness=None, prompts_dir=prompts_dir, next=after
-            )
-        )
-    code = EXIT_OK if ok else EXIT_FAILED
-    if verbose:
-        envelope: dict[str, object] = {
-            "ok": ok,
-            "targets": targets,
-            "harnesses": harness_rows,
-            "next": after,
-        }
-    else:
-        failures = [row for row, _ in displayed]
-        envelope = {
-            "ok": ok,
-            "passed": len(ready),
-            "failed": len(failures),
-            "total": len(targets),
-            "next": after,
-        }
-        if failures:
-            envelope["failures"] = failures
-    return Outcome(envelope=envelope, text="\n".join(lines), code=code)
+    return diagnose(args, found, owner, registry.routes)
 
 
 def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -2401,7 +1565,7 @@ def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 def services_for(ctx: Context) -> Services:
     from delegate import registry
     from delegate.config import config_dir
-    from delegate.delegate import Services
+    from delegate.tasks import Services
 
     return Services(
         config=ctx.config,
@@ -2491,19 +1655,6 @@ def supervise(argv: list[str]) -> int:
     except NotFound as error:
         raise BadArguments(args.thread_id) from error
     return run(thread_id, registry.deps(environ, ctx.config), args.ready_fd)
-
-
-def compact_json(envelope: Mapping[str, object]) -> str:
-    return json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
-
-
-def emit(outcome: Outcome, as_json: bool) -> int:
-    if as_json:
-        print(compact_json(outcome.envelope))
-    elif outcome.text:
-        stream = sys.stdout if outcome.envelope.get("ok") else sys.stderr
-        print(outcome.text, file=stream, end="" if outcome.raw else "\n")
-    return outcome.code
 
 
 class CountingStream(io.TextIOBase):

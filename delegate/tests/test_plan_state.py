@@ -31,7 +31,8 @@ def test_claude_retains_overage_without_an_active_turn(tmp_path: Path) -> None:
 def test_plan_state_is_visible_to_routing_callers(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from delegate.cli import Context, Outcome, build_parser, capabilities, context, usage_command
+    from delegate.cli import build_parser, capabilities, context, usage_command
+    from delegate.output import Context, Outcome
     from delegate.types import PlanWindow
 
     world.store.save_plan(

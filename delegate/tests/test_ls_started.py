@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 from conftest import World
 
-from delegate.cli import Context, Outcome, build_parser, context, ls_command
+from delegate.cli import build_parser, context, ls_command
+from delegate.output import Context, Outcome
 
 NOW = 1797361200.0
 TODAY = 1797343500.0

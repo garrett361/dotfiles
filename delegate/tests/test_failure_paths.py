@@ -13,13 +13,15 @@ from conftest import Orchestrator, World, exited
 from delegate import supervisor as supervisor_module
 from delegate.config import load_config
 from delegate.control import SendRequest, call, socket_path
-from delegate.delegate import DelegateRequest, Services, delegate
+from delegate.delegate import delegate
 from delegate.harnesses.fake import FakeHarness
 from delegate.machine import Input
 from delegate.model import Owner, Task
 from delegate.routes.native import NativeRoute
 from delegate.store import Store, is_running, proc_ref
 from delegate.supervisor import Deps, supervise
+from delegate.targets import DelegateRequest
+from delegate.tasks import Services
 from delegate.types import ProcRef, ThreadId, TurnStarted
 
 RESET_AT = 1797400000.0

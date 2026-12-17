@@ -10,8 +10,8 @@ def test_a_pinned_target_runs_at_its_pinned_mode_regardless_of_orchestrator() ->
     from pathlib import Path
 
     from delegate.config import Limits, Target
-    from delegate.delegate import DelegateRequest, resolve_modes
     from delegate.harnesses.base import WorkerCapabilities
+    from delegate.targets import DelegateRequest, resolve_modes
 
     req = DelegateRequest(brief="b", title="t", cwd=Path())
     caps = WorkerCapabilities(
@@ -53,9 +53,9 @@ def test_mode_refused_names_binding_constraint_and_how_to_lift_it() -> None:
     from pathlib import Path
 
     from delegate.config import Limits, Target
-    from delegate.delegate import DelegateRequest, resolve_modes
     from delegate.harnesses.base import WorkerCapabilities
     from delegate.prompts.render import render_error
+    from delegate.targets import DelegateRequest, resolve_modes
 
     req = DelegateRequest(brief="b", title="t", cwd=Path(), permissions=FULL)
     target = Target(name="astra", harness="h", model="m")

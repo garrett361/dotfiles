@@ -21,15 +21,8 @@ from test_mcp import call, connected
 from test_note import shell_note
 from test_store import created, owner
 
-from delegate import delegate as operations
 from delegate import supervisor as supervisor_module
-from delegate.delegate import (
-    RECEIPTS_FILE,
-    TreeWatch,
-    WaitResult,
-    claim_notices,
-    read_receipts,
-)
+from delegate import waiting as operations
 from delegate.harnesses.fake import META_SESSION
 from delegate.machine import Notify
 from delegate.model import TERMINAL, Task, Thread
@@ -45,6 +38,7 @@ from delegate.types import (
     TaskId,
     ThreadId,
 )
+from delegate.waiting import RECEIPTS_FILE, TreeWatch, WaitResult, claim_notices, read_receipts
 
 PYTHON = shlex.quote(sys.executable)
 EXIT_OK, EXIT_FAILED, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 3, 4, 5

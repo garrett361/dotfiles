@@ -11,14 +11,16 @@ import pytest
 from conftest import World
 from test_store import created
 
-from delegate import delegate as operations
+from delegate import tasks as operations
 from delegate.config import load_config
 from delegate.control import socket_path
-from delegate.delegate import DelegateRequest, Services, end_thread, teardown
+from delegate.delegate import delegate, start_supervisor
 from delegate.harnesses.fake import FakeHarness
 from delegate.model import Owner, Task, Thread
 from delegate.routes.native import NativeRoute
 from delegate.store import Corrupt, NotFound, Store, is_running, proc_ref
+from delegate.targets import DelegateRequest
+from delegate.tasks import Services, end_thread, teardown
 from delegate.types import ThreadId
 
 
@@ -76,7 +78,7 @@ def test_failed_spawn_clears_the_callers_supervisor_stamp(tmp_path: Path) -> Non
     store = Store(tmp_path / "state")
     owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
     result = asyncio.run(
-        operations.delegate(
+        delegate(
             DelegateRequest(
                 brief="work", title="t", cwd=tmp_path, harness="fake", model="scripted"
             ),
@@ -132,7 +134,7 @@ def test_ready_supervisors_are_reaped_while_the_caller_stays_alive(
 
     monkeypatch.setattr(subprocess, "Popen", start)
     try:
-        assert operations.start_supervisor(ThreadId("abcd"), environ={})
+        assert start_supervisor(ThreadId("abcd"), environ={})
         deadline = time.monotonic() + 1
         while processes[0].returncode is None and time.monotonic() < deadline:
             time.sleep(0.01)

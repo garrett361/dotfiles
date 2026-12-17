@@ -5,11 +5,12 @@ from functools import partial
 from importlib import import_module
 
 from delegate.config import NATIVE_ROUTE, ROUTE_KINDS, Config
-from delegate.delegate import Spawner, start_supervisor
+from delegate.delegate import start_supervisor
 from delegate.harnesses.base import Harness
 from delegate.routes.base import Route
 from delegate.store import Store, is_running, state_dir
 from delegate.supervisor import Deps
+from delegate.tasks import Spawner
 
 FAKE_ENV = "DG_FAKE"
 
