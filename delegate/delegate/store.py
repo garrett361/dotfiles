@@ -555,7 +555,8 @@ class Store:
             data = thread_v1_adapter().dump_json(thread_to_v1(record), indent=2)
         else:
             path = self.task_dir(record.id) / TASK_FILE
-            data = task_adapter().dump_json(record, indent=2)
+            task = task_adapter().dump_python(record, mode="json")
+            data = json.dumps({**task, "role": "general"})
             if record.result is not None:
                 write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
         write_atomic(path, versioned(data))

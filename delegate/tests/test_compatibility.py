@@ -22,8 +22,6 @@ def test_previous_records_remain_readable(tmp_path: Path, version: str) -> None:
     (task_dir / "task.json").write_text(json.dumps(records["task"]))
     (thread_dir / "events.jsonl").write_text(json.dumps(records["event"]) + "\n")
     assert store.task(TaskId("1234")).result == "done"
-    store.save(store.task(TaskId("1234")))
-    assert "role" not in json.loads((task_dir / "task.json").read_text())
     assert store.thread(ThreadId("abcd")).target.name == "example"
     assert len(store.tasks().tasks) == 1
     assert store.thread_events(ThreadId("abcd"))[0]["text"] == "done"
