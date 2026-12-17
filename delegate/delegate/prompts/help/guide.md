@@ -7,7 +7,7 @@ Delegation workflow.
 5. Keep working. If results wake you, do not wait or poll: end your turn when no other work is left. Otherwise run `dg wait` with no ids, in the background if your shell allows; it drains all ready results, questions, approvals and stall notices, or waits for the next event.
 6. Send follow-ups and re-checks to the worker’s own thread with `dg send ID`. To redirect a running worker, use `dg send ID --mode steer`. Each follow-up prints its new task id.
 7. A worker waiting on a question: answer with `dg answer ID --option CHOICE` (or the text from `--brief-file FILE` or stdin) if the user's instructions settle it; otherwise ask the user. Never try to approve permission requests; tell the user to run `dg approve ID` from their own terminal.
-8. Verify results against the code. Report the outcome in a few lines with the task id. Do not paste whole results.
+8. Verify results against the code. Report the outcome in a few lines with the task id. Do not paste whole results. Workers record progress with `dg note TEXT`; the latest note appears in dg ls, dg status and dg watch, and rides along on that task's next question, approval, stall or failure notice.
 
 `dg ls --all` marks threads whose owner has exited; `dg send ID` adopts one and resumes its conversation when the harness supports resume.
 

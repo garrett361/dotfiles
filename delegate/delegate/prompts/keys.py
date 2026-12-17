@@ -29,6 +29,7 @@ class PromptKey(StrEnum):
     WATCH_FOLLOWUP = "watch_followup"
     WATCH_QUESTION = "watch_question"
     WATCH_APPROVAL = "watch_approval"
+    WATCH_NOTE = "watch_note"
     WATCH_FAILED = "watch_failed"
     WATCH_FINAL = "watch_final"
     WATCH_LOST = "watch_lost"
@@ -44,6 +45,8 @@ class PromptKey(StrEnum):
     STRAY_SESSION = "stray_session"
     QUESTION = "question"
     APPROVAL = "approval"
+    NESTED_APPROVAL = "nested_approval"
+    NESTED_STALL = "nested_stall"
     WAKE_ADVICE = "wake_advice"
     WAIT_ADVICE = "wait_advice"
     BACKGROUND_WAIT = "background_wait"
@@ -63,6 +66,7 @@ class PromptKey(StrEnum):
     NEXT_ANSWER = "next_answer"
     NEXT_SEND = "next_send"
     OUTPUT_INVALID = "output_invalid"
+    LS_TOTALS = "ls_totals"
     USAGE_ROW = "usage_row"
     USAGE_FLAGS = "usage_flags"
     TASK_USAGE = "task_usage"
@@ -80,6 +84,9 @@ class PromptKey(StrEnum):
     EARLIER_REPORT = "earlier_report"
     EARLIER_REPORT_TOOL = "earlier_report_tool"
     NEXT_EARLIER = "next_earlier"
+    NOTE_RECORDED = "note_recorded"
+    STATUS_NOTE = "status_note"
+    DELIVERY_NOTE = "delivery_note"
 
 
 Command = Literal[
@@ -97,6 +104,7 @@ Command = Literal[
     "deny",
     "cancel",
     "close",
+    "note",
     "ls",
     "gc",
     "usage",
@@ -172,6 +180,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WATCH_FOLLOWUP: frozenset({"time", "text"}),
     PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
     PromptKey.WATCH_APPROVAL: frozenset({"time", "action", "detail"}),
+    PromptKey.WATCH_NOTE: frozenset({"time", "text"}),
     PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
     PromptKey.WATCH_FINAL: frozenset({"status", "next"}),
     PromptKey.WATCH_LOST: frozenset({"next"}),
@@ -187,6 +196,10 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
+    PromptKey.NESTED_APPROVAL: frozenset(
+        {"task_id", "parent_thread", "target", "request_id", "note"}
+    ),
+    PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration", "note"}),
     PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
     PromptKey.BACKGROUND_WAIT: frozenset(),
     PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),
@@ -206,6 +219,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.NEXT_ANSWER: frozenset({"task_id", "request_id"}),
     PromptKey.NEXT_SEND: frozenset({"task_id"}),
     PromptKey.OUTPUT_INVALID: frozenset({"task_id", "output", "problem"}),
+    PromptKey.LS_TOTALS: frozenset({"tokens", "unsettled", "activity"}),
     PromptKey.USAGE_ROW: USAGE_FIELDS,
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
@@ -235,6 +249,9 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.EARLIER_REPORT: frozenset({"task_id"}),
     PromptKey.EARLIER_REPORT_TOOL: frozenset({"task_id"}),
     PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
+    PromptKey.NOTE_RECORDED: frozenset({"task_id"}),
+    PromptKey.STATUS_NOTE: frozenset({"text"}),
+    PromptKey.DELIVERY_NOTE: frozenset({"text"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from functools import wraps
 from pathlib import Path
-from typing import Annotated, Any, Literal, ParamSpec, TypeVar
+from typing import Annotated, Any, Literal, NotRequired, ParamSpec, TypeVar
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -50,6 +50,7 @@ from delegate.prompts.render import (
     render,
     render_guide,
     render_issue,
+    render_notice,
     render_tool,
     render_tool_error,
     selected_fields,
@@ -60,6 +61,8 @@ from delegate.types import (
     Approval,
     Effort,
     InteractionMode,
+    NestedNotice,
+    NoticeKind,
     Question,
     Refusal,
     RequestId,
@@ -113,6 +116,7 @@ class TaskResult(TypedDict):
     output: Mapping[str, object] | None
     failure: Failure | None
     usage: Mapping[str, int | float | str]
+    note: str | None
     silentSince: float | None
     hasPendingQuestion: bool
     questions: tuple[QuestionResult, ...]
@@ -134,10 +138,26 @@ class SendResult(TypedDict):
     next: str | None
 
 
+class NestedNoticeResult(TypedDict):
+    taskId: str
+    threadId: str
+    parentThreadId: str
+    target: str
+    kind: NoticeKind
+    action: str
+    requestId: str | None
+    turnId: str | None
+    note: str | None
+    stallAt: float | None
+    silentSince: float | None
+    line: str
+
+
 class WaitResult(TypedDict):
     tasks: tuple[TaskResult, ...]
     timedOut: bool
     next: str | None
+    notices: NotRequired[tuple[NestedNoticeResult, ...]]
 
 
 class OrchestratorResult(TypedDict):
@@ -224,6 +244,12 @@ def working_dir(cwd: str | None) -> Path:
     return Path(cwd).expanduser().resolve() if cwd else Path.cwd()
 
 
+def note_visible(task: Task) -> bool:
+    """Whether a delivery for task should carry its latest progress note."""
+    stalled = task.stall_at is not None and task.last_event_at is not None
+    return task.status == "failed" or (task.status == "running" and stalled) or bool(task.pending)
+
+
 class Tools:
     """The tools, acting for the server's owner with the session each call's _meta names."""
 
@@ -271,7 +297,27 @@ class Tools:
             command=WAIT_TOOL,
         )
 
-    def task_result(self, owner: Owner, task: Task, timed_out: bool) -> TaskResult:
+    def notice_result(self, notice: NestedNotice) -> NestedNoticeResult:
+        return NestedNoticeResult(
+            taskId=notice.task_id,
+            threadId=notice.thread_id,
+            parentThreadId=notice.parent_thread,
+            target=notice.target,
+            kind=notice.kind,
+            action=notice.action,
+            requestId=notice.request_id,
+            turnId=notice.turn_id,
+            note=notice.note,
+            stallAt=notice.stall_at,
+            silentSince=notice.silent_since,
+            line=render_notice(
+                notice, audience_harness=self.audience, prompts_dir=self.prompts_dir
+            ),
+        )
+
+    def task_result(
+        self, owner: Owner, task: Task, timed_out: bool, *, note: bool = True
+    ) -> TaskResult:
         questions = tuple(
             QuestionResult(
                 requestId=request.request_id, question=request.text, choices=request.choices
@@ -297,6 +343,7 @@ class Tools:
             output=task.result_json,
             failure=task.failure,
             usage=asdict(task.usage),
+            note=self.services.store.latest_note(task) if note else None,
             silentSince=task.last_event_at
             if task.stall_at is not None and task.status == "running"
             else None,
@@ -387,7 +434,12 @@ class Tools:
                 services=services,
             )
         )
-        return self.task_result(owner, delivered(waited.tasks[0]), timed_out=waited.timed_out)
+        return self.task_result(
+            owner,
+            delivered(waited.tasks[0]),
+            timed_out=waited.timed_out,
+            note=note_visible(waited.tasks[0]),
+        )
 
     @version_errors
     async def task_status(
@@ -463,6 +515,7 @@ class Tools:
         any: bool | None = None,
         timeoutMs: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None,
         fields: tuple[Text, ...] | None = None,
+        tree: bool = False,
     ) -> WaitResult:
         if fields is not None and not all(fields):
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
@@ -475,6 +528,7 @@ class Tools:
                 any_=True if any is None else any,
                 timeout_s=seconds(timeoutMs),
                 services=self.services,
+                observer=owner if tree else None,
             )
         )
         tasks = tuple(
@@ -490,13 +544,44 @@ class Tools:
                 if fields is not None and task.status in TERMINAL
                 else delivered(task),
                 timed_out=False,
+                note=note_visible(task),
             )
             for task in waited.tasks
         )
         unsettled = [task.id for task in waited.tasks if task.status in UNSETTLED]
-        return WaitResult(
-            tasks=tasks, timedOut=waited.timed_out, next=self.advice(owner, unsettled)
-        )
+        after = self.advice(owner, unsettled)
+        direct = next((task for task in waited.tasks if task.pending), None)
+        if direct is not None:
+            request = direct.pending[0]
+            if isinstance(request, Question):
+                after = render(
+                    PromptKey.NEXT_ANSWER,
+                    audience_harness=self.audience,
+                    prompts_dir=self.prompts_dir,
+                    task_id=direct.id,
+                    request_id=request.request_id,
+                )
+            else:
+                after = render(
+                    PromptKey.NEXT_STATUS,
+                    audience_harness=self.audience,
+                    prompts_dir=self.prompts_dir,
+                    task_id=direct.id,
+                )
+        elif waited.notices:
+            for notice in waited.notices:
+                if notice.kind == "approval":
+                    after = render(
+                        PromptKey.NEXT_STATUS,
+                        audience_harness=self.audience,
+                        prompts_dir=self.prompts_dir,
+                        task_id=notice.task_id,
+                    )
+                    break
+        result = WaitResult(tasks=tasks, timedOut=waited.timed_out, next=after)
+        if waited.notices is not None:
+            result["notices"] = tuple(self.notice_result(notice) for notice in waited.notices)
+        return result
 
     @version_errors
     async def answer(
