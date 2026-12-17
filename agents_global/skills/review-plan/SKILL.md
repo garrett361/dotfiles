@@ -32,5 +32,8 @@ invocation asks for them (step 5).
    nothing critical, report the plan clean. If it found criticals, stop once the
    fixes are in and discuss with the user before any further round. Never launch
    the next round on your own. An invocation that explicitly asks to loop until
-   clean, or for a set number of rounds, overrides this.
+   clean, or for a set number of rounds, overrides this. When looping, have
+   reviewers rank findings by how likely they are in real use, and stop once a
+   round's criticals are only test gaps or unlikely interleavings; hand those to
+   the implementation review.
 6. Summarize what changed, and name any critical left unresolved.
