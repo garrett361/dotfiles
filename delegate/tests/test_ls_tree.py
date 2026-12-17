@@ -425,9 +425,8 @@ def test_pending_listing_keeps_the_flat_table(
     result = listing(world, monkeypatch, "--pending", by=by)
     lines = result.text.splitlines()
     assert lines[0].split() == list(COMPACT_COLUMNS)
-    assert lines[-1].startswith("total")
     assert totals_lines(lines) == []
-    assert [line.split()[0] for line in lines[1:-1]] == [active.id]
+    assert [line.split()[0] for line in lines[1:]] == [active.id]
     assert [row["task_id"] for row in result.envelope["tasks"]] == [active.id]
     assert done.id not in result.text
 
