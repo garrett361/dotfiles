@@ -10,6 +10,7 @@
 6. Smallest useful answer by default, with narrowing, one verbosity option and file paths for large payloads.
 7. Help is the single, concise source of truth for semantics; no workflow prose.
 8. Pure functions decide from facts and return closed values. I/O code gathers those facts, rechecks any that can change across an unlock, and applies the decision under the required locks.
+9. One command, one behavior: no option whose meaning or validity depends on another option or a mode; split such a command instead.
 
 ## Keep
 
