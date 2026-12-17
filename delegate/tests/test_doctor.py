@@ -282,7 +282,7 @@ def test_doctor_exits_zero_when_every_target_is_ready(world: World) -> None:
     assert ran.code == 0, ran
     assert ran.json["ok"] is True
     assert all(target["ready"] for target in ran.json["targets"])
-    assert ran.json["next"].startswith("dg delegate ")
+    assert ran.json["next"].startswith("dg start ")
     assert not Path(world.env["DG_STATE_DIR"]).exists()
     [call] = read_output(metrics)
     assert (call["command"], call["chars"]) == ("doctor", len(ran.stdout))

@@ -24,7 +24,7 @@ from delegate.control import (
 from delegate.machine import AddNote, Effect, Input, NoteCmd, Prompt, ThreadState
 from delegate.model import Owner, Task
 from delegate.store import Store
-from delegate.supervisor import Shell, supervise
+from delegate.supervisor import Supervisor, supervise
 from delegate.tasks import note
 from delegate.types import CallId, Event, Note, Refusal, Send, TaskId, ThreadId
 
@@ -79,7 +79,7 @@ def test_a_follow_up_session_notes_the_follow_up_task(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate(f"@shell {shell_note('first')}\n@say first")
     world.settled(first)
-    sent = orchestrator.dg("send", first, input=f"@shell {shell_note('second')}\n@say second")
+    sent = orchestrator.dg("queue", first, input=f"@shell {shell_note('second')}\n@say second")
     assert sent.code == 0, sent
     second = sent.json["task_id"]
     world.settled(second)
@@ -197,17 +197,17 @@ def test_a_reply_during_grace_reports_the_recorded_note(
     thread_id = task.thread_id
     thread = store.thread(thread_id)
     monkeypatch.setattr(delegate_module, "NOTE_TIMEOUT_S", 0.2)
-    real_carry_out = Shell.carry_out
-    real_answer = Shell.answer
+    real_carry_out = Supervisor.carry_out
+    real_answer = Supervisor.answer
     expiry: list[float] = []
     scheduled: list[CallId] = []
 
-    async def capture(self: Shell, effect: Effect, state: ThreadState, item: Input) -> None:
+    async def capture(self: Supervisor, effect: Effect, state: ThreadState, item: Input) -> None:
         if isinstance(effect, AddNote):
             expiry.append(effect.expires_at)
         await real_carry_out(self, effect, state, item)
 
-    def delay_note_answer(self: Shell, call_id: CallId, reply: Response) -> bool:
+    def delay_note_answer(self: Supervisor, call_id: CallId, reply: Response) -> bool:
         if not scheduled and reply.task is not None and reply.task.id == task.id:
             scheduled.append(call_id)
             loop = asyncio.get_running_loop()
@@ -215,8 +215,8 @@ def test_a_reply_during_grace_reports_the_recorded_note(
             return True
         return real_answer(self, call_id, reply)
 
-    monkeypatch.setattr(Shell, "carry_out", capture)
-    monkeypatch.setattr(Shell, "answer", delay_note_answer)
+    monkeypatch.setattr(Supervisor, "carry_out", capture)
+    monkeypatch.setattr(Supervisor, "answer", delay_note_answer)
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
@@ -243,16 +243,16 @@ def test_a_lost_acknowledgement_reports_note_unrecorded(
     thread_id = task.thread_id
     thread = store.thread(thread_id)
     monkeypatch.setattr(delegate_module, "NOTE_TIMEOUT_S", 0.1)
-    real_answer = Shell.answer
+    real_answer = Supervisor.answer
     dropped: list[CallId] = []
 
-    def drop_note_answer(self: Shell, call_id: CallId, reply: Response) -> bool:
+    def drop_note_answer(self: Supervisor, call_id: CallId, reply: Response) -> bool:
         if not dropped and reply.task is not None and reply.task.id == task.id:
             dropped.append(call_id)
             return False
         return real_answer(self, call_id, reply)
 
-    monkeypatch.setattr(Shell, "answer", drop_note_answer)
+    monkeypatch.setattr(Supervisor, "answer", drop_note_answer)
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
@@ -343,7 +343,7 @@ def test_a_drained_note_is_written_and_answered(world: World) -> None:
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            shell = Shell(thread, deps, group, io.StringIO())
+            shell = Supervisor(thread, deps, group, io.StringIO())
             call_id = CallId("note")
             future: asyncio.Future = asyncio.get_running_loop().create_future()
             shell.calls[call_id] = future
@@ -364,7 +364,7 @@ def test_a_drained_expired_note_is_refused(world: World) -> None:
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            shell = Shell(thread, deps, group, io.StringIO())
+            shell = Supervisor(thread, deps, group, io.StringIO())
             call_id = CallId("note")
             future: asyncio.Future = asyncio.get_running_loop().create_future()
             shell.calls[call_id] = future
@@ -587,14 +587,14 @@ def test_an_expired_queued_note_is_refused_without_a_cli_write(
     thread_id = task.thread_id
     thread = store.thread(thread_id)
     monkeypatch.setattr(delegate_module, "NOTE_TIMEOUT_S", 0.1)
-    real_carry_out = Shell.carry_out
+    real_carry_out = Supervisor.carry_out
     follow_up: list[TaskId] = []
     follow_up_prompted = asyncio.Event()
     release_prompt = asyncio.Event()
     note_processed = asyncio.Event()
     observed: list[tuple[TaskId, bool]] = []
 
-    async def gated(self: Shell, effect: Effect, state: ThreadState, item: Input) -> None:
+    async def gated(self: Supervisor, effect: Effect, state: ThreadState, item: Input) -> None:
         if isinstance(effect, Prompt) and follow_up and state.task.id == follow_up[0]:
             follow_up_prompted.set()
             await release_prompt.wait()
@@ -607,7 +607,7 @@ def test_an_expired_queued_note_is_refused_without_a_cli_write(
             return
         await real_carry_out(self, effect, state, item)
 
-    monkeypatch.setattr(Shell, "carry_out", gated)
+    monkeypatch.setattr(Supervisor, "carry_out", gated)
 
     async def scenario() -> tuple[Refusal, dict[str, bytes], dict[str, bytes]]:
         async with asyncio.TaskGroup() as group:

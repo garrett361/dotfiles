@@ -35,7 +35,6 @@ from delegate.tasks import (
     SEPARATOR,
     Services,
     append_schema,
-    find_task,
     remove_group_scratch,
     root_owner,
     running_refusal,
@@ -165,10 +164,6 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         return Refusal(kind="bad_arguments", fields={"detail": str(req.deadline_s)})
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):
         return Refusal(kind="bad_arguments", fields={"detail": req.group})
-    for task_id in req.after:
-        found = find_task(store, task_id)
-        if isinstance(found, Refusal):
-            return found
     target = resolve_target(req, config, harnesses, routes, environ)
     if isinstance(target, Refusal):
         return target
@@ -288,7 +283,7 @@ def create_prepared(
         config_dir=config_dir if parent is None else parent.config_dir,
     )
     created = new_task(task_id=task_id, thread_id=thread_id, title=req.title, created=now)
-    task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.deadline_s)
+    task = replace(created, supervisor=proc_ref(), timeout_s=req.deadline_s)
     prompt = first_prompt(req, target, config, harnesses=services.harnesses)
     store.create(thread, task, req.brief, prompt, req.output_schema)
     if req.group is not None:

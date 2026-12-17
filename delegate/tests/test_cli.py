@@ -30,7 +30,7 @@ def plain_shell(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 def test_delegate_without_an_agent_owner_is_refused(world: World) -> None:
-    ran = world.shell().dg("delegate", "fake", input="@say hi")
+    ran = world.shell().dg("start", "fake", input="@say hi")
     code, envelope = ran.code, ran.json
     assert code == 5
     assert envelope["ok"] is False
@@ -61,7 +61,7 @@ def test_an_unknown_task_is_refused_with_its_kind_and_next(
 def test_bad_arguments_exit_two_with_an_envelope(
     plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    code, envelope = run_main(["send", "a41c", "--delivery", "sideways"], capsys, monkeypatch)
+    code, envelope = run_main(["queue", "a41c", "--delivery", "sideways"], capsys, monkeypatch)
     assert code == 2
     assert envelope["error"]["kind"] == "bad_arguments"
     assert envelope["error"]["next"] == "dg --help"
@@ -75,7 +75,7 @@ def test_text_from_a_terminal_is_refused_rather_than_awaited(
     terminal = io.StringIO("")
     monkeypatch.setattr(terminal, "isatty", lambda: True)
     monkeypatch.setattr(sys, "stdin", terminal)
-    code, envelope = run_main(["send", task_id], capsys, monkeypatch)
+    code, envelope = run_main(["queue", task_id], capsys, monkeypatch)
     assert code == 2
     assert envelope["error"]["kind"] == "input_required"
 

@@ -255,12 +255,12 @@ def test_restart_recovers_every_queued_task_in_order(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    queued = [owner.dg("send", first, input=f"@say queued-{i}").json["task_id"] for i in range(3)]
+    queued = [owner.dg("queue", first, input=f"@say queued-{i}").json["task_id"] for i in range(3)]
     supervisor = world.task(first).supervisor
     assert supervisor is not None
     os.kill(supervisor.pid, signal.SIGKILL)
     world.until(lambda: not is_running(supervisor))
-    later = owner.dg("send", first, input="@say later")
+    later = owner.dg("queue", first, input="@say later")
     assert later.code == 0, later
     world.settled(later.json["task_id"])
     assert [world.task(task).result for task in queued] == [f"queued-{i}" for i in range(3)]
@@ -276,7 +276,7 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
     assert help_text.index("Delegate work") < help_text.index("usage:")
     verbose_help = build_parser(verbose_help=True).format_help()
     assert verbose_help.index("Delegation guide.") < verbose_help.index("usage:")
-    assert "dg send ID" in help_text
+    assert "dg queue ID" in help_text
 
 
 def test_top_level_help_omits_subcommand_descriptions() -> None:
@@ -298,7 +298,7 @@ def test_upstream_prices_are_cached_and_used_for_mapped_models(
 
     from delegate.config import RouteConfig
     from delegate.routes.native import DirectRoute
-    from delegate.supervisor import Shell
+    from delegate.supervisor import Supervisor
     from delegate.usage import Price
 
     calls = []
@@ -340,9 +340,9 @@ def test_upstream_prices_are_cached_and_used_for_mapped_models(
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            first = Shell(thread, deps, group, io.StringIO())
+            first = Supervisor(thread, deps, group, io.StringIO())
             await first.pricing
-            second = Shell(thread, deps, group, io.StringIO())
+            second = Supervisor(thread, deps, group, io.StringIO())
             await second.pricing
             assert first.prices["upstream-model"] == Price(input=2, output=6, cache_read=1)
             assert second.prices == first.prices
@@ -504,7 +504,7 @@ def test_upstream_price_source_requires_an_endpoint_before_allocation(world: Wor
     config.write_text(
         config.read_text() + '\n[routes.invalid]\nkind = "direct"\nprices = "upstream"\n'
     )
-    result = world.orchestrator().dg("delegate", "fake", input="@say nope")
+    result = world.orchestrator().dg("start", "fake", input="@say nope")
     assert result.code != 0
     assert world.store.tasks().tasks == ()
 
@@ -539,7 +539,7 @@ def test_missing_local_price_file_refuses_before_allocation(world: World) -> Non
         + f'\n[routes.priced]\nkind = "direct"\nprices = "{world.root / "missing.toml"}"\n'
         + '[targets.priced]\nharness = "fake"\nmodel = "scripted"\nroute = "priced"\n'
     )
-    result = world.orchestrator().dg("delegate", "priced", input="@say nope")
+    result = world.orchestrator().dg("start", "priced", input="@say nope")
     assert result.code != 0
     assert world.store.tasks().tasks == ()
 

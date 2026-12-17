@@ -46,7 +46,7 @@ def delegate_line(brief: str, target: str = "fake") -> str:
     """A worker's shell command that delegates brief once more, returning at once."""
     escaped = brief.replace("\\", "\\\\").replace("\n", "\\n")
     return (
-        f"printf %b {shlex.quote(escaped)} | {PYTHON} -m delegate delegate {target}"
+        f"printf %b {shlex.quote(escaped)} | {PYTHON} -m delegate start {target}"
         " --title child --json > /dev/null"
     )
 
@@ -656,7 +656,7 @@ def test_a_direct_result_wins_a_simultaneous_nested_wake_and_is_delivered_once(
     release = asyncio.Event()
     notified = asyncio.Event()
     entered = threading.Event()
-    real = supervisor_module.Shell.carry_out
+    real = supervisor_module.Supervisor.carry_out
     real_drainable = operations.drainable
 
     async def holding(shell: object, effect: object, state: object, item: object) -> object:
@@ -676,7 +676,7 @@ def test_a_direct_result_wins_a_simultaneous_nested_wake_and_is_delivered_once(
             entered.set()
         return drain
 
-    monkeypatch.setattr(supervisor_module.Shell, "carry_out", holding)
+    monkeypatch.setattr(supervisor_module.Supervisor, "carry_out", holding)
     monkeypatch.setattr(operations, "drainable", noting)
     child_brief = "@gate\n@approve deploy"
     nested = f"@shell {delegate_line(child_brief)}\n@gate\n@say done"

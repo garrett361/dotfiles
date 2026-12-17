@@ -54,7 +54,7 @@ def add_config(world: World, text: str) -> None:
 def test_delegating_on_a_stopped_translator_refuses_with_its_start_command(world: World) -> None:
     add_config(world, TRANSLATED)
     orchestrator = world.orchestrator("--mode", "full-access", env={"EXAMPLE_API_KEY": "k"})
-    ran = orchestrator.dg("delegate", "translated", "--title", "t", input="@say hi")
+    ran = orchestrator.dg("start", "translated", "--title", "t", input="@say hi")
     assert ran.code != 0, ran
     assert ran.json["error"]["kind"] == "route_down"
     assert ran.json["error"]["next"] == "dg route start gt"

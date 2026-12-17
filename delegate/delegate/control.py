@@ -27,7 +27,7 @@ RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
-CONTROL_VERSION = 6
+CONTROL_VERSION = 7
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
@@ -114,7 +114,7 @@ def replay_send(
             outcome = event["delivery"]
             task_id = event["task_id"]
             if outcome == "steer" or not store.exists(task_id):
-                return Refusal(kind="send_unknown", fields={"task_id": task_id})
+                return Refusal(kind="queue_unknown", fields={"task_id": task_id})
             delivery = "steer" if outcome in ("steered", "prompt") else "queue"
             return Sent(task_id=task_id, delivery=delivery, outcome=outcome)
     return None

@@ -31,7 +31,7 @@ from delegate.types import (
 )
 from delegate.usage import PriceTable, UsageTotals, replace_snapshot, turn_totals
 
-Phase = Literal["dependencies", "opening", "running", "checking", "idle", "closed", "ended"]
+Phase = Literal["opening", "running", "checking", "idle", "closed", "ended"]
 QUEUE_CAP = 8
 PENDING_CAP = 16
 
@@ -162,10 +162,9 @@ class Reown:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class DependenciesReady:
+class StartTask:
     task_id: TaskId
     text: str
-    unsuccessful_inputs: tuple[TaskId, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -302,7 +301,7 @@ Input = (
     | WaitGone
     | OwnerGone
     | Deadline
-    | DependenciesReady
+    | StartTask
     | IdleTick
     | SessionOpened
     | OutputChecked
@@ -330,7 +329,7 @@ def initial_state(task: Task) -> ThreadState:
     """A supervisor's state before its first input: no session open, no turn left running."""
     unfinished = task.status in ("running", "waiting")
     return ThreadState(
-        phase="dependencies" if task.status == "starting" and task.after else "closed",
+        phase="closed",
         task=lost(task) if unfinished else task,
     )
 
@@ -486,13 +485,11 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return attach(state, wait)
         case "ended", _:
             return state, ()
-        case "closed" | "dependencies", DependenciesReady() as ready if (
+        case "closed", StartTask() as ready if (
             ready.task_id == state.task.id and state.task.status == "starting"
         ):
-            task = replace(state.task, unsuccessful_inputs=ready.unsuccessful_inputs)
-            after, effects = reopen(replace(state, task=task), ready.text)
-            return after, (*recorded(state.task, task), *effects)
-        case _, DependenciesReady():
+            return reopen(state, ready.text)
+        case _, StartTask():
             return state, ()
         case _, TurnEnded() as ended if ended.turn_id != state.turn_id:
             return counted(state, ended.usage, caps)
@@ -544,7 +541,7 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return steer(state, send, caps)
         case "idle" | "closed", SendCmd() as send:
             return start(state, send, caps)
-        case "dependencies" | "opening" | "running" | "checking", SendCmd() as send:
+        case "opening" | "running" | "checking", SendCmd() as send:
             return enqueue(state, send, caps)
         case _, CloseCmd() as command:
             return stop(state, "cancelled", command.call, caps)
@@ -725,7 +722,7 @@ def finish(state: ThreadState, task: Task, caps: Caps, call: CallId | None = Non
     if task.status == "cancelled":
         interrupt = (Interrupt(),) if state.phase == "running" else ()
         effects = (*effects, *answer(call, task), *interrupt)
-    if state.phase in ("closed", "dependencies"):
+    if state.phase == "closed":
         after = replace(after, phase="closed")
     if not after.queue:
         return after, effects
@@ -944,7 +941,7 @@ def steer(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
             "task_id": state.task.id,
             "request_id": state.task.pending[0].request_id,
         }
-        return state, answer(send.call, Refusal(kind="send_blocked", fields=fields))
+        return state, answer(send.call, Refusal(kind="queue_blocked", fields=fields))
     if not caps.can_steer:
         return state, answer(
             send.call, Refusal(kind="steer_unsupported", fields={"task_id": send.task_id})
@@ -1067,7 +1064,7 @@ def effect_failed(state: ThreadState, failed: EffectFailed, caps: Caps) -> Step:
         case Record() if failed.unaccepted:
             previous, send = failed.unaccepted
             return previous, answer(
-                send.call, Refusal(kind="send_unknown", fields={"task_id": send.task_id})
+                send.call, Refusal(kind="queue_unknown", fields={"task_id": send.task_id})
             )
         case AddNote(call=call):
             return state, answer(call, Refusal(kind="note_unrecorded", fields={}))

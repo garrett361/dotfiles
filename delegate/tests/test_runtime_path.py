@@ -59,7 +59,7 @@ def test_a_long_runtime_dir_is_refused_before_any_side_effect(
     world.env["DG_STATE_DIR"] = str(world.root / "absent-state")
     world.env["DG_RUNTIME_DIR"] = runtime_of(limit + 60)
     before = snapshot(world)
-    code, result = local_cli(world, ("delegate", "fake"), monkeypatch, capsys)
+    code, result = local_cli(world, ("start", "fake"), monkeypatch, capsys)
     assert code == 5
     error = result["error"]
     assert error["kind"] == "runtime_path"

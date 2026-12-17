@@ -27,7 +27,7 @@ def test_send_resumes_a_stopped_session(world: World, stop: str) -> None:
         assert owner.dg("close", first).code == 0
         assert world.all_gone() and world.task(first) == settled
         assert world.thread_file(first, "supervisor.log").count(" ready pid=") == 1
-    sent = owner.dg("send", first, input="again").json
+    sent = owner.dg("queue", first, input="again").json
     assert sent["outcome"] == "started"
     assert world.settled(sent["task_id"]).result == "turns=2"
     if stop == "stale":
@@ -53,7 +53,7 @@ def test_a_send_racing_an_idle_close_resumes_the_session(world: World) -> None:
         path = socket_path(world.store.root, thread_id, world.env)
         async with asyncio.TaskGroup() as group, serve(path, ending):
             sent = group.create_task(
-                asyncio.to_thread(orchestrator.dg, "send", task_id, input="again")
+                asyncio.to_thread(orchestrator.dg, "queue", task_id, input="again")
             )
             await asyncio.wait_for(done.wait(), 10)
         assert sent.result().json["outcome"] == "started"
@@ -67,7 +67,7 @@ def test_queued_sends_keep_separate_results(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate("@gate\n@say first")
     world.started(first)
-    queued = orchestrator.dg("send", first, input="@say second")
+    queued = orchestrator.dg("queue", first, input="@say second")
     second = queued.json["task_id"]
     assert second != first
     assert world.task(second).status == "starting"
@@ -89,7 +89,7 @@ def test_send_after_close_acknowledgement_survives(
     async def close(*args: object) -> object:
         nonlocal second
         reply = await call(*args)
-        second = owner.dg("send", first, input="@gate").json["task_id"]
+        second = owner.dg("queue", first, input="@gate").json["task_id"]
         world.until(lambda: world.task(second).status == "running")
         return reply
 

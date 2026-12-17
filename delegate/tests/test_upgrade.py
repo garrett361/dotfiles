@@ -52,7 +52,7 @@ def test_the_sidecar_names_the_only_supervisor_whose_build_it_records(world: Wor
     sidecar = world.store.thread_dir(settled.thread_id) / "build.json"
     sidecar.unlink()
     assert world.store.build_of(settled.thread_id, supervisor) is None
-    sent = owner.dg("send", task_id, input="again")
+    sent = owner.dg("queue", task_id, input="again")
     followup = world.settled(sent.json["task_id"])
     assert (followup.supervisor, followup.result) == (supervisor, "turns=2")
     sidecar.write_text("not json")
@@ -272,7 +272,7 @@ def test_owner_change_before_lock_acquisition(
 
     from delegate import tasks
     from delegate.store import proc_ref
-    from delegate.supervisor import Shell, shell_up
+    from delegate.supervisor import Supervisor, shell_up
 
     store, deps, task = in_process(world, "one", lambda: 1.0)
     thread = store.thread(task.thread_id)
@@ -323,10 +323,10 @@ def test_owner_change_before_lock_acquisition(
             assert asyncio.run(tasks.close_thread(store, task.id)) == store.task(task.id)
     else:
 
-        async def run(shell: Shell, state: object) -> object:
+        async def run(shell: Supervisor, state: object) -> object:
             assert shell.thread == new
             return state
 
-        monkeypatch.setattr(Shell, "run", run)
+        monkeypatch.setattr(Supervisor, "run", run)
 
         asyncio.run(shell_up(thread.id, deps, lambda: None))

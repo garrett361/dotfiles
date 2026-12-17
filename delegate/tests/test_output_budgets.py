@@ -261,7 +261,7 @@ def test_captured_cli_budgets_and_spill(world: World) -> None:
         assert (row["surface"], row["command"], row["chars"]) == ("cli", args[0], size)
 
     big_payload = "z" * 10_000
-    launched = owner.dg("delegate", "fake", "--title", "big", input=f"@say {big_payload}")
+    launched = owner.dg("start", "fake", "--title", "big", input=f"@say {big_payload}")
     assert launched.code == 0
     task_id = launched.json["task_id"]
     world.settled(task_id)
@@ -328,7 +328,7 @@ def test_launch_and_wait_budgets(world: World, workers: int, budget: int) -> Non
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     group = ("--group", "batch")
     launch = owner.dg(
-        "delegate",
+        "start",
         *(["fake"] * workers),
         *group,
         "--title",
@@ -343,12 +343,11 @@ def test_launch_and_wait_budgets(world: World, workers: int, budget: int) -> Non
         assert est_tokens(launch.stdout) <= 50
         args = ids
     else:
-        ids.append(owner.delegate("@say reduced", *group, "--after", ",".join(ids)))
         args = [*group, "--all"]
     waited = owner.dg("wait", *args, json_output=False)
     assert waited.code == 0 and est_tokens(waited.stdout) <= budget
     assert all(task in waited.stdout for task in ids)
-    assert ("done" if workers == 1 else "reduced") in waited.stdout
+    assert "done" in waited.stdout
     briefs = [r for r in read_output(world.store.root / "metrics") if r["kind"] == "brief"]
     assert sorted(row["task_id"] for row in briefs) == sorted(ids)
     assert owner.dg("usage").json["dg_output"]["briefs"]["count"] == len(ids)
@@ -469,11 +468,11 @@ def test_early_return_metrics_use_configured_dir_and_session(
 
     with pytest.raises(SystemExit):
         main(["--help"])
-    assert main(["delegate", "--unknown"]) == 2
+    assert main(["start", "--unknown"]) == 2
     assert main(["config", "check"]) == 0
 
     rows = list(read_output(metrics_root))
-    assert [row["command"] for row in rows] == ["help", "delegate", "config"]
+    assert [row["command"] for row in rows] == ["help", "start", "config"]
     assert all(row["session"] == "sess-early" for row in rows)
     assert not (fresh_state / "tasks").exists()
     assert not (fresh_state / "threads").exists()

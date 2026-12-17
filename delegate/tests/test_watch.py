@@ -438,7 +438,7 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     first_view = owner.dg("watch", first, json_output=False).stdout
     [steer_line] = [line for line in first_view.splitlines() if " steer " in line]
     assert re.fullmatch(r"\d\d:\d\d:\d\d steer also check shutdown", steer_line)
-    second = owner.dg("send", first, input="@say second").json["task_id"]
+    second = owner.dg("queue", first, input="@say second").json["task_id"]
     world.settled(second)
     [follow] = [
         event

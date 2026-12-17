@@ -78,4 +78,4 @@ def test_every_documented_command_parses(path: Path) -> None:
 
 def test_the_skill_documents_the_commands_an_orchestrator_needs() -> None:
     used = {argv[0] for argv in invocations(GUIDE)}
-    assert {"capabilities", "models", "delegate", "send", "answer", "status"} <= used
+    assert {"capabilities", "models", "start", "queue", "answer", "status"} <= used

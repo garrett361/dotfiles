@@ -49,7 +49,6 @@ from delegate.machine import (
     Close,
     CloseCmd,
     Deadline,
-    DependenciesReady,
     Effect,
     EffectFailed,
     IdleTick,
@@ -71,6 +70,7 @@ from delegate.machine import (
     SendCmd,
     Sent,
     SessionOpened,
+    StartTask,
     Steer,
     ThreadState,
     WaitCmd,
@@ -143,7 +143,7 @@ class Live:
 
 
 class Undelivered(Exception):
-    """A notification found no attached waiter, or a reducer consumes the result."""
+    """A notification found no attached waiter."""
 
 
 def response(answer: Sent | Task | Refusal) -> Response:
@@ -203,7 +203,7 @@ def check_output(schema: Mapping[str, object], text: str | None) -> tuple[dict |
     return value, ""
 
 
-class Shell:
+class Supervisor:
     """The supervisor's I/O: it feeds inputs to step() and carries out the effects."""
 
     def __init__(
@@ -229,7 +229,6 @@ class Shell:
         self.finished_turns = 0
         self.plan_state = ()
         self.live: Live | None = None
-        self.dependencies: asyncio.Task[None] | None = None
         self.task_id: TaskId = TaskId("")
         self.scratch_task_id: TaskId | None = None
         self.group_scratch = False
@@ -343,8 +342,6 @@ class Shell:
                 self.store.save_plan(self.thread.target.harness, self.plan_state, self.deps.clock())
             if isinstance(item, IdleTick) and self.own_process:
                 self.reap_orphans()
-            if isinstance(item, IdleTick) and state.task.status == "starting" and state.task.after:
-                continue
             if isinstance(item, OwnerGone) and is_running(self.thread.owner.proc):
                 continue
             if isinstance(item, (WaitCmd, WatchCmd)) and item.task_id != state.task.id:
@@ -383,9 +380,6 @@ class Shell:
                 item = replace(item, new_task_id=self.store.unused_task_id())
             previous = state
             state, effects = step(state, item, self.caps())
-            if self.dependencies is not None and state.phase != "dependencies":
-                self.dependencies.cancel()
-                self.dependencies = None
             self.note(
                 "step",
                 input=type(item).__name__,
@@ -545,7 +539,7 @@ class Shell:
         except Exception as error:
             self.failure(error)
             if send.receipt and send.delivery == "steer":
-                reply = response(Refusal(kind="send_unknown", fields={"task_id": send.task_id}))
+                reply = response(Refusal(kind="queue_unknown", fields={"task_id": send.task_id}))
         self.answer(send.call, reply)
 
     async def open(self, task_id: TaskId) -> None:
@@ -691,17 +685,7 @@ class Shell:
             raise FileExistsError(task.id)
         self.measure_settled(task)
 
-    def consumed_by_reducer(self, task: Task) -> bool:
-        return any(
-            candidate.status not in ("failed", "cancelled")
-            and owner_key(self.store.thread(candidate.thread_id).owner)
-            == owner_key(self.thread.owner)
-            for candidate in self.store.reducers(task.id)
-        )
-
     async def push(self, task: Task) -> None:
-        if task.status in TERMINAL and self.consumed_by_reducer(task):
-            raise Undelivered(task.id)
         owner = self.thread.owner
         harness = self.deps.harnesses.get(owner.harness or "")
         if harness is None:
@@ -738,7 +722,6 @@ class Shell:
                 candidate
                 for candidate in self.store.tasks().tasks
                 if candidate.status in TERMINAL
-                and not self.consumed_by_reducer(candidate)
                 and candidate.delivery in ("pending", "pushed")
                 and owner_key(self.store.thread(candidate.thread_id).owner) == owner_key(owner)
                 and not (self.store.task_dir(candidate.id) / "push-receipt").exists()
@@ -879,23 +862,6 @@ class Shell:
         for future in self.calls.values():
             future.cancel()
 
-    async def dependency(self, task_id: TaskId) -> Task:
-        while True:
-            task = self.store.task(task_id)
-            if task.status in TERMINAL:
-                return task
-            try:
-                reply = await call(
-                    socket_path(self.store.root, task.thread_id, self.deps.environ),
-                    WatchRequest(task_id=task_id),
-                )
-                if reply.task is not None and reply.task.status in TERMINAL:
-                    return reply.task
-            except Unreachable:
-                if provably_dead(task.supervisor):
-                    return self.store.mark_lost(task.id, lost)
-                await asyncio.sleep(0.05)
-
     async def consume(self, task: Task) -> None:
         async with asyncio.timeout(EFFECT_TIMEOUT_S):
             while self.store.task(task.id).delivery == "pending":
@@ -919,43 +885,6 @@ class Shell:
                         self.store.save(replace(found, delivery="read"))
                         return
                 await asyncio.sleep(0.05)
-
-    async def begin(self, task: Task) -> None:
-        inputs = await asyncio.gather(*(self.dependency(task_id) for task_id in task.after))
-        if inputs:
-            folder = self.store.scratch(task.id) / "inputs"
-            folder.mkdir(mode=0o700, exist_ok=True)
-            manifest = []
-            for source in inputs:
-                write_atomic(folder / f"{source.id}.md", source.result or "")
-                manifest.append(
-                    {
-                        "task": source.id,
-                        "target": self.store.thread(source.thread_id).target.name,
-                        "title": source.title,
-                        "status": source.status,
-                        "failure": source.failure,
-                    }
-                )
-            write_atomic(folder / "manifest.json", json.dumps(manifest))
-            await asyncio.gather(*(self.consume(source) for source in inputs))
-        text = self.store.prompt(task.id)
-        if inputs:
-            text += "\n\n" + render(
-                PromptKey.REDUCER_INPUTS,
-                audience_harness=self.thread.target.harness,
-                prompts_dir=self.deps.config.prompts_dir,
-                folder=str(folder),
-            )
-        await self.inputs.put(
-            DependenciesReady(
-                task_id=task.id,
-                text=text,
-                unsuccessful_inputs=tuple(
-                    source.id for source in inputs if source.status != "completed"
-                ),
-            )
-        )
 
     async def tick(self) -> None:
         limits = self.thread.limits
@@ -1054,39 +983,35 @@ async def shell_up(
     log_path = store.thread_dir(thread_id) / LOG_FILE
     log_path.touch(mode=0o600)
     with log_path.open("a") as log:
-        shell: Shell | None = None
+        supervisor: Supervisor | None = None
         detail = None
         try:
             async with asyncio.TaskGroup() as group:
-                shell = Shell(thread, deps, group, log, own_process=own_process)
-                shell.follow(state.task.id)
+                supervisor = Supervisor(thread, deps, group, log, own_process=own_process)
+                supervisor.follow(state.task.id)
                 path = socket_path(store.root, thread_id, deps.environ)
-                async with serve(path, shell.handle):
+                async with serve(path, supervisor.handle):
                     background = (
-                        group.create_task(shell.watch_owner()),
-                        group.create_task(shell.tick()),
+                        group.create_task(supervisor.watch_owner()),
+                        group.create_task(supervisor.tick()),
                     )
-                    shell.note("ready", pid=os.getpid(), task=state.task.id)
+                    supervisor.note("ready", pid=os.getpid(), task=state.task.id)
                     ready()
                     if state.task.status == "starting":
-                        if state.task.after:
-                            shell.dependencies = group.create_task(shell.begin(state.task))
-                            background = (*background, shell.dependencies)
-                        else:
-                            shell.backlog.append(
-                                DependenciesReady(
-                                    task_id=state.task.id,
-                                    text=store.prompt(state.task.id),
-                                )
+                        supervisor.backlog.append(
+                            StartTask(
+                                task_id=state.task.id,
+                                text=store.prompt(state.task.id),
                             )
-                    state = await shell.run(state)
-                    await shell.close()
+                        )
+                    state = await supervisor.run(state)
+                    await supervisor.close()
                     for task in background:
                         task.cancel()
-                state = await shell.drain(state)
+                state = await supervisor.drain(state)
         except BaseException as error:
-            if shell is not None:
-                shell.failure(error)
+            if supervisor is not None:
+                supervisor.failure(error)
             while isinstance(error, BaseExceptionGroup):
                 error = error.exceptions[0]
             detail = type(error).__name__
@@ -1097,19 +1022,19 @@ async def shell_up(
                     break
             raise
         finally:
-            if shell is not None:
+            if supervisor is not None:
                 with contextlib.suppress(Exception):
-                    await shell.close()
-                shell.hang_up()
+                    await supervisor.close()
+                supervisor.hang_up()
             final = store.task(state.task.id)
             if final.thread_id != thread_id:
                 final = state.task
             elif final.status not in TERMINAL:
                 final = replace(lost(final), failure_detail=detail)
                 store.save(final)
-            if shell is not None:
-                shell.measure_settled(final, closing=True)
-                shell.note("exit", status=final.status)
+            if supervisor is not None:
+                supervisor.measure_settled(final, closing=True)
+                supervisor.note("exit", status=final.status)
     return final
 
 

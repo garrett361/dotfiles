@@ -212,16 +212,6 @@ def test_result_wall_uses_now_for_a_lost_task(monkeypatch: pytest.MonkeyPatch) -
     assert "wall=60.0s" in text
 
 
-def test_a_reducer_delivery_names_the_inputs_that_failed() -> None:
-    task = replace(finished("d215", "percentile result"), unsuccessful_inputs=("c6b4", "9e01"))
-    text = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
-    assert "[completed (ran with unsuccessful inputs: c6b4, 9e01)]" in text
-    plain = render_results(
-        [finished("d216", "ok")], budget_bytes=1000, audience_harness=None, prompts_dir=None
-    )
-    assert "[completed]" in plain
-
-
 def test_status_never_points_at_itself_for_a_task_with_no_result() -> None:
     task = replace(finished("9cf6", None), status="failed", failure="protocol")
     text = render_results(

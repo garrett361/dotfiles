@@ -435,25 +435,6 @@ class Store:
             if record.result is not None:
                 write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
         write_atomic(path, data.decode())
-        if isinstance(record, Task):
-            for dependency in record.after:
-                folder = self.task_dir(dependency) / "reducers"
-                with contextlib.suppress(FileNotFoundError):
-                    folder.mkdir(mode=0o700, exist_ok=True)
-                    receipt = folder / record.id
-                    if not receipt.exists():
-                        write_atomic(receipt, record.id)
-
-    def reducers(self, task_id: TaskId) -> tuple[Task, ...]:
-        found = []
-        for receipt in (self.task_dir(task_id) / "reducers").glob("*"):
-            try:
-                candidate = self.task(TaskId(receipt.name))
-            except NotFound:
-                continue
-            if task_id in candidate.after:
-                found.append(candidate)
-        return tuple(found)
 
     def thread(self, thread_id: ThreadId) -> Thread:
         path = self.thread_dir(thread_id) / "thread.json"

@@ -91,12 +91,12 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     opaque_id = orchestrator.delegate("@effort", "--effort", "custom-tier", target="opaque")
     assert world.settled(opaque_id).result == '"custom-tier"'
 
-    refused = orchestrator.dg("delegate", "smart", "--effort", "turbo", input="@effort")
+    refused = orchestrator.dg("start", "smart", "--effort", "turbo", input="@effort")
     assert refused.code != 0
     assert refused.json["error"]["kind"] == "effort_unsupported"
     assert "low, medium, high" in refused.json["error"]["message"]
 
-    refused_empty = orchestrator.dg("delegate", "noeffort", "--effort", "low", input="@effort")
+    refused_empty = orchestrator.dg("start", "noeffort", "--effort", "low", input="@effort")
     assert refused_empty.code != 0
     assert refused_empty.json["error"]["kind"] == "effort_unsupported"
 

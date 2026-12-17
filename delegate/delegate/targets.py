@@ -41,7 +41,6 @@ from delegate.types import (
     RequestId,
     RuntimeMode,
     SteeringAvailability,
-    TaskId,
 )
 
 SHELL_MARGIN_S = 10
@@ -65,7 +64,6 @@ class DelegateRequest:
     output_schema: Mapping[str, object] | None = None
     request_id: RequestId | None = None
     group: str | None = None
-    after: tuple[TaskId, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

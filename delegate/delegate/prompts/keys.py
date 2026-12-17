@@ -51,14 +51,11 @@ class PromptKey(StrEnum):
     ERROR = "error"
     NEXT_CONFIG_HELP = "next_config_help"
     NEXT_CONFIG_CHECK = "next_config_check"
-    UNSUCCESSFUL_INPUTS = "unsuccessful_inputs"
-    WAITING_INPUTS = "waiting_inputs"
-    REDUCER_INPUTS = "reducer_inputs"
     NEXT_WAIT = "next_wait"
     NEXT_WAIT_TIMEOUT = "next_wait_timeout"
     NEXT_STATUS = "next_status"
-    NEXT_DELEGATE = "next_delegate"
-    NEXT_SEND = "next_send"
+    NEXT_START = "next_start"
+    NEXT_QUEUE = "next_queue"
     OUTPUT_INVALID = "output_invalid"
     LS_TOTALS = "ls_totals"
     USAGE_ROW = "usage_row"
@@ -82,12 +79,12 @@ class PromptKey(StrEnum):
 Command = Literal[
     "capabilities",
     "models",
-    "delegate",
+    "start",
     "status",
     "messages",
     "watch",
     "wait",
-    "send",
+    "queue",
     "steer",
     "route",
     "answer",
@@ -171,14 +168,11 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.NEXT_CONFIG_HELP: frozenset(),
     PromptKey.NEXT_CONFIG_CHECK: frozenset(),
-    PromptKey.UNSUCCESSFUL_INPUTS: frozenset({"tasks"}),
-    PromptKey.WAITING_INPUTS: frozenset({"tasks"}),
-    PromptKey.REDUCER_INPUTS: frozenset({"folder"}),
     PromptKey.NEXT_WAIT: frozenset({"task_ids"}),
     PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
     PromptKey.NEXT_STATUS: frozenset({"task_id"}),
-    PromptKey.NEXT_DELEGATE: frozenset(),
-    PromptKey.NEXT_SEND: frozenset({"task_id"}),
+    PromptKey.NEXT_START: frozenset(),
+    PromptKey.NEXT_QUEUE: frozenset({"task_id"}),
     PromptKey.OUTPUT_INVALID: frozenset({"task_id", "output", "problem"}),
     PromptKey.LS_TOTALS: frozenset({"tokens", "unsettled", "activity"}),
     PromptKey.USAGE_ROW: USAGE_FIELDS,

@@ -148,21 +148,21 @@ def test_metrics_version_probe_is_deferred_until_row_write(
     import asyncio
     import io
 
-    from delegate.supervisor import Shell
+    from delegate.supervisor import Supervisor
 
     store, deps, task = in_process(world, "@say done", lambda: 1.0)
     writing = False
 
-    def version(self: Shell) -> str:
+    def version(self: Supervisor) -> str:
         assert writing, "version probe blocked readiness"
         return "recorded-version"
 
-    monkeypatch.setattr(Shell, "harness_version", version)
+    monkeypatch.setattr(Supervisor, "harness_version", version)
 
     async def scenario() -> None:
         nonlocal writing
         async with asyncio.TaskGroup() as group:
-            shell = Shell(store.thread(task.thread_id), deps, group, io.StringIO())
+            shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
             writing = True
             shell.metrics.settled(replace(task, status="completed"), 2)
             row = json.loads(next((shell.metrics.root / "tasks").glob("*.jsonl")).read_text())

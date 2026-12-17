@@ -131,7 +131,7 @@ def supervised(build: Build) -> bool:
 
 
 def starts_new_task(error: dict) -> bool:
-    return "delegate" in str(error["next"]).lower()
+    return "start" in str(error["next"]).lower()
 
 
 @pytest.mark.slow
@@ -139,14 +139,14 @@ def test_idle_resumable_thread_upgrades_under_a_new_protocol(world: World) -> No
     builds = Builds(world.root / "builds")
     old = builds.copy("old-protocol", protocol=CONTROL_VERSION + 1)
     owner = world.orchestrator()
-    first = run(owner, old, builds.work, "delegate", "fake", "--title", "idle", input="@say first")
+    first = run(owner, old, builds.work, "start", "fake", "--title", "idle", input="@say first")
     assert first.code == 0, first
     task_id = first.json["task_id"]
     assert world.settled(task_id).result == "first"
     previous = supervisor(world, task_id)
     assert supervised(old)
 
-    sent = run(owner, PROJECT, builds.work, "send", task_id, input="@say second")
+    sent = run(owner, PROJECT, builds.work, "queue", task_id, input="@say second")
 
     assert sent.code == 0, sent
     follow_up = sent.json["task_id"]
@@ -165,14 +165,14 @@ def test_idle_thread_that_cannot_resume_is_refused_with_a_new_task(world: World)
     old = builds.copy("old-protocol", protocol=CONTROL_VERSION + 1)
     current = builds.copy("current-no-resume", can_resume=False)
     owner = world.orchestrator()
-    first = run(owner, old, builds.work, "delegate", "fake", "--title", "idle", input="@say first")
+    first = run(owner, old, builds.work, "start", "fake", "--title", "idle", input="@say first")
     assert first.code == 0, first
     task_id = first.json["task_id"]
     assert world.settled(task_id).result == "first"
     previous = supervisor(world, task_id)
     count = len(world.store.tasks().tasks)
 
-    refused = run(owner, current, builds.work, "send", task_id, input="@say second")
+    refused = run(owner, current, builds.work, "queue", task_id, input="@say second")
 
     error = refusal(refused)
     message = str(error["message"]).lower()
@@ -202,7 +202,7 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
     builds = Builds(world.root / "builds")
     old = builds.copy("old-protocol", protocol=CONTROL_VERSION + 1)
     owner = world.orchestrator()
-    first = run(owner, old, builds.work, "delegate", "fake", "--title", action, input=brief)
+    first = run(owner, old, builds.work, "start", "fake", "--title", action, input=brief)
     assert first.code == 0, first
     task_id = first.json["task_id"]
     world.started(task_id)
@@ -230,7 +230,7 @@ def test_cancel_and_close_refuse_a_busy_mismatched_supervisor(world: World, acti
     builds = Builds(world.root / "builds")
     old = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator()
-    first = run(owner, old, builds.work, "delegate", "fake", "--title", action, input="@gate")
+    first = run(owner, old, builds.work, "start", "fake", "--title", action, input="@gate")
     assert first.code == 0, first
     task_id = first.json["task_id"]
     world.started(task_id)
@@ -251,14 +251,14 @@ def test_idle_thread_upgrades_when_only_the_build_differs(world: World) -> None:
     builds = Builds(world.root / "builds")
     old = builds.copy("old-build")
     owner = world.orchestrator()
-    first = run(owner, old, builds.work, "delegate", "fake", "--title", "idle", input="@say first")
+    first = run(owner, old, builds.work, "start", "fake", "--title", "idle", input="@say first")
     assert first.code == 0, first
     task_id = first.json["task_id"]
     assert world.settled(task_id).result == "first"
     previous = supervisor(world, task_id)
     assert supervised(old)
 
-    sent = run(owner, PROJECT, builds.work, "send", task_id, input="@say second")
+    sent = run(owner, PROJECT, builds.work, "queue", task_id, input="@say second")
 
     assert sent.code == 0, sent
     follow_up = sent.json["task_id"]
@@ -277,7 +277,7 @@ def test_running_thread_stays_on_the_old_build_when_only_it_differs(world: World
         owner,
         old,
         builds.work,
-        "delegate",
+        "start",
         "fake",
         "--title",
         "run",

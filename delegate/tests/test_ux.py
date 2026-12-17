@@ -28,7 +28,7 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
     text = orchestrator.dg("messages", task_id, selection, json_output=False)
     for message in expected:
         assert message in text.stdout
-    follow = orchestrator.dg("send", task_id, input="@say fourth").json["task_id"]
+    follow = orchestrator.dg("queue", task_id, input="@say fourth").json["task_id"]
     world.settled(follow)
     assert orchestrator.dg("messages", follow, ":").json["messages"] == [
         "fourth",
@@ -102,17 +102,17 @@ def test_send_adopts_only_after_owner_exits(world: World, close: bool) -> None:
     world.settled(task_id)
     if close:
         assert first.dg("close", task_id).code == 0
-    refused = second.dg("send", task_id, input="@say stolen")
+    refused = second.dg("queue", task_id, input="@say stolen")
     assert refused.json["error"]["kind"] == "owner_alive"
     first.kill()
     assert world.all_gone()
     listing = second.dg("ls", "--all", "--verbose").json["tasks"]
     assert next(task for task in listing if task["task_id"] == task_id)["owner_gone"]
     before = world.store.thread(world.task(task_id).thread_id)
-    refused = second.dg("send", task_id, input="continue")
-    assert refused.json["error"]["next"] == f"dg send {task_id} --adopt"
+    refused = second.dg("queue", task_id, input="continue")
+    assert refused.json["error"]["next"] == f"dg queue {task_id} --adopt"
     assert world.store.thread(before.id) == before and world.all_gone()
-    sent = second.dg("send", task_id, "--adopt", input="continue")
+    sent = second.dg("queue", task_id, "--adopt", input="continue")
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "turns=2"
     assert world.store.thread(world.task(task_id).thread_id).owner.proc.pid == second.proc.pid
@@ -139,7 +139,7 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
     refused = second.dg("steer", task_id, input="also check")
     assert refused.json["error"]["kind"] == "no_running_turn"
     assert store.thread(thread.id).owner.proc.pid == dead.pid
-    sent = second.dg("send", task_id, "--adopt", input="@say also check")
+    sent = second.dg("queue", task_id, "--adopt", input="@say also check")
     assert sent.code == 0, sent
     assert (sent.json["outcome"], sent.json["task_id"] != task_id) == ("queued", True)
 
@@ -161,7 +161,7 @@ def test_live_adoption_reopens_with_narrower_modes(world: World) -> None:
     world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
     before = world.store.procs(thread.id)
     owner = world.orchestrator("--plan", "--mode", "approval-required")
-    sent = owner.dg("send", task, "--adopt", input="@say new")
+    sent = owner.dg("queue", task, "--adopt", input="@say new")
     assert world.settled(sent.json["task_id"]).result == "new"
     adopted = world.store.thread(thread.id)
     assert (adopted.runtime_mode, adopted.interaction_mode) == ("approval-required", "plan")
@@ -174,7 +174,7 @@ def test_send_reads_a_brief_file(world: World) -> None:
     world.settled(task_id)
     brief = world.root / "follow.md"
     brief.write_text("@say from file")
-    sent = orchestrator.dg("send", task_id, "--brief-file", str(brief))
+    sent = orchestrator.dg("queue", task_id, "--brief-file", str(brief))
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "from file"
 
@@ -272,7 +272,7 @@ def test_send_replays_once(world: World, delivery: str) -> None:
     args = (
         ("steer", task_id, "--request-id", "retry")
         if delivery == "steer"
-        else ("send", task_id, "--request-id", "retry")
+        else ("queue", task_id, "--request-id", "retry")
     )
     calls = {owner.background(*args, input="again") for _ in range(2)}
     world.until(lambda: sum(row.get("background") in calls for row in owner.inbox()) == 2)
@@ -298,7 +298,7 @@ def test_queued_wait_attaches_once(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    queued = owner.dg("send", first, input="@say second").json["task_id"]
+    queued = owner.dg("queue", first, input="@say second").json["task_id"]
     waiting = owner.background("wait", queued, "--timeout", "0.6")
     world.until(lambda: any(row.get("background") == waiting for row in owner.inbox()))
     assert world.thread_file(first, "supervisor.log").count("input=WaitCmd") <= 1
@@ -330,7 +330,7 @@ def test_cancel_queued_leaves_predecessor_running(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    queued = owner.dg("send", first, input="@say second").json["task_id"]
+    queued = owner.dg("queue", first, input="@say second").json["task_id"]
     assert owner.dg("cancel", queued).code == 0
     assert owner.dg("cancel", queued).code == 0
     assert world.task(queued).status == "cancelled"
@@ -391,7 +391,7 @@ def test_close_with_a_queue_resumes_without_replaying_it(world: World, case: str
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    queued = owner.dg("send", first, input="@say second").json["task_id"]
+    queued = owner.dg("queue", first, input="@say second").json["task_id"]
     task = world.task(first)
     if case == "cancelled":
         assert owner.dg("cancel", queued).code == 0
@@ -407,7 +407,7 @@ def test_close_with_a_queue_resumes_without_replaying_it(world: World, case: str
         assert world.task(first).status == world.task(queued).status == "cancelled"
     assert world.all_gone()
     assert owner.dg("close", queued).code == 0
-    result = owner.dg("send", queued, input="again")
+    result = owner.dg("queue", queued, input="again")
     assert world.settled(result.json["task_id"]).result == "turns=2"
 
 
@@ -424,20 +424,20 @@ def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    args = ("send", first, "--request-id", "retry")
+    args = ("queue", first, "--request-id", "retry")
     owner.background(*args, input="@say queued")
     world.until(lambda: '"type": "Send"' in world.thread_file(first, "events.jsonl"))
     task = world.store.latest(world.task(first).thread_id)
     queued = task.id
     assert world.store.prompt(task.id).endswith("@say queued")
-    last = owner.dg("send", first, input="@say skipped").json["task_id"]
+    last = owner.dg("queue", first, input="@say skipped").json["task_id"]
     assert owner.dg("cancel", last).code == 0
     os.kill(task.supervisor.pid, signal.SIGKILL)
     world.until(lambda: not is_running(task.supervisor))
     if manual:
         assert start_supervisor(task.thread_id, environ=world.env)
         assert world.settled(queued).supervisor == world.task(last).supervisor
-    sent = owner.dg("send", last if manual else first, input="@say later")
+    sent = owner.dg("queue", last if manual else first, input="@say later")
     recovered = world.settled(queued)
     assert recovered.result == "queued"
     assert world.settled(sent.json["task_id"]).supervisor == recovered.supervisor
@@ -449,7 +449,7 @@ def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -
     dead = replace(thread.owner.proc, pid=99999999)
     world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
     adopter = world.orchestrator()
-    adopted = adopter.dg("send", last, "--adopt", input="@say adopted")
+    adopted = adopter.dg("queue", last, "--adopt", input="@say adopted")
     assert world.settled(adopted.json["task_id"]).supervisor == recovered.supervisor
     assert adopter.dg("close", last).json["task"]["status"] == "cancelled"
     assert world.all_gone()
@@ -622,7 +622,7 @@ def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
     from dataclasses import replace
 
     from delegate.machine import IdleTick, initial_state
-    from delegate.supervisor import Shell
+    from delegate.supervisor import Supervisor
     from delegate.types import Message, TurnStarted
 
     store, deps, first = in_process(world, "@say first", lambda: 1.0)
@@ -633,7 +633,7 @@ def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            shell = Shell(thread, deps, group, io.StringIO())
+            shell = Supervisor(thread, deps, group, io.StringIO())
             shell.backlog.extend(
                 (Message(turn_id="old", text="late"), IdleTick(now=1 + thread.limits.idle_close_s))
             )
@@ -688,7 +688,7 @@ def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> No
     assert adopted.max_depth == parent.max_depth
     assert adopted.runtime_mode == "approval-required"
     assert adopted.interaction_mode == "plan"
-    sent = second.dg("send", old, input="again")
+    sent = second.dg("queue", old, input="again")
     assert world.settled(sent.json["task_id"]).result == "turns=2"
 
 
@@ -751,7 +751,7 @@ def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
     first.kill()
     assert world.all_gone()
     second = world.orchestrator()
-    calls = {second.background("send", task_id, "--adopt", input="@gate") for task_id in old}
+    calls = {second.background("queue", task_id, "--adopt", input="@gate") for task_id in old}
     world.until(lambda: sum(row.get("background") in calls for row in second.inbox()) == 2)
     results = [
         json.loads(row["stdout"]) for row in second.inbox() if row.get("background") in calls
@@ -778,7 +778,7 @@ def test_a_missing_group_and_an_unstructured_group_say_what_is_wrong(world: Worl
     error = missing.json["error"]
     assert (missing.code, error["kind"]) == (2, "group_unknown")
     assert "notes" in error["message"] and error["next"] == "dg ls"
-    task = owner.dg("delegate", "fake", "--group", "notes", input="@say done").json["task_id"]
+    task = owner.dg("start", "fake", "--group", "notes", input="@say done").json["task_id"]
     world.settled(task)
     bare = owner.dg("group", "notes", "--fields", "verdict,findings")
     error = bare.json["error"]
