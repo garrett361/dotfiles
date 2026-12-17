@@ -1,6 +1,6 @@
 """Turns an ACP recording (DG_RECORD_DIR) into a replay fixture in T3's form, scrubbed.
 
-Run as `python tests/acp_fixtures.py RAW OUT --provider NAME --scenario NAME [--agent-id ID]`.
+Run as `python tests/acp_fixtures.py RAW OUT --provider NAME --scenario NAME`.
 Uuids become id-N, the working folder <workspace>, the home folder ~, every match of
 DG_PRIVATE_PATTERNS <private>; thought chunks, command lists and info updates are dropped.
 """
@@ -64,7 +64,7 @@ def dropped(message: dict) -> bool:
     return message["params"]["update"].get("sessionUpdate") in DROPPED
 
 
-def convert(records: list[dict], provider: str, scenario: str, agent_id: str | None) -> list[dict]:
+def convert(records: list[dict], provider: str, scenario: str) -> list[dict]:
     messages = [(r["dir"], r["msg"]) for r in records if "msg" in r]
     cwd = next(m["params"]["cwd"] for _, m in messages if m.get("params", {}).get("cwd"))
     scrub = Scrubber(cwd, private_patterns())
@@ -86,16 +86,12 @@ def convert(records: list[dict], provider: str, scenario: str, agent_id: str | N
             continue
         kind = "expect_outbound" if direction == "outgoing" else "emit_inbound"
         entries.append({"type": kind, "frame": scrub(frame)})
-    metadata: dict[str, Any] = {}
-    if agent_id is not None:
-        metadata["list"] = [{"id": agent_id, "sessionId": "id-1"}]
     header = {
         "type": "transcript_start",
         "provider": provider,
         "protocol": PROTOCOL,
         "version": version,
         "scenario": scenario,
-        **({"metadata": metadata} if metadata else {}),
     }
     return [header, *entries]
 
@@ -106,10 +102,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("out", type=Path)
     parser.add_argument("--provider", required=True)
     parser.add_argument("--scenario", required=True)
-    parser.add_argument("--agent-id")
     args = parser.parse_args(argv)
     records = [json.loads(line) for line in args.raw.read_text().splitlines() if line.strip()]
-    lines = convert(records, args.provider, args.scenario, args.agent_id)
+    lines = convert(records, args.provider, args.scenario)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("".join(json.dumps(line) + "\n" for line in lines))
     return 0

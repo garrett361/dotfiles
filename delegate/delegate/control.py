@@ -183,13 +183,20 @@ def socket_path(
     return runtime_dir(environ) / f"{digest}-{thread_id}.sock"
 
 
+def private_socket(
+    state_root: Path, thread_id: ThreadId, environ: Mapping[str, str] | None = None
+) -> Path:
+    path = socket_path(state_root, thread_id, environ).absolute()
+    return path.with_name(f"{path.stem}-pa.sock")
+
+
 def socket_limit() -> int:
     return 104 if sys.platform == "darwin" else 108
 
 
 def runtime_refusal(state_root: Path, environ: Mapping[str, str] | None = None) -> Refusal | None:
-    """A refusal when the longest control socket path under the runtime folder cannot bind."""
-    path = socket_path(state_root, LONGEST_THREAD_ID, environ)
+    """A refusal when the longest socket path under the runtime folder cannot bind."""
+    path = private_socket(state_root, LONGEST_THREAD_ID, environ)
     length = len(os.fsencode(path))
     limit = socket_limit()
     if length < limit:

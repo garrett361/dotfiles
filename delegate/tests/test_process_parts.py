@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import World
 
 from delegate.config import Target
 from delegate.control import Response, SendRequest, WaitRequest, call, serve, socket_path
@@ -326,3 +327,73 @@ def test_pidfd_failure_falls_back_to_polling(
         assert not is_running(ref)
     finally:
         child.wait(timeout=5)
+
+
+def test_private_stop_spares_other_daemons_and_kills_detached_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psutil
+
+    from delegate import procs
+    from delegate.harnesses.prime_agent import owns_daemon
+
+    path = tmp_path / "private.sock"
+    daemon = subprocess.Popen(
+        [sys.executable, "-c", LEADER.replace("stdin=", "start_new_session=True, stdin=")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    child = None
+    try:
+        assert daemon.stdout
+        child = psutil.Process(int(daemon.stdout.readline()))
+        argv = ("/bin/prime-agent", "--mode", "daemon", "--daemon-socket", str(path))
+        original = procs.cmdline
+        monkeypatch.setattr(
+            procs, "cmdline", lambda p: argv if p.pid == daemon.pid else original(p)
+        )
+        assert not owns_daemon((*argv, "extra"), path)
+        assert not owns_daemon(("other", *argv[1:]), path)
+        assert procs.stop_private(tmp_path / "other.sock", owns_daemon)
+        assert daemon.poll() is None
+        assert procs.stop_private(path, owns_daemon)
+        assert daemon.wait(timeout=5) == -9
+        assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+    finally:
+        if child and child.is_running():
+            child.kill()
+        daemon.kill()
+        daemon.wait()
+
+
+def test_private_stop_removes_only_a_stale_socket(world: World) -> None:
+    import socket
+
+    from delegate.procs import stop_private
+
+    path = world.runtime / "d.sock"
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        server.listen()
+        assert not stop_private(path, lambda *_: False)
+        assert path.is_socket()
+    assert stop_private(path, lambda *_: False)
+    assert not path.exists()
+
+
+def test_private_daemon_exiting_during_freeze_is_already_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    import psutil
+
+    from delegate import procs
+
+    daemon = Mock()
+    daemon.status.return_value = psutil.STATUS_ZOMBIE
+    daemon.cmdline.return_value = []
+    monkeypatch.setattr(procs, "private_daemons", lambda *_: [daemon])
+    assert procs.stop_private(tmp_path / "gone.sock", lambda *_: False)
+    daemon.resume.assert_not_called()

@@ -1,5 +1,4 @@
 import asyncio
-import json
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -118,144 +117,6 @@ def test_recorder_failure_does_not_spawn_a_worker(
     asyncio.run(run())
 
 
-FIXTURE_LISTS = Path(__file__).parent / "fixtures" / "prime-agent"
-
-
-def listed(name: str) -> dict:
-    return json.loads((FIXTURE_LISTS / f"{name}.json").read_text())
-
-
-def released_session(tmp_path: Path, native: str | None) -> acp.AcpSession:
-    session = session_for(tmp_path)
-    session.native_id = NativeSessionId(native) if native is not None else None
-    return session
-
-
-def test_prime_agent_release_stops_only_the_session_it_opened(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from delegate.harnesses import prime_agent
-
-    live = listed("livelist")["sessions"][0]
-    draft = listed("draftlist")["sessions"][0]
-
-    async def run() -> list[list[str]]:
-        session = released_session(tmp_path, live["sessionId"])
-        calls: list[list[str]] = []
-
-        async def command(argv: list[str], env: object) -> tuple[int, str]:
-            calls.append(argv)
-            if argv[1] == "list":
-                return 0, json.dumps({"sessions": [draft, live]})
-            return 0, ""
-
-        monkeypatch.setattr(prime_agent, "run_command", command)
-        await prime_agent.PrimeAgentWorker().release(session)
-        return calls
-
-    calls = asyncio.run(run())
-    assert [argv[2] for argv in calls if argv[1] == "stop"] == [live["id"]]
-
-
-@pytest.mark.parametrize("native", [None, ""])
-def test_prime_agent_release_never_touches_a_session_without_its_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: str | None
-) -> None:
-    from delegate.harnesses import prime_agent
-
-    draft = listed("draftlist")["sessions"][0]
-    folder = tmp_path / "owned"
-    stale = {**draft, "sessionFile": str(folder / "draft.jsonl")}
-
-    async def run() -> None:
-        session = released_session(tmp_path, native)
-        session.spec = replace(
-            session.spec,
-            target=replace(session.spec.target, options={"session_dir": str(folder)}),
-        )
-        calls: list[list[str]] = []
-
-        async def command(argv: list[str], env: object) -> tuple[int, str]:
-            calls.append(argv)
-            return 0, json.dumps({"sessions": [stale]})
-
-        monkeypatch.setattr(prime_agent, "run_command", command)
-        await prime_agent.PrimeAgentWorker().release(session)
-        assert calls == []
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("output", [(1, ""), (0, "not json"), (0, "{}"), (0, '{"sessions": {}}')])
-def test_prime_agent_release_reports_a_failed_or_malformed_lookup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: tuple[int, str]
-) -> None:
-    from delegate.harnesses import prime_agent
-
-    live = listed("livelist")["sessions"][0]
-    calls: list[list[str]] = []
-
-    async def run() -> None:
-        session = released_session(tmp_path, live["sessionId"])
-
-        async def command(argv: list[str], env: object) -> tuple[int, str]:
-            calls.append(argv)
-            return output
-
-        monkeypatch.setattr(prime_agent, "run_command", command)
-        with pytest.raises(HarnessError) as error:
-            await prime_agent.PrimeAgentWorker().release(session)
-        assert error.value.kind == "protocol"
-
-    asyncio.run(run())
-    assert [argv[1] for argv in calls] == ["list"]
-
-
-def test_prime_agent_configure_skips_a_listing_without_a_session_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from delegate.harnesses import prime_agent
-
-    calls: list[list[str]] = []
-
-    async def command(argv: list[str], env: object) -> tuple[int, str]:
-        calls.append(argv)
-        return 0, "{}"
-
-    monkeypatch.setattr(prime_agent, "run_command", command)
-    session = session_for(tmp_path)
-    session.native_id = NativeSessionId("")
-    session.started = {"configOptions": []}
-    asyncio.run(prime_agent.PrimeAgentWorker().configure(session))
-    assert calls == []
-
-
-def test_prime_agent_release_reports_a_failed_stop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from delegate.harnesses import prime_agent
-
-    live = listed("livelist")["sessions"][0]
-    calls: list[list[str]] = []
-
-    async def run() -> None:
-        session = released_session(tmp_path, live["sessionId"])
-
-        async def command(argv: list[str], env: object) -> tuple[int, str]:
-            calls.append(argv)
-            if argv[1] == "list":
-                return 0, json.dumps({"sessions": [live]})
-            return 1, ""
-
-        monkeypatch.setattr(prime_agent, "run_command", command)
-        with pytest.raises(HarnessError) as error:
-            await prime_agent.PrimeAgentWorker().release(session)
-        assert error.value.kind == "protocol"
-
-    asyncio.run(run())
-    assert [argv[2] for argv in calls if argv[1] == "stop"] == [live["id"]]
-
-
 @pytest.mark.parametrize("state", [True, False])
 def test_prime_agent_open_leaves_the_session_folder_to_the_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: bool
@@ -304,75 +165,15 @@ def test_prime_agent_open_passes_an_explicit_session_folder_through(
     assert not (tmp_path / "pa-sessions").exists()
 
 
-def test_prime_agent_open_keeps_the_start_error_when_release_fails(
+def test_prime_agent_open_timeout_raises_protocol_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    worker = prime_agent_replay(tmp_path, "lostnew")
-
-    async def failing_release(session: acp.AcpSession) -> None:
-        raise HarnessError("protocol")
-
-    monkeypatch.setattr(worker, "release", failing_release)
-    spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
-    with pytest.raises(HarnessError) as error:
-        asyncio.run(replay(tmp_path, worker, spec, "unused"))
-    assert error.value.kind == "crashed"
-
-
-def test_prime_agent_open_keeps_the_model_error_when_the_release_lookup_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from delegate.harnesses import prime_agent
-
-    async def command(argv: list[str], env: object) -> tuple[int, str]:
-        return 1, ""
-
-    monkeypatch.setattr(prime_agent, "run_command", command)
-    spec = spec_for(tmp_path, "prime-agent", "not-offered", RouteEnv())
-    with pytest.raises(HarnessError) as error:
-        asyncio.run(replay(tmp_path, prime_agent_replay(tmp_path, "start"), spec, "unused"))
-    assert error.value.kind == "protocol"
-    assert error.value.detail == "not-offered"
-
-
-def test_prime_agent_open_timeout_touches_no_session_without_an_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from delegate.harnesses import acp as acp_module
-    from delegate.harnesses import prime_agent
-
-    calls: list[list[str]] = []
-
-    async def command(argv: list[str], env: object) -> tuple[int, str]:
-        calls.append(argv)
-        return 0, json.dumps({"sessions": []})
-
-    monkeypatch.setattr(prime_agent, "run_command", command)
-    monkeypatch.setattr(acp_module, "START_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(acp, "START_TIMEOUT_S", 0.2)
     spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
     with pytest.raises(HarnessError) as error:
         asyncio.run(replay(tmp_path, prime_agent_replay(tmp_path, "stalled"), spec, "unused"))
     assert error.value.kind == "protocol"
     assert error.value.detail == ""
-    assert calls == []
-
-
-def test_a_prime_agent_open_failure_names_its_draft_cleanup() -> None:
-    from delegate.harnesses import agy as agy_module
-    from delegate.harnesses.prime_agent import PrimeAgentWorker
-    from delegate.supervisor import open_failure
-
-    error = open_failure(PrimeAgentWorker(), "prime-agent", None, HarnessError("auth", "bad key"))
-    assert isinstance(error, HarnessError)
-    assert error.kind == "auth"
-    assert error.detail.startswith("bad key")
-    assert "draft" in error.detail
-    assert "prime-agent list" in error.detail
-    assert "prime-agent stop ID" in error.detail
-    missing = HarnessError("not_installed")
-    assert open_failure(PrimeAgentWorker(), "prime-agent", None, missing) is missing
-    other = HarnessError("protocol", "session not found")
-    assert open_failure(agy_module.AgyWorker(), "agy", None, other) is other
 
 
 def add_prime_agent_target(world: World, model: str) -> None:
@@ -386,60 +187,69 @@ def add_prime_agent_target(world: World, model: str) -> None:
     )
 
 
-def install_prime_agent_replay(world: World, tmp_path: Path, scenario: str) -> Path:
+def install_prime_agent_replay(world: World, tmp_path: Path, scenario: str) -> None:
     from delegate.harnesses.prime_agent import NAME as PRIME_AGENT
     from tests.test_acp_replay import FIXTURES, REPLAY
 
     folder = tmp_path / "bin"
     folder.mkdir(exist_ok=True)
-    log = tmp_path / f"{scenario}.log"
     shim = folder / PRIME_AGENT
     fixture = FIXTURES / PRIME_AGENT / f"{scenario}.jsonl"
     shim.write_text(
-        "#!/bin/sh\n"
-        f'export DG_REPLAY_LOG="{log}"\n'
+        "#!/bin/bash\n"
+        "if [[ $2 == acp && -n $DG_THREAD_ID ]]; then\n"
+        f'  compgen -e > "{tmp_path}/names"\n'
+        '  [[ $5 == --daemon-socket && $6 == "$PRIME_AGENT_DAEMON_SOCKET" ]] || exit 1\n'
+        "fi\n"
         f'exec "{sys.executable}" "{REPLAY}" "{fixture}" "$@"\n'
     )
     shim.chmod(0o755)
     world.env["PATH"] = f"{folder}:{world.env['PATH']}"
     world.env["DG_FAKE"] = PRIME_AGENT
-    return log
 
 
-def test_a_failed_prime_agent_start_persists_the_draft_note(world: World, tmp_path: Path) -> None:
-    log = install_prime_agent_replay(world, tmp_path, "lostnew")
+def test_private_worker_shell_inherits_only_allowed_names(world: World, tmp_path: Path) -> None:
+    from delegate.env import BASE, OWN
+
+    install_prime_agent_replay(world, tmp_path, "lostnew")
     add_prime_agent_target(world, SCRUBBED_MODEL)
-    orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
-    task_id = orchestrator.delegate("say hi", target="pa")
-    task = world.settled(task_id)
-    assert (task.status, task.failure) == ("failed", "crashed")
-    assert task.result is not None
-    assert "prime-agent list" in task.result
-    assert "prime-agent stop ID" in task.result
-    assert "stop " not in (log.read_text() if log.exists() else "")
-    waited = orchestrator.dg("wait", task_id, json_output=False)
-    assert waited.code == 1
-    assert "[failed]" in waited.stdout
-    assert "prime-agent list" in waited.stdout
-    assert "prime-agent stop ID" in waited.stdout
+    owner = world.orchestrator(env={"EXAMPLE_SECRET": "hidden"})
+    task = world.settled(owner.delegate("say hi", target="pa"))
+    assert task.failure == "crashed"
+    names = set((tmp_path / "names").read_text().splitlines())
+    assert "PRIME_AGENT_DAEMON_SOCKET" in names
+    assert names <= {
+        *BASE,
+        *OWN,
+        "PWD",
+        "SHLVL",
+        "_",
+        "OLDPWD",
+        "PRIME_AGENT_DAEMON_SOCKET",
+        "DG_TARGET",
+        "DG_HARNESS",
+        "DG_MODEL",
+        "DG_THREAD_ID",
+        "DG_TASK_ID",
+        "DG_DEPTH",
+        "DG_MAX_DEPTH",
+        "DG_SCRATCH",
+    }
 
 
-def test_a_prime_agent_start_failing_after_its_session_keeps_the_error_and_stops_it(
+def test_a_prime_agent_start_failing_after_its_session_keeps_the_error(
     world: World, tmp_path: Path
 ) -> None:
-    log = install_prime_agent_replay(world, tmp_path, "start")
+    install_prime_agent_replay(world, tmp_path, "start")
     add_prime_agent_target(world, "not-offered")
     orchestrator = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     task_id = orchestrator.delegate("say hi", target="pa")
     task = world.settled(task_id)
     assert task.failure == "protocol"
-    assert task.result is not None and task.result.startswith("not-offered")
-    assert "prime-agent list" in task.result
-    assert "stop agent-1" in log.read_text()
+    assert task.result == "not-offered"
     waited = orchestrator.dg("wait", task_id, json_output=False)
     assert waited.code == 1
     assert "not-offered" in waited.stdout
-    assert "prime-agent list" in waited.stdout
 
 
 @pytest.mark.parametrize("mode", ["approval-required", "auto-accept-edits", "auto", "full-access"])

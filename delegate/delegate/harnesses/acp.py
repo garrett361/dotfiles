@@ -442,7 +442,6 @@ class AcpSession(Session):
         self.process = process
         self.group = group
         self.native_id: NativeSessionId | None = None
-        self.agent_id = ""
         self.steering: Steering | None = None
         self.pids: tuple[int, ...] = (process.pid,)
         self.conn: Connection | None = None
@@ -1023,9 +1022,6 @@ class AcpWorker(WorkerRole):
     def stop_failure(self, stops: Sequence[str]) -> HarnessFailed | None:
         return None
 
-    async def release(self, session: AcpSession) -> None:
-        return None
-
     @override
     def open(self, spec: SessionSpec) -> AbstractAsyncContextManager[Session]:
         return open_session(self, spec)
@@ -1070,13 +1066,11 @@ async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[S
                 session.handle, process.stdin, process.stdout, observers=observers
             )
             watcher = group.create_task(session.watch())
-            started = False
             try:
                 try:
                     await asyncio.wait_for(session.start(), START_TIMEOUT_S)
                 except TimeoutError as error:
                     raise HarnessError("protocol") from error
-                started = True
                 yield session
             finally:
                 session.closing = True
@@ -1084,18 +1078,10 @@ async def open_session(worker: AcpWorker, spec: SessionSpec) -> AsyncGenerator[S
                     if not future.done():
                         future.set_result(None)
                 try:
-                    try:
-                        await session.connection().close()
-                    finally:
-                        await end(process)
-                        await watcher
+                    await session.connection().close()
                 finally:
-                    try:
-                        await worker.release(session)
-                    except Exception:
-                        if started:
-                            raise
-
+                    await end(process)
+                    await watcher
     finally:
         if process.returncode is None:
             await end(process)

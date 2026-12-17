@@ -1,6 +1,6 @@
 """Plays one ACP replay fixture as the agent: checks what the client sends, emits what it recorded.
 
-Run as `python acp_replay.py FIXTURE [ARGS...]`. ARGS starting with list, stop, skills or
+Run as `python acp_replay.py FIXTURE [ARGS...]`. ARGS starting with skills or
 --version answer as the agent's own command line would; anything else serves ACP on stdio.
 Mismatches are appended to the file named by DG_REPLAY_LOG and end the agent with status 3.
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 WILDCARDS = ("<any>", "<workspace>", "<private>")
-CLI = ("list", "stop", "skills", "--version")
+CLI = ("skills", "--version")
 
 
 def note(line: str) -> None:
@@ -95,12 +95,8 @@ def command_line(header: dict, args: list[str]) -> int:
     metadata = header.get("metadata") or {}
     if args[0] == "--version":
         print(header["version"])
-    elif args[0] == "list":
-        print(json.dumps({"sessions": metadata.get("list", [])}))
     elif args[0] == "skills":
         print(json.dumps({"skills": metadata.get("skills", [])}))
-    elif args[0] == "stop":
-        note(f"stop {args[1]}")
     return 0
 
 
