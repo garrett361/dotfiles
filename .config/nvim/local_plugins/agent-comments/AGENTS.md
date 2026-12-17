@@ -60,7 +60,9 @@ Entries describe the current state, not the order things happened in. That histo
   between picking the lines and writing the text is unbounded; plain line numbers held across it
   would attach the finished comment to whatever has since moved under them. `comments.list` skips
   drafts, so one reaches neither the prompt nor the comment list, while `comments.get` and
-  `comments.snippet` still resolve it. A draft is decorated with the rail alone.
+  `comments.snippet` still resolve it. A draft is decorated with the rail alone. A reload of a file
+  that shrank on disk can leave a range past its last line; decorations are clamped to the last
+  line rather than failing to draw, and the stored range keeps its stale line numbers.
 - There is one kind of comment. Visual `<leader>zc` seeds the editor with the rendered item for the
   selection, and `prompt.format` emits what the buffer holds as typed, except that a write leaving
   the seed unchanged, ignoring surrounding whitespace, cancels the draft like `:q`. Normal-mode

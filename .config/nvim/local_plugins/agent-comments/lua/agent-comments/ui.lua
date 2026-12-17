@@ -169,13 +169,18 @@ function M.decorate(id)
 	if not c then
 		return
 	end
+	-- A reload can leave a comment's range past the end of a file that shrank on disk; the rail
+	-- then sits on the last line rather than failing to draw.
+	local last_line = vim.api.nvim_buf_line_count(c.bufnr)
+	local start_line = math.min(c.start_line, last_line)
+	local end_line = math.min(c.end_line, last_line)
 	local ns = M.ns
 	-- 1. Rail + tint on every line of the block. ▌ (half block) fills the sign
 	--    cell solidly, so the rail reads as one continuous stripe down the block
 	--    instead of a dotted column of glyphs.
 	--    A whole-file comment gets no rail, which would claim it is about line 1.
 	local bars = {}
-	for line = c.start_line, c.whole_file and 0 or c.end_line do
+	for line = start_line, c.whole_file and 0 or end_line do
 		bars[#bars + 1] = vim.api.nvim_buf_set_extmark(c.bufnr, ns, line - 1, 0, {
 			sign_text = "▌",
 			sign_hl_group = "AgentCommentsSign",
@@ -189,7 +194,7 @@ function M.decorate(id)
 	--    say nothing, while the rail is the part that answers "which lines am I commenting on".
 	local callout
 	if c.text then
-		callout = vim.api.nvim_buf_set_extmark(c.bufnr, ns, c.start_line - 1, 0, {
+		callout = vim.api.nvim_buf_set_extmark(c.bufnr, ns, start_line - 1, 0, {
 			virt_lines = M._callout(M.summary(c)),
 			virt_lines_above = true,
 		})

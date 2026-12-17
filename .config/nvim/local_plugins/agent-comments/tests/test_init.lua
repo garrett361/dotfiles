@@ -684,6 +684,118 @@ T.test("init: writing the seed back unchanged cancels the draft", function()
 	vim.api.nvim_buf_delete(b, { force = true })
 end)
 
+local function shrink_on_disk(bufnr, path, nlines)
+	local before = vim.uv.fs_stat(path)
+	local lines = {}
+	for i = 1, nlines do
+		lines[i] = "line " .. i
+	end
+	vim.fn.writefile(lines, path)
+	vim.uv.fs_utime(path, before.atime.sec + 10, before.mtime.sec + 10)
+	vim.api.nvim_buf_call(bufnr, function()
+		vim.cmd("checktime")
+	end)
+end
+
+local function decorations_in_buffer(bufnr)
+	local ui = require("agent-comments.ui")
+	local marks = vim.api.nvim_buf_get_extmarks(bufnr, ui.ns, 0, -1, { details = true })
+	local last_row = vim.api.nvim_buf_line_count(bufnr) - 1
+	local callouts = 0
+	for _, m in ipairs(marks) do
+		T.ok(m[2] <= last_row, "a decoration sits past the end of the buffer")
+		if m[4].virt_lines then
+			callouts = callouts + 1
+		end
+	end
+	return callouts
+end
+
+local function write_editor(lines)
+	local ebuf = vim.api.nvim_get_current_buf()
+	vim.api.nvim_buf_set_lines(ebuf, -1, -1, false, lines)
+	vim.api.nvim_buf_call(ebuf, function()
+		vim.cmd("write")
+	end)
+end
+
+T.test("init: a comment written after its file shrank on disk is kept and decorated", function()
+	local autoread = vim.o.autoread
+	vim.o.autoread = true
+	for _, range in ipairs({ { 20, 20 }, { 18, 20 } }) do
+		for _, shrunk_to in ipairs({ 15, 1 }) do
+			comments.clear()
+			local path = vim.fn.tempname() .. ".txt"
+			local original = {}
+			for i = 1, 20 do
+				original[i] = "line " .. i
+			end
+			vim.fn.writefile(original, path)
+			vim.cmd("edit " .. vim.fn.fnameescape(path))
+			local b = vim.api.nvim_get_current_buf()
+
+			hn.comment_range(range[1], range[2])
+			shrink_on_disk(b, path, shrunk_to)
+			T.eq(vim.api.nvim_buf_line_count(b), shrunk_to, "the buffer reloaded the shrunk file")
+			write_editor({ "still wanted" })
+			vim.wait(2000, function()
+				return #comments.list() == 1
+			end)
+
+			local l = comments.list()
+			T.eq(#l, 1, "the comment survives the shrink")
+			T.ok(l[1].text:find("still wanted", 1, true) ~= nil, "the typed text is stored")
+			T.eq(decorations_in_buffer(b), 1, "the comment is drawn with its callout")
+
+			comments.clear()
+			vim.api.nvim_buf_delete(b, { force = true })
+			os.remove(path)
+		end
+	end
+	vim.o.autoread = autoread
+end)
+
+T.test("init: editing a comment after its file shrank redraws it and runs on_done", function()
+	local ui = require("agent-comments.ui")
+	local autoread = vim.o.autoread
+	vim.o.autoread = true
+	comments.clear()
+	local path = vim.fn.tempname() .. ".txt"
+	local original = {}
+	for i = 1, 20 do
+		original[i] = "line " .. i
+	end
+	vim.fn.writefile(original, path)
+	vim.cmd("edit " .. vim.fn.fnameescape(path))
+	local b = vim.api.nvim_get_current_buf()
+
+	local orig = ui.input_comment
+	ui.input_comment = function(cb)
+		cb("first draft")
+	end
+	hn.comment_range(18, 20)
+	ui.input_comment = orig
+	shrink_on_disk(b, path, 15)
+
+	local done = false
+	hn.edit_comment(comments.list()[1], function()
+		done = true
+	end)
+	write_editor({ "second draft" })
+	vim.wait(2000, function()
+		return done
+	end)
+
+	T.ok(done, "on_done runs after the edit")
+	T.eq(comments.list()[1].text, "first draft\nsecond draft")
+	T.eq(decorations_in_buffer(b), 1, "the edited comment is drawn with its callout")
+
+	comments.clear()
+	vim.api.nvim_buf_delete(b, { force = true })
+	os.remove(path)
+	vim.o.autoread = autoread
+end)
+
 T.test("init: an annotation typed into a fresh seed is sent below a blank line", function()
 	comments.clear()
 	local ui = require("agent-comments.ui")
