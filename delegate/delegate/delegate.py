@@ -838,16 +838,18 @@ def wait_command(
     """How this orchestrator should wait: in the background, or under its shell's time limit."""
     ids = " ".join(task_ids)
     if caps is None or caps.runs_background_commands or caps.shell_timeout_s is None:
-        return render(
+        command = render(
             PromptKey.NEXT_WAIT, audience_harness=None, prompts_dir=config.prompts_dir, task_ids=ids
         )
-    return render(
-        PromptKey.NEXT_WAIT_TIMEOUT,
-        audience_harness=None,
-        prompts_dir=config.prompts_dir,
-        task_ids=ids,
-        timeout_s=str(max(caps.shell_timeout_s - SHELL_MARGIN_S, 1)),
-    )
+    else:
+        command = render(
+            PromptKey.NEXT_WAIT_TIMEOUT,
+            audience_harness=None,
+            prompts_dir=config.prompts_dir,
+            task_ids=ids,
+            timeout_s=str(max(caps.shell_timeout_s - SHELL_MARGIN_S, 1)),
+        )
+    return " ".join(command.split())
 
 
 def advice(
@@ -866,11 +868,7 @@ def advice(
     fields = (
         {"task_ids": ", ".join(task_ids)}
         if key == PromptKey.TOOL_WAIT_ADVICE
-        else {
-            "wait_command": command
-            if command is not None
-            else wait_command((), caps, config).strip()
-        }
+        else {"wait_command": command if command is not None else wait_command((), caps, config)}
     )
     return render(
         key,
@@ -2437,6 +2435,7 @@ async def probe_targets_readiness(
 
 
 LS_HISTORY_LIMIT = 10
+LS_DEFAULT_LIMIT = 15
 OUTPUT_COMMANDS_LIMIT = 5
 
 
@@ -2539,8 +2538,8 @@ def select_entries(
         shown_actionable = actionable[:limit]
         shown_history = history[: max(0, limit - len(shown_actionable))]
     else:
-        shown_actionable = actionable
-        shown_history = history[:LS_HISTORY_LIMIT]
+        shown_actionable = actionable[:LS_DEFAULT_LIMIT]
+        shown_history = history[: min(LS_HISTORY_LIMIT, LS_DEFAULT_LIMIT - len(shown_actionable))]
     return EntrySelection(
         shown=tuple([*shown_actionable, *shown_history]),
         omitted_history=len(history) - len(shown_history),

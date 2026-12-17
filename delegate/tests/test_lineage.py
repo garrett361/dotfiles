@@ -248,3 +248,26 @@ def test_a_worker_at_its_depth_limit_gets_no_config_variables(world: World) -> N
     orchestrator = world.orchestrator(env={"EXAMPLE_MODEL": "scripted"})
     task_id = orchestrator.delegate("@shell printenv EXAMPLE_MODEL || echo unset")
     assert output(world, task_id).strip() == "unset"
+
+
+def test_depth_limit_refusal_explains_only_parent_can_raise_max_depth() -> None:
+    from delegate.prompts.render import fill, refusal_template, render_tool_error
+    from delegate.types import Refusal
+
+    refusal = Refusal(kind="depth_limit", fields={"depth": "2", "max_depth": "1"})
+    message = fill(
+        refusal_template(refusal), refusal.fields, audience_harness=None, prompts_dir=None
+    )
+    assert "parent" in message and "cannot raise" in message
+    tool_error = render_tool_error(refusal, audience_harness=None, prompts_dir=None)
+    assert "parent" in tool_error and "cannot raise" in tool_error and "maxDepth" in tool_error
+
+
+def test_capabilities_exposes_depth_and_max_depth(world: World) -> None:
+    orchestrator = world.orchestrator()
+    compact = orchestrator.dg("capabilities").json
+    assert compact["depth"] == 0 and compact["max_depth"] == 1
+    verbose = orchestrator.dg("capabilities", "--verbose").json["orchestrator"]
+    assert verbose["depth"] == 0 and verbose["max_depth"] == 1
+    plain = orchestrator.dg("capabilities", json_output=False).stdout
+    assert "depth=0/1" in plain

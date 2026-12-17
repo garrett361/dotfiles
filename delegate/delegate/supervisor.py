@@ -803,6 +803,7 @@ class Shell:
         finally:
             self.calls.pop(call, None)
             if isinstance(request, (WaitRequest, WatchRequest)):
+                self.backlog.append(WaitGone(call=call))
                 self.inputs.put_nowait(WaitGone(call=call))
 
     async def drain_turn(self, previous: ThreadState) -> None:

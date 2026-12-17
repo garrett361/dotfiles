@@ -472,7 +472,7 @@ def follow(
             return say(ctx, PromptKey.NEXT_STATUS, task_id=notice.task_id)
     unsettled = [task.id for task in tasks if task.status in UNSETTLED]
     if unsettled:
-        return "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip()
+        return "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
     rejected = [task.id for task in tasks if task.failure == "output_invalid"]
     if rejected:
         return say(ctx, PromptKey.NEXT_SEND, task_id=rejected[0])
@@ -732,6 +732,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     readme = folder / README
     parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
     live = parent_modes(owner, parent, ctx.harnesses) if owner else (None, "default")
+    depth = parent.depth if parent is not None else 0
+    max_depth = parent.max_depth if parent is not None else ctx.config.limits.max_depth
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES
@@ -739,11 +741,11 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "harness": owner.harness,
             "session": owner.session,
             "permissions": live[0],
+            "depth": depth,
+            "max_depth": max_depth,
             "notes": str(notes) if notes.exists() else None,
             "push": bool(caps and caps.can_receive_push),
-            "wait_command": ""
-            if caps and caps.can_receive_push
-            else wait_for(ctx, owner, []).strip(),
+            "wait_command": "" if caps and caps.can_receive_push else wait_for(ctx, owner, []),
             "wait_advice": say(ctx, PromptKey.WAKE_ADVICE, wait_command="")
             if caps and caps.can_receive_push
             else say(ctx, PromptKey.BACKGROUND_WAIT),
@@ -882,7 +884,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if owner is not None and orchestrator is not None:
         lines.append(
             f"orchestrator: {owner.harness} session={owner.session} "
-            f"permissions={orchestrator['permissions'] or '-'}"
+            f"permissions={orchestrator['permissions'] or '-'} "
+            f"depth={orchestrator['depth']}/{orchestrator['max_depth']}"
         )
         lines.append(f"notes: {orchestrator['notes'] or '-'}")
         lines.append(f"push: {'yes' if orchestrator['push'] else 'no'}")
@@ -1018,7 +1021,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
                 "ok": True,
                 "task_ids": ids,
                 "advice": line,
-                "next": "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip(),
+                "next": "" if wakes(ctx, owner) else wait_for(ctx, owner, []),
                 "group": group,
                 "tasks": [
                     {
@@ -1046,7 +1049,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if task.status == "failed":
         return tasks_outcome(ctx, owner, [task], False)
     line = advice(owner, ctx.harnesses, [task.id], ctx.config)
-    after = "" if wakes(ctx, owner) else wait_for(ctx, owner, []).strip()
+    after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
     thread = ctx.store.thread(task.thread_id)
     envelope = {
         "ok": True,
@@ -1302,10 +1305,6 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "target": thread.target.name,
         "harness": thread.target.harness,
     }
-    if args.json:
-        print(json.dumps({"type": "header", **header}), flush=True)
-    else:
-        print(say(ctx, PromptKey.WATCH_HEADER, **header), flush=True)
 
     def emit(records: Sequence[Mapping]) -> None:
         for record in records:
@@ -1316,6 +1315,10 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             print(json.dumps(watch_json(item)) if args.json else watch_text(ctx, item), flush=True)
 
     try:
+        if args.json:
+            print(json.dumps({"type": "header", **header}), flush=True)
+        else:
+            print(say(ctx, PromptKey.WATCH_HEADER, **header), flush=True)
         tail = EventTail(
             ctx.store,
             task,
@@ -1573,9 +1576,9 @@ def format_table(rows: Sequence[Sequence[str]]) -> list[str]:
 def omission_lines(omitted_history: int, overflow_actionable: int) -> list[str]:
     lines: list[str] = []
     if overflow_actionable:
-        lines.append(f"+{overflow_actionable} actionable (--verbose)")
+        lines.append(f"+{overflow_actionable} actionable (dg ls --verbose)")
     if omitted_history:
-        lines.append(f"+{omitted_history} omitted (--verbose)")
+        lines.append(f"+{omitted_history} omitted (dg ls --verbose)")
     return lines
 
 
@@ -2895,8 +2898,12 @@ def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace
         }
         header = f"max_running={source['max_running']} targets={len(targets)}"
         orch = source["orchestrator"]
-        if isinstance(orch, dict) and orch.get("permissions"):
-            header += f" permissions={orch['permissions']}"
+        if isinstance(orch, dict):
+            envelope["depth"] = orch["depth"]
+            envelope["max_depth"] = orch["max_depth"]
+            if orch.get("permissions"):
+                header += f" permissions={orch['permissions']}"
+            header += f" depth={orch['depth']}/{orch['max_depth']}"
         lines = [header]
         if not keys:
             keep = (

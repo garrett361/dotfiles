@@ -173,7 +173,9 @@ def test_select_entries_rules() -> None:
     assert sel.omitted_history == 86
     assert sel.overflow_actionable == 0
     active = [(make_task(f"r{i}", status="running"), live_thread) for i in range(21)]
-    assert list(select_entries(active, owner_dead=dead_owners(active)).shown) == active
+    sel_active = select_entries(active, owner_dead=dead_owners(active))
+    assert list(sel_active.shown) == active[:15]
+    assert sel_active.overflow_actionable == 6
 
     sel_tight = select_entries(entries, owner_dead=dead, limit=2)
     assert [t.id for t, _ in sel_tight.shown] == ["w1", "r1"]
@@ -287,6 +289,27 @@ def test_ls_budget_with_history(world: World) -> None:
     assert rows["total"]["tasks"] == 40 and rows["omitted"] == 30
     assert len(rows["tasks"]) == 10
     assert all(row["task_id"] in listing.stdout for row in rows["tasks"])
+
+
+def test_ls_budget_with_uncollected_fanout(world: World) -> None:
+    from test_store import created
+
+    store = world.store
+    live_owner = Owner(proc=proc_ref(), harness="fake", session="s1", parent_thread=None)
+    for index in range(30):
+        task = created(store)
+        thread = store.thread(task.thread_id)
+        store.save(replace(thread, owner=live_owner))
+        store.save(replace(task, status="completed", delivery="pending", finished_at=index + 10))
+    shell = world.shell()
+    listing = shell.dg("ls", json_output=False)
+    assert listing.code == 0 and est_tokens(listing.stdout) <= 250
+    assert "+15 actionable (dg ls --verbose)" in listing.stdout
+    rows = shell.dg("ls").json
+    assert len(rows["tasks"]) == 15
+    assert rows["overflow_actionable"] == 15
+    verbose = shell.dg("ls", "--verbose").json
+    assert len(verbose["tasks"]) == 30
 
 
 @pytest.mark.parametrize(("workers", "budget"), [(1, 500), (4, 300)])
@@ -550,7 +573,7 @@ def test_tree_budget_includes_hidden_usage_and_latest_note(world: World) -> None
     shell = world.shell()
     text = shell.dg("ls", json_output=False).stdout
     assert "note: working" in text and "totals: 120 tokens, 1 unsettled" in text
-    assert "+30 omitted (--verbose)" in text and est_tokens(text) <= 250
+    assert "+30 omitted (dg ls --verbose)" in text and est_tokens(text) <= 250
     assert len(shell.dg("ls", "--verbose").json["tasks"]) == 41
 
 

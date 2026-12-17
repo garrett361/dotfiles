@@ -184,6 +184,8 @@ class OrchestratorResult(TypedDict):
     harness: str | None
     session: str | None
     permissions: Permissions | None
+    depth: int
+    maxDepth: int
     push: bool
     notes: str | None
 
@@ -629,6 +631,8 @@ class Tools:
             harness=owner.harness,
             session=owner.session,
             permissions=live[0],
+            depth=parent.depth if parent is not None else 0,
+            maxDepth=parent.max_depth if parent is not None else config.limits.max_depth,
             push=caps is not None and caps.can_receive_push,
             notes=str(notes)
             if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()

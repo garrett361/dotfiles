@@ -164,6 +164,42 @@ def test_upstream_failures_are_cached(tmp_path: Path, monkeypatch: pytest.Monkey
     assert len(calls) == 1
 
 
+def test_mtok_upstream_prices_and_translator_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.routes.gemini_translator import GeminiTranslatorRoute
+    from delegate.routes.pricing import upstream_prices
+    from delegate.usage import Price
+
+    payload = {
+        "data": [
+            {
+                "id": "provider/model-a",
+                "pricing": {
+                    "input_usd_per_mtok": 3,
+                    "output_usd_per_mtok": 15,
+                    "cache_read_usd_per_mtok": None,
+                    "cache_write_usd_per_mtok": None,
+                },
+            }
+        ]
+    }
+    assert upstream_prices(payload) == {"provider/model-a": Price(input=3.0, output=15.0)}
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda *a, **k: io.BytesIO(json.dumps(payload).encode())
+    )
+    config = RouteConfig(
+        name="tr",
+        kind="gemini-translator",
+        upstream="https://example.com",
+        prices="upstream",
+        models=(("model-a", "provider/model-a"),),
+    )
+    prices = GeminiTranslatorRoute(config, tmp_path).prices()
+    assert prices["model-a"] == Price(input=3.0, output=15.0)
+    assert prices["provider/model-a"] == Price(input=3.0, output=15.0)
+
+
 def test_price_fetch_does_not_block_shell_input(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

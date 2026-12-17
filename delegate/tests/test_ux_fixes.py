@@ -502,3 +502,20 @@ def test_an_empty_result_names_only_the_last_message_or_tool_call(world: World) 
         shown = owner.dg(*args, json_output=False).stdout
         assert "Last activity: search: scanning" in shown
         assert "Last activity: usage" not in shown
+
+
+def test_wait_command_strips_trailing_and_duplicate_spaces() -> None:
+    from delegate.config import Config
+    from delegate.delegate import wait_command
+    from delegate.harnesses.base import OrchestratorCapabilities
+
+    config = Config()
+    assert wait_command([], None, config) == "dg wait"
+    capped = OrchestratorCapabilities(
+        can_receive_push=False,
+        runs_background_commands=False,
+        sandboxed_shell=False,
+        shell_timeout_s=120,
+    )
+    assert wait_command([], capped, config) == "dg wait --timeout 110"
+    assert wait_command(["a1"], capped, config) == "dg wait a1 --timeout 110"

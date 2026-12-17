@@ -18,12 +18,26 @@ from delegate.usage import PER_TOKENS, Price, load_prices, parse_prices
 
 CACHE_SECONDS = 300
 TIMEOUT_SECONDS = 5
-PRICE_FIELDS = {
-    "prompt": "input",
-    "completion": "output",
-    "input_cache_read": "cache_read",
-    "input_cache_write": "cache_write",
-}
+PRICE_SCHEMAS = (
+    (
+        {
+            "prompt": "input",
+            "completion": "output",
+            "input_cache_read": "cache_read",
+            "input_cache_write": "cache_write",
+        },
+        float(PER_TOKENS),
+    ),
+    (
+        {
+            "input_usd_per_mtok": "input",
+            "output_usd_per_mtok": "output",
+            "cache_read_usd_per_mtok": "cache_read",
+            "cache_write_usd_per_mtok": "cache_write",
+        },
+        1.0,
+    ),
+)
 
 
 def upstream_prices(payload: object) -> dict[str, Price]:
@@ -36,19 +50,21 @@ def upstream_prices(payload: object) -> dict[str, Price]:
         pricing = model.get("pricing")
         if not isinstance(pricing, dict):
             continue
-        try:
-            rates = {
-                field: float(pricing[key]) * PER_TOKENS
-                for key, field in PRICE_FIELDS.items()
-                if key in pricing
-            }
-        except (ValueError, TypeError, OverflowError):
-            continue
-        if not {"input", "output"} <= rates.keys():
-            continue
-        if any(not math.isfinite(value) or value < 0 for value in rates.values()):
-            continue
-        prices[model["id"]] = Price(**rates)
+        for fields, scale in PRICE_SCHEMAS:
+            try:
+                rates = {
+                    field: float(pricing[key]) * scale
+                    for key, field in fields.items()
+                    if key in pricing and pricing[key] is not None
+                }
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if not {"input", "output"} <= rates.keys():
+                continue
+            if any(not math.isfinite(value) or value < 0 for value in rates.values()):
+                continue
+            prices[model["id"]] = Price(**rates)
+            break
     return prices
 
 

@@ -717,7 +717,10 @@ class GeminiTranslatorRoute(Route):
 
     @override
     def prices(self) -> dict[str, Price]:
-        return route_prices(self.config, self.environ, self.folder.parent)
+        prices = route_prices(self.config, self.environ, self.folder.parent)
+        return prices | {
+            local: prices[upstream] for local, upstream in self.config.models if upstream in prices
+        }
 
     @property
     def record_path(self) -> Path:
