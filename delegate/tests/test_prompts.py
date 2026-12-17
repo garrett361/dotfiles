@@ -177,6 +177,11 @@ BUDGETS = {
         ["x" * 100, "y" * 5],
         [False, True],
     ),
+    "the largest result spills first so smaller ones stay inline": (
+        2 * LABEL_BYTES + 20,
+        ["x" * 20, "y" * 10, "z" * 10],
+        [False, True, True],
+    ),
     "no result is a pointer": (10_000, [None], [False]),
 }
 

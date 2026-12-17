@@ -105,9 +105,9 @@
 "errors/invalid_choice.next" = "dg status {task_id}"
 "errors/lineage_mismatch" = "This command runs under the dg supervisor of thread {thread_id}, but this state folder has no record of that thread, so dg cannot tell which delegation tree it belongs to. Run dg from the worker's own shell without changing DG_ variables."
 "errors/lineage_mismatch.next" = "dg capabilities --json"
-"errors/model_ambiguous" = "{model} matches several {harness} models: {candidates}. Ask the user which one they mean; never guess."
+"errors/model_ambiguous" = "{model} matches several {harness} models: {candidates}."
 "errors/model_ambiguous.next" = "dg models --harness {harness} --search {model}"
-"errors/model_unknown" = "No {harness} model matches {model}. Closest ids: {candidates}. Ask the user which one they mean; never guess."
+"errors/model_unknown" = "No {harness} model matches {model}. Closest ids: {candidates}."
 "errors/model_unknown.next" = "dg models --harness {harness} --search {model}"
 "errors/no_request" = "Task {task_id} has no open question or permission request."
 "errors/no_request.next" = "dg send {task_id}"
@@ -181,7 +181,7 @@
 "errors/unknown_target.next" = "dg capabilities --json"
 "errors/unknown_task" = "No task with id {task_id} exists in this state folder."
 "errors/unknown_task.next" = "dg ls --all --verbose"
-"errors/unresumable" = "Thread {thread_id} cannot take a follow-up to task {task_id}: continuing it needs a new worker session, because the thread predates the installed dg build or its session has ended, and this worker's harness cannot resume a session without losing the conversation. Nothing was started. Delegate a new task whose brief carries the context it needs."
+"errors/unresumable" = "Thread {thread_id} cannot take a follow-up to task {task_id}: continuing it needs a new worker session, because the thread predates the installed dg build or its session has ended, and this worker's harness cannot resume a session without losing the conversation. Nothing was started."
 "errors/unresumable.next" = "dg delegate TARGET --title TITLE --brief-file FILE"
 
 
