@@ -10,6 +10,19 @@ key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 models = { "gemini-4-neon" = "google/gemini-4-neon", "gemini-3.1-flash-lite" = "$DG_FLASH_MODEL" }
 
+[routes.pi-responses]
+kind = "direct"
+prices = "upstream"
+upstream = "$DG_PI_URL"
+key_env = "PRIME_API_KEY"
+headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
+
+[routes.pi-messages]
+kind = "direct"
+upstream = "$DG_PI_URL/.."
+key_env = "PRIME_API_KEY"
+headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
+
 [targets.astra]
 harness = "codex"
 model = "gpt-6.3-astra"
@@ -37,3 +50,39 @@ model = "$DG_FLASH_MODEL"
 permissions = "full-access"
 note = "free: implementing a narrowly scoped plan, mechanical checks, summaries"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
+
+[targets.mini]
+effort = "high"
+harness = "prime-agent"
+model = "thinkingmachines/inkling-2-mini-fast"
+permissions = "full-access"
+note = "paid ($0.15/$0.60 per million input/output tokens): extracting facts and summarizing long logs"
+options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
+
+[targets.small]
+effort = "high"
+harness = "prime-agent"
+model = "thinkingmachines/inkling-2-small-fast"
+permissions = "full-access"
+note = "paid ($0.30/$1 per million input/output tokens): tracing code paths and checking a diff against a plan"
+options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
+
+[targets.glm54]
+effort = "max"
+harness = "prime-agent"
+model = "z-ai/glm-5.4"
+permissions = "full-access"
+note = "paid ($1.20/$4 per million input/output tokens): scoped implementation and a second review pass"
+options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
+
+[targets.pi-astra]
+harness = "codex"
+route = "pi-responses"
+model = "openai/gpt-6.3-astra"
+note = "paid ($8/$40 per million input/output tokens): complex implementation and correctness reviews through Prime"
+
+[targets.opus]
+harness = "claude"
+route = "pi-messages"
+model = "anthropic/claude-opus-5.5"
+note = "paid ($4/$20 per million input/output tokens): design reviews and second opinions through Prime"
