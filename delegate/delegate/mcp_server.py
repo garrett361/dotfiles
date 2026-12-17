@@ -103,7 +103,6 @@ Text = Annotated[str, Field(pattern=r"\S")]
 ClientRequestId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")]
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True)
-READ = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True)
 DESTRUCTIVE = ToolAnnotations(destructive_hint=True)
 OPEN_WORLD = ToolAnnotations(destructive_hint=True, open_world_hint=True)
 
@@ -938,7 +937,9 @@ class Server(MCPServer):
                 key = "auto" if delivery == "auto" else "restart"
         if key is not None:
             refusal = Refusal(kind="bad_arguments", fields={"detail": render_migration(key)})
-            raise ToolError(render_tool_error(refusal, audience_harness=None, prompts_dir=None))
+            raise ToolError(
+                render_tool_error(refusal, audience_harness=None, prompts_dir=None, next_tool=name)
+            )
         if self.refresh is not None:
             self.refresh()
         registered = next((tool for tool in await self.list_tools() if tool.name == name), None)

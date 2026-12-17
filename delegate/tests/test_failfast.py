@@ -21,7 +21,8 @@ def snapshot(world: World) -> tuple:
         )
         for root in roots
         for path in ([root, *sorted(root.rglob("*"))] if root.exists() else [])
-        if path != state_root / "metrics"
+        if path != state_root
+        and path != state_root / "metrics"
         and path != output_metrics
         and not path.is_relative_to(output_metrics)
     )
@@ -737,7 +738,32 @@ def test_tool_migrations_precede_required_arguments(
         async with connection as client:
             before = snapshot(world)
             result = await client.call_tool(tool, args)
-            assert result.is_error and hint in text(result)
+            body = text(result)
+            assert result.is_error and hint in body
+            if hint != "45000":
+                assert f"next: {tool}" in body
             assert snapshot(world) == before
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_next"),
+    [
+        (["delegate", "--mode", "auto", "--json"], "dg delegate --help"),
+        (["send", "t1", "--mode", "auto", "--json"], "dg send --help"),
+        (["wait", "--any", "--json"], "dg wait --help"),
+    ],
+)
+def test_cli_migration_refusals_point_to_command_help(
+    world: World, argv: list[str], expected_next: str
+) -> None:
+    ran = world.orchestrator().dg(*argv)
+    assert ran.code == 2
+    assert ran.json["error"]["next"] == expected_next
+
+
+def test_send_help_explains_busy_thread_queueing(world: World) -> None:
+    ran = world.orchestrator().dg("send", "--help", json_output=False)
+    assert ran.code == 0
+    assert "after the current task" in ran.stdout

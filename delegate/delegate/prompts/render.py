@@ -101,8 +101,6 @@ def render(
 
 
 def refusal_template(refusal: Refusal) -> str:
-    if refusal.kind == "mode_refused" and refusal.fields.get("axis") == "interaction":
-        return "errors/mode_refused.interaction"
     return error_template(refusal.kind)
 
 
@@ -183,6 +181,7 @@ def render_tool_error(
     audience_harness: str | None,
     prompts_dir: Path | None,
     wake: bool = False,
+    next_tool: str | None = None,
 ) -> str:
     """A refusal as an MCP tool's error, worded for tools where the command wording differs."""
     kind = refusal.kind
@@ -191,7 +190,9 @@ def render_tool_error(
     fields = {
         "kind": kind,
         "message": message,
-        "next": "end your turn; completion wakes this session"
+        "next": next_tool
+        if next_tool is not None
+        else "end your turn; completion wakes this session"
         if kind == "running_limit" and wake
         else "wait"
         if kind == "running_limit"
