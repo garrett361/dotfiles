@@ -215,7 +215,7 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
     elif action in ("approve", "deny", "wait"):
         ran = run(owner, PROJECT, builds.work, action, task_id)
     else:
-        ran = run(owner, PROJECT, builds.work, "send", task_id, "--delivery", "steer", input="hint")
+        ran = run(owner, PROJECT, builds.work, "steer", task_id, input="hint")
 
     error = refusal(ran)
     assert error["kind"] == "control_version", error
@@ -291,7 +291,7 @@ def test_running_thread_stays_on_the_old_build_when_only_it_differs(world: World
 
     answered = run(owner, PROJECT, builds.work, "answer", task_id, input="fine")
     assert answered.code == 0, answered
-    steered = run(owner, PROJECT, builds.work, "send", task_id, "--delivery", "steer", input="hint")
+    steered = run(owner, PROJECT, builds.work, "steer", task_id, input="hint")
     assert steered.code == 0, steered
     world.gate(task_id)
     settled = world.settled(task_id)

@@ -243,7 +243,7 @@ def test_a_settled_task_without_a_final_message_says_so_with_its_last_activity()
     )
     assert text == (
         "a41c [completed] t (no final message; last activity: search: scanning (4m ago); "
-        "dg status a41c --messages=-3:)"
+        "dg messages a41c -3:)"
     )
     bare = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
     assert "no final message" not in bare

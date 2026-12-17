@@ -58,11 +58,11 @@ def test_gc_removes_unreadable_tasks_and_their_threads(world: World) -> None:
     live = proc_adapter().dump_python(proc_ref(), mode="json")
     path.write_text(json.dumps({"thread_id": "abcd", "supervisor": live}))
     assert world.store.tasks().unreadable == ("1234",)
-    assert owner.dg("gc", "--older-than", "0s").code == 0
+    assert owner.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert path.is_file() and thread.is_dir()
 
     path.write_text(json.dumps({"thread_id": "abcd"}))
-    assert owner.dg("gc", "--older-than", "0s").code == 0
+    assert owner.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert not task.exists()
     assert not thread.exists()
 

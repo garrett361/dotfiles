@@ -382,15 +382,6 @@ def delivery(
     return f"delivery=pull wait={wait_command((), caps, config)}{suffix}"
 
 
-def doctor_next(config: Config, target: str) -> str:
-    return render(
-        PromptKey.NEXT_DOCTOR_TARGET,
-        audience_harness=None,
-        prompts_dir=config.prompts_dir,
-        target=target if target in config.targets else "",
-    ).rstrip()
-
-
 def effective_mode(
     target: Target,
     harnesses: Harnesses,
@@ -596,17 +587,6 @@ async def probe_targets_readiness(
     return results
 
 
-@dataclass(frozen=True, kw_only=True, slots=True)
-class TargetCapabilities:
-    target: Target
-    policy: TargetPolicy
-    readiness: TargetReadiness
-    asks_questions: bool
-    may_request_approval: bool
-    accepted_efforts: tuple[Effort, ...] | None
-    effort_error: str | None
-
-
 class PermissionResult(TypedDict):
     effective: Permissions | None
     ceiling: Permissions
@@ -634,40 +614,13 @@ class TargetResult(TypedDict):
     note: str
 
 
-def target_result(item: TargetCapabilities) -> TargetResult:
-    return TargetResult(
-        name=item.target.name,
-        harness=item.target.harness,
-        model=item.target.model,
-        route=item.target.route,
-        permissions=PermissionResult(
-            effective=item.policy.effective,
-            ceiling=item.policy.ceiling,
-            bound_by=item.policy.bound_by,
-            supported=item.policy.supported,
-        ),
-        can_plan=item.policy.can_plan,
-        can_steer=item.policy.can_steer,
-        can_resume=item.policy.can_resume,
-        asks_questions=item.asks_questions,
-        may_request_approval=item.may_request_approval,
-        ready=item.readiness.ready,
-        reason=item.readiness.reason,
-        next=item.readiness.next,
-        effort=item.target.effort,
-        accepted_efforts=item.accepted_efforts,
-        effort_error=item.effort_error,
-        note=item.target.note,
-    )
-
-
 @dataclass(frozen=True, kw_only=True, slots=True)
 class CapabilitiesSnapshot:
     permissions: Permissions | None
     depth: int
     max_depth: int
     push: bool
-    targets: tuple[TargetCapabilities, ...]
+    targets: tuple[TargetResult, ...]
     issues: tuple[ConfigIssue, ...]
     harnesses: tuple[str, ...]
     max_running: int
@@ -693,7 +646,7 @@ async def capabilities_snapshot(
     readiness_map = await probe_targets_readiness(
         resolved_targets, config, harnesses, routes, services.environ
     )
-    targets: list[TargetCapabilities] = []
+    targets: list[TargetResult] = []
     for candidate, policy in resolved_targets:
         accepted, issue = await asyncio.to_thread(
             discover_target_efforts, candidate, harnesses, routes
@@ -701,17 +654,33 @@ async def capabilities_snapshot(
         if issue is not None:
             issues.append(issue)
         harness = harnesses[candidate.harness]
+        readiness = readiness_map[candidate.name]
         targets.append(
-            TargetCapabilities(
-                target=candidate,
-                policy=policy,
-                readiness=readiness_map[candidate.name],
+            TargetResult(
+                name=candidate.name,
+                harness=candidate.harness,
+                model=candidate.model,
+                route=candidate.route,
+                permissions=PermissionResult(
+                    effective=policy.effective,
+                    ceiling=policy.ceiling,
+                    bound_by=policy.bound_by,
+                    supported=policy.supported,
+                ),
+                can_plan=policy.can_plan,
+                can_steer=policy.can_steer,
+                can_resume=policy.can_resume,
                 asks_questions=harness.worker.capabilities(harness.version()).can_ask_questions,
                 may_request_approval=may_request_approval(
                     candidate, harnesses, limits=config.limits, owner=owner, parent=parent
                 ),
+                ready=readiness.ready,
+                reason=readiness.reason,
+                next=readiness.next,
+                effort=candidate.effort,
                 accepted_efforts=accepted,
                 effort_error=issue.detail if issue and accepted is None else None,
+                note=candidate.note,
             )
         )
     folder = config_dir(services.environ)

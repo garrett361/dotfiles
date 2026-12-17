@@ -283,9 +283,9 @@ def test_metrics_prune_only_old_local_files(tmp_path: Path) -> None:
     assert other_host.exists()
 
 
-def test_export_metrics_omits_private_fields(tmp_path: Path) -> None:
-    from delegate.metrics import append, record_output
-    from delegate.stats import export_metrics
+def test_stats_by_day_uses_utc_and_omits_private_fields(tmp_path: Path) -> None:
+    from delegate.metrics import append
+    from delegate.stats import aggregate, read
 
     root = tmp_path / "metrics"
     append(
@@ -303,8 +303,8 @@ def test_export_metrics_omits_private_fields(tmp_path: Path) -> None:
             "model_reported": None,
             "effort": "high",
             "mode": "auto",
-            "started_at": "2026-06-15T10:00:00.000Z",
-            "ended_at": "2026-06-15T10:01:00.000Z",
+            "started_at": "2026-06-15T23:30:00.000+02:00",
+            "ended_at": "2026-06-16T00:30:00.000+02:00",
             "wall_s": 60.0,
             "outcome": "completed",
             "failure_kind": None,
@@ -321,50 +321,25 @@ def test_export_metrics_omits_private_fields(tmp_path: Path) -> None:
             "reasoning_tokens": 10,
         },
     )
-    record_output(
-        root,
-        surface="cli",
-        kind="call",
-        command="hook",
-        chars=0,
-        owner="claude",
-        session="secret-session-789",
-    )
-    record_output(
-        root,
-        surface="cli",
-        kind="call",
-        command="status",
-        chars=200,
-        owner="claude",
-        session="secret-session-789",
-        task_id="secret-task-123",
-        outcome="ok",
-        items=1,
-        spilled=1,
-        fmt="json",
-    )
 
-    exported = export_metrics(root)
-    blob = json.dumps(exported)
+    rows = aggregate(read(root), ("day",))
+    blob = json.dumps(rows)
     for forbidden in (
         "secret-task-123",
         "secret-thread-456",
         "secret-group",
         "my-private-target",
         "private-model-name",
-        "secret-session-789",
         str(root),
     ):
         assert forbidden not in blob
-    assert len(exported["tasks"]) == 1
-    assert exported["tasks"][0]["day"] == "2026-06-15"
-    assert len(exported["output"]) == 1
-    assert exported["output"][0]["command"] == "status"
-    assert exported["output"][0]["spilled_calls"] == 1
+    assert len(rows) == 1
+    assert rows[0]["day"] == "2026-06-15"
+    with_target = aggregate(read(root), ("day", "target"))
+    assert with_target[0]["target"] == "my-private-target"
 
 
-def test_cli_silent_hook_gc_metrics_and_export(world: World) -> None:
+def test_cli_silent_hook_gc_metrics_and_stats_day(world: World) -> None:
     from delegate.stats import read_output
 
     owner = world.orchestrator()
@@ -373,14 +348,13 @@ def test_cli_silent_hook_gc_metrics_and_export(world: World) -> None:
     assert hook.stdout == "" and hook.stderr == ""
     assert not any(row["command"] == "hook" for row in read_output(world.store.root / "metrics"))
 
-    refused_gc = owner.dg("gc", "--metrics")
+    refused_gc = owner.dg("gc", "metrics")
     assert refused_gc.code != 0
-    dry_gc = owner.dg("gc", "--metrics", "--older-than", "7d")
+    dry_gc = owner.dg("gc", "metrics", "--older-than", "7d")
     assert dry_gc.code == 0 and dry_gc.json["dry_run"] is True
 
-    refused_export = owner.dg("stats", "--export", "--by", "harness")
+    refused_export = owner.dg("stats", "--export")
     assert refused_export.code != 0
-    exported = owner.dg("stats", "--export", json_output=False)
-    assert exported.code == 0
-    parsed = json.loads(exported.stdout)
-    assert set(parsed) == {"tasks", "output"}
+    by_day = owner.dg("stats", "--by", "day")
+    assert by_day.code == 0
+    assert by_day.json["rows"] == []

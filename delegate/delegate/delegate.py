@@ -12,8 +12,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
-from typing_extensions import TypedDict
-
 from delegate.config import Config, Limits, Target, config_label
 from delegate.harnesses.base import EffortDiscoveryError, Harnesses
 from delegate.machine import lost, new_task
@@ -310,30 +308,6 @@ async def launch(task: Task, services: Services) -> Task:
         store.save(settled)
         return settled
     return store.task(task.id)
-
-
-class Launch(TypedDict):
-    target: str
-    task_id: TaskId
-    depth: int
-    max_depth: int
-
-
-async def fanout(
-    request: DelegateRequest, targets: Sequence[str], *, owner: Owner, services: Services
-) -> tuple[str, tuple[Launch, ...]] | Refusal:
-    group = request.group if request.group is not None else request.title
-    requests = tuple(replace(request, target=target, group=group) for target in targets)
-    tasks = await delegate_many(requests, owner=owner, services=services)
-    if isinstance(tasks, Refusal):
-        return tasks
-    rows = []
-    for target, task in zip(targets, tasks, strict=True):
-        thread = services.store.thread(task.thread_id)
-        rows.append(
-            Launch(target=target, task_id=task.id, depth=thread.depth, max_depth=thread.max_depth)
-        )
-    return group, tuple(rows)
 
 
 async def delegate_many(

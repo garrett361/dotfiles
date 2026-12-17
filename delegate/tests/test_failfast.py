@@ -95,6 +95,7 @@ CLI_GREEN = [
     ("delegate", "fake", "--brief-file", "/nonexistent-example"),
     ("delegate", "fake", "--output-schema", "/nonexistent-example"),
     ("send", "ffff", "--delivery", "bad"),
+    ("steer", "ffff", "--output-schema", "missing"),
     ("send", "ffff", "--brief-file", "/nonexistent-example"),
     ("send", "ffff", "--output-schema", "/nonexistent-example"),
     *(
@@ -104,16 +105,16 @@ CLI_GREEN = [
     *((command, "--group", "missing") for command in ("wait", "cancel", "close", "ls", "usage")),
     ("ls", "--fields", "score"),
     ("ls", "--status", "unknown"),
-    ("ls", "--group", "g", "--all", "--fields", "score"),
+    ("ls", "--group", "g"),
     ("note", ""),
     ("note", "one\ntwo"),
     ("note", "x" * 201),
     ("note", "step"),
     ("wait", "ffff", "--fields", "score,"),
-    ("gc", "--older-than", ""),
-    ("gc", "--older-than", "-1d"),
-    ("gc", "--older-than", "nan"),
-    ("gc", "--scratch", "--older-than", "0s"),
+    ("gc", "threads", "--older-than", ""),
+    ("gc", "threads", "--older-than", "-1d"),
+    ("gc", "threads", "--older-than", "nan"),
+    ("gc", "scratch", "--older-than", "0s"),
     ("route", "start", "missing"),
     ("route", "bad", "native"),
     ("config", "bad"),
@@ -193,7 +194,7 @@ def test_invalid_messages_do_not_change_task(world: World) -> None:
     store.save(replace(task, supervisor=replace(task.supervisor, pid=99999999)))
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("status", task.id, "--messages", "::0")
+    result = owner.dg("messages", task.id, "::0")
     assert result.code == 2
     assert snapshot(world) == before
 
@@ -462,7 +463,7 @@ def test_unknown_names_list_choices(
         ("ls", "--pending=bad"),
         ("usage", "--session=bad"),
         ("usage", "--all=bad"),
-        ("gc", "--scratch=bad"),
+        ("gc", "scratch", "--apply=bad"),
         ("delegate", "--help=bad"),
         ("models", "--search"),
     ],

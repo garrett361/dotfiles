@@ -87,8 +87,10 @@ dg capabilities                  # targets, permissions, efforts and delegation 
 dg models                        # available models (only Codex lists them)
 
 dg delegate [target ...]         # start workers with a self-contained brief
-dg send <task_id>                # follow up or redirect running work
+dg send <task_id>                # queue a follow-up task on the same thread
+dg steer <task_id>               # redirect a running task
 dg status <task_id>              # task status, pending requests and result
+dg messages <task_id> [slice]    # raw worker messages
 dg note <text>                   # record worker progress on its current task
 dg watch <task_id>               # follow a task's recorded events live
 dg wait [task_ids ...]           # collect results, questions and notices
@@ -99,10 +101,11 @@ dg deny <task_id>                # deny from the user's terminal
 dg cancel [task_id]              # cancel one task, keeping queued follow-ups
 dg close [task_id]               # end a thread and stop its workers
 
-dg ls                            # bounded thread tree, subtree totals and group digests
+dg ls                            # bounded thread tree and subtree totals
+dg group <name>                  # group digest and structured result fields
 dg usage                         # tokens and real versus notional cost
 dg stats                         # aggregate settled task metrics on this machine
-dg gc                            # remove inactive records or scratch files
+dg gc threads|scratch|metrics    # preview or delete inactive records, scratch or metrics
 
 dg config check                  # validate configuration
 dg doctor                        # check targets without starting a worker
@@ -130,7 +133,7 @@ Update the retry backoff in src/client.py to cap at 30s and add a unit test.
 Report the files changed and test output.
 EOF
 
-echo "Keep jitter deterministic in tests by injecting the RNG." | dg send a1b2 --delivery steer
+echo "Keep jitter deterministic in tests by injecting the RNG." | dg steer a1b2
 
 # Collect the next unread event.
 dg wait
@@ -158,7 +161,7 @@ dg wait --group pr-review --fields verdict,risk_count
 
 **A pure state machine.** Thread lifecycle lives in `delegate/machine.py`, which does no I/O: `step()` takes the current state and one input and returns `(new_state, effects)`. `delegate/supervisor.py` is the async shell that feeds it inputs and runs each effect under a timeout.
 
-**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task. Task, turn and dg output metrics go to `metrics/` there, are never pruned automatically (see `dg gc --help`), and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats --help` covers summaries and export. For large results, replies include a preview and the path to a private task file.
+**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task. Task, turn and dg output metrics go to `metrics/` there, are never pruned automatically (see `dg gc --help`), and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats --help` covers summaries. For large results, replies include a preview and the path to a private task file.
 
 **Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all --verbose`. Adoption preserves stricter permissions and plan mode from either side. To adopt a resumable orphan, see `dg send --help --verbose`. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
 

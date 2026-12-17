@@ -15,4 +15,4 @@ Use --after ID,ID to start only when every input settles, including failures and
 
 Set a task deadline with --deadline DURATION (seconds, or s/m/h/d suffix). It cancels the task when its lifetime reaches the limit, including time waiting for inputs.
 
-orchestrator_scratch from dg capabilities lives under the state directory and dg gc removes it after the orchestrator exits and the age cutoff passes.
+orchestrator_scratch from dg capabilities lives under the state directory and dg gc threads --apply removes it after the orchestrator exits and the age cutoff passes.

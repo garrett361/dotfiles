@@ -39,9 +39,7 @@ def main() -> int:
         check("wait returns on a question", waited.code == 3, waited.json["next"])
         answered = orchestrator.dg("answer", asked, "--option", "yes")
         check("answer", answered.json["ok"], answered.json["task"]["status"])
-        steered = orchestrator.dg(
-            "send", asked, "--delivery", "steer", input="also check the tests"
-        )
+        steered = orchestrator.dg("steer", asked, input="also check the tests")
         check("steer", steered.json.get("outcome") == "steered", steered.json)
         world.gate(asked)
         done = orchestrator.dg("wait", asked, "--timeout", "10")

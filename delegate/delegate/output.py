@@ -143,9 +143,12 @@ def follow(
         return say(ctx, PromptKey.NEXT_SEND, task_id=rejected[0])
     for task in tasks:
         if task.failure == "supervisor_lost":
-            from delegate.targets import doctor_next
-
-            return doctor_next(ctx.config, ctx.store.thread(task.thread_id).target.name)
+            target = ctx.store.thread(task.thread_id).target.name
+            return say(
+                ctx,
+                PromptKey.NEXT_DOCTOR_TARGET,
+                target=target if target in ctx.config.targets else "",
+            ).rstrip()
     from delegate.listing import empty_result
 
     empty = [task.id for task in tasks if empty_result(ctx.store, task)]

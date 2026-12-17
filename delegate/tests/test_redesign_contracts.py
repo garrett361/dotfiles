@@ -7,7 +7,6 @@ from delegate.config import Limits, Target
 from delegate.harnesses.base import Steering, WorkerCapabilities
 from delegate.modes import permission_bound, resolve_permissions, resolve_plan
 from delegate.targets import DelegateRequest, target_policy
-from delegate.tasks import validate_send
 from delegate.types import HarnessError, Refusal
 
 
@@ -30,15 +29,12 @@ def test_permission_bounds_and_refusals() -> None:
     )
 
 
-def test_inherited_plan_and_send_validation() -> None:
+def test_inherited_plan() -> None:
     assert resolve_plan(False, True, True, "worker") is True
     assert resolve_plan(False, False, False, "worker") is False
     assert resolve_plan(True, False, False, "worker") == Refusal(
         kind="plan_unsupported", fields={"target": "worker"}
     )
-    assert validate_send("queue", {}) is None
-    assert validate_send("steer", None) is None
-    assert validate_send("steer", {}).kind == "bad_arguments"
 
 
 def test_policy_keeps_capabilities_when_both_requests_fail() -> None:
