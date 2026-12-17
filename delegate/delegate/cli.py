@@ -375,19 +375,13 @@ def read_text(command: str, path: list[Path] | None) -> str | Refusal:
 
 
 def exit_code(tasks: Sequence[Task], timed_out: bool, notices: Sequence[NestedNotice] = ()) -> int:
-    from delegate.model import TERMINAL
-
     statuses = {task.status for task in tasks}
-    if "waiting" in statuses:
+    if "waiting" in statuses or any(notice.kind == "approval" for notice in notices):
         return EXIT_WAITING
     if timed_out:
         return EXIT_TIMEOUT
     if statuses - {"completed", *UNSETTLED}:
         return EXIT_FAILED
-    if any(task.status in TERMINAL or task.stall_at is not None for task in tasks) or not notices:
-        return EXIT_OK
-    if any(notice.kind == "approval" for notice in notices):
-        return EXIT_WAITING
     return EXIT_OK
 
 
