@@ -101,7 +101,7 @@ dg close [task_id]               # end a thread and stop its workers
 dg ls                            # thread tree and group digests
 dg usage                         # tokens and real versus notional cost
 dg stats                         # aggregate settled task metrics on this machine
-dg gc                            # remove settled records or scratch files
+dg gc                            # remove inactive records or scratch files
 
 dg config check                  # validate configuration
 dg doctor                        # check targets without starting a worker

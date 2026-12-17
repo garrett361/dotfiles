@@ -1892,28 +1892,34 @@ def clear_scratch(store: Store) -> list[TaskId]:
 
 
 def collect(store: Store, older_than_s: float) -> list[ThreadId]:
-    """Delete threads on this host whose every task settled before the cutoff."""
+    """Delete inactive threads on this host and their tasks."""
     cutoff = time.time() - older_than_s
-    by_thread: dict[ThreadId, list[Task]] = {}
-    for task in store.tasks().tasks:
-        by_thread.setdefault(task.thread_id, []).append(task)
-    deleted = []
-    for thread_id, tasks in sorted(by_thread.items()):
-        newest = max(tasks, key=lambda task: task.created)
-        supervisor = newest.supervisor
-        if supervisor is not None and (supervisor.host != hostname() or is_running(supervisor)):
-            continue
-        if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
-            continue
+    if older_than_s == 0:
+        threads, task_ids = store.inactive_folders()
+    else:
+        threads = set()
+        task_ids = set()
+        by_thread: dict[ThreadId, list[Task]] = {}
+        for task in store.tasks().tasks:
+            by_thread.setdefault(task.thread_id, []).append(task)
+        for thread_id, tasks in by_thread.items():
+            newest = max(tasks, key=lambda task: task.created)
+            if newest.supervisor is not None and not provably_dead(newest.supervisor):
+                continue
+            if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
+                continue
+            threads.add(thread_id)
+            task_ids.update(task.id for task in tasks)
+    for thread_id in threads:
         stop(store.procs(thread_id))
-        for task in tasks:
-            remove_group_scratch(store, task.id)
-            shutil.rmtree(store.task_dir(task.id), ignore_errors=True)
+    for task_id in task_ids:
+        remove_group_scratch(store, task_id)
+        shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
+    for thread_id in threads:
         shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
-        deleted.append(thread_id)
     store.prune_groups()
     store.prune_orchestrator_scratch(cutoff)
-    return deleted
+    return sorted(threads)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

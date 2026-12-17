@@ -11,19 +11,14 @@ FIXTURES = Path(__file__).parent / "fixtures" / "state"
 
 
 @pytest.mark.parametrize("version", ["7f", "188c733"])
-def test_previous_records_remain_readable(tmp_path: Path, version: str) -> None:
+def test_previous_threads_events_and_groups_remain_readable(tmp_path: Path, version: str) -> None:
     records = json.loads((FIXTURES / f"{version}.json").read_text())
     store = Store(tmp_path)
     thread_dir = store.thread_dir(ThreadId("abcd"))
-    task_dir = store.task_dir(TaskId("1234"))
     thread_dir.mkdir()
-    task_dir.mkdir()
     (thread_dir / "thread.json").write_text(json.dumps(records["thread"]))
-    (task_dir / "task.json").write_text(json.dumps(records["task"]))
     (thread_dir / "events.jsonl").write_text(json.dumps(records["event"]) + "\n")
-    assert store.task(TaskId("1234")).result == "done"
     assert store.thread(ThreadId("abcd")).target.name == "example"
-    assert len(store.tasks().tasks) == 1
     assert store.thread_events(ThreadId("abcd"))[0]["text"] == "done"
     if "group" in records:
         path = store.group_path(store.thread(ThreadId("abcd")).owner, "example")
@@ -88,21 +83,20 @@ def test_future_version_refused(tmp_path: Path, kind: str) -> None:
 
 @pytest.mark.parametrize("version", ["7f", "188c733"])
 def test_legacy_task_events_keep_their_messages(tmp_path: Path, version: str) -> None:
+    from test_store import fresh_task
+
     records = json.loads((FIXTURES / f"{version}.json").read_text())
     store = Store(tmp_path)
-    folder = store.thread_dir(ThreadId("abcd"))
+    task = fresh_task(TaskId("1234"), ThreadId("abcd"))
+    folder = store.thread_dir(task.thread_id)
     folder.mkdir()
-    task_folder = store.task_dir(TaskId("1234"))
-    task_folder.mkdir()
-    (folder / "thread.json").write_text(json.dumps(records["thread"]))
-    (task_folder / "task.json").write_text(json.dumps(records["task"]))
     (folder / "events.jsonl").write_text(json.dumps(records["event"]) + "\n")
-    assert [event["text"] for event in store.task_events(store.task(TaskId("1234")))] == ["done"]
+    assert [event["text"] for event in store.task_events(task)] == ["done"]
 
 
 @pytest.mark.parametrize("version", ["7f", "188c733"])
 @pytest.mark.slow
-def test_commands_accept_previous_state(world: World, version: str) -> None:
+def test_commands_accept_previous_threads_and_events(world: World, version: str) -> None:
     import asyncio
 
     from test_mcp import call, connected
@@ -126,12 +120,10 @@ def test_commands_accept_previous_state(world: World, version: str) -> None:
             for key in ("name", "harness", "route", "model", "options")
         }
     )
-    records["task"].update(id=task.id, thread_id=task.thread_id, created=task.created)
     records["event"]["at"] = task.created + 1
     if "task_id" in records["event"]:
         records["event"]["task_id"] = task.id
     (folder / "thread.json").write_text(json.dumps(records["thread"]))
-    (world.store.task_dir(task.id) / "task.json").write_text(json.dumps(records["task"]))
     (folder / "events.jsonl").write_text(json.dumps(records["event"]) + "\n")
     for args in [
         ("capabilities",),
@@ -250,3 +242,26 @@ def test_future_translator_record_is_preserved(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedVersion):
         route.record()
     assert route.record_path.read_text() == record
+
+
+def test_gc_removes_unreadable_tasks_and_their_threads(world: World) -> None:
+    from delegate.store import proc_adapter, proc_ref
+
+    owner = world.orchestrator()
+    records = json.loads((FIXTURES / "7f.json").read_text())
+    thread = world.store.thread_dir(ThreadId("abcd"))
+    task = world.store.task_dir(TaskId("1234"))
+    thread.mkdir()
+    task.mkdir()
+    (thread / "thread.json").write_text(json.dumps(records["thread"]))
+    path = task / "task.json"
+    live = proc_adapter().dump_python(proc_ref(), mode="json")
+    path.write_text(json.dumps({**records["task"], "supervisor": live}))
+    assert world.store.tasks().unreadable == ("1234",)
+    assert owner.dg("gc", "--older-than", "0s").code == 0
+    assert path.is_file() and thread.is_dir()
+
+    path.write_text(json.dumps(records["task"]))
+    assert owner.dg("gc", "--older-than", "0s").code == 0
+    assert not task.exists()
+    assert not thread.exists()
