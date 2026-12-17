@@ -86,13 +86,6 @@ class Services:
     config_dir: Path | None = None
 
 
-def validate_send(delivery: SendDelivery, schema: Mapping[str, object] | None) -> Refusal | None:
-    if delivery == "steer" and schema is not None:
-        detail = render(PromptKey.STEER_SCHEMA, audience_harness=None, prompts_dir=None)
-        return Refusal(kind="bad_arguments", fields={"detail": detail})
-    return None
-
-
 def root_owner(store: Store, owner: Owner) -> Owner:
     """The orchestrator at the top of owner's delegation tree, from the thread records."""
     seen: set[ThreadId] = set()
@@ -449,8 +442,6 @@ async def send(
     request_id: RequestId | None = None,
 ) -> Sent | Task | Refusal:
     """Message a task's thread; resume if it can."""
-    if refusal := validate_send(delivery, output_schema):
-        return refusal
     store, config = services.store, services.config
     task = find_task(store, task_id)
     if isinstance(task, Refusal):

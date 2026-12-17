@@ -65,7 +65,6 @@ class PromptKey(StrEnum):
     USAGE_FLAGS = "usage_flags"
     TASK_USAGE = "task_usage"
     PLAN_CAPTURED = "plan_captured"
-    STEER_SCHEMA = "steer_schema"
     TARGET_REQUIRED = "target_required"
     MODELS_UNLISTED = "models_unlisted"
     DOCTOR_ROW = "doctor_row"
@@ -85,9 +84,11 @@ Command = Literal[
     "models",
     "delegate",
     "status",
+    "messages",
     "watch",
     "wait",
     "send",
+    "steer",
     "route",
     "answer",
     "approve",
@@ -96,6 +97,7 @@ Command = Literal[
     "close",
     "note",
     "ls",
+    "group",
     "gc",
     "usage",
     "stats",
@@ -183,7 +185,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
     PromptKey.PLAN_CAPTURED: frozenset(),
-    PromptKey.STEER_SCHEMA: frozenset(),
     PromptKey.TARGET_REQUIRED: frozenset(),
     PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
     PromptKey.DOCTOR_ROW: frozenset(

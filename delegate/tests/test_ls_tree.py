@@ -399,7 +399,15 @@ def test_group_listing_keeps_its_digest_shape(
         store.join_group(by, "batch", first.id)
         store.join_group(by, "batch", second.id)
 
-    result = listing(world, monkeypatch, "--group", "batch", by=by)
+    from delegate.cli import build_parser, context, group_command
+    from delegate.output import Context, Outcome
+
+    monkeypatch.setattr("delegate.cli.agent_owner", lambda _ctx: by)
+    monkeypatch.setattr("delegate.cli.time.time", lambda: NOW)
+    ctx = context(world.env)
+    assert isinstance(ctx, Context)
+    result = group_command(build_parser().parse_args(["group", "batch"]), ctx)
+    assert isinstance(result, Outcome)
     lines = result.text.splitlines()
     assert lines[0] == str(store.group_folder(by, "batch"))
     assert [line.split()[0] for line in lines[1:]] == [second.id, first.id]
@@ -509,7 +517,9 @@ def test_start_times_in_the_table_digest_and_json(
     assert rows[today.id]["started_at"] == "2026-12-15T09:05:00-05:00"
     assert rows[earlier.id]["started_at"] == "2026-12-11T16:30:00-05:00"
 
-    digest = ls_command(build_parser().parse_args(["ls", "--group", "batch"]), ctx)
+    from delegate.cli import group_command
+
+    digest = group_command(build_parser().parse_args(["group", "batch"]), ctx)
     assert isinstance(digest, Outcome)
     lines = {line.split()[0]: line for line in digest.text.splitlines()[1:]}
     assert "09:05" in lines[today.id]

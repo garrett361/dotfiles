@@ -84,7 +84,7 @@ def test_running_usage_visible_in_cli(world: World) -> None:
         )
     )
     assert owner.dg("status", task_id, "--verbose").json["task"]["usage"]["input_tokens"] == 20
-    assert owner.dg("ls", "--group", "workers").json["tasks"][0]["usage"]["input_tokens"] == 20
+    assert owner.dg("group", "workers").json["tasks"][0]["usage"]["input_tokens"] == 20
     world.gate(task_id)
     world.settled(task_id)
     assert world.task(task_id).usage.input_tokens == 20

@@ -57,7 +57,7 @@ def test_worker_input_preserves_whitespace_and_sender_like_text_and_records_prov
     gated_id = first.delegate("@gate")
     world.until(lambda: world.task(gated_id).status == "running")
     steered_text = f"  {SENDER_LIKE}  redirect  "
-    steered = first.dg("send", gated_id, "--delivery", "steer", input=steered_text)
+    steered = first.dg("steer", gated_id, input=steered_text)
     assert steered.code == 0, steered
     assert any(
         event.get("type") == "Send" and event.get("text") == steered_text

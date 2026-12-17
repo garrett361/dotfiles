@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, TypedDict
 
-GROUP_KEYS = ("harness", "model", "effort", "target", "outcome")
+GROUP_KEYS = ("harness", "model", "effort", "target", "outcome", "day")
 COUNTERS = (
     "turns",
     "tool_calls",
@@ -29,6 +29,8 @@ def validate(row: object) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise ValueError("record")
     for key in GROUP_KEYS:
+        if key == "day":
+            continue
         value = row.get(key)
         allowed = (str, int) if key == "effort" else (str,)
         if value is not None and type(value) not in allowed:
@@ -90,12 +92,18 @@ def unknown(rows: list[Mapping[str, Any]], key: str) -> int:
     return sum(row.get(key) is None for row in rows)
 
 
+def _group_value(record: Mapping[str, Any], key: str) -> object:
+    if key == "day":
+        return datetime.fromisoformat(record["ended_at"]).astimezone(UTC).date().isoformat()
+    return record.get(key)
+
+
 def aggregate(
     records: Iterable[Mapping[str, Any]], by: tuple[str, ...]
 ) -> tuple[dict[str, Any], ...]:
     groups: dict[tuple[object, ...], list[Mapping[str, Any]]] = {}
     for record in records:
-        groups.setdefault(tuple(record.get(key) for key in by), []).append(record)
+        groups.setdefault(tuple(_group_value(record, key) for key in by), []).append(record)
     if not groups and not by:
         groups[()] = []
     output = []
@@ -268,62 +276,3 @@ def aggregate_output(
         discovery=_bucket(kinds["discovery"]),
         pushes=_bucket(kinds["push"]),
     )
-
-
-def export_metrics(root: Path, since: datetime | None = None) -> dict[str, Any]:
-    """Aggregate-only daily export with allowlisted dimensions and no private identifiers."""
-    task_groups: dict[tuple[object, ...], list[Mapping[str, Any]]] = {}
-    for row in read(root, since):
-        day = datetime.fromisoformat(row["ended_at"]).astimezone(UTC).strftime("%Y-%m-%d")
-        key = (day, row.get("outcome"), row.get("billing"))
-        task_groups.setdefault(key, []).append(row)
-    tasks_out = [
-        {
-            "day": day,
-            "outcome": outcome,
-            "billing": billing,
-            "count": len(rows),
-            "median_wall_s": median(row["wall_s"] for row in rows),
-            "turns": total(rows, "turns"),
-            "tool_calls": total(rows, "tool_calls"),
-            "input_tokens": total(rows, "input_tokens"),
-            "output_tokens": total(rows, "output_tokens"),
-            "reasoning_tokens": total(rows, "reasoning_tokens"),
-        }
-        for (day, outcome, billing), rows in sorted(
-            task_groups.items(), key=lambda item: repr(item[0])
-        )
-    ]
-    output_groups: dict[tuple[object, ...], list[Mapping[str, Any]]] = {}
-    for row in read_output(root, since):
-        day = datetime.fromisoformat(row["at"]).astimezone(UTC).strftime("%Y-%m-%d")
-        key = (
-            day,
-            row["surface"],
-            row["kind"],
-            row["command"],
-            row.get("outcome"),
-            row.get("format"),
-        )
-        output_groups.setdefault(key, []).append(row)
-    output_out = [
-        {
-            "day": day,
-            "surface": surface,
-            "kind": kind,
-            "command": command,
-            "outcome": outcome,
-            "format": fmt,
-            "calls": len(rows),
-            "chars": sum(row["chars"] for row in rows),
-            "approx_tokens": sum(row["approx_tokens"] for row in rows),
-            "items": total(rows, "items"),
-            "spilled_calls": sum((row.get("spilled") or 0) > 0 for row in rows),
-            "spilled_known": sum(row.get("spilled") is not None for row in rows),
-            "spilled_items": total(rows, "spilled"),
-        }
-        for (day, surface, kind, command, outcome, fmt), rows in sorted(
-            output_groups.items(), key=lambda item: repr(item[0])
-        )
-    ]
-    return {"tasks": tasks_out, "output": output_out}

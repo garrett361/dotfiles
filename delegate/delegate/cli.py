@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -28,7 +29,6 @@ from delegate.output import (
     Outcome,
     age,
     bucket_json,
-    compact_json,
     emit,
     error_outcome,
     exit_code,
@@ -59,7 +59,6 @@ from delegate.types import (
     BadArguments,
     Permissions,
     Refusal,
-    SendDelivery,
     ThreadId,
     task_duration,
 )
@@ -198,7 +197,6 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     stats = add("stats")
     stats.add_argument("--by", type=stats_by, default=())
     stats.add_argument("--since", type=stats_since)
-    stats.add_argument("--export", action="store_true")
     add("capabilities")
     models = add("models")
     models.add_argument("--harness")
@@ -222,8 +220,11 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     delegate.add_argument("--deadline", type=task_duration)
     status = add("status")
     status.add_argument("task_id")
-    status.add_argument("--messages")
     status.add_argument("--fields")
+    messages = add("messages")
+    messages._negative_number_matcher = re.compile(r"^-\d+(?::(?:-?\d*)?(?::(?:-?\d*)?)?)?$")
+    messages.add_argument("task_id")
+    messages.add_argument("slice", nargs="?", default=":")
     note = add("note")
     note.add_argument("text")
     watch = add("watch")
@@ -243,7 +244,10 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     send.add_argument("--request-id")
     send.add_argument("--brief-file", type=Path, action="append")
     send.add_argument("--output-schema", type=Path)
-    send.add_argument("--delivery", choices=get_args(SendDelivery), default="queue")
+    steer = add("steer")
+    steer.add_argument("task_id")
+    steer.add_argument("--request-id")
+    steer.add_argument("--brief-file", type=Path, action="append")
     answer = add("answer")
     answer.add_argument("task_id")
     answer.add_argument("--request")
@@ -259,21 +263,44 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     route = add("route")
     route.add_argument("action", choices=("start", "stop"))
     route.add_argument("name")
-    for verb in ("ls", "usage"):
-        command = add(verb)
-        if verb == "ls":
-            command.add_argument("--fields")
-            command.add_argument("--pending", action="store_true")
-        selection = command.add_mutually_exclusive_group()
-        selection.add_argument("--all", action="store_true")
-        if verb == "usage":
-            selection.add_argument("--session", action="store_true")
-        selection.add_argument("--group")
-    gc = add("gc")
-    gc.add_argument("--older-than")
-    gc.add_argument("--scratch", action="store_true")
-    gc.add_argument("--metrics", action="store_true")
-    gc.add_argument("--apply", action="store_true")
+    ls = add("ls")
+    ls.add_argument("--fields")
+    ls.add_argument("--pending", action="store_true")
+    ls.add_argument("--all", action="store_true")
+    group = add("group")
+    group.add_argument("group", metavar="NAME")
+    group.add_argument("--fields")
+    usage = add("usage")
+    selection = usage.add_mutually_exclusive_group()
+    selection.add_argument("--all", action="store_true")
+    selection.add_argument("--session", action="store_true")
+    selection.add_argument("--group")
+    gc = commands.add_parser(
+        "gc",
+        allow_abbrev=False,
+        description=help_text("gc"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    gc.verbose_help = verbose_help
+    gc_sub = gc.add_subparsers(dest="gc_target", required=True, parser_class=Parser)
+
+    def add_gc(name: str) -> argparse.ArgumentParser:
+        sub = gc_sub.add_parser(
+            name,
+            allow_abbrev=False,
+            description=help_text("gc"),
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        sub.verbose_help = verbose_help
+        add_output_options(sub, "gc")
+        sub.add_argument("--apply", action="store_true")
+        return sub
+
+    gc_threads = add_gc("threads")
+    gc_threads.add_argument("--older-than", default="14d")
+    add_gc("scratch")
+    gc_metrics = add_gc("metrics")
+    gc_metrics.add_argument("--older-than", required=True)
     add("config").add_argument("action", choices=("check",), nargs="?")
     doctor = add("doctor")
     doctor.add_argument("targets", nargs="*")
@@ -381,7 +408,7 @@ def parse_effort(raw: str | None) -> str | int | None:
 
 def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.prompts.render import fields_text, render_issue
-    from delegate.targets import TargetResult, capabilities_snapshot, target_result
+    from delegate.targets import TargetResult, capabilities_snapshot
 
     keys = output_fields(args)
     if keys and set(keys) - TargetResult.__annotations__.keys():
@@ -406,7 +433,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "delivery": "push" if snap.push else "pull",
             "wait_command": "" if snap.push else wait_for(ctx, owner, []),
         }
-    full_targets = [dict(target_result(item)) for item in snap.targets]
+    full_targets = list(snap.targets)
     selected = (
         [item for item in full_targets if item["name"] == args.target]
         if args.target is not None
@@ -587,7 +614,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import delegate, fanout, title_of
+    from delegate.delegate import delegate, delegate_many, title_of
     from delegate.targets import DelegateRequest, delivery
     from delegate.types import RequestId, TaskId
 
@@ -624,11 +651,21 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         request_id=RequestId(args.request_id) if args.request_id is not None else None,
     )
     if len(args.targets) > 1:
-        batch = run(fanout(request, args.targets, owner=owner, services=services_for(ctx)))
-        if isinstance(batch, Refusal):
-            return batch
-        group, tasks = batch
-        ids = [row["task_id"] for row in tasks]
+        group = request.group if request.group is not None else request.title
+        requests = tuple(replace(request, target=target, group=group) for target in args.targets)
+        launched = run(delegate_many(requests, owner=owner, services=services_for(ctx)))
+        if isinstance(launched, Refusal):
+            return launched
+        tasks = tuple(
+            {
+                "target": target,
+                "task_id": item.id,
+                "depth": (thread := ctx.store.thread(item.thread_id)).depth,
+                "max_depth": thread.max_depth,
+            }
+            for target, item in zip(args.targets, launched, strict=True)
+        )
+        ids = [item.id for item in launched]
         line = delivery(owner, ctx.harnesses, ids, ctx.config)
         return Outcome(
             envelope={
@@ -674,15 +711,10 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
 
 
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.listing import activity, messages, silence, spill_message, waiting_inputs
+    from delegate.listing import activity, silence, waiting_inputs
     from delegate.tasks import status
 
     keys = output_fields(args)
-
-    if args.messages is not None:
-        checked = messages((), args.messages)
-        if isinstance(checked, Refusal):
-            return checked
     task = status(ctx.store, args.task_id)
     if isinstance(task, Refusal):
         return task
@@ -711,49 +743,62 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     events = ctx.store.task_events(task)
     latest = activity(events, task)
     envelope["activity"] = asdict(latest) if latest is not None else None
-    text = ""
-    if args.messages is not None:
-        selected = messages(events, args.messages)
-        if isinstance(selected, Refusal):
-            return selected
-        envelope["messages"] = list(selected)
-        if ":" not in args.messages:
-            record.pop("result", None)
-            record.pop("result_json", None)
-            message = selected[0] if selected else ""
-            if spill := spill_message(ctx.store, task.id, message, args.messages):
-                path, preview = spill
-                envelope["messages"] = []
-                envelope["result_path"] = path
-                envelope["preview"] = preview
-                return Outcome(
-                    envelope=envelope,
-                    text=f"result_path={path}",
-                    code=exit_code([task], False),
-                )
-            return Outcome(envelope=envelope, text=message, code=exit_code([task], False), raw=True)
-        from delegate.prompts.render import failure_text
-
-        text = "\n\n".join(filter(None, (failure_text(task), *selected)))
     pointer = project_record(ctx.store, task, record, keys)
     envelope["rejected"] = record.pop("rejected", None)
-    if args.messages is None:
-        text = explained(
-            ctx,
-            owner,
-            [task],
-            refer=False,
-            fields=keys,
-            pointers={task.id: pointer} if pointer else None,
-            verbose=args.verbose,
-            include_notes=False,
-        )
+    text = explained(
+        ctx,
+        owner,
+        [task],
+        refer=False,
+        fields=keys,
+        pointers={task.id: pointer} if pointer else None,
+        verbose=args.verbose,
+        include_notes=False,
+    )
     peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
     lines = [head, note_line, peek, text, after and f"next: {after}"]
     return Outcome(
         envelope=envelope,
         text="\n\n".join(line for line in lines if line),
         code=exit_code([task], False),
+    )
+
+
+def messages_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.listing import messages, spill_message
+    from delegate.tasks import status
+
+    selection: str = args.slice
+    checked = messages((), selection)
+    if isinstance(checked, Refusal):
+        return checked
+    task = status(ctx.store, args.task_id)
+    if isinstance(task, Refusal):
+        return task
+    selected = messages(ctx.store.task_events(task), selection)
+    if isinstance(selected, Refusal):
+        return selected
+    envelope: dict[str, object] = {
+        "ok": True,
+        "task_id": task.id,
+        "messages": list(selected),
+    }
+    if (
+        ":" not in selection
+        and selected
+        and (spill := spill_message(ctx.store, task.id, selected[0], selection))
+    ):
+        path, preview = spill
+        envelope["messages"] = []
+        envelope["result_path"] = path
+        envelope["preview"] = preview
+        return Outcome(
+            envelope=envelope,
+            text=f"result_path={path}",
+            code=exit_code([task], False),
+        )
+    return Outcome(
+        envelope=envelope, text="\n\n".join(selected), code=exit_code([task], False), raw=True
     )
 
 
@@ -1011,11 +1056,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
 
 
 def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.tasks import send, validate_send
-
-    refusal = validate_send(args.delivery, {} if args.output_schema is not None else None)
-    if refusal is not None:
-        return refusal
+    from delegate.tasks import send
 
     text = read_text("send", args.brief_file)
     if isinstance(text, Refusal):
@@ -1026,12 +1067,34 @@ def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         send(
             args.task_id,
             text,
-            args.delivery,
+            "queue",
             adopt=args.adopt,
             request_id=args.request_id,
             owner=owner,
             services=services_for(ctx),
             output_schema=schema,
+        )
+    )
+    return reply_outcome(ctx, owner, reply)
+
+
+def steer_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.tasks import send
+
+    text = read_text("steer", args.brief_file)
+    if isinstance(text, Refusal):
+        return text
+    owner = agent_owner(ctx)
+    reply = run(
+        send(
+            args.task_id,
+            text,
+            "steer",
+            adopt=False,
+            request_id=args.request_id,
+            owner=owner,
+            services=services_for(ctx),
+            output_schema=None,
         )
     )
     return reply_outcome(ctx, owner, reply)
@@ -1100,28 +1163,21 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         select_entries,
         usage,
     )
-    from delegate.prompts.render import fields_text
 
     verbose = args.verbose
-    field_keys = args.fields.split(",") if args.fields is not None else None
-    if field_keys is not None:
-        if any(not key for key in field_keys):
-            raise BadArguments(args.fields)
-        if args.group is None and (set(field_keys) - LS_FIELDS):
-            raise BadArguments(f"--fields={args.fields}")
+    field_keys = output_fields(args)
+    if field_keys is not None and (set(field_keys) - LS_FIELDS):
+        raise BadArguments(f"--fields={args.fields}")
 
     owner = None if args.all else agent_owner(ctx)
-    members = selected_group(args, ctx)
-    if isinstance(members, Refusal):
-        return members
     pending = agent_owner(ctx) if args.pending else None
     if args.pending and pending is None:
         return Refusal(kind="owner_not_found", fields={})
-    listing = listing_entries(ctx.store, owner, members, args.group, field_keys, pending)
+    listing = listing_entries(ctx.store, owner, None, None, None, pending)
     if isinstance(listing, Refusal):
         return listing
     entries, unreadable = listing
-    total, _ = usage(ctx.store, owner, members)
+    total, _ = usage(ctx.store, owner, None)
     owner_dead = dead_owners(entries)
     selection = select_entries(
         entries,
@@ -1152,35 +1208,16 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "unreadable": list(unreadable),
     }
     hints = omission_lines(selection.omitted_history, selection.overflow_actionable)
-    if selection.omitted_history or members is not None:
+    if selection.omitted_history:
         envelope["omitted"] = selection.omitted_history
-    if selection.overflow_actionable or members is not None:
+    if selection.overflow_actionable:
         envelope["overflow_actionable"] = selection.overflow_actionable
-    if members is not None or args.pending:
-        lines = []
+    if args.pending:
         for row, (task, _) in zip(rows, shown_entries, strict=True):
-            digest_keys = field_keys if members is not None else None
-            result = project_record(ctx.store, task, row, digest_keys).replace("\n", " ", 1)
+            result = project_record(ctx.store, task, row, None).replace("\n", " ", 1)
             if not result:
-                if digest_keys:
-                    result = fields_text(cast("dict[str, object]", row["fields"]) or {})
-                    row["result"] = None
-                else:
-                    result = (task.result or "").split("\n", 1)[0]
-                    row.update(result=result, fields=task.result_json if args.pending else {})
-            if members is not None:
-                lines.append(
-                    f"{task.id} {task_status(ctx, task)} "
-                    f"{age((task.finished_at or now) - task.created)} "
-                    f"{start_time(task.created, now)} "
-                    f"{usage_field(ctx, task.usage)} {row['silent']} {labels[task.id]} {result}"
-                )
-        if members is not None:
-            if owner is not None:
-                folder = str(ctx.store.group_folder(owner, args.group))
-                envelope["folder"] = folder
-                lines.insert(0, folder)
-            return Outcome(envelope=envelope, text="\n".join([*lines, *hints]))
+                result = (task.result or "").split("\n", 1)[0]
+                row.update(result=result, fields=task.result_json)
     if field_keys is not None:
         json_rows = [{key: row.get(key) for key in field_keys} for row in rows]
         active_columns = tuple(key.upper() for key in field_keys)
@@ -1256,6 +1293,83 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
+def group_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.listing import (
+        dead_owners,
+        listing_entries,
+        listing_row,
+        select_entries,
+        usage,
+    )
+    from delegate.prompts.render import fields_text
+
+    verbose = args.verbose
+    field_keys = output_fields(args)
+
+    owner = agent_owner(ctx)
+    members = selected_group(args, ctx)
+    if isinstance(members, Refusal):
+        return members
+    listing = listing_entries(ctx.store, owner, members, args.group, field_keys, None)
+    if isinstance(listing, Refusal):
+        return listing
+    entries, unreadable = listing
+    total, _ = usage(ctx.store, owner, members)
+    owner_dead = dead_owners(entries)
+    selection = select_entries(
+        entries,
+        owner_dead=owner_dead,
+        status=None,
+        target=None,
+        limit=None,
+        verbose=verbose,
+    )
+    shown_entries = selection.shown
+    now = time.time()
+    rows = [
+        listing_row(ctx.store, ctx.config, task, thread, owner_dead[task.id], now)
+        for task, thread in shown_entries
+    ]
+    labels = {}
+    for row, (task, _) in zip(rows, shown_entries, strict=True):
+        if row["note"]:
+            labels[task.id] = say(ctx, PromptKey.STATUS_NOTE, text=row["note"])
+        elif isinstance(latest := row["activity"], dict):
+            labels[task.id] = f"{latest['kind']} {age(latest['age_s'])}"
+        else:
+            labels[task.id] = ""
+    envelope: dict[str, object] = {
+        "ok": True,
+        "tasks": rows,
+        "total": bucket_json(total),
+        "unreadable": list(unreadable),
+        "omitted": selection.omitted_history,
+        "overflow_actionable": selection.overflow_actionable,
+    }
+    hints = omission_lines(selection.omitted_history, selection.overflow_actionable)
+    lines = []
+    for row, (task, _) in zip(rows, shown_entries, strict=True):
+        result = project_record(ctx.store, task, row, field_keys).replace("\n", " ", 1)
+        if not result:
+            if field_keys:
+                result = fields_text(cast("dict[str, object]", row.get("fields")) or {})
+                row["result"] = None
+            else:
+                result = (task.result or "").split("\n", 1)[0]
+                row.update(result=result, fields={})
+        lines.append(
+            f"{task.id} {task_status(ctx, task)} "
+            f"{age((task.finished_at or now) - task.created)} "
+            f"{start_time(task.created, now)} "
+            f"{usage_field(ctx, task.usage)} {row['silent']} {labels[task.id]} {result}"
+        )
+    if owner is not None:
+        folder = str(ctx.store.group_folder(owner, args.group))
+        envelope["folder"] = folder
+        lines.insert(0, folder)
+    return Outcome(envelope=envelope, text="\n".join([*lines, *hints]))
+
+
 def stats_cell(row: Mapping[str, object], key: str) -> str:
     value = row[key]
     if value is None:
@@ -1273,19 +1387,13 @@ def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         InvalidMetrics,
         aggregate,
         aggregate_output,
-        export_metrics,
         read,
         read_output,
     )
 
     verbose = args.verbose
     root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
-    if args.export and args.by:
-        return Refusal(kind="bad_arguments", fields={"detail": "--export/--by"})
     try:
-        if args.export:
-            exported = export_metrics(root, args.since)
-            return Outcome(envelope={"ok": True, **exported}, text=compact_json(exported))
         rows = aggregate(read(root, args.since), args.by)
         dg_output = aggregate_output(
             read_output(root, args.since), limit=None if verbose else OUTPUT_COMMANDS_LIMIT
@@ -1363,19 +1471,34 @@ def dg_output_lines(
 
 
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.listing import usage_snapshot
+    from delegate.listing import OUTPUT_COMMANDS_LIMIT, output_summary, readable_tasks, usage
+    from delegate.tasks import root_owner
 
     verbose = args.verbose
     owner = None if args.all else agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
-    snapshot = usage_snapshot(
-        services_for(ctx), owner, members, session=args.session, verbose=verbose
-    )
-    if isinstance(snapshot, Refusal):
-        return snapshot
-    total, buckets, omitted, dg_output, unreadable = snapshot
+    readable, unreadable = readable_tasks(ctx.store)
+    scope = owner
+    if args.session:
+        if owner is None:
+            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
+        root = root_owner(ctx.store, owner)
+        if not root.session:
+            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
+        scope = root
+        members = tuple(
+            task.id
+            for task, thread in readable
+            if (found := root_owner(ctx.store, thread.owner)).harness == root.harness
+            and found.session == root.session
+        )
+        owner = None
+    total, all_buckets = usage(ctx.store, owner, members)
+    dg_output = output_summary(ctx.config, ctx.store, ctx.environ, owner=scope, verbose=verbose)
+    buckets = all_buckets if verbose else all_buckets[:OUTPUT_COMMANDS_LIMIT]
+    omitted = len(all_buckets) - len(buckets)
     labels = [f"{bucket.harness}/{bucket.model}" for bucket in buckets]
     width = max([30, *(len(label) for label in labels)])
     lines = [usage_row(ctx, TOTAL, total, width)]
@@ -1410,29 +1533,23 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.listing import clear_scratch, collect
     from delegate.metrics import metrics_dir, prune_metrics
 
-    if args.metrics:
-        if args.scratch:
-            return Refusal(kind="bad_arguments", fields={"detail": "--metrics/--scratch"})
-        if args.older_than is None:
-            return Refusal(kind="bad_arguments", fields={"detail": "--older-than"})
-        root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
-        deleted = prune_metrics(root, duration_s(args.older_than), apply=args.apply)
-        return Outcome(
-            envelope={"ok": True, "dry_run": not args.apply, "deleted": deleted},
-            text="\n".join(deleted),
-        )
-    if args.apply:
-        return Refusal(kind="bad_arguments", fields={"detail": "--apply"})
-    if args.scratch and args.older_than is not None:
-        return Refusal(kind="bad_arguments", fields={"detail": "--scratch/--older-than"})
-    deleted = (
-        clear_scratch(ctx.store)
-        if args.scratch
-        else collect(
-            ctx.store, duration_s(args.older_than if args.older_than is not None else "14d")
-        )
+    target: Literal["threads", "scratch", "metrics"] = args.gc_target
+    match target:
+        case "threads":
+            deleted: list[str] = list(
+                collect(ctx.store, duration_s(args.older_than), apply=args.apply)
+            )
+        case "scratch":
+            deleted = list(clear_scratch(ctx.store, apply=args.apply))
+        case "metrics":
+            root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
+            deleted = prune_metrics(root, duration_s(args.older_than), apply=args.apply)
+        case _:
+            assert_never(target)
+    return Outcome(
+        envelope={"ok": True, "dry_run": not args.apply, "deleted": deleted},
+        text="\n".join(deleted),
     )
-    return Outcome(envelope={"ok": True, "deleted": deleted}, text="\n".join(deleted))
 
 
 def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
@@ -1570,9 +1687,11 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "models": models,
     "delegate": delegate_command,
     "status": status_command,
+    "messages": messages_command,
     "watch": watch_command,
     "wait": wait_command_run,
     "send": send_command,
+    "steer": steer_command,
     "answer": answer_command,
     "approve": decide_command,
     "deny": decide_command,
@@ -1580,6 +1699,7 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "close": group_action,
     "note": note_command,
     "ls": ls_command,
+    "group": group_command,
     "usage": usage_command,
     "stats": stats_command,
     "gc": gc_command,
@@ -1734,6 +1854,8 @@ def envelope_counts(envelope: Mapping[str, object]) -> tuple[int | None, int | N
         return len(tasks), spilled
     if isinstance(task := envelope.get("task"), dict):
         return 1, int("result_path" in task or "result_path" in envelope)
+    if isinstance(msgs := envelope.get("messages"), (list, tuple)):
+        return len(msgs), int("result_path" in envelope)
     for key in ("rows", "targets", "deleted"):
         if isinstance(seq := envelope.get(key), (list, tuple)):
             return len(seq), None
@@ -1793,15 +1915,11 @@ def main(argv: list[str] | None = None) -> int:
                 outcome=cli_outcome(code),
                 items=cast("int | None", meta.get("items")),
                 spilled=cast("int | None", meta.get("spilled")),
-                fmt="json" if "--json" in args_list or "--export" in args_list else "text",
+                fmt="json" if "--json" in args_list else "text",
             )
 
 
 def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = None) -> int:
-    for index in range(len(args_list) - 2, -1, -1):
-        value = args_list[index + 1]
-        if args_list[index] == "--messages" and value.startswith("-") and value[1:2].isdigit():
-            args_list[index : index + 2] = [f"--messages={value}"]
     as_json = "--json" in args_list
     try:
         if args_list[:1] == [SUPERVISE]:

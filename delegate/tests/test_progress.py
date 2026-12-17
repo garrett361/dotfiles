@@ -73,7 +73,7 @@ def test_stall_reaches_push_wait_status_and_group(world: World) -> None:
         result = owner.dg(*args)
         assert not result.json["timed_out"]
         assert "silent" in result.json["text"]
-    for args in [("status", task_id), ("ls",), ("ls", "--group", "workers")]:
+    for args in [("status", task_id), ("ls",), ("group", "workers")]:
         result = owner.dg(*args, json_output=False)
         assert "silent " in result.stdout and "silent 0m" not in result.stdout
     world.gate(task_id)
@@ -196,7 +196,7 @@ def test_ls_and_digest_show_latest_activity(world: World, brief: str, kind: str)
             for event in world.store.task_events(world.task(task_id))
         )
     )
-    for args in [("ls", "--verbose"), ("ls", "--group", "workers", "--verbose")]:
+    for args in [("ls", "--verbose"), ("group", "workers", "--verbose")]:
         result = owner.dg(*args)
         row = next(row for row in result.json["tasks"] if row["task_id"] == task_id)
         assert row["activity"]["kind"] == kind

@@ -129,15 +129,16 @@ def test_single_messages_selection_preserves_stdout_bytes_and_spills_losslessly(
     task_id = owner.delegate(f"@say {exact}\n@say {huge}")
     world.settled(task_id)
     before = world.task(task_id).delivery
-    raw = owner.dg("status", task_id, "--messages", "0", json_output=False)
+    raw = owner.dg("messages", task_id, "0", json_output=False)
     assert raw.stdout == exact
     assert world.task(task_id).delivery == before
-    spilled = owner.dg("status", task_id, "--messages", "1")
+    spilled = owner.dg("messages", task_id, "1")
     assert list(read_output(world.store.root / "metrics"))[-1]["spilled"] == 1
-    assert not {"result", "result_json"} & spilled.json["task"].keys()
+    assert spilled.json["messages"] == []
+    assert "result_path" in spilled.json
     assert Path(spilled.json["result_path"]).read_text() == huge
-    multi = owner.dg("status", task_id, "--messages", "0:2", json_output=False)
-    assert multi.stdout.startswith(f"{task_id} completed")
+    multi = owner.dg("messages", task_id, "0:2", json_output=False)
+    assert multi.stdout == f"{exact}\n\n{huge}"
     assert exact in multi.stdout
 
 
@@ -223,7 +224,7 @@ def test_digest_bounds_long_fields(world: World) -> None:
         input="@json " + json.dumps({"items": ["value"] * 500}),
     ).json["task_id"]
     world.settled(task)
-    result = owner.dg("ls", "--group", "g", "--fields", "items", json_output=False)
+    result = owner.dg("group", "g", "--fields", "items", json_output=False)
     assert len(result.stdout) < 1000
     assert "result_path=" in result.stdout
 
@@ -302,12 +303,12 @@ def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
     assert scratch.stat().st_mode & 0o777 == 0o700
     (scratch / "brief.md").write_text("brief")
     assert owner.dg("capabilities", "--verbose").json["orchestrator_scratch"] == first
-    collect(world.store, 0)
+    collect(world.store, 0, apply=True)
     assert scratch.exists()
     proc_file = scratch.parent / "owner.json"
     proc = proc_adapter().validate_json(proc_file.read_bytes())
     write_atomic(proc_file, proc_adapter().dump_json(replace(proc, pid=2147483647)).decode())
-    collect(world.store, 0)
+    collect(world.store, 0, apply=True)
     assert not scratch.exists()
 
 

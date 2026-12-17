@@ -337,7 +337,7 @@ def test_launch_and_wait_budgets(world: World, workers: int, budget: int) -> Non
         json_output=False,
     )
     assert launch.code == 0
-    ids = [row["task_id"] for row in owner.dg("ls", *group).json["tasks"]]
+    ids = [row["task_id"] for row in owner.dg("group", "batch").json["tasks"]]
     assert len(ids) == workers and all(task in launch.stdout for task in ids)
     if workers == 1:
         assert est_tokens(launch.stdout) <= 50

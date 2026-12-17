@@ -23,7 +23,7 @@ from delegate.store import (
     provably_dead,
     task_adapter,
 )
-from delegate.tasks import Services, is_outstanding, remove_group_scratch, root_owner, settle_lost
+from delegate.tasks import is_outstanding, remove_group_scratch, root_owner, settle_lost
 from delegate.types import Approval, Question, Refusal, TaskId, ThreadId
 from delegate.usage import UsageTotals
 
@@ -244,20 +244,21 @@ def listed(
     return sorted(selected, key=lambda entry: entry[0].created, reverse=True), unreadable
 
 
-def clear_scratch(store: Store) -> list[TaskId]:
+def clear_scratch(store: Store, *, apply: bool = False) -> list[TaskId]:
     cleared = []
     for task in store.tasks().tasks:
         if task.status in TERMINAL:
             path = store.scratch(task.id)
             if path.is_symlink():
                 continue
-            shutil.rmtree(path, ignore_errors=True)
-            path.mkdir(mode=0o700, exist_ok=True)
+            if apply:
+                shutil.rmtree(path, ignore_errors=True)
+                path.mkdir(mode=0o700, exist_ok=True)
             cleared.append(task.id)
     return cleared
 
 
-def collect(store: Store, older_than_s: float) -> list[ThreadId]:
+def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[ThreadId]:
     """Delete inactive threads on this host and their tasks."""
     cutoff = time.time() - older_than_s
     if older_than_s == 0:
@@ -276,15 +277,16 @@ def collect(store: Store, older_than_s: float) -> list[ThreadId]:
                 continue
             threads.add(thread_id)
             task_ids.update(task.id for task in tasks)
-    for thread_id in threads:
-        stop(store.procs(thread_id))
-    for task_id in task_ids:
-        remove_group_scratch(store, task_id)
-        shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
-    for thread_id in threads:
-        shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
-    store.prune_groups()
-    store.prune_orchestrator_scratch(cutoff)
+    if apply:
+        for thread_id in threads:
+            stop(store.procs(thread_id))
+        for task_id in task_ids:
+            remove_group_scratch(store, task_id)
+            shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
+        for thread_id in threads:
+            shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+        store.prune_groups()
+        store.prune_orchestrator_scratch(cutoff)
     return sorted(threads)
 
 
@@ -325,38 +327,6 @@ def usage(
         usage=sum((bucket.usage for bucket in buckets), UsageTotals()),
     )
     return total, buckets
-
-
-def usage_snapshot(
-    services: Services,
-    owner: Owner | None,
-    members: tuple[TaskId, ...] | None,
-    *,
-    session: bool,
-    verbose: bool,
-) -> tuple[Bucket, tuple[Bucket, ...], int, OutputSummary, tuple[str, ...]] | Refusal:
-    readable, unreadable = readable_tasks(services.store)
-    scope = owner
-    if session:
-        if owner is None:
-            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
-        root = root_owner(services.store, owner)
-        if not root.session:
-            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
-        scope = root
-        members = tuple(
-            task.id
-            for task, thread in readable
-            if (found := root_owner(services.store, thread.owner)).harness == root.harness
-            and found.session == root.session
-        )
-        owner = None
-    total, buckets = usage(services.store, owner, members)
-    dg_output = output_summary(
-        services.config, services.store, services.environ, owner=scope, verbose=verbose
-    )
-    shown = buckets if verbose else buckets[:OUTPUT_COMMANDS_LIMIT]
-    return total, shown, len(buckets) - len(shown), dg_output, unreadable
 
 
 LS_HISTORY_LIMIT = 10

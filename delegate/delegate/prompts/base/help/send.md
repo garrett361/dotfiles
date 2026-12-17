@@ -1,6 +1,4 @@
-Send a follow-up from stdin or --brief-file FILE. The default --delivery queue starts a new task and returns its id immediately. On busy threads, it runs after the current task.
-
---delivery steer reports steered for a mid-turn redirect or prompt for a new prompt after the previous one settled. It cannot change the output schema.
+Queue a follow-up task from stdin or --brief-file FILE and return its id immediately. On busy threads, it runs after the current task.
 
 Use --adopt to take over an orphan. Reuse --request-id ID in this thread to recover the original task ID and outcome.
 

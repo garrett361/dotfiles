@@ -421,7 +421,7 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    steered = owner.dg("send", first, "--delivery", "steer", input="also check shutdown")
+    steered = owner.dg("steer", first, input="also check shutdown")
     assert (steered.code, steered.json["outcome"]) == (0, "steered")
     world.until(
         lambda: any(

@@ -243,7 +243,7 @@ def test_a_rejected_steer_creates_no_task_or_send_event(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
-    ran = orchestrator.dg("send", task_id, "--delivery", "steer", input="@say second")
+    ran = orchestrator.dg("steer", task_id, input="@say second")
     assert ran.json["error"]["kind"] == "steer_rejected"
     assert [task.id for task in world.store.tasks().tasks] == [task_id]
     assert not any(e["type"] == "Send" for e in world.store.task_events(world.task(task_id)))
@@ -290,7 +290,7 @@ def test_a_steer_is_acknowledged_during_an_event_burst(world: World) -> None:
         assert time.monotonic() < deadline
         time.sleep(0.01)
     start = time.monotonic()
-    ran = orchestrator.dg("send", task_id, "--delivery", "steer", input="also this")
+    ran = orchestrator.dg("steer", task_id, input="also this")
     assert (ran.json["outcome"], time.monotonic() - start < 5) == ("steered", True)
 
 

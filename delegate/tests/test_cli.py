@@ -169,7 +169,7 @@ def test_negative_message_slice_separated_from_option(
 ) -> None:
     task_id = plain_shell.orchestrator().delegate("@say first\n@say second")
     plain_shell.settled(task_id)
-    code, envelope = run_main(["status", task_id, "--messages", "-3:"], capsys, monkeypatch)
+    code, envelope = run_main(["messages", task_id, "-3:"], capsys, monkeypatch)
     assert code == 0
     assert envelope["messages"] == ["first", "second", "second"]
 
@@ -210,8 +210,8 @@ def test_claude_send_uses_no_id_wait(tmp_path: Path) -> None:
     assert result.envelope["next"].strip() == "dg wait"
 
 
-def test_ls_help_explains_spilled_results(world: World) -> None:
-    result = world.orchestrator().dg("ls", "--help", "--verbose", json_output=False)
+def test_group_help_explains_spilled_results(world: World) -> None:
+    result = world.orchestrator().dg("group", "--help", "--verbose", json_output=False)
     assert "Read large results from the file at result_path" in result.stdout
 
 
@@ -248,3 +248,22 @@ def test_fake_process_does_not_load_unselected_harnesses() -> None:
         check=True,
     )
     assert probe.stdout.strip() == "False"
+
+
+def test_messages_parser_handles_negative_slices_and_flags() -> None:
+    from delegate.cli import build_parser
+
+    parser = build_parser()
+    for argv, expected_slice, expected_json in (
+        (["messages", "a41c"], ":", False),
+        (["messages", "a41c", "-1"], "-1", False),
+        (["messages", "a41c", "-3:"], "-3:", False),
+        (["messages", "a41c", "-3:-1", "--json"], "-3:-1", True),
+        (["messages", "a41c", "--json", "-1"], "-1", True),
+        (["messages", "a41c", "--", "-2:"], "-2:", False),
+        (["messages", "a41c", "::-1"], "::-1", False),
+    ):
+        parsed = parser.parse_args(argv)
+        assert parsed.task_id == "a41c"
+        assert parsed.slice == expected_slice
+        assert parsed.json is expected_json

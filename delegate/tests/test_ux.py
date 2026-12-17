@@ -21,16 +21,16 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first\n@say second\n@say third")
     world.settled(task_id)
-    result = orchestrator.dg("status", task_id, f"--messages={selection}")
+    result = orchestrator.dg("messages", task_id, selection)
     assert result.code == 0, result
     assert result.json["messages"] == expected
-    assert result.json["task"].get("result") == ("third" if ":" in selection else None)
-    text = orchestrator.dg("status", task_id, f"--messages={selection}", json_output=False)
+    assert result.json["task_id"] == task_id
+    text = orchestrator.dg("messages", task_id, selection, json_output=False)
     for message in expected:
         assert message in text.stdout
     follow = orchestrator.dg("send", task_id, input="@say fourth").json["task_id"]
     world.settled(follow)
-    assert orchestrator.dg("status", follow, "--messages=:").json["messages"] == [
+    assert orchestrator.dg("messages", follow, ":").json["messages"] == [
         "fourth",
         "fourth",
     ]
@@ -39,7 +39,7 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
 def test_status_rejects_invalid_slice(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say done")
-    result = orchestrator.dg("status", task_id, "--messages=::0")
+    result = orchestrator.dg("messages", task_id, "::0")
     assert result.json["error"]["kind"] == "bad_arguments"
 
 
@@ -133,7 +133,7 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
     store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
 
     second = world.orchestrator()
-    refused = second.dg("send", task_id, "--delivery", "steer", input="also check")
+    refused = second.dg("steer", task_id, input="also check")
     assert refused.json["error"]["kind"] == "no_running_turn"
     assert store.thread(thread.id).owner.proc.pid == dead.pid
     sent = second.dg("send", task_id, "--adopt", input="@say also check")
@@ -220,13 +220,13 @@ def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say done")
     world.settled(task_id)
-    assert orchestrator.dg("gc", "--older-than", "0s").code == 0
+    assert orchestrator.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert world.store.exists(task_id)
     assert orchestrator.dg("close", task_id).code == 0
     running = orchestrator.delegate("@gate")
-    assert orchestrator.dg("gc", "--older-than", "14d").code == 0
+    assert orchestrator.dg("gc", "threads", "--older-than", "14d", "--apply").code == 0
     assert world.store.exists(task_id)
-    assert orchestrator.dg("gc", "--older-than", "0s").code == 0
+    assert orchestrator.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert not world.store.exists(task_id)
     assert world.store.exists(running)
 
@@ -275,7 +275,11 @@ def test_send_replays_once(world: World, delivery: str) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@gate")
     world.started(task_id)
-    args = ("send", task_id, "--delivery", delivery, "--request-id", "retry")
+    args = (
+        ("steer", task_id, "--request-id", "retry")
+        if delivery == "steer"
+        else ("send", task_id, "--request-id", "retry")
+    )
     calls = {owner.background(*args, input="again") for _ in range(2)}
     world.until(lambda: sum(row.get("background") in calls for row in owner.inbox()) == 2)
     first, second = [
@@ -725,18 +729,18 @@ def test_dg_status_of_a_failed_task_has_no_result_pointer_to_itself(world: World
 
 def test_a_missing_group_and_an_unstructured_group_say_what_is_wrong(world: World) -> None:
     owner = world.orchestrator()
-    missing = owner.dg("ls", "--group", "notes")
+    missing = owner.dg("group", "notes")
     error = missing.json["error"]
     assert (missing.code, error["kind"]) == (2, "group_unknown")
     assert "notes" in error["message"] and error["next"] == "dg ls"
     task = owner.dg("delegate", "fake", "--group", "notes", input="@say done").json["task_id"]
     world.settled(task)
-    bare = owner.dg("ls", "--group", "notes", "--fields", "verdict,findings")
+    bare = owner.dg("group", "notes", "--fields", "verdict,findings")
     error = bare.json["error"]
     assert (bare.code, error["kind"]) == (2, "fields_unknown")
     assert "--fields findings, verdict names no field" in error["message"]
     assert "accepted: none" in error["message"]
-    assert error["next"] == "dg ls --group notes"
+    assert error["next"] == "dg group notes"
 
 
 def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> None:
@@ -783,9 +787,9 @@ def test_wait_and_status_explain_a_task_that_settled_without_a_final_message(
         assert "no final message" in shown
         assert "last activity: search: scanning" in shown
         assert "use dg status" not in shown
-        assert f"dg status {task_id} --messages=-3:" in shown
-    assert owner.dg("wait", task_id).json["next"] == f"dg status {task_id} --messages=-3:"
-    assert owner.dg("status", task_id).json["next"] == f"dg status {task_id} --messages=-3:"
+        assert f"dg messages {task_id} -3:" in shown
+    assert owner.dg("wait", task_id).json["next"] == f"dg messages {task_id} -3:"
+    assert owner.dg("status", task_id).json["next"] == f"dg messages {task_id} -3:"
 
 
 @pytest.mark.slow

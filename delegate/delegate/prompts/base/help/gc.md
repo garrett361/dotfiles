@@ -1,5 +1,5 @@
-Delete old thread and task folders on this host.
---older-than 14d keeps anything newer (units s, m, h, d); running threads are never deleted.
+Preview or delete inactive state on this host. All subcommands are dry runs unless --apply is given.
 
-Use --scratch to clear scratch files of settled tasks while keeping their records.
-Use --metrics --older-than DURATION to list local dated metrics files before the cutoff; add --apply to delete. Undated files are kept.
+  dg gc threads [--older-than 14d] [--apply]  inactive threads and task folders (units s, m, h, d); running threads are never deleted
+  dg gc scratch [--apply]                     scratch files of settled tasks, keeping their records
+  dg gc metrics --older-than D [--apply]      local dated metrics files before the cutoff; undated files are kept.

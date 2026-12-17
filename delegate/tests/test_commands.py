@@ -54,7 +54,7 @@ def test_cancel_acts_on_the_named_task_not_the_threads_newer_one(world: World) -
     old = orchestrator.delegate("@say first")
     world.settled(old)
     newer = orchestrator.dg("send", old, input="@sleep 30").json["task_id"]
-    refused = orchestrator.dg("send", old, "--delivery", "steer", input="wrong task")
+    refused = orchestrator.dg("steer", old, input="wrong task")
     assert refused.json["error"]["kind"] == "no_running_turn"
     assert refused.json["error"]["next"] == f"dg send {old}"
     ran = orchestrator.dg("cancel", old)
@@ -183,20 +183,17 @@ def test_a_queued_schema_is_isolated_from_the_running_task(world: World) -> None
     assert waited.json["tasks"][0]["fields"] == {"x": 3}
 
 
-def test_steer_refuses_a_schema_before_reading_it(world: World) -> None:
+def test_steer_refuses_output_schema_at_parser(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
     sent = orchestrator.dg(
-        "send",
-        task_id,
-        "--delivery",
         "steer",
+        task_id,
         "--output-schema",
         "missing",
     )
     assert sent.code == 2
-    assert "queue" in sent.json["error"]["message"]
     assert len(world.store.tasks().tasks) == 1
     world.gate(task_id)
     assert world.settled(task_id).result == "first"
@@ -293,7 +290,7 @@ def test_every_next_command_parses(key: PromptKey) -> None:
         from delegate.listing import messages
 
         events = [{"type": "Message", "text": text} for text in "abcd"]
-        assert messages(events, command.split("=")[-1]) == ("b", "c", "d")
+        assert messages(events, command.split()[-1]) == ("b", "c", "d")
 
 
 DELEGATE_AND_DIE = """
@@ -521,7 +518,7 @@ def test_agy_adds_scratch_workspace(tmp_path: Path) -> None:
 
 def test_group_scratch_folder(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
 
-    from delegate.cli import build_parser, context, ls_command
+    from delegate.cli import build_parser, context
     from delegate.output import Context, Outcome
     from delegate.store import owner_key
 
@@ -535,7 +532,9 @@ def test_group_scratch_folder(world: World, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("delegate.cli.agent_owner", lambda _: owner)
     ctx = context(world.env)
     assert isinstance(ctx, Context)
-    listed = ls_command(build_parser().parse_args(["ls", "--group", "batch"]), ctx)
+    from delegate.cli import group_command
+
+    listed = group_command(build_parser().parse_args(["group", "batch"]), ctx)
     assert isinstance(listed, Outcome)
     assert listed.envelope["folder"] == str(expected.parent)
 
@@ -556,7 +555,9 @@ def test_collected_group_task_removes_its_scratch(tmp_path: Path) -> None:
     folder = store.scratch(task.id)
     (folder / "artifact").write_text("done")
     store.save(replace(task, status="completed"))
-    assert collect(store, 0) == [task.thread_id]
+    assert collect(store, 0, apply=False) == [task.thread_id]
+    assert store.thread_dir(task.thread_id).exists()
+    assert collect(store, 0, apply=True) == [task.thread_id]
     assert not folder.exists()
 
 
@@ -589,7 +590,8 @@ def test_scratch_gc_does_not_follow_external_symlinks(tmp_path: Path) -> None:
     scratch = store.task_dir(task.id) / "scratch"
     scratch.rmdir()
     scratch.symlink_to(outside, target_is_directory=True)
-    clear_scratch(store)
+    assert clear_scratch(store, apply=False) == []
+    clear_scratch(store, apply=True)
     assert (outside / "keep").read_text() == "keep"
 
 
@@ -656,7 +658,10 @@ def test_scratch_lifecycle(world: World) -> None:
     (scratch / "note").write_text("done")
     running_scratch = world.store.task_dir(active) / "scratch"
     (running_scratch / "note").write_text("running")
-    assert owner.dg("gc", "--scratch").code == 0
+    dry = owner.dg("gc", "scratch")
+    assert dry.code == 0 and dry.json["dry_run"] is True
+    assert (scratch / "note").exists()
+    assert owner.dg("gc", "scratch", "--apply").code == 0
     assert not (scratch / "note").exists()
     assert (running_scratch / "note").read_text() == "running"
     assert world.task(done).result == "done"
@@ -690,7 +695,7 @@ def test_groups_select_only_their_members(world: World) -> None:
     assert second.code == 0, second
     unrelated = owner.delegate("@gate")
     ids = {first.json["task_id"], second.json["task_id"]}
-    listed = owner.dg("ls", "--group", "batch")
+    listed = owner.dg("group", "batch")
     assert {row["task_id"] for row in listed.json["tasks"]} == ids
     assert owner.dg("usage", "--group", "batch").json["total"]["tasks"] == 2
     owner.dg("cancel", "--group", "batch")
@@ -720,7 +725,7 @@ def test_multi_target_validates_all_then_starts_group(world: World) -> None:
     assert result.code == 0, result
     assert len(result.json["task_ids"]) == 2
     assert result.json["group"] == "fanout"
-    rows = owner.dg("ls", "--group", "fanout").json["tasks"]
+    rows = owner.dg("group", "fanout").json["tasks"]
     assert {row["target"] for row in rows} == {"fake", "rigid"}
 
 
@@ -832,14 +837,14 @@ def test_group_digest_selects_structured_fields(world: World) -> None:
     )
     task_id = result.json["task_id"]
     world.settled(task_id)
-    digest = owner.dg("ls", "--group", "digest", "--fields", "score", json_output=False)
+    digest = owner.dg("group", "digest", "--fields", "score", json_output=False)
     assert digest.code == 0, digest
     group_owner = world.store.thread(world.task(task_id).thread_id).owner
     assert digest.stdout.splitlines()[0] == str(world.store.group_folder(group_owner, "digest"))
     assert len(digest.stdout.strip().splitlines()) == 2
     assert "score=3" in digest.stdout
     assert "completed" in digest.stdout
-    plain = owner.dg("ls", "--group", "digest", json_output=False)
+    plain = owner.dg("group", "digest", json_output=False)
     assert '{"score": 3}' in plain.stdout
 
 
@@ -977,7 +982,7 @@ def test_json_digest_preserves_requested_values(world: World) -> None:
         input='@json {"score": 7, "status": "reviewed"}',
     ).json["task_id"]
     world.settled(task_id)
-    result = owner.dg("ls", "--group", "values", "--fields", "score,status")
+    result = owner.dg("group", "values", "--fields", "score,status")
     [row] = result.json["tasks"]
     assert row["status"] == "completed"
     assert row["fields"] == {"score": 7, "status": "reviewed"}
@@ -1015,7 +1020,7 @@ def test_gc_scratch_refuses_older_than(world: World) -> None:
     world.settled(task_id)
     note = world.store.scratch(task_id) / "note"
     note.write_text("keep")
-    result = owner.dg("gc", "--scratch", "--older-than", "7d")
+    result = owner.dg("gc", "scratch", "--older-than", "7d")
     assert result.code != 0
     assert result.json["error"]["kind"] == "bad_arguments"
     assert note.read_text() == "keep"
@@ -1036,14 +1041,17 @@ def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
     group_owner = world.store.thread(world.task(active).thread_id).owner
     path = world.store.group_path(group_owner, "empty")
     assert path.exists()
-    assert owner.dg("gc", "--older-than", "0s").code == 0
+    dry = owner.dg("gc", "threads", "--older-than", "0s")
+    assert dry.code == 0 and dry.json["dry_run"] is True
+    assert path.exists()
+    assert owner.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert not path.exists()
     assert world.store.group(group_owner, "mixed").members == (active,)
     assert world.task(active).status == "running"
 
 
 def test_gc_refuses_an_explicitly_empty_age(world: World) -> None:
-    result = world.orchestrator().dg("gc", "--older-than", "")
+    result = world.orchestrator().dg("gc", "threads", "--older-than", "")
     assert result.code != 0
     assert result.json["error"]["kind"] == "bad_arguments"
 
@@ -1188,7 +1196,7 @@ def test_small_cli_fixes(world: World, check: str) -> None:
     if check == "fields":
         task = owner.dg("delegate", "fake", "--group", "g", input="@say done").json["task_id"]
         world.settled(task)
-        assert owner.dg("ls", "--group", "g", "--fields", "typo").code == 2
+        assert owner.dg("group", "g", "--fields", "typo").code == 2
     elif check == "pairs":
         result = owner.dg("delegate", "fake", "rigid", input="@say done")
         assert result.json["tasks"] == [
