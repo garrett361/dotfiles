@@ -44,7 +44,7 @@ dg answer a1b2 --option "Use exponential base 2"
 Fan a review out to two targets with a shared group and output schema:
 
 ```sh
-dg start reviewer reader --group pr-review --title "review diff" \
+dg start coder reviewer --group pr-review --title "review diff" \
     --output-schema review-schema.json --brief-file review-brief.md
 
 dg wait --group pr-review --all --fields verdict,risk_count
@@ -93,4 +93,4 @@ Use `$NAME` or `key_env` instead of raw secrets. Validate with `dg config check`
 - [docs/architecture.md](docs/architecture.md): components, concepts, task lifecycle, commands, and code structure.
 - [docs/north-star.md](docs/north-star.md): design principles and invariants we keep.
 - [AGENTS.md](AGENTS.md): contributor guide, architecture layers, harness quirks, and test gate.
-- `dg --help` and `dg --help --verbose`: authoritative CLI reference and workflow guide.
+- `dg --help` and `dg --help --verbose`: the authoritative command reference.
