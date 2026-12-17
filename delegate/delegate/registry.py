@@ -1,16 +1,25 @@
 """Composition root: builds harnesses, routes, store and spawner; only cli.py imports it."""
 
-from collections.abc import Mapping
+import os
+import shutil
+import tempfile
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from functools import partial
 from importlib import import_module
+from pathlib import Path
 
 from delegate.config import NATIVE_ROUTE, ROUTE_KINDS, Config
+from delegate.control import private_socket
 from delegate.delegate import start_supervisor
+from delegate.env import probe_env
 from delegate.harnesses.base import Harness
-from delegate.routes.base import Route
-from delegate.store import Store, is_running, state_dir
+from delegate.procs import stop_private
+from delegate.routes.base import Route, RouteEnv
+from delegate.store import Corrupt, NotFound, Store, is_running, state_dir
 from delegate.supervisor import Deps
 from delegate.tasks import Spawner
+from delegate.types import ThreadId
 
 FAKE_ENV = "DG_FAKE"
 
@@ -25,14 +34,16 @@ def harnesses(environ: Mapping[str, str]) -> dict[str, Harness]:
     from delegate.harnesses.agy import AgyHarness
     from delegate.harnesses.claude import ClaudeHarness
     from delegate.harnesses.codex import CodexHarness
-    from delegate.harnesses.prime_agent import PrimeAgentHarness
+    from delegate.harnesses.prime_agent import PrimeAgentHarness, PrimeAgentWorker
 
+    prime = PrimeAgentHarness()
+    prime.worker = PrimeAgentWorker(probe=prime_probe)
     claude = ClaudeHarness(state_dir(environ))
     real: dict[str, Harness] = {
         claude.name: claude,
         CodexHarness.name: CodexHarness(),
         AgyHarness.name: AgyHarness(),
-        PrimeAgentHarness.name: PrimeAgentHarness(),
+        prime.name: prime,
     }
     fake = environ.get(FAKE_ENV)
     if not fake:
@@ -72,7 +83,33 @@ def route_threads(records: Store, route: str) -> tuple[str, ...]:
 
 
 def store(environ: Mapping[str, str]) -> Store:
-    return Store(state_dir(environ), initialize=False)
+    from delegate.harnesses.prime_agent import NAME, owns_daemon
+
+    records = Store(state_dir(environ), initialize=False)
+
+    def cleanup(thread_id: ThreadId) -> bool:
+        try:
+            if records.thread(thread_id).target.harness != NAME:
+                return True
+        except (NotFound, Corrupt):
+            return True
+        return stop_private(private_socket(records.root, thread_id, environ), owns_daemon)
+
+    records.stop_daemon = cleanup
+    return records
+
+
+@contextmanager
+def prime_probe(route: RouteEnv) -> Generator[tuple[Path, dict[str, str]]]:
+    from delegate.harnesses.prime_agent import PrimeAgentHarness, owns_daemon
+
+    folder = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgpa-"))
+    path = folder / "d.sock"
+    try:
+        yield path, probe_env(PrimeAgentHarness.worker, route, os.environ)
+    finally:
+        if stop_private(path, owns_daemon):
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def spawner(environ: Mapping[str, str]) -> Spawner:

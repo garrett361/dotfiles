@@ -183,3 +183,59 @@ def stop(procs: Iterable[ProcRef], grace_s: float = GRACE_S) -> list[ProcRef]:
     for proc in stubborn:
         signal_group(proc, signal.SIGKILL)
     return wait_gone(stubborn, REAP_S)
+
+
+def private_daemons(
+    path: Path, owns: Callable[[Sequence[str], Path], bool]
+) -> list["psutil.Process"]:
+    import psutil
+
+    return [p for p in psutil.process_iter() if owns(cmdline(p) or (), path)]
+
+
+def stop_private(path: Path, owns: Callable[[Sequence[str], Path], bool]) -> bool:
+    import socket
+
+    import psutil
+
+    for daemon in private_daemons(path, owns):
+        try:
+            daemon.suspend()
+            try:
+                deadline = time.monotonic() + GRACE_S
+                while daemon.status() != psutil.STATUS_STOPPED:
+                    if time.monotonic() >= deadline:
+                        return False
+                    time.sleep(POLL_S)
+                if not owns(cmdline(daemon) or (), path):
+                    return False
+                if stop(descendants([daemon.pid])):
+                    return False
+            finally:
+                if owns(cmdline(daemon) or (), path):
+                    daemon.kill()
+                else:
+                    daemon.resume()
+            deadline = time.monotonic() + REAP_S
+            while daemon.status() != psutil.STATUS_ZOMBIE:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(POLL_S)
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.AccessDenied:
+            return False
+    if not path.is_socket():
+        return not path.exists()
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(0.1)
+        try:
+            client.connect(str(path))
+        except ConnectionRefusedError:
+            path.unlink(missing_ok=True)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            pass
+    return False

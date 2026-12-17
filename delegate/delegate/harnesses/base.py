@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from functools import cache
@@ -93,6 +93,7 @@ class SessionSpec:
     route: RouteEnv
     runtime_mode: RuntimeMode
     interaction_mode: InteractionMode
+    private_socket: Path | None = None
     resume: NativeSessionId | None = None
     plan_captured: str = ""
     background_completed: str = ""
@@ -129,7 +130,7 @@ class Session(ABC):
 
 class WorkerRole(ABC):
     scratch_roots_at_open: bool = False
-    sessions_outlive_client: bool = False
+    private_daemon: Callable[[Sequence[str], Path], bool] | None = None
     option_names: frozenset[str] = frozenset()
     credential_env: tuple[str, ...] = ()
     credential_names: tuple[str, ...] = ()

@@ -41,7 +41,6 @@ class PromptKey(StrEnum):
     RESULT_HEADER = "result_header"
     RESULT_EMPTY = "result_empty"
     RESULT_ACCOUNTING = "result_accounting"
-    STRAY_SESSION = "stray_session"
     QUESTION = "question"
     APPROVAL = "approval"
     NESTED_APPROVAL = "nested_approval"
@@ -156,7 +155,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.RESULT_HEADER: RESULT_FIELDS,
     PromptKey.RESULT_EMPTY: RESULT_FIELDS | {"activity"},
     PromptKey.RESULT_ACCOUNTING: frozenset({"tokens", "cost_usd", "wall_s"}),
-    PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
     PromptKey.NESTED_APPROVAL: frozenset(

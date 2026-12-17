@@ -193,6 +193,8 @@ def event_adapter() -> "TypeAdapter[Event | Send | SendReserved]":
 class Store:
     """One owner-only folder per thread and per task; the supervisor writes after creation."""
 
+    stop_daemon: Callable[[ThreadId], bool] = staticmethod(lambda _: True)
+
     def __init__(self, root: Path, *, initialize: bool = True) -> None:
         self.root = root
         self.threads_dir = root / "threads"

@@ -1,1 +1,0 @@
-A prime-agent session from this failed start may remain, as a draft or a live session. `prime-agent list` shows it beside unrelated sessions: check that the entry is the one this task started, then stop it with `prime-agent stop ID`.

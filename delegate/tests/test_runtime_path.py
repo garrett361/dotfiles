@@ -5,11 +5,11 @@ import pytest
 from conftest import World
 
 from delegate import control
-from delegate.control import runtime_refusal, socket_limit, socket_path
+from delegate.control import private_socket, runtime_refusal, socket_limit
 from delegate.types import ThreadId
 
 MAX_THREAD_ID = ThreadId("0" * 16)
-SOCKET_SUFFIX = 31
+SOCKET_SUFFIX = 34
 
 
 def runtime_of(length: int) -> str:
@@ -27,10 +27,10 @@ def test_each_platform_has_its_socket_path_limit(
 def test_a_path_at_the_limit_is_refused_and_one_below_is_allowed(tmp_path: Path) -> None:
     limit = socket_limit()
     longest = {"DG_RUNTIME_DIR": runtime_of(limit - SOCKET_SUFFIX)}
-    assert len(os.fsencode(socket_path(tmp_path, MAX_THREAD_ID, longest))) == limit
+    assert len(os.fsencode(private_socket(tmp_path, MAX_THREAD_ID, longest))) == limit
     assert runtime_refusal(tmp_path, longest) is not None
     shorter = {"DG_RUNTIME_DIR": runtime_of(limit - SOCKET_SUFFIX - 1)}
-    assert len(os.fsencode(socket_path(tmp_path, MAX_THREAD_ID, shorter))) == limit - 1
+    assert len(os.fsencode(private_socket(tmp_path, MAX_THREAD_ID, shorter))) == limit - 1
     assert runtime_refusal(tmp_path, shorter) is None
 
 

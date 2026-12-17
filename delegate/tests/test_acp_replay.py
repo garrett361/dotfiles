@@ -83,6 +83,7 @@ def spec_for(
         "DG_STATE_DIR": str(tmp_path / "state"),
     }
     return SessionSpec(
+        private_socket=tmp_path / "d.sock",
         target=Target(name="t", harness=harness, model=model),
         cwd=tmp_path,
         env=env,
@@ -124,8 +125,7 @@ async def replay(
 
 def misses(tmp_path: Path) -> list[str]:
     log = tmp_path / "replay.log"
-    lines = log.read_text().splitlines() if log.exists() else []
-    return [line for line in lines if not line.startswith("stop ")]
+    return log.read_text().splitlines() if log.exists() else []
 
 
 def agy(tmp_path: Path, scenario: str) -> AgyWorker:
@@ -259,7 +259,7 @@ def test_agy_refusal_stop_is_a_usage_limit(tmp_path: Path) -> None:
     assert isinstance(events[-1], TurnEnded) and events[-1].outcome == "failed"
 
 
-def test_prime_agent_start_reports_cost_and_stops_its_daemon_session(tmp_path: Path) -> None:
+def test_prime_agent_start_reports_cost(tmp_path: Path) -> None:
     spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
     text = prompt_texts("prime-agent", "start")[0]
     events = asyncio.run(replay(tmp_path, prime_agent(tmp_path, "start"), spec, text))
@@ -267,7 +267,7 @@ def test_prime_agent_start_reports_cost_and_stops_its_daemon_session(tmp_path: P
     ended = events[-1]
     assert isinstance(ended, TurnEnded) and ended.usage is not None
     assert ended.usage.reported_cost_usd == 0.0 and ended.usage.reasoning_tokens is None
-    assert (tmp_path / "replay.log").read_text().splitlines() == ["stop agent-1"]
+    assert not misses(tmp_path)
 
 
 def test_prime_agent_steers_through_its_steering_method(tmp_path: Path) -> None:
@@ -333,7 +333,7 @@ def test_events_start_with_the_turn(tmp_path: Path) -> None:
     assert {event.turn_id for event in events if hasattr(event, "turn_id")} == {events[0].turn_id}
 
 
-def test_prime_agent_stops_its_session_when_the_model_is_not_offered(tmp_path: Path) -> None:
+def test_prime_agent_rejects_an_unavailable_model(tmp_path: Path) -> None:
     spec = spec_for(tmp_path, "prime-agent", "not-offered", RouteEnv())
 
     async def run() -> None:
@@ -343,7 +343,7 @@ def test_prime_agent_stops_its_session_when_the_model_is_not_offered(tmp_path: P
     with pytest.raises(HarnessError) as error:
         asyncio.run(run())
     assert error.value.kind == "protocol"
-    assert "stop agent-1" in (tmp_path / "replay.log").read_text().splitlines()
+    assert error.value.detail == "not-offered"
 
 
 def test_acp_accepts_the_per_turn_output_schema(tmp_path: Path) -> None:
@@ -383,18 +383,3 @@ def test_teardown_settles_pending_replies_before_closing(
             session.pending["r"] = pending
 
     asyncio.run(run())
-
-
-def test_release_runs_after_the_client_cannot_create_more_sessions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    worker = prime_agent(tmp_path, "start")
-    release = worker.release
-
-    async def settled_release(session: Session) -> None:
-        assert session.process.returncode is not None
-        await release(session)
-
-    monkeypatch.setattr(worker, "release", settled_release)
-    spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
-    asyncio.run(replay(tmp_path, worker, spec, prompt_texts("prime-agent", "start")[0]))

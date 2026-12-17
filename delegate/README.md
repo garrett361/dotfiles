@@ -174,7 +174,7 @@ For layer boundaries, invariants, and how to add a harness, see [AGENTS.md](AGEN
 | `agy` | `agy agentapi send-message` | If advertised | Yes | All 4 + plan, resume |
 | `prime-agent` | `prime-agent send` | If advertised | No | `full-access` only |
 
-For prime-agent, dg stops the session a worker opened when the worker ends and leaves prime-agent's sessions in its normal store; after a failed start, the task result names `prime-agent list` and `prime-agent stop ID`.
+Each prime-agent worker thread runs its own daemon with the worker's allowlisted environment. Sessions stay in prime-agent's normal store.
 
 The four permission levels are `approval-required`, `auto-accept-edits`, `auto`, and `full-access`. A worker inherits its orchestrator's permissions (or `limits.unknown_parent_permissions` when unknown), capped by `limits.max_permissions`; a target's `permissions` pin replaces the parent bound while still respecting `limits.max_permissions`. `dg capabilities` shows the effective permissions.
 

@@ -5,9 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -37,29 +35,10 @@ def needs(*names: str, binary: str) -> None:
         pytest.skip(f"set {', '.join(missing) or binary}")
 
 
-def daemon(socket: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PRIME_AGENT_DAEMON_SOCKET": str(socket)}
-    return subprocess.run(
-        ["prime-agent", *args], env=env, capture_output=True, text=True, timeout=60, check=False
-    )
-
-
-@pytest.fixture
-def daemon_socket() -> Iterator[Path]:
-    """A socket for a daemon of the test's own, under /tmp so its path fits a socket address."""
-    folder = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgpa-"))
-    socket = folder / "d.sock"
-    try:
-        yield socket
-    finally:
-        daemon(socket, "shutdown", "--force")
-        shutil.rmtree(folder, ignore_errors=True)
-
-
 @pytest.mark.live
-def test_live_prime_agent_answers_steers_and_stops_its_session(
-    world: World, tmp_path: Path, daemon_socket: Path
-) -> None:
+def test_live_prime_agent_answers_steers_and_stops_its_daemon(world: World, tmp_path: Path) -> None:
+    from delegate.control import private_socket
+
     needs(MODEL, PROVIDER, KEY_ENV, binary="prime-agent")
     world.env["DG_FAKE"] = "prime-agent"
     team = f', team_env = "${TEAM_ENV}"' if os.environ.get(TEAM_ENV) else ""
@@ -70,7 +49,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
         f'model = "${MODEL}"\n'
         'mode = "full-access"\n'
         f'options = {{ provider = "${PROVIDER}", key_env = "${KEY_ENV}"{team}, '
-        f'daemon_socket = "{daemon_socket}", session_dir = "{tmp_path / "pa-sessions"}" }}\n'
+        f'session_dir = "{tmp_path / "pa-sessions"}" }}\n'
     )
     live = {
         name: os.environ[name]
@@ -107,12 +86,11 @@ def test_live_prime_agent_answers_steers_and_stops_its_session(
     assert done.status == "completed", done
     assert "STEERED" in said(world, second)
 
+    socket = private_socket(world.store.root, task.thread_id, world.env)
+    assert socket.is_socket()
     orchestrator.kill()
     assert world.all_gone(60.0)
-    listed = json.loads(daemon(daemon_socket, "list", "--all", "--json").stdout)
-    native = world.store.thread(task.thread_id).native_id
-    states = {entry["sessionId"]: entry["lifecycle"] for entry in listed["sessions"]}
-    assert states.get(native) == "archived", states
+    assert not socket.exists()
 
 
 def said(world: World, task_id: str) -> str:

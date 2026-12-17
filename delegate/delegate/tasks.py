@@ -164,6 +164,7 @@ def settle_lost(store: Store, task: Task) -> Task:
             return current
         supervisor = current.supervisor
         if supervisor and store.build_of(task.thread_id, supervisor) is not None:
+            store.stop_daemon(task.thread_id)
             stop(local_groups(store, task.thread_id))
         return store.lose_if_dead(task.id, lost)
 
@@ -254,11 +255,12 @@ def retire_supervisor(store: Store, thread_id: ThreadId, supervisor: ProcRef) ->
             stop([supervisor])
     if is_running(supervisor):
         return False
+    cleaned = store.stop_daemon(thread_id)
     survivors = stop(local_groups(store, thread_id))
     for task in store.active_tasks():
         if task.thread_id == thread_id and task.supervisor == supervisor:
             store.lose_if_dead(task.id, lost)
-    return not survivors
+    return cleaned and not survivors
 
 
 def incomplete(task: Task, reason: str) -> Refusal:

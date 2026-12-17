@@ -33,6 +33,7 @@ def test_harness_worker_receives_its_own_attribution(tmp_path: Path, harness: st
     route = RouteEnv(env=dict.fromkeys(expected, "route"))
     env = worker_env(role, route, replace(thread(), target=target), TaskId("a41c"), parent)
     spec = SessionSpec(
+        private_socket=tmp_path / "d.sock" if role.private_daemon else None,
         target=target,
         cwd=tmp_path,
         env=env,

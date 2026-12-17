@@ -289,13 +289,9 @@ def write_fake_prime_agent(path: Path, log: Path) -> None:
         import json, sys
         args = sys.argv[1:]
         log = {str(log)!r}
-        if args and args[0] == "list":
-            print(json.dumps({{"sessions": [{{"id": "a1", "sessionId": "pa1"}}]}}))
-            sys.exit(0)
-        if args and args[0] in ("stop", "shutdown"):
-            with open(log, "a") as f:
-                f.write(json.dumps({{"cmd": args}}) + "\\n")
-            sys.exit(0)
+        import os
+        with open(log, "a") as f:
+            f.write(json.dumps({{"env": sorted(os.environ), "cmd": args[0]}}) + "\\n")
         model = '["p","m1"]'
         levels = {{'["p","m1"]': ["low", "high"], '["p","m2"]': ["low", "high", "max"]}}
         if "--model" in args:
@@ -346,11 +342,16 @@ def write_fake_prime_agent(path: Path, log: Path) -> None:
     path.chmod(0o755)
 
 
-def test_prime_agent_worker_discovers_efforts_and_sets_thought_level(tmp_path: Path) -> None:
+def test_prime_agent_worker_discovers_efforts_and_sets_thought_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from delegate.registry import prime_probe
+
+    monkeypatch.setenv("EXAMPLE_SECRET", "hidden")
     agent = tmp_path / "fake-pa"
     log = tmp_path / "pa-log.jsonl"
     write_fake_prime_agent(agent, log)
-    worker = PrimeAgentWorker(binary=str(agent))
+    worker = PrimeAgentWorker(binary=str(agent), probe=prime_probe)
     target = Target(
         name="pa",
         harness="prime-agent",
@@ -359,9 +360,13 @@ def test_prime_agent_worker_discovers_efforts_and_sets_thought_level(tmp_path: P
         options={"provider": "p", "session_dir": str(tmp_path / "sessions")},
     )
     assert worker.effort_values(target, RouteEnv()) == ("low", "high", "max")
+    probe = [json.loads(line) for line in log.read_text().splitlines()]
+    assert "EXAMPLE_SECRET" not in probe[0]["env"]
+    assert [entry["cmd"] for entry in probe if "cmd" in entry] == ["--mode"]
 
     log.unlink(missing_ok=True)
     spec = SessionSpec(
+        private_socket=tmp_path / "d.sock",
         target=target,
         cwd=tmp_path,
         env={"DG_STATE_DIR": str(tmp_path / "state")},

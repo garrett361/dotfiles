@@ -3,12 +3,10 @@
 import asyncio
 import contextlib
 import json
-import os
 import re
-import shutil
 import subprocess
-import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from typing_extensions import override
@@ -56,7 +54,6 @@ BINARY = "prime-agent"
 SESSION_ENV = "PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID"
 SOCKET_ENV = "PRIME_AGENT_DAEMON_SOCKET"
 SESSION_DIR_ENV = "PRIME_AGENT_SESSION_DIR"
-SOCKET_OPTION = "daemon_socket"
 SESSION_DIR_OPTION = "session_dir"
 PROVIDER_OPTION = "provider"
 PRIME_KEY_ENV = "PRIME_API_KEY"
@@ -74,17 +71,12 @@ BACKGROUND_COMMAND = re.compile(r"The command continues running in the backgroun
 AUTHENTICATION = re.compile(r"\"category\": \"authentication\"")
 
 
-def option_env(options: Mapping[str, str]) -> dict[str, str]:
-    """The daemon socket and session folder a target names, as prime-agent reads them."""
-    found = {
-        SOCKET_ENV: options.get(SOCKET_OPTION),
-        SESSION_DIR_ENV: options.get(SESSION_DIR_OPTION),
-    }
-    values = {name: value for name, value in found.items() if value}
-    folder = values.get(SESSION_DIR_ENV)
-    if folder is not None:
-        values[SESSION_DIR_ENV] = str(Path(folder).expanduser())
-    return values
+def owns_daemon(argv: Sequence[str], socket: Path) -> bool:
+    return (
+        len(argv) == 5
+        and Path(argv[0]).name == BINARY
+        and tuple(argv[1:]) == ("--mode", DAEMON_MODE, "--daemon-socket", str(socket))
+    )
 
 
 def model_pair(value: str) -> tuple[str, str] | None:
@@ -109,15 +101,21 @@ def model_value(option: Json, model: str, provider: str | None) -> str | None:
 class PrimeAgentWorker(AcpWorker):
     """prime-agent --mode acp, through its daemon: no modes and no permission requests."""
 
-    option_names = frozenset({SOCKET_OPTION, SESSION_DIR_OPTION, PROVIDER_OPTION})
+    option_names = frozenset({SESSION_DIR_OPTION, PROVIDER_OPTION})
     credential_names = (PRIME_KEY_ENV,)
 
     harness = NAME
     hold_limit_s = 30 * 60.0
-    sessions_outlive_client = True
+    private_daemon = staticmethod(owns_daemon)
 
-    def __init__(self, binary: str = BINARY) -> None:
+    def __init__(
+        self,
+        binary: str = BINARY,
+        probe: Callable[[RouteEnv], AbstractContextManager[tuple[Path, dict[str, str]]]]
+        | None = None,
+    ) -> None:
         super().__init__(binary)
+        self.probe = probe
         self._probed: dict[str, tuple[Effort, ...] | EffortDiscoveryError | None] = {}
 
     @override
@@ -132,39 +130,20 @@ class PrimeAgentWorker(AcpWorker):
         version = installed_version(self.binary) if self.binary == BINARY else ""
 
         def run() -> dict[str, tuple[Effort, ...]] | None:
-            folder = Path(tempfile.mkdtemp(dir="/tmp", prefix="dgpa-"))
-            socket = folder / "d.sock"
-            sessions = folder / "sessions"
-            sessions.mkdir()
-            env = {
-                **os.environ,
-                **passed_env(target.options),
-                SOCKET_ENV: str(socket),
-                SESSION_DIR_ENV: str(sessions),
-            }
-            argv = [self.binary, "--mode", "acp", "--model", target.model]
-            if provider:
-                argv += ["--provider", provider]
-            argv += ["--daemon-socket", str(socket)]
-            try:
+            assert self.probe is not None
+            with self.probe(route) as (socket, env):
+                sessions = socket.parent / "sessions"
+                sessions.mkdir()
+                env.update(passed_env(target.options))
+                env.update({SOCKET_ENV: str(socket), SESSION_DIR_ENV: str(sessions)})
                 found = asyncio.run(
                     probe_acp(
-                        argv,
+                        self.command(target, socket),
                         env=env,
-                        cwd=folder,
+                        cwd=socket.parent,
                         model_select=lambda opt: model_value(opt, target.model, provider),
                     )
                 )
-            finally:
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    subprocess.run(
-                        [self.binary, "shutdown", "--force"],
-                        env=env,
-                        capture_output=True,
-                        timeout=QUERY_TIMEOUT_S,
-                        check=False,
-                    )
-                shutil.rmtree(folder, ignore_errors=True)
             if not found or "" not in found:
                 return None
             return {key: found[""]}
@@ -180,13 +159,14 @@ class PrimeAgentWorker(AcpWorker):
 
     @override
     def argv(self, spec: SessionSpec) -> list[str]:
-        options = spec.target.options
-        argv = [self.binary, "--mode", "acp", "--model", spec.target.model]
-        if options.get(PROVIDER_OPTION):
-            argv += ["--provider", options[PROVIDER_OPTION]]
-        if options.get(SOCKET_OPTION):
-            argv += ["--daemon-socket", options[SOCKET_OPTION]]
-        return argv
+        assert spec.private_socket is not None
+        return self.command(spec.target, spec.private_socket)
+
+    def command(self, target: Target, socket: Path) -> list[str]:
+        argv = [self.binary, "--mode", "acp", "--model", target.model]
+        if provider := target.options.get(PROVIDER_OPTION):
+            argv += ["--provider", provider]
+        return [*argv, "--daemon-socket", str(socket)]
 
     @override
     def heartbeat(self, update: Json) -> bool:
@@ -226,7 +206,12 @@ class PrimeAgentWorker(AcpWorker):
 
     @override
     def env(self, spec: SessionSpec) -> dict[str, str]:
-        return {**super().env(spec), **option_env(spec.target.options)}
+        assert spec.private_socket is not None
+        env = super().env(spec)
+        env[SOCKET_ENV] = str(spec.private_socket)
+        if folder := spec.target.options.get(SESSION_DIR_OPTION):
+            env[SESSION_DIR_ENV] = str(Path(folder).expanduser())
+        return env
 
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:
@@ -262,15 +247,7 @@ class PrimeAgentWorker(AcpWorker):
 
     @override
     async def configure(self, session: AcpSession) -> None:
-        """Find the daemon's ids for the new session first, so a failure still stops it."""
         spec = session.spec
-        if session.native_id:
-            listed = await self.listed(spec, session.native_id)
-            if listed is not None:
-                session.agent_id = text_of(listed.get("id"))
-                worker = listed.get("workerPid")
-                if isinstance(worker, int):
-                    session.pids = (*session.pids, worker)
         options = [as_dict(o) for o in as_list(session.started.get("configOptions"))]
         option = next((o for o in options if o.get("id") == MODEL_CONFIG), None)
         current = model_pair(text_of(option.get("currentValue"))) if option else None
@@ -282,17 +259,6 @@ class PrimeAgentWorker(AcpWorker):
             reply = await session.request("session/set_config_option", params)
             options = [as_dict(o) for o in as_list(as_dict(reply).get("configOptions"))]
         await set_effort(session, options)
-
-    async def listed(self, spec: SessionSpec, native_id: str) -> Json | None:
-        """This session's entry in prime-agent list --json, matched by its long session id."""
-        code, stdout = await run_command([self.binary, "list", "--json"], self.env(spec))
-        if code != 0:
-            return None
-        with contextlib.suppress(json.JSONDecodeError):
-            for entry in map(as_dict, as_list(as_dict(json.loads(stdout)).get("sessions"))):
-                if entry.get("sessionId") == native_id:
-                    return entry
-        return None
 
     @override
     def failure(self, code: int, text: str, now: float) -> HarnessFailed | None:
@@ -307,35 +273,6 @@ class PrimeAgentWorker(AcpWorker):
         if as_dict(meta.get(STEERING_META)).get("supported") is not True:
             return None
         return MethodSteering(session, STEERING, INJECTED)
-
-    @override
-    async def release(self, session: AcpSession) -> None:
-        """Stop the daemon session dg created: sessions outlive their client until stopped."""
-        if not session.native_id:
-            return
-        spec = session.spec
-        code, stdout = await run_command([self.binary, "list", "--json"], self.env(spec))
-        if code != 0:
-            raise HarnessError("protocol")
-        try:
-            payload = as_dict(json.loads(stdout))
-        except json.JSONDecodeError as error:
-            raise HarnessError("protocol") from error
-        entries = payload.get("sessions")
-        if not isinstance(entries, list):
-            raise HarnessError("protocol")
-        failed = False
-        for entry in map(as_dict, entries):
-            if entry.get("sessionId") != session.native_id:
-                continue
-            agent_id = text_of(entry.get("id"))
-            if not agent_id:
-                failed = True
-                continue
-            stopped, _ = await run_command([self.binary, "stop", agent_id], self.env(spec))
-            failed |= stopped != 0
-        if failed:
-            raise HarnessError("protocol")
 
 
 def is_daemon(argv: Sequence[str]) -> bool:

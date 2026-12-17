@@ -279,6 +279,7 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
             task_ids.update(task.id for task in tasks)
     if apply:
         for thread_id in threads:
+            store.stop_daemon(thread_id)
             stop(store.procs(thread_id))
         for task_id in task_ids:
             remove_group_scratch(store, task_id)

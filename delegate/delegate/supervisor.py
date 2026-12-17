@@ -33,12 +33,13 @@ from delegate.control import (
     WatchRequest,
     build_id,
     call,
+    private_socket,
     replay_send,
     serve,
     socket_path,
 )
 from delegate.env import worker_env
-from delegate.harnesses.base import Harnesses, Session, SessionSpec, WorkerRole
+from delegate.harnesses.base import Harnesses, Session, SessionSpec
 from delegate.machine import (
     BEST_EFFORT,
     AddNote,
@@ -84,9 +85,17 @@ from delegate.machine import (
 from delegate.metrics import Recorder, metrics_dir
 from delegate.model import TERMINAL, Task, Thread
 from delegate.owner import gone, may_decide
-from delegate.procs import descendants, enable_subreaper, reap, reap_adopted, stop
+from delegate.procs import (
+    descendants,
+    enable_subreaper,
+    private_daemons,
+    reap,
+    reap_adopted,
+    stop,
+    stop_private,
+)
 from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import SEPARATOR, render, render_delivery
+from delegate.prompts.render import render, render_delivery
 from delegate.routes.base import Route
 from delegate.store import Store, is_running, owner_key, proc_ref, provably_dead, write_atomic
 from delegate.types import (
@@ -170,20 +179,6 @@ def unfenced(text: str) -> str:
     if stripped.startswith("```") and stripped.endswith("```"):
         stripped = stripped.split("\n", 1)[-1].rsplit("```", 1)[0]
     return stripped.strip()
-
-
-def open_failure(
-    worker: WorkerRole, harness: str, prompts_dir: Path | None, error: BaseException
-) -> BaseException:
-    """An open failure with the harness's cleanup note when a session may remain."""
-    if (
-        not isinstance(error, HarnessError)
-        or not worker.sessions_outlive_client
-        or error.kind == "not_installed"
-    ):
-        return error
-    note = render(PromptKey.STRAY_SESSION, audience_harness=harness, prompts_dir=prompts_dir)
-    return HarnessError(error.kind, SEPARATOR.join(part for part in (error.detail, note) if part))
 
 
 def check_output(schema: Mapping[str, object], text: str | None) -> tuple[dict | None, str]:
@@ -552,7 +547,10 @@ class Supervisor:
         route_env = route.env(thread.target)
         task_scratch = self.store.scratch(task_id)
         scratch_group = self.group_folder(task_id)
+        owns = self.worker.private_daemon
+        socket = private_socket(self.store.root, thread.id, self.deps.environ) if owns else None
         spec = SessionSpec(
+            private_socket=socket,
             target=thread.target,
             cwd=thread.cwd,
             env=worker_env(
@@ -594,16 +592,15 @@ class Supervisor:
             ),
         )
         stack = AsyncExitStack()
+        if socket and owns:
+            if not stop_private(socket, owns):
+                raise HarnessError("protocol")
+            stack.callback(stop_private, socket, owns)
         try:
             session = await stack.enter_async_context(self.worker.open(spec))
-        except BaseException as error:
+        except BaseException:
             await stack.aclose()
-            failure = open_failure(
-                self.worker, self.thread.target.harness, self.deps.config.prompts_dir, error
-            )
-            if failure is error:
-                raise
-            raise failure from error
+            raise
         self.live = Live(
             session=session, stack=stack, pump=self.group.create_task(self.pump(session))
         )
@@ -614,7 +611,10 @@ class Supervisor:
                 self.thread = replace(thread, native_id=session.native_id)
                 self.store.save(self.thread)
         finally:
-            self.store.record_procs(thread.id, [proc_ref(pid) for pid in session.pids])
+            workers = [proc_ref(pid) for pid in session.pids]
+            if socket and owns:
+                workers.extend(descendants(p.pid for p in private_daemons(socket, owns)))
+            self.store.record_procs(thread.id, workers)
         self.note("opened", pids=",".join(str(pid) for pid in session.pids))
 
     def group_folder(self, task_id: TaskId) -> Path | None:
@@ -948,6 +948,7 @@ async def supervise(
             roots = [os.getpid()]
             roots += [proc.pid for proc in store.procs(thread_id) if is_running(proc)]
             store.record_procs(thread_id, descendants(roots, prune=daemons(deps)))
+        store.stop_daemon(thread_id)
         recorded = store.procs(thread_id)
         stop(recorded)
         reap(recorded)

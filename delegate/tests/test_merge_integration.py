@@ -79,7 +79,9 @@ def test_prime_failure_memo_is_per_provider_model(
         raise EffortDiscoveryError("unavailable")
 
     monkeypatch.setattr(prime_agent, "probe_acp", fail)
-    worker = PrimeAgentWorker(binary=str(tmp_path / "absent"))
+    from delegate.registry import prime_probe
+
+    worker = PrimeAgentWorker(binary=str(tmp_path / "absent"), probe=prime_probe)
     for model in ("m1", "m1", "m2", "m2"):
         with pytest.raises(EffortDiscoveryError):
             worker.effort_values(Target(name="t", harness="prime-agent", model=model), RouteEnv())
