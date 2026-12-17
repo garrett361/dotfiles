@@ -1289,27 +1289,12 @@ def test_a_recorded_afterthought_is_the_result_with_a_notice(name: str) -> None:
     messages = [row["text"] for row in rows if row["type"] == "Message"]
     assert state.task.status == "completed"
     assert state.task.result == messages[-1]
-    assert state.task.earlier_report is True
 
 
-@pytest.mark.parametrize(
-    ("earlier", "last", "flagged"),
-    [
-        (800, 200, True),
-        (800, 201, False),
-        (199, 1, False),
-        (200, 50, True),
-        (200, 51, False),
-        (0, 5, False),
-    ],
-)
-def test_the_earlier_report_notice_needs_a_much_longer_earlier_message(
-    earlier: int, last: int, flagged: bool
-) -> None:
-    messages = [Message(turn_id="t", text="x" * size) for size in (earlier, last) if size]
+def test_a_long_prior_message_never_changes_the_final_payload() -> None:
+    messages = [Message(turn_id="t", text="x" * 800), Message(turn_id="t", text="y" * 20)]
     state, _ = run(UNSTARTED, TurnStarted(turn_id="t"), *messages, ended("t"))
-    assert state.task.result == "x" * last
-    assert state.task.earlier_report is flagged
+    assert state.task.result == "y" * 20
 
 
 @pytest.mark.parametrize("name", list(STATES))

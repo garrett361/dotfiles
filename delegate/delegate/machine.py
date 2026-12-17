@@ -34,8 +34,6 @@ from delegate.usage import PriceTable, UsageTotals, replace_snapshot, turn_total
 Phase = Literal["dependencies", "opening", "running", "checking", "idle", "closed", "ended"]
 QUEUE_CAP = 8
 PENDING_CAP = 16
-EARLIER_RATIO = 4
-EARLIER_MIN_CHARS = 200
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -60,7 +58,6 @@ class ThreadState:
     idle_since: float | None = None
     last_message: str | None = None
     report: str | None = None
-    longest_earlier: int = 0
     continuing: bool = False
 
 
@@ -508,14 +505,12 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
                 turn_id=started.turn_id,
                 report=result_text(state) if started.continuation else state.report,
                 last_message=None if started.continuation else state.last_message,
-                longest_earlier=0 if started.continuation else state.longest_earlier,
                 continuing=started.continuation,
             ), ()
         case "running", Message() as message if message.turn_id == state.turn_id:
             return replace(
                 state,
                 last_message=message.text,
-                longest_earlier=max(state.longest_earlier, len(state.last_message or "")),
                 report=state.last_message
                 if message.continuation and not state.continuing
                 else state.report,
@@ -717,7 +712,6 @@ def prompt_next(state: ThreadState, text: str, call: CallId | None = None) -> St
         turn_id=None,
         last_message=None,
         report=None,
-        longest_earlier=0,
         continuing=False,
     )
     started = answer(call, Sent(delivery="queue", outcome="started", task_id=task.id))
@@ -732,7 +726,6 @@ def finish(state: ThreadState, task: Task, caps: Caps, call: CallId | None = Non
         turn_id=None,
         last_message=None,
         report=None,
-        longest_earlier=0,
         continuing=False,
     )
     after, effects = announce(after, caps, push=call is None)
@@ -750,14 +743,6 @@ def finish(state: ThreadState, task: Task, caps: Caps, call: CallId | None = Non
     return after, (*effects, *following)
 
 
-def earlier_report(state: ThreadState) -> bool:
-    """Whether an earlier message of the turn is much longer than the final one."""
-    last = len(state.last_message or "")
-    return (
-        state.longest_earlier >= EARLIER_MIN_CHARS and state.longest_earlier >= EARLIER_RATIO * last
-    )
-
-
 def result_text(state: ThreadState) -> str | None:
     return "\n\n".join(part for part in (state.report, state.last_message) if part) or None
 
@@ -767,7 +752,6 @@ def settle(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
         with_usage(state.task, ended.usage, caps),
         status=ended.outcome,
         result=result_text(state),
-        earlier_report=earlier_report(state),
         pending=(),
     )
     return finish(state, task, caps)
@@ -787,7 +771,6 @@ def checked_output(state: ThreadState, checked: OutputChecked, caps: Caps) -> St
             status="completed",
             result=result_text(state),
             result_json=checked.value,
-            earlier_report=earlier_report(state),
         )
         return finish(state, task, caps)
     return fail(state, "output_invalid", None, caps, detail=checked.problem)
@@ -821,7 +804,6 @@ def end(
         queue=(),
         last_message=None,
         report=None,
-        longest_earlier=0,
         continuing=False,
     )
     if state.task.status in TERMINAL:

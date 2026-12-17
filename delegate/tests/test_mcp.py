@@ -88,7 +88,7 @@ def test_supervisor_start_failure_reaches_cli_and_mcp(world: World) -> None:
         asyncio.run(supervise(task.thread_id, deps, broken))
     world.store.save(replace(world.task(task.id), supervisor=None))
     owner = world.orchestrator()
-    for args in [("wait", task.id), ("status", task.id), ("status", task.id, "--messages=-3")]:
+    for args in [("wait", task.id), ("status", task.id), ("status", task.id, "--messages=-3:")]:
         shown = owner.dg(*args, json_output=False).stdout
         assert "supervisor_lost ValueError supervisor.py:" in shown
         assert "next: dg doctor fake" in shown
@@ -137,7 +137,7 @@ def test_capabilities_names_the_parent_as_orchestrator_with_the_meta_session(wor
 
     plain, refined = asyncio.run(scenario())
     assert plain["orchestrator"]["harness"] == "fake"
-    assert plain["orchestrator"]["push"] is True
+    assert plain["orchestrator"]["delivery"] == "push"
     assert plain["orchestrator"]["session"] not in (None, SESSION)
     assert refined["orchestrator"]["session"] == SESSION
     assert [target["name"] for target in plain["targets"]] == ["fake", "rigid"]
@@ -167,7 +167,7 @@ def test_a_delegation_runs_to_its_result_and_pushes_to_the_meta_session(world: W
     waited, started, read = asyncio.run(scenario())
     assert (waited["status"], waited["summary"], waited.get("next")) == ("completed", "done", None)
     assert started["status"] in ("starting", "running")
-    assert started["next"] and "wakes" in started["next"]
+    assert (started["next"] or "").startswith("delivery=push")
     assert [(task["status"], task.get("summary")) for task in read["tasks"]] == [
         ("completed", None)
     ]
@@ -420,22 +420,6 @@ def test_status_slices_and_wait_without_ids(world: World) -> None:
             assert result["tasks"][0]["status"] == "completed"
 
     asyncio.run(scenario())
-
-
-@pytest.mark.slow
-def test_task_status_returns_the_earlier_report_notice_as_data(world: World) -> None:
-    from dataclasses import replace
-
-    async def scenario() -> tuple[dict, dict]:
-        async with connected(world) as client:
-            first = await completed(client, "@say one")
-            plain = await call(client, "status", task_id=first["task_id"])
-            world.store.save(replace(world.task(first["task_id"]), earlier_report=True))
-            return plain, await call(client, "status", task_id=first["task_id"])
-
-    plain, flagged = asyncio.run(scenario())
-    assert plain.get("notice") is None
-    assert "may be there" in flagged["notice"] and "-3:" in flagged["notice"]
 
 
 @pytest.mark.slow

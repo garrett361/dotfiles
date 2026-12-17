@@ -138,15 +138,15 @@ def test_overrides_win_in_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, present: list[str], winner: str
 ) -> None:
     for folder in present:
-        write(tmp_path, f"{folder}/wake_advice.md", f"{folder} {{wait_command}}\n")
+        write(tmp_path, f"{folder}/output_schema.md", f"{folder} {{schema}}\n")
     monkeypatch.setattr(render_module, "PROMPTS", tmp_path / "package")
     text = render(
-        PromptKey.WAKE_ADVICE,
+        PromptKey.OUTPUT_SCHEMA,
         audience_harness="claude",
         prompts_dir=tmp_path / "mine",
-        wait_command="dg wait a41c",
+        schema="{}",
     )
-    assert text == f"{winner} dg wait a41c"
+    assert text == f"{winner} {{}}"
 
 
 def finished(task_id: str, result: str | None) -> Task:
@@ -155,18 +155,11 @@ def finished(task_id: str, result: str | None) -> Task:
 
 
 def whole(task_id: str, result: str) -> str:
-    return (
-        f"Delegated task {task_id} (t) in child thread b7e2 "
-        f"(0 tokens, $0.0000, wall=0.0s) [completed]:\n{result}"
-    )
+    return f"{task_id} [completed] t\n{result}"
 
 
 def pointer(task_id: str) -> str:
-    return (
-        f"Delegated task {task_id} (t) in child thread b7e2 "
-        "(0 tokens, $0.0000, wall=0.0s) [completed]. "
-        f"Use dg status {task_id} to read the result."
-    )
+    return f"{task_id} [completed] t (use dg status {task_id})"
 
 
 LABEL_BYTES = len(whole("a000", "").encode())
@@ -208,18 +201,20 @@ def test_result_wall_uses_now_for_a_lost_task(monkeypatch: pytest.MonkeyPatch) -
     task = replace(
         finished("a41c", None), status="failed", failure="supervisor_lost", finished_at=None
     )
-    text = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    text = render_results(
+        [task], budget_bytes=1000, audience_harness=None, prompts_dir=None, verbose=True
+    )
     assert "wall=60.0s" in text
 
 
 def test_a_reducer_delivery_names_the_inputs_that_failed() -> None:
     task = replace(finished("d215", "percentile result"), unsuccessful_inputs=("c6b4", "9e01"))
     text = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
-    assert "[completed (ran with unsuccessful inputs: c6b4, 9e01)]:" in text
+    assert "[completed (ran with unsuccessful inputs: c6b4, 9e01)]" in text
     plain = render_results(
         [finished("d216", "ok")], budget_bytes=1000, audience_harness=None, prompts_dir=None
     )
-    assert "[completed]:" in plain
+    assert "[completed]" in plain
 
 
 def test_status_never_points_at_itself_for_a_task_with_no_result() -> None:
@@ -229,18 +224,7 @@ def test_status_never_points_at_itself_for_a_task_with_no_result() -> None:
     )
     assert "[failed]" in text and "dg status" not in text
     pointed = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
-    assert "Use dg status 9cf6 to read the result." in pointed
-
-
-def test_a_result_with_an_earlier_report_carries_the_notice_and_its_next() -> None:
-    task = replace(finished("a004", "ok"), earlier_report=True)
-    text = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
-    assert text.endswith("dg status a004 --messages=-3:")
-    assert "may be there" in text
-    plain = render_results(
-        [finished("a005", "ok")], budget_bytes=1000, audience_harness=None, prompts_dir=None
-    )
-    assert "messages=-3" not in plain
+    assert "(use dg status 9cf6)" in pointed
 
 
 def test_a_settled_task_without_a_final_message_says_so_with_its_last_activity() -> None:
@@ -253,13 +237,11 @@ def test_a_settled_task_without_a_final_message_says_so_with_its_last_activity()
         empty={"a41c": "search: scanning (4m ago)"},
     )
     assert text == (
-        "Delegated task a41c (t) in child thread b7e2 (0 tokens, $0.0000, wall=0.0s) "
-        "[completed] finished without a final message. "
-        "Last activity: search: scanning (4m ago). "
-        "Read its recent messages with dg status a41c --messages=-3:"
+        "a41c [completed] t (no final message; last activity: search: scanning (4m ago); "
+        "dg status a41c --messages=-3:)"
     )
     bare = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
-    assert "finished without a final message" not in bare
+    assert "no final message" not in bare
 
 
 def test_an_empty_result_without_recorded_activity_names_none() -> None:
@@ -271,7 +253,7 @@ def test_an_empty_result_without_recorded_activity_names_none() -> None:
         prompts_dir=None,
         empty={"a41c": "none recorded"},
     )
-    assert "Last activity: none recorded." in text
+    assert "last activity: none recorded;" in text
 
 
 def test_an_empty_result_waited_with_fields_keeps_the_pointer() -> None:
@@ -284,8 +266,8 @@ def test_an_empty_result_waited_with_fields_keeps_the_pointer() -> None:
         fields=("verdict",),
         empty={"a41c": "none recorded"},
     )
-    assert "finished without a final message" not in text
-    assert "Use dg status a41c to read the result." in text
+    assert "no final message" not in text
+    assert "(use dg status a41c)" in text
 
 
 def stalled(task_id: str) -> Task:

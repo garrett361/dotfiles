@@ -129,13 +129,12 @@ class TaskResult(TypedDict):
     output: Mapping[str, object] | None
     failure: Failure | None
     failure_detail: str | None
-    usage: Mapping[str, int | float | str]
+    usage: NotRequired[Mapping[str, int | float | str]]
     note: str | None
     silent_since: float | None
     has_pending_question: bool
     questions: tuple[QuestionResult, ...]
     pending_approval: ApprovalResult | None
-    notice: str | None
     next: str | None
     result_path: NotRequired[str | None]
     preview: NotRequired[str | None]
@@ -197,7 +196,7 @@ class OrchestratorResult(TypedDict):
     permissions: Permissions | None
     depth: int
     max_depth: int
-    push: bool
+    delivery: Literal["push", "pull"]
     notes: str | None
 
 
@@ -277,7 +276,7 @@ class Tools:
         return owner if session is None else replace(owner, session=session)
 
     def advice(self, owner: Owner, task_ids: Sequence[str]) -> str | None:
-        """T3's next for unsettled tasks: completion wakes you, or call wait."""
+        """Delivery mode, IDs and wait selection for unsettled tasks."""
         if not task_ids:
             return None
         return advice(
@@ -285,7 +284,6 @@ class Tools:
             self.services.harnesses,
             task_ids,
             self.services.config,
-            template=PromptKey.TOOL_WAIT_ADVICE,
             command=WAIT_TOOL,
         )
 
@@ -345,7 +343,6 @@ class Tools:
             output=data,
             failure=task.failure,
             failure_detail=task.failure_detail,
-            usage=asdict(task.usage),
             note=self.services.store.latest_note(task) if note else None,
             silent_since=task.last_event_at
             if task.stall_at is not None and task.status == "running"
@@ -353,20 +350,13 @@ class Tools:
             has_pending_question=bool(questions),
             questions=questions,
             pending_approval=next(approvals, None),
-            notice=render(
-                PromptKey.EARLIER_REPORT_TOOL,
-                audience_harness=owner.harness,
-                prompts_dir=self.prompts_dir,
-                task_id=task.id,
-            )
-            if task.earlier_report
-            else None,
             next=self.advice(owner, [task.id] if task.status in UNSETTLED else []),
         )
 
         if task.failure == "supervisor_lost":
             result["next"] = doctor_next(self.services.config, thread.target.name, owner.harness)
         if verbose:
+            result["usage"] = asdict(task.usage)
             result["metadata"] = task_metadata(task)
         return result
 
@@ -630,7 +620,7 @@ class Tools:
             permissions=snap.permissions,
             depth=snap.depth,
             max_depth=snap.max_depth,
-            push=snap.push,
+            delivery="push" if snap.push else "pull",
             notes=str(notes)
             if (notes := NOTES_ROOT / (owner.harness or "") / "NOTES.md").is_file()
             else None,
@@ -842,35 +832,51 @@ def shape_tool_result(
     elif name != "ls" or not fields or arguments.get("group") is not None:
         compact = prune_structured(compact)
 
-    def reply() -> CallToolResult:
-        return CallToolResult(
-            content=[TextContent(type="text", text=one_line_summary(name, compact))],
-            structured_content=compact,
-            is_error=result.is_error,
-        )
-
-    shaped = reply()
-    rows = [row for row in compact.get("tasks", [compact]) if "summary" in row or "output" in row]
-    if not rows:
-        return shaped
-    force = len(shaped.model_dump_json(by_alias=True, exclude_none=True)) > 2400
-    spilled = False
+    rows = [
+        row
+        for row in compact.get("tasks", [compact])
+        if "summary" in row or "output" in row or "messages" in row
+    ]
     for row in rows:
+        if (
+            name == "status"
+            and arguments.get("messages") is not None
+            and ":" not in str(arguments["messages"])
+            and isinstance(msgs := row.get("messages"), (list, tuple))
+            and len(msgs) == 1
+        ):
+            from delegate.delegate import spill_result
+            from delegate.prompts.render import SPILL_CHARS
+
+            row.pop("summary", None)
+            row.pop("output", None)
+            if len(msgs[0]) > SPILL_CHARS:
+                path, preview = spill_result(
+                    tools.services.store.task_dir(row["task_id"]),
+                    msgs[0],
+                    suffix=".txt",
+                    tag=f"message:{arguments['messages']}",
+                )
+                row.pop("messages", None)
+                row.update(result_path=path, preview=preview)
+            continue
         pointer = spill_payload(
             tools.services.store,
             row["task_id"],
             row.get("summary"),
             row.get("output"),
             fields,
-            force_spill=force,
         )
         if pointer:
-            spilled = True
             path, preview = pointer
             row.pop("summary", None)
             row.pop("output", None)
             row.update(result_path=path, preview=preview)
-    return reply() if spilled else shaped
+    return CallToolResult(
+        content=[TextContent(type="text", text=one_line_summary(name, compact))],
+        structured_content=compact,
+        is_error=result.is_error,
+    )
 
 
 def structured_counts(content: Mapping[str, object] | None) -> tuple[int | None, int | None]:

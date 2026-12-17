@@ -118,11 +118,20 @@ def render_error(
     wake: bool = False,
 ) -> ErrorText:
     """A refusal's message and its next step; wake is whether completion wakes the caller."""
-    message, next_command = (
-        fill(name, refusal.fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
-        for name in (
-            refusal_template(refusal),
-            next_template(refusal.kind, wake=wake and refusal.kind == "running_limit"),
+    message = fill(
+        refusal_template(refusal),
+        refusal.fields,
+        audience_harness=audience_harness,
+        prompts_dir=prompts_dir,
+    )
+    next_command = (
+        "delivery=push"
+        if wake and refusal.kind == "running_limit"
+        else fill(
+            next_template(refusal.kind),
+            refusal.fields,
+            audience_harness=audience_harness,
+            prompts_dir=prompts_dir,
         )
     )
     return ErrorText(message=message, next=next_command)
@@ -173,7 +182,7 @@ def render_tool_error(
     fields = {
         "kind": kind,
         "message": message,
-        "next": "end your turn; completion wakes this session"
+        "next": "delivery=push"
         if kind == "running_limit" and wake
         else "wait"
         if kind == "running_limit"
@@ -227,6 +236,7 @@ def render_results(
     empty: Mapping[str, str] | None = None,
     pointers: Mapping[str, str] | None = None,
     notes: Callable[[Task], str | None] | None = None,
+    verbose: bool = False,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
 
@@ -243,7 +253,6 @@ def render_results(
         label = {
             "task_id": task.id,
             "title": task.title,
-            "thread_id": task.thread_id,
             "status": task.status
             if not task.unsuccessful_inputs
             else f"{task.status} "
@@ -253,20 +262,21 @@ def render_results(
                 audience_harness=audience_harness,
                 prompts_dir=prompts_dir,
             ),
-            "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
-            "cost_usd": cost_text(task.usage.cost_usd, task.usage.unpriced_turns > 0),
-            "wall_s": f"{max(0, finished - task.created):.1f}",
         }
-        notice = (
+        accounting = (
             [
                 fill(
-                    PromptKey.EARLIER_REPORT,
-                    {"task_id": task.id},
+                    PromptKey.RESULT_ACCOUNTING,
+                    {
+                        "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
+                        "cost_usd": cost_text(task.usage.cost_usd, task.usage.unpriced_turns > 0),
+                        "wall_s": f"{max(0, finished - task.created):.1f}",
+                    },
                     audience_harness=audience_harness,
                     prompts_dir=prompts_dir,
                 )
             ]
-            if task.earlier_report
+            if verbose
             else []
         )
         note = (
@@ -277,9 +287,13 @@ def render_results(
         if task.failure:
             note.insert(0, failure_text(task))
         if pointers and task.id in pointers:
-            parts.append(
-                "\n".join([f"{task.id} {label['status']} {pointers[task.id]}", *notice, *note])
+            header = fill(
+                PromptKey.RESULT_HEADER,
+                label,
+                audience_harness=audience_harness,
+                prompts_dir=prompts_dir,
             )
+            parts.append("\n".join([header, pointers[task.id], *accounting, *note]))
             continue
         if task.result is not None and fields is None:
             whole = fill(
@@ -291,7 +305,7 @@ def render_results(
             size = len(whole.encode())
             if size <= remaining:
                 remaining -= size
-                parts.append("\n".join([whole, *notice, *note]))
+                parts.append("\n".join([whole, *accounting, *note]))
                 continue
         lost = task.failure == "supervisor_lost"
         if not lost and fields is None and empty is not None and task.id in empty:
@@ -301,7 +315,7 @@ def render_results(
                 audience_harness=audience_harness,
                 prompts_dir=prompts_dir,
             )
-            parts.append("\n".join([line, *notice, *note]))
+            parts.append("\n".join([line, *accounting, *note]))
             continue
         pointer = fill(
             PromptKey.RESULT_POINTER if refer and not lost else PromptKey.RESULT_HEADER,
@@ -314,7 +328,7 @@ def render_results(
             if fields is not None and task.result_json is not None
             else []
         )
-        parts.append("\n".join([pointer, *selected, *notice, *note]))
+        parts.append("\n".join([pointer, *selected, *accounting, *note]))
     return SEPARATOR.join(parts)
 
 
@@ -428,6 +442,7 @@ def render_delivery(
     pointers: Mapping[str, str] | None = None,
     waiting: Callable[[Task], Sequence[Task]] | None = None,
     notes: Callable[[Task], str | None] | None = None,
+    verbose: bool = False,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
     stalls = [
@@ -469,6 +484,7 @@ def render_delivery(
                 empty=empty,
                 pointers=pointers,
                 notes=notes,
+                verbose=verbose,
             )
         ]
         if finished

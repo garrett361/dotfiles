@@ -40,14 +40,12 @@ class PromptKey(StrEnum):
     RESULT_POINTER = "result_pointer"
     RESULT_HEADER = "result_header"
     RESULT_EMPTY = "result_empty"
+    RESULT_ACCOUNTING = "result_accounting"
     STRAY_SESSION = "stray_session"
     QUESTION = "question"
     APPROVAL = "approval"
     NESTED_APPROVAL = "nested_approval"
     NESTED_STALL = "nested_stall"
-    WAKE_ADVICE = "wake_advice"
-    WAIT_ADVICE = "wait_advice"
-    BACKGROUND_WAIT = "background_wait"
     SKILL_REFERENCE = "skill_reference"
     OUTPUT_SCHEMA = "output_schema"
     ERROR = "error"
@@ -72,7 +70,6 @@ class PromptKey(StrEnum):
     TARGET_REQUIRED = "target_required"
     WAIT_RANGE = "wait_range"
     TOOL_ERROR = "tool_error"
-    TOOL_WAIT_ADVICE = "tool_wait_advice"
     MODELS_UNLISTED = "models_unlisted"
     DOCTOR_ROW = "doctor_row"
     DOCTOR_HARNESS = "doctor_harness"
@@ -81,8 +78,6 @@ class PromptKey(StrEnum):
     NEXT_DOCTOR = "next_doctor"
     NEXT_DOCTOR_ROUTE = "next_doctor_route"
     NEXT_DOCTOR_TARGET = "next_doctor_target"
-    EARLIER_REPORT = "earlier_report"
-    EARLIER_REPORT_TOOL = "earlier_report_tool"
     NEXT_EARLIER = "next_earlier"
     NOTE_RECORDED = "note_recorded"
     STATUS_NOTE = "status_note"
@@ -142,9 +137,7 @@ TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
     "cannot_approve",
 )
 
-RESULT_FIELDS = frozenset(
-    {"task_id", "title", "thread_id", "status", "tokens", "cost_usd", "wall_s"}
-)
+RESULT_FIELDS = frozenset({"task_id", "title", "status"})
 USAGE_FIELDS = frozenset(
     {
         "label",
@@ -194,6 +187,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.RESULT_HEADER: RESULT_FIELDS,
     PromptKey.RESULT_EMPTY: RESULT_FIELDS | {"activity"},
+    PromptKey.RESULT_ACCOUNTING: frozenset({"tokens", "cost_usd", "wall_s"}),
     PromptKey.STRAY_SESSION: frozenset(),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
@@ -201,9 +195,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
         {"task_id", "parent_thread", "target", "request_id", "note"}
     ),
     PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration", "note"}),
-    PromptKey.WAKE_ADVICE: frozenset({"wait_command"}),
-    PromptKey.BACKGROUND_WAIT: frozenset(),
-    PromptKey.WAIT_ADVICE: frozenset({"wait_command"}),
     PromptKey.SKILL_REFERENCE: frozenset({"skill"}),
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
@@ -228,7 +219,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.TARGET_REQUIRED: frozenset(),
     PromptKey.WAIT_RANGE: frozenset(),
     PromptKey.TOOL_ERROR: frozenset({"kind", "message", "next"}),
-    PromptKey.TOOL_WAIT_ADVICE: frozenset({"task_ids"}),
     PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
     PromptKey.DOCTOR_ROW: frozenset(
         {
@@ -249,8 +239,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.NEXT_DOCTOR: frozenset({"target"}),
     PromptKey.NEXT_DOCTOR_ROUTE: frozenset({"route"}),
     PromptKey.NEXT_DOCTOR_TARGET: frozenset({"target"}),
-    PromptKey.EARLIER_REPORT: frozenset({"task_id"}),
-    PromptKey.EARLIER_REPORT_TOOL: frozenset({"task_id"}),
     PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
     PromptKey.NOTE_RECORDED: frozenset({"task_id"}),
     PromptKey.STATUS_NOTE: frozenset({"text"}),
@@ -263,8 +251,8 @@ def error_template(kind: ErrorKind) -> str:
     return f"errors/{kind}"
 
 
-def next_template(kind: ErrorKind, *, wake: bool = False) -> str:
-    return f"errors/{kind}.wake.next" if wake else f"errors/{kind}.next"
+def next_template(kind: ErrorKind) -> str:
+    return f"errors/{kind}.next"
 
 
 def issue_template(kind: ConfigIssueKind) -> str:
@@ -289,7 +277,6 @@ def template_fields() -> dict[str, frozenset[str]]:
     for kind, fields in ERROR_FIELDS.items():
         found[error_template(kind)] = fields
         found[next_template(kind)] = fields
-    found[next_template("running_limit", wake=True)] = ERROR_FIELDS["running_limit"]
     found |= {issue_template(kind): ISSUE_FIELDS for kind in CONFIG_ISSUE_KINDS}
     found |= {help_template(command): frozenset() for command in COMMANDS}
     found |= {tool_template(tool): frozenset() for tool in get_args(Tool)}
