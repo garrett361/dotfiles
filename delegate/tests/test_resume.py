@@ -1,51 +1,39 @@
-import subprocess
-import sys
-import time
+import asyncio
 
 import pytest
 from conftest import World
 
-from delegate.control import socket_path
+from delegate import tasks
+from delegate.control import Response, serve, socket_path
 from delegate.store import is_running
-
-ENDING = """
-import asyncio, sys
-from pathlib import Path
-from delegate.control import Response, serve
 from delegate.types import Refusal
-
-async def main():
-    done = asyncio.Event()
-    async def handle(request, peer):
-        done.set()
-        return Response(refusal=Refusal(kind="thread_ended", fields={"thread_id": sys.argv[2]}))
-    async with serve(Path(sys.argv[1]), handle):
-        print("ready", flush=True)
-        await done.wait()
-
-asyncio.run(main())
-"""
-
-
-def idle_closed(world: World, task_id: str) -> None:
-    """Wait for the task to settle and its supervisor to close the idle session and exit."""
-    world.settled(task_id)
-    deadline = time.monotonic() + 15
-    while (supervisor := world.task(task_id).supervisor) and is_running(supervisor):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
 
 
 @pytest.mark.slow
-def test_a_send_after_an_idle_close_resumes_the_session(world: World) -> None:
-    world.configure("idle_close_s = 0")
-    orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate("@say one")
-    idle_closed(world, task_id)
-    ran = orchestrator.dg("send", task_id, input="no directives")
-    assert ran.json["outcome"] == "started", ran
-    follow_up = world.settled(ran.json["task_id"])
-    assert follow_up.result == "turns=2"
+@pytest.mark.parametrize("stop", ["idle", "idle_then_close", "stale"])
+def test_send_resumes_a_stopped_session(world: World, stop: str) -> None:
+    from test_upgrade import stale_supervisor
+
+    if stop != "stale":
+        world.configure("idle_close_s = 0")
+    owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    first = owner.delegate("@say one")
+    settled = world.settled(first)
+    if stop == "stale":
+        assert is_running(stale_supervisor(world, first))
+    else:
+        assert world.all_gone(timeout_s=3)
+    if stop != "idle":
+        assert owner.dg("close", first).code == 0
+        assert world.all_gone() and world.task(first) == settled
+        assert world.thread_file(first, "supervisor.log").count(" ready pid=") == 1
+    sent = owner.dg("send", first, input="again").json
+    assert sent["outcome"] == "started"
+    assert world.settled(sent["task_id"]).result == "turns=2"
+    if stop == "stale":
+        assert owner.dg("close", first).json["task"]["id"] == first
+        assert world.all_gone()
+        assert world.thread_file(first, "supervisor.log").count(" ready pid=") == 2
 
 
 @pytest.mark.slow
@@ -53,49 +41,25 @@ def test_a_send_racing_an_idle_close_resumes_the_session(world: World) -> None:
     world.configure("idle_close_s = 0")
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say one")
-    idle_closed(world, task_id)
-    thread_id = world.task(task_id).thread_id
-    path = socket_path(world.store.root, thread_id, world.env)
-    ending = subprocess.Popen(
-        [sys.executable, "-c", ENDING, str(path), thread_id],
-        stdout=subprocess.PIPE,
-        text=True,
-        env=world.env,
-    )
-    try:
-        assert ending.stdout is not None and ending.stdout.readline().strip() == "ready"
-        ran = orchestrator.dg("send", task_id, input="no directives")
-    finally:
-        ending.wait(timeout=10)
-    assert ran.code == 0, ran
-    assert ran.json["outcome"] == "started"
-    assert world.settled(ran.json["task_id"]).result == "turns=2"
+    thread_id = world.settled(task_id).thread_id
+    assert world.all_gone()
+    done = asyncio.Event()
 
+    async def ending(request: object, peer: object) -> Response:
+        done.set()
+        return Response(refusal=Refusal(kind="thread_ended", fields={"thread_id": thread_id}))
 
-def test_idle_default_is_short() -> None:
-    from delegate.config import Limits
+    async def scenario() -> str:
+        path = socket_path(world.store.root, thread_id, world.env)
+        async with asyncio.TaskGroup() as group, serve(path, ending):
+            sent = group.create_task(
+                asyncio.to_thread(orchestrator.dg, "send", task_id, input="again")
+            )
+            await asyncio.wait_for(done.wait(), 10)
+        assert sent.result().json["outcome"] == "started"
+        return sent.result().json["task_id"]
 
-    assert Limits().idle_close_s == 120
-
-
-def test_idle_close_reaps_workers(world: World) -> None:
-    world.configure("idle_close_s = 0")
-    task_id = world.orchestrator().delegate("@say done")
-    idle_closed(world, task_id)
-    assert world.all_gone(timeout_s=3)
-
-
-@pytest.mark.slow
-def test_close_ends_running_and_settled_threads(world: World) -> None:
-    orchestrator = world.orchestrator()
-    for brief in ("@say done", "@gate"):
-        task_id = orchestrator.delegate(brief)
-        world.started(task_id)
-        closed = orchestrator.dg("close", task_id)
-        assert closed.code == 0, closed
-        assert world.all_gone(timeout_s=3)
-        sent = orchestrator.dg("send", task_id, input="again")
-        assert sent.json["error"]["kind"] == "thread_ended", sent
+    assert world.settled(asyncio.run(scenario())).result == "turns=2"
 
 
 @pytest.mark.slow
@@ -110,3 +74,27 @@ def test_queued_sends_keep_separate_results(world: World) -> None:
     world.gate(first)
     assert world.settled(first).result == "first"
     assert world.settled(second).result == "second"
+
+
+@pytest.mark.slow
+def test_send_after_close_acknowledgement_survives(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
+    owner = world.orchestrator()
+    first = owner.delegate("@gate")
+    world.started(first)
+    call = tasks.call
+
+    async def close(*args: object) -> object:
+        nonlocal second
+        reply = await call(*args)
+        second = owner.dg("send", first, input="@gate").json["task_id"]
+        world.until(lambda: world.task(second).status == "running")
+        return reply
+
+    second = ""
+    monkeypatch.setattr(tasks, "call", close)
+    assert asyncio.run(tasks.close_thread(world.store, first)).status == "cancelled"
+    assert is_running(world.task(second).supervisor)
+    assert is_running(world.store.procs(world.task(second).thread_id)[-1])

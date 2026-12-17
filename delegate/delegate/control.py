@@ -27,7 +27,7 @@ RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
-CONTROL_VERSION = 5
+CONTROL_VERSION = 6
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
@@ -309,6 +309,8 @@ async def call(path: Path, request: Request, timeout_s: float | None = None) -> 
     finally:
         writer.close()
     if not line:
+        if isinstance(request, CloseRequest):
+            raise Unreachable(path)
         return version_refusal()
     raw = json.loads(line)
     if raw.pop("protocol_version", None) != CONTROL_VERSION:

@@ -6,6 +6,6 @@ Delegation guide.
 
 `dg wait` collects ready events or waits for the next. `dg ls` lists tasks; `dg group NAME` shows a group digest. `dg status ID` reads one task; `dg messages ID` prints worker messages. `dg watch ID --pane` follows events in tmux without collecting the result.
 
-`dg answer ID` replies to a question. Approvals require a user terminal. `dg send ID` queues a follow-up; `dg steer ID` redirects a running turn. `dg cancel ID` stops one task. `dg close ID` ends its thread and cancels queued tasks.
+`dg answer ID` replies to a question. Approvals require a user terminal. `dg send ID` queues a follow-up; `dg steer ID` redirects a running turn. `dg cancel ID` stops one task. `dg close ID` stops the worker and cancels running and queued tasks.
 
 Workers receive DG_TARGET (empty for ad-hoc launches), DG_HARNESS, DG_MODEL, DG_THREAD_ID, DG_TASK_ID and DG_SCRATCH. Group scratch folders share a parent per orchestrator and group.

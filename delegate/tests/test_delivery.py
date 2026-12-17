@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -262,6 +263,7 @@ def test_ended_thread_hint_names_a_fresh_delegation(world: World) -> None:
     task = owner.delegate("@say done")
     world.settled(task)
     owner.dg("close", task)
+    world.store.save(replace(world.store.thread(world.task(task).thread_id), native_id=None))
     result = owner.dg("send", task, input="again")
     assert result.json["error"]["next"] == "dg delegate TARGET --title TITLE --brief-file FILE"
 

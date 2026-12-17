@@ -608,19 +608,42 @@ def test_cancel_queued_removes_only_its_waiters() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        *STATES.values(),
+        replace(CLOSED, phase="dependencies"),
+        step(replace(IDLE, idle_since=0), IdleTick(now=200), CAPS)[0],
+    ],
+)
+def test_close_stops_the_session_once(state: ThreadState) -> None:
+    after, effects = step(state, CloseCmd(call=CALL), CAPS)
+    assert after.phase == "ended" and not after.task.pending
+    answer = AnswerCaller(call=CALL, answer=after.task)
+    expected = () if state.phase in ("closed", "ended") else (Close(),)
+    if state.task.status in TERMINAL:
+        assert after.task == state.task and effects == (answer, *expected)
+    else:
+        assert after.task.status == "cancelled"
+        interrupt = (Interrupt(),) if state.phase == "running" else ()
+        assert effects == (*interrupt, Record(task=after.task), answer, *expected)
+
+
 def test_close_cancels_the_active_task_and_queue() -> None:
-    after, effects = step(holding(TURN), CloseCmd(call=CALL), CAPS)
-    assert step(after, CloseCmd(call=CALL), CAPS) == (
-        after,
-        (AnswerCaller(call=CALL, answer=after.task),),
+    state = replace(holding(TURN), waiters=((TASK_ID, CALL, None), (NEXT_ID, OTHER_CALL, None)))
+    after, effects = step(state, CloseCmd(call=CALL), CAPS)
+    assert after.phase == "ended" and not after.queue and not after.waiters
+    assert after.task == replace(RUNNING, status="cancelled", delivery="read", dropped_sends=1)
+    queued = replace(FOLLOW_UP, status="cancelled")
+    assert effects == (
+        Interrupt(),
+        Record(task=after.task),
+        Notify(calls=(CALL,), task=after.task),
+        Record(task=queued),
+        Notify(calls=(OTHER_CALL,), task=queued),
+        AnswerCaller(call=CALL, answer=after.task),
+        Close(),
     )
-    assert after.phase == "ended" and not after.queue
-    assert {
-        e.task.id
-        for e in effects
-        if isinstance(e, Record) and e.task.status == "cancelled" and e.task.thread_phase == "ended"
-    } == {TASK_ID, NEXT_ID}
-    assert effects[-1] == Close()
 
 
 @pytest.mark.parametrize("state", [IDLE, CLOSED_SETTLED])

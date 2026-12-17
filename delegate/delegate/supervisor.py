@@ -113,7 +113,7 @@ EFFECT_TIMEOUT_S = 10.0
 OPEN_TIMEOUT_S = 60.0
 TICKS_PER_CLOSE = 10
 COLLECTION_TURNS = 256
-TICK_RANGE_S = (0.05, 30.0)
+TICK_RANGE_S = (0.05, 12.0)
 READY = b"ready\n"
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 EVENT_TYPES = get_args(Event)
@@ -324,7 +324,7 @@ class Shell:
         self.note("error", type=type(error).__name__, at=where)
 
     async def run(self, state: ThreadState) -> ThreadState:
-        """Feed inputs to step() until the thread ends and its failures are stepped."""
+        """Feed inputs to step() until the supervisor stops and its failures are stepped."""
         while state.phase != "ended" or self.backlog:
             remaining = None
             if state.task.status not in TERMINAL and state.task.timeout_s is not None:
@@ -689,10 +689,6 @@ class Shell:
             self.store.save(task)
         else:
             raise FileExistsError(task.id)
-        if isinstance(item, CloseCmd) and active:
-            latest = self.store.latest(task.thread_id)
-            if latest.thread_phase != "ended":
-                self.store.save(replace(latest, thread_phase="ended"))
         self.measure_settled(task)
 
     def consumed_by_reducer(self, task: Task) -> bool:
@@ -857,7 +853,7 @@ class Shell:
         return True
 
     async def drain(self, state: ThreadState) -> ThreadState:
-        """Answer the inputs still queued once the thread has ended, as step() decides."""
+        """Answer the inputs still queued once the supervisor stops, as step() decides."""
         while not self.inputs.empty():
             item = self.inputs.get_nowait()
             self.measure(item, state.task.id)
@@ -1012,7 +1008,7 @@ async def supervise(
     *,
     own_process: bool = False,
 ) -> Task:
-    """Run one thread until it ends, then fail what is unfinished and stop its processes."""
+    """Run one supervisor and stop its remaining processes."""
     store = deps.store
     if own_process:
         enable_subreaper()
@@ -1032,8 +1028,7 @@ async def shell_up(
     thread_id: ThreadId, deps: Deps, ready: Callable[[], None], *, own_process: bool = False
 ) -> Task:
     store = deps.store
-    thread = store.thread(thread_id)
-    with store.lock(thread.owner):
+    with store.lock_thread_owner(thread_id) as thread:
         tasks = sorted(
             (task for task in store.tasks().tasks if task.thread_id == thread_id),
             key=lambda task: task.created,
@@ -1054,6 +1049,8 @@ async def shell_up(
         for task in recovered:
             store.save(task)
         store.save(state.task)
+        if recovered and tasks[-1].status != "starting":
+            store.save(replace(store.task(tasks[-1].id), supervisor=supervisor))
     log_path = store.thread_dir(thread_id) / LOG_FILE
     log_path.touch(mode=0o600)
     with log_path.open("a") as log:

@@ -330,7 +330,7 @@ def initial_state(task: Task) -> ThreadState:
     """A supervisor's state before its first input: no session open, no turn left running."""
     unfinished = task.status in ("running", "waiting")
     return ThreadState(
-        phase="dependencies" if task.status == "starting" and task.after else task.thread_phase,
+        phase="dependencies" if task.status == "starting" and task.after else "closed",
         task=lost(task) if unfinished else task,
     )
 
@@ -477,9 +477,9 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
                 fields = {"task_id": state.task.id}
                 return state, answer(call, Refusal(kind="note_no_task", fields=fields))
             return state, (AddNote(call=call, text=text, expires_at=expires_at),)
-        case "ended", CloseCmd(call=call) if state.task.thread_phase == "ended":
+        case "ended", CloseCmd(call=call):
             return state, answer(call, state.task)
-        case "ended", SendCmd() | ReplyCmd() | CancelCmd() | CloseCmd() | ReownCmd() as command:
+        case "ended", SendCmd() | ReplyCmd() | CancelCmd() | ReownCmd() as command:
             refusal = Refusal(kind="thread_ended", fields={"thread_id": state.task.thread_id})
             return state, answer(command.call, refusal)
         case "ended", WaitCmd() as wait:
@@ -547,15 +547,7 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
         case "dependencies" | "opening" | "running" | "checking", SendCmd() as send:
             return enqueue(state, send, caps)
         case _, CloseCmd() as command:
-            after, effects = stop(state, "cancelled", command.call, caps)
-            task = replace(after.task, thread_phase="ended")
-            effects = tuple(
-                replace(effect, task=replace(effect.task, thread_phase="ended"))
-                if isinstance(effect, Record | Notify | Push)
-                else effect
-                for effect in effects
-            )
-            return replace(after, task=task), (Record(task=task), *effects)
+            return stop(state, "cancelled", command.call, caps)
         case _, ReownCmd() as command:
             return state, (Reown(thread=command.thread), *answer(command.call, state.task))
         case _, ReplyCmd() as command:
@@ -845,7 +837,7 @@ def fail(
     call: CallId | None = None,
     detail: str = "",
 ) -> Step:
-    """Settle the task as failed and end the thread; queued sends are dropped and counted."""
+    """Settle the task as failed and stop the supervisor; queued sends are dropped and counted."""
     task = replace(
         state.task,
         status="failed",
@@ -871,7 +863,7 @@ def stop(
     call: CallId | None,
     caps: Caps,
 ) -> Step:
-    """Interrupt a running turn and end the thread; a caller's own cancel counts as read."""
+    """Interrupt a running turn and stop the supervisor; a caller's own cancel counts as read."""
     interrupt: tuple[Effect, ...] = (Interrupt(),) if state.phase == "running" else ()
     delivery = state.task.delivery if call is None else "read"
     task = replace(state.task, status=status, pending=(), delivery=delivery)

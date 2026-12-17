@@ -94,11 +94,14 @@ def test_status_shows_recent_activity_while_running(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_send_adopts_only_after_owner_exits(world: World) -> None:
+@pytest.mark.parametrize("close", [False, True])
+def test_send_adopts_only_after_owner_exits(world: World, close: bool) -> None:
     first = world.orchestrator()
     second = world.orchestrator()
     task_id = first.delegate("@say original")
     world.settled(task_id)
+    if close:
+        assert first.dg("close", task_id).code == 0
     refused = second.dg("send", task_id, input="@say stolen")
     assert refused.json["error"]["kind"] == "owner_alive"
     first.kill()
@@ -232,9 +235,7 @@ def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_concurrent_adoptions_share_the_new_owner(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
     import asyncio
     import importlib
 
@@ -249,13 +250,6 @@ def test_concurrent_adoptions_share_the_new_owner(
     owner = world.store.thread(world.task(other).thread_id).owner
     first.kill()
     world.until(lambda: not operations.supervisor_alive(world.store, thread.id))
-    original = operations.end_thread
-
-    async def delayed(*args: object, **kwargs: object) -> None:
-        await asyncio.sleep(0.05)
-        await original(*args, **kwargs)
-
-    monkeypatch.setattr(operations, "end_thread", delayed)
     store = world.store
 
     async def scenario() -> list:
@@ -386,25 +380,46 @@ def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("cancel", [True, False])
-def test_close_with_a_queue_cannot_resume(world: World, cancel: bool) -> None:
+@pytest.mark.parametrize("case", ["queued", "cancelled", "killed", "unlinked"])
+def test_close_with_a_queue_resumes_without_replaying_it(world: World, case: str) -> None:
+    import os
+    import signal
+
+    from delegate.control import socket_path
+    from delegate.store import is_running
+
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
     queued = owner.dg("send", first, input="@say second").json["task_id"]
-    if cancel:
+    task = world.task(first)
+    if case == "cancelled":
         assert owner.dg("cancel", queued).code == 0
-    assert owner.dg("close", first).code == 0
-    assert world.task(queued).thread_phase == "ended"
+    elif case == "killed":
+        os.kill(task.supervisor.pid, signal.SIGKILL)
+        world.until(lambda: not is_running(task.supervisor))
+    elif case == "unlinked":
+        socket_path(world.store.root, task.thread_id, world.env).unlink()
+    assert owner.dg("close", queued).json["task"]["id"] == queued
+    if case in ("killed", "unlinked"):
+        assert world.task(first).failure == world.task(queued).failure == "supervisor_lost"
+    else:
+        assert world.task(first).status == world.task(queued).status == "cancelled"
+    assert world.all_gone()
     assert owner.dg("close", queued).code == 0
-    result = owner.dg("send", queued, input="@say reopened")
-    assert result.json["error"]["kind"] == "thread_ended"
+    result = owner.dg("send", queued, input="again")
+    assert world.settled(result.json["task_id"]).result == "turns=2"
 
 
 @pytest.mark.slow
-def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
+@pytest.mark.parametrize("manual", [False, True])
+def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -> None:
     import os
     import signal
+    from dataclasses import replace
+
+    from delegate.delegate import start_supervisor
+    from delegate.store import is_running
 
     owner = world.orchestrator()
     first = owner.delegate("@gate")
@@ -415,14 +430,29 @@ def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
     task = world.store.latest(world.task(first).thread_id)
     queued = task.id
     assert world.store.prompt(task.id).endswith("@say queued")
-    assert task.supervisor is not None
+    last = owner.dg("send", first, input="@say skipped").json["task_id"]
+    assert owner.dg("cancel", last).code == 0
     os.kill(task.supervisor.pid, signal.SIGKILL)
-    world.until(lambda: not importlib.import_module("delegate.store").is_running(task.supervisor))
-    sent = owner.dg("send", first, input="@say later")
-    assert sent.code == 0, sent
-    assert world.settled(queued).result == "queued"
+    world.until(lambda: not is_running(task.supervisor))
+    if manual:
+        assert start_supervisor(task.thread_id, environ=world.env)
+        assert world.settled(queued).supervisor == world.task(last).supervisor
+    sent = owner.dg("send", last if manual else first, input="@say later")
+    recovered = world.settled(queued)
+    assert recovered.result == "queued"
+    assert world.settled(sent.json["task_id"]).supervisor == recovered.supervisor
     retry = owner.dg(*args, input="@say queued").json
     assert (retry["task_id"], retry["outcome"]) == (queued, "queued")
+    if not manual:
+        return
+    thread = world.store.thread(task.thread_id)
+    dead = replace(thread.owner.proc, pid=99999999)
+    world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
+    adopter = world.orchestrator()
+    adopted = adopter.dg("send", last, "--adopt", input="@say adopted")
+    assert world.settled(adopted.json["task_id"]).supervisor == recovered.supervisor
+    assert adopter.dg("close", last).json["task"]["status"] == "cancelled"
+    assert world.all_gone()
 
 
 @pytest.mark.parametrize("directive", ["@ask ready?", "@approve deploy"])
@@ -604,7 +634,9 @@ def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
             shell = Shell(thread, deps, group, io.StringIO())
-            shell.backlog.extend((Message(turn_id="old", text="late"), IdleTick(now=1000)))
+            shell.backlog.extend(
+                (Message(turn_id="old", text="late"), IdleTick(now=1 + thread.limits.idle_close_s))
+            )
             await shell.run(replace(initial_state(newer), idle_since=1.0))
 
     asyncio.run(scenario())
@@ -613,7 +645,8 @@ def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_adoption_inherits_parent_limits(world: World) -> None:
+@pytest.mark.parametrize("nested_child", [False, True])
+def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> None:
     from dataclasses import replace
 
     from delegate.model import Thread
@@ -621,8 +654,18 @@ def test_adoption_inherits_parent_limits(world: World) -> None:
 
     world.configure("max_depth = 3")
     first = world.orchestrator()
-    old = first.delegate("@say old")
-    world.settled(old)
+    if nested_child:
+        import json
+
+        from test_lineage import nested, output
+
+        root = first.delegate(f"@shell {nested()}", "--max-depth", "3")
+        old = json.loads(output(world, root))["task_id"]
+        world.settled(old)
+        assert first.dg("close", old).code == 0
+    else:
+        old = first.delegate("@say old")
+        world.settled(old)
     first.kill()
     assert world.all_gone()
     second = world.orchestrator()
@@ -645,6 +688,8 @@ def test_adoption_inherits_parent_limits(world: World) -> None:
     assert adopted.max_depth == parent.max_depth
     assert adopted.runtime_mode == "approval-required"
     assert adopted.interaction_mode == "plan"
+    sent = second.dg("send", old, input="again")
+    assert world.settled(sent.json["task_id"]).result == "turns=2"
 
 
 @pytest.mark.parametrize("reason", ["thread_ended", "permissions_unsupported", "plan_unsupported"])

@@ -1,7 +1,5 @@
-End a thread now, cancelling its running and queued tasks and stopping its processes.
+Stop the worker and cancel running and queued tasks. Results, request receipts and the session ID survive. After the owner exits, another orchestrator can adopt the thread.
 
 dg close TASK_ID
-
-Later sends cannot reopen a closed thread. Use dg delegate to start another.
 
 Use --group NAME to select the members of your named group.

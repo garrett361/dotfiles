@@ -82,7 +82,7 @@ def task_json(task: Task, verbose: bool) -> dict[str, object]:
     from delegate.listing import TASK_METADATA, task_metadata
     from delegate.store import task_adapter
 
-    exclude = {"thread_phase", "live_usage"} | TASK_METADATA
+    exclude = {"live_usage"} | TASK_METADATA
     if not verbose:
         exclude = exclude | {"usage"}
     data = task_adapter().dump_python(task, mode="json", exclude=exclude)

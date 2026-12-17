@@ -85,7 +85,7 @@ class Limits:
     unknown_parent_permissions: Permissions = "auto"
     max_depth: int = 1
     max_running: int = 8
-    idle_close_s: int = 120
+    idle_close_s: int = 3600
     stall_s: float = 600
     result_budget_bytes: int = 16_000
     max_cost_usd: float | None = None

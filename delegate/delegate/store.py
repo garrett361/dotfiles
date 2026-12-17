@@ -227,7 +227,9 @@ class Store:
             if folder.is_symlink() or not folder.is_dir():
                 continue
             try:
-                proc = proc_adapter().validate_json((folder / "owner.json").read_bytes())
+                proc = proc_adapter().validate_json(
+                    (folder / "owner.json").read_bytes(), extra="ignore"
+                )
                 if provably_dead(proc) and folder.stat().st_mtime <= cutoff:
                     shutil.rmtree(folder)
             except (OSError, ValueError):
@@ -280,7 +282,7 @@ class Store:
         path = self.group_path(owner, name)
         if not path.exists():
             raise NotFound(name)
-        return group_adapter().validate_json(path.read_bytes())
+        return group_adapter().validate_json(path.read_bytes(), extra="ignore")
 
     def join_group(self, owner: Owner, name: str, task_id: TaskId) -> None:
         self.require_lock(owner)
@@ -303,9 +305,9 @@ class Store:
     def prune_groups(self) -> None:
         for path in (self.root / "groups").glob("*.json"):
             try:
-                group = group_adapter().validate_json(path.read_bytes())
+                group = group_adapter().validate_json(path.read_bytes(), extra="ignore")
                 with self.lock(group.owner):
-                    group = group_adapter().validate_json(path.read_bytes())
+                    group = group_adapter().validate_json(path.read_bytes(), extra="ignore")
                     members = tuple(task_id for task_id in group.members if self.exists(task_id))
                     if not members:
                         path.unlink()
@@ -456,7 +458,7 @@ class Store:
     def thread(self, thread_id: ThreadId) -> Thread:
         path = self.thread_dir(thread_id) / "thread.json"
         try:
-            return thread_adapter().validate_json(path.read_bytes())
+            return thread_adapter().validate_json(path.read_bytes(), extra="ignore")
         except FileNotFoundError as error:
             raise NotFound(thread_id) from error
         except ValueError as error:
@@ -464,7 +466,9 @@ class Store:
 
     def task(self, task_id: TaskId) -> Task:
         try:
-            return task_adapter().validate_json((self.task_dir(task_id) / TASK_FILE).read_bytes())
+            return task_adapter().validate_json(
+                (self.task_dir(task_id) / TASK_FILE).read_bytes(), extra="ignore"
+            )
         except FileNotFoundError as error:
             raise NotFound(task_id) from error
         except ValueError as error:
@@ -524,7 +528,7 @@ class Store:
                 tasks[task_id] = ThreadId(thread_id)
                 supervisor = record.get("supervisor")
                 if supervisor is not None and not provably_dead(
-                    proc_adapter().validate_python(supervisor)
+                    proc_adapter().validate_python(supervisor, extra="ignore")
                 ):
                     active.add(ThreadId(thread_id))
             except (OSError, ValueError):
@@ -638,7 +642,11 @@ class Store:
         path = self.thread_dir(thread_id) / "procs.jsonl"
         if not path.exists():
             return []
-        return [proc_adapter().validate_json(line) for line in path.read_text().splitlines()]
+        procs = []
+        for line in path.read_bytes().splitlines():
+            with contextlib.suppress(ValueError):
+                procs.append(proc_adapter().validate_json(line, extra="ignore"))
+        return procs
 
     def record_build(self, thread_id: ThreadId, supervisor: ProcRef, build: str) -> None:
         """Remember which build the thread's supervisor runs."""
@@ -673,6 +681,20 @@ class Store:
                 del self.held[key]
         finally:
             os.close(fd)
+
+    @contextlib.contextmanager
+    def lock_thread_owner(
+        self, thread_id: ThreadId, *, reuse: bool = True
+    ) -> Generator[Thread, None, None]:
+        while True:
+            owner = self.thread(thread_id).owner
+            key = owner_key(owner)
+            held = self.held.get(key) == threading.get_ident()
+            with contextlib.nullcontext() if reuse and held else self.lock(owner):
+                thread = self.thread(thread_id)
+                if owner_key(thread.owner) == key:
+                    yield thread
+                    return
 
     def require_lock(self, owner: Owner) -> None:
         if self.held.get(owner_key(owner)) != threading.get_ident():

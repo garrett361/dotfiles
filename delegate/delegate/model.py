@@ -119,7 +119,6 @@ class Task:
     stall_at: float | None = None
     seen_stalls: tuple[tuple[str, float], ...] = ()
     dropped_sends: int = 0
-    thread_phase: Literal["closed", "ended"] = "closed"
 
     def __post_init__(self) -> None:
         if (

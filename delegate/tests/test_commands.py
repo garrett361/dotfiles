@@ -703,9 +703,13 @@ def test_groups_select_only_their_members(world: World) -> None:
     assert world.task(unrelated).status == "running"
     waited = owner.dg("wait", "--group", "batch", "--all", "--timeout", "1")
     assert {task["id"] for task in waited.json["tasks"]} == ids
-    owner.dg("close", "--group", "batch")
+    assert owner.dg("close", "--group", "batch").json["ok"]
     for task_id in ids:
-        assert owner.dg("send", task_id, input="again").json["error"]["kind"] == "thread_ended"
+        task = world.task(task_id)
+        assert not is_running(task.supervisor)
+        assert not any(map(is_running, world.store.procs(task.thread_id)))
+    world.gate(unrelated)
+    assert world.settled(unrelated).status == "completed"
 
 
 def test_invalid_group_creates_no_tasks(world: World) -> None:
@@ -1187,7 +1191,7 @@ def test_codex_defers_completion_until_idle(
     assert role.push_ready(owner("t-1"))
 
 
-@pytest.mark.parametrize("check", ["fields", "pairs", "config", "input", "phase", "host"])
+@pytest.mark.parametrize("check", ["fields", "pairs", "config", "input", "host"])
 @pytest.mark.slow
 def test_small_cli_fixes(world: World, check: str) -> None:
     from delegate.store import hostname
@@ -1208,10 +1212,6 @@ def test_small_cli_fixes(world: World, check: str) -> None:
     elif check == "input":
         result = owner.dg("send", "ffff", input="")
         assert "with dg delegate" not in result.json["error"]["message"]
-    elif check == "phase":
-        task = owner.delegate("@sleep 30")
-        world.started(task)
-        assert owner.dg("status", task).json["task"].get("thread_phase") != "closed"
     else:
         task = owner.delegate("@say done")
         world.settled(task)

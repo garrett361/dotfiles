@@ -41,6 +41,7 @@ from delegate.routes.base import Route
 from delegate.store import (
     REQUEST,
     Corrupt,
+    LockHeld,
     NotFound,
     Store,
     hostname,
@@ -65,6 +66,7 @@ CONNECT_TRIES = 50
 RETRY_S = 0.1
 RESUMES = 3
 SEPARATOR = "\n\n"
+CLOSE_TIMEOUT_S = 85.0
 TEARDOWN_TIMEOUT_S = 1.0
 NOTE_TIMEOUT_S = 3.0
 NOTE_GRACE_S = 0.25
@@ -156,16 +158,30 @@ def settle_lost(store: Store, task: Task) -> Task:
     """A task whose supervisor is provably dead here: stop its processes and mark it lost."""
     if task.status in TERMINAL or not provably_dead(task.supervisor):
         return task
-    stop(store.procs(task.thread_id))
-    if owner_key(store.thread(task.thread_id).owner) in store.held:
+    with store.lock_thread_owner(task.thread_id):
+        current = store.task(task.id)
+        if current.status in TERMINAL or current.supervisor != task.supervisor:
+            return current
+        supervisor = current.supervisor
+        if supervisor and store.build_of(task.thread_id, supervisor) is not None:
+            stop(local_groups(store, task.thread_id))
         return store.lose_if_dead(task.id, lost)
-    return store.mark_lost(task.id, lost)
+
+
+def local_groups(store: Store, thread_id: ThreadId) -> list[ProcRef]:
+    return [
+        proc
+        for proc in store.procs(thread_id)
+        if proc.pid != os.getpid() and proc.host == hostname()
+    ]
 
 
 def find_task(store: Store, task_id: str) -> Task | Refusal:
     try:
-        return store.task(TaskId(task_id))
-    except NotFound:
+        task = store.task(TaskId(task_id))
+        store.thread(task.thread_id)
+        return task
+    except (NotFound, Corrupt):
         return Refusal(kind="unknown_task", fields={"task_id": task_id})
 
 
@@ -209,38 +225,63 @@ def retirable(store: Store, records: list[Task], own: str) -> ProcRef | None:
     latest = max(records, key=lambda record: record.created)
     supervisor = latest.supervisor
     if (
-        latest.thread_phase == "ended"
-        or supervisor is None
+        supervisor is None
         or supervisor.host != hostname()
         or supervisor.pid == os.getpid()
-        or store.build_of(latest.thread_id, supervisor) == own
+        or store.build_of(latest.thread_id, supervisor) in (None, own)
     ):
         return None
     return supervisor
 
 
 def upgrade_supervisor(store: Store, thread_id: ThreadId, spawn: Spawner, own: str) -> None:
-    owner = store.thread(thread_id).owner
-    if store.held.get(owner_key(owner)) == threading.get_ident():
+    try:
+        with store.lock_thread_owner(thread_id, reuse=False):
+            records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
+            supervisor = retirable(store, records, own)
+            if supervisor is None or not retire_supervisor(store, thread_id, supervisor):
+                return
+    except LockHeld:
         return
-    with store.lock(owner):
-        records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
-        supervisor = retirable(store, records, own)
-        if supervisor is None:
-            return
-        retire_supervisor(store, thread_id, supervisor)
     spawn(thread_id)
 
 
-def retire_supervisor(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> None:
-    """SIGTERM the supervisor once its pid and start key check out, then stop what outlives it."""
-    stubborn: list[ProcRef] = []
-    if supervisor.host == hostname() and supervisor.pid != os.getpid() and is_running(supervisor):
+def retire_supervisor(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> bool:
+    if is_running(supervisor):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(supervisor.pid, signal.SIGTERM)
-        stubborn = wait_gone([supervisor], TEARDOWN_TIMEOUT_S)
-    recorded = [proc for proc in store.procs(thread_id) if proc.host == hostname()]
-    stop((*stubborn, *recorded))
+        if wait_gone([supervisor], TEARDOWN_TIMEOUT_S):
+            stop([supervisor])
+    if is_running(supervisor):
+        return False
+    survivors = stop(local_groups(store, thread_id))
+    for task in store.active_tasks():
+        if task.thread_id == thread_id and task.supervisor == supervisor:
+            store.lose_if_dead(task.id, lost)
+    return not survivors
+
+
+def incomplete(task: Task, reason: str) -> Refusal:
+    return Refusal(kind="close_incomplete", fields={"task_id": task.id, "reason": reason})
+
+
+def published(store: Store, task: Task) -> ProcRef | Refusal:
+    ref = task.supervisor
+    if ref and ref.host != hostname():
+        return Refusal(kind="remote_host", fields={"task_id": task.id, "host": ref.host})
+    if ref is None or ref.pid == os.getpid() or store.build_of(task.thread_id, ref) is None:
+        return incomplete(task, "supervisor_unpublished")
+    return ref
+
+
+async def call_once(
+    store: Store, thread_id: ThreadId, request: CloseRequest | ReownRequest
+) -> Response | None:
+    try:
+        async with asyncio.timeout(CLOSE_TIMEOUT_S):
+            return await call(socket_path(store.root, thread_id), request)
+    except (Unreachable, TimeoutError):
+        return None
 
 
 async def resolve_upgrade(upgrade: Upgrader | None) -> Spawner | None:
@@ -270,7 +311,7 @@ async def ask(
         except Unreachable:
             return Refusal(kind="no_running_turn", fields={"task_id": task.id})
     stale_one = retirable(store, records, own)
-    if stale_one is not None and not isinstance(message, ReownRequest):
+    if stale_one is not None:
         spawn = await resolve_upgrade(upgrade)
         if spawn is not None:
             await asyncio.to_thread(upgrade_supervisor, store, task.thread_id, spawn, own)
@@ -396,18 +437,25 @@ def adopt_locked(
                 config_dir=parent.config_dir if parent is not None else current.config_dir,
             )
             latest = store.latest(thread.id)
-            supervisor = latest.supervisor
-            if supervisor and is_running(supervisor):
-                if (
-                    mode != current.runtime_mode
-                    or adopted.interaction_mode != current.interaction_mode
-                ):
-                    retire_supervisor(store, thread.id, supervisor)
-                else:
-                    result = asyncio.run(ask(store, latest, ReownRequest(thread=adopted)))
-                    if isinstance(result, Response) and result.refusal is None:
-                        return store.thread(thread.id)
-                    asyncio.run(end_thread(store, thread.id))
+            supervisor = published(store, latest)
+            if isinstance(supervisor, Refusal):
+                return supervisor
+            if is_running(supervisor) and (mode, adopted.interaction_mode) == (
+                current.runtime_mode,
+                current.interaction_mode,
+            ):
+                asyncio.run(call_once(store, thread.id, ReownRequest(thread=adopted)))
+                saved = store.thread(thread.id)
+                if owner_key(saved.owner) == owner_key(owner):
+                    return saved
+            if store.build_of(thread.id, supervisor) is None:
+                return incomplete(latest, "teardown_unverified")
+            if not retire_supervisor(store, thread.id, supervisor):
+                return incomplete(latest, "process_survived")
+            saved = store.thread(thread.id)
+            if owner_key(saved.owner) == owner_key(owner):
+                return saved
+            adopted = replace(adopted, native_id=saved.native_id)
             store.save(adopted)
             return adopted
 
@@ -455,8 +503,6 @@ async def send(
         receipt = (request_id, hashlib.sha256(payload.encode()).hexdigest())
         if prior := replay_send(store, thread.id, receipt):
             return prior
-    if store.latest(thread.id).thread_phase == "ended":
-        return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
     adopting = owner is not None and owner_key(owner) != owner_key(thread.owner)
     if delivery == "steer" and (task.status in TERMINAL or adopting):
         return Refusal(kind="no_running_turn", fields={"task_id": task.id})
@@ -622,10 +668,8 @@ async def decide(
 async def act_on_tasks(
     services: Services, task_ids: Sequence[str], *, close: bool
 ) -> list[Task] | Refusal:
-    operation = close_thread if close else cancel
-    replies = await asyncio.gather(
-        *(operation(services.store, task_id, services=services) for task_id in task_ids)
-    )
+    operation = close_thread if close else partial(cancel, services=services)
+    replies = await asyncio.gather(*(operation(services.store, task_id) for task_id in task_ids))
     tasks = []
     for reply in replies:
         if isinstance(reply, Refusal):
@@ -662,53 +706,45 @@ async def cancel(
     return outcome(store, task, reply)
 
 
-async def close_thread(
-    store: Store, task_id: str, *, services: Services | None = None
-) -> Task | Refusal:
-    task = status(store, task_id)
+async def close_thread(store: Store, task_id: str) -> Task | Refusal:
+    task = find_task(store, task_id)
     if isinstance(task, Refusal):
         return task
-    if store.latest(task.thread_id).thread_phase == "ended":
-        return task
-    upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
-    reply = await ask(store, task, CloseRequest(), upgrade=upgrade)
-    if isinstance(reply, Refusal):
-        return reply
-    if reply is not None and reply.refusal is not None:
-        return reply.refusal
-    if reply is None:
-        await asyncio.to_thread(close_dead, store, task.thread_id)
-    await end_thread(store, task.thread_id)
-    return store.task(task.id)
+    thread_id = task.thread_id
 
+    def snapshot() -> tuple[ProcRef, list[ProcRef]] | Refusal:
+        with store.lock_thread_owner(thread_id):
+            supervisor = published(store, store.latest(thread_id))
+            if isinstance(supervisor, Refusal):
+                return supervisor
+            return supervisor, local_groups(store, thread_id)
 
-def close_dead(store: Store, thread_id: ThreadId) -> None:
-    with store.lock(store.thread(thread_id).owner):
-        latest = store.latest(thread_id)
-        if not supervisor_alive(store, thread_id):
-            store.save(replace(lost(latest), thread_phase="ended"))
+    held = store.held.get(owner_key(store.thread(thread_id).owner)) == threading.get_ident()
+    before = snapshot() if held else await asyncio.to_thread(snapshot)
+    if isinstance(before, Refusal):
+        return before
+    original, groups = before
+    target = original
+    reply = await call_once(store, thread_id, CloseRequest()) if is_running(original) else None
+    if reply is not None:
+        if reply.refusal:
+            return reply.refusal
+        target = reply.task.supervisor if reply.task else None
+        if target is None or target.host != hostname() or target.pid == os.getpid():
+            return incomplete(task, "teardown_unverified")
+        await asyncio.to_thread(wait_gone, [target], TEARDOWN_TIMEOUT_S)
 
+    def finish() -> Task | Refusal:
+        with store.lock_thread_owner(thread_id):
+            if store.build_of(thread_id, target) is not None:
+                stopped = retire_supervisor(store, thread_id, target)
+            elif reply is not None and target == original and not is_running(target):
+                stopped = not stop(groups)
+            else:
+                return incomplete(task, "teardown_unverified")
+            return store.task(task.id) if stopped else incomplete(task, "process_survived")
 
-async def end_thread(store: Store, thread_id: ThreadId) -> None:
-    """Cancel the thread and wait briefly for cleanup before stopping surviving processes."""
-    supervisor = None
-    with contextlib.suppress(NotFound, Corrupt):
-        supervisor = store.latest(thread_id).supervisor
-    if supervisor is not None and (supervisor.pid == os.getpid() or supervisor.host != hostname()):
-        supervisor = None
-    procs = [
-        proc
-        for proc in store.procs(thread_id)
-        if proc.pid != os.getpid() and proc.host == hostname()
-    ]
-    if supervisor is not None:
-        procs.append(supervisor)
-        if is_running(supervisor):
-            path = socket_path(store.root, thread_id)
-            with contextlib.suppress(Unreachable, TimeoutError):
-                await call(path, CloseRequest(), TEARDOWN_TIMEOUT_S)
-                await asyncio.to_thread(wait_gone, procs, TEARDOWN_TIMEOUT_S)
-    await asyncio.to_thread(stop, procs)
+    return finish() if held else await asyncio.to_thread(finish)
 
 
 def is_outstanding(task: Task) -> bool:

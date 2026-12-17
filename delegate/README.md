@@ -1,6 +1,6 @@
 # dg
 
-Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Launch returns task IDs immediately. Queue follow-ups, steer a live turn, cancel one task or close its whole thread. Sends and named answers support retries.
+Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Launch returns task IDs immediately. Queue follow-ups, steer a live turn, cancel one task or stop its worker. Sends and named answers support retries.
 
 `dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review with a reducer:
 
@@ -38,6 +38,8 @@ dg skills --install
 This links the skill into `~/.claude/skills` and `~/.agents/skills`, merges Claude Code's mode-tracking hook into its settings, and refuses to overwrite anything it did not write; re-running it repairs an interrupted install. The Codex exec-policy rule is printed for you to apply. `dg skills` previews all of this without writing anything.
 
 ## Configure
+
+`limits.idle_close_s` defaults to 3600 seconds for new threads.
 
 Targets, routes, harness defaults, and limits live in `config.toml` in `${XDG_CONFIG_HOME:-~/.config}/delegate/`, or `DG_CONFIG_DIR`, or `dg --config-dir DIR` (the flag wins). An optional `config.local.toml` in the same folder is deep-merged over `config.toml` before variable expansion and validation for per-host overrides. The folder may also hold a `README.md` of delegation preferences that orchestrators read before their first delegation; `dg capabilities` prints its path.
 
@@ -99,7 +101,7 @@ dg answer <task_id>              # answer a pending question (text, --brief-file
 dg approve <task_id>             # approve from the user's terminal
 dg deny <task_id>                # deny from the user's terminal
 dg cancel [task_id]              # cancel one task, keeping queued follow-ups
-dg close [task_id]               # end a thread and stop its workers
+dg close [task_id]               # stop a worker and cancel running and queued tasks
 
 dg ls                            # bounded thread tree and subtree totals
 dg group <name>                  # group digest and structured result fields
@@ -122,7 +124,7 @@ Group waits return outstanding events by default. Status and wait can select res
 
 ## Examples
 
-Sends queue separate tasks in order. Steering joins only the named running turn and can be refused. Closing a thread cancels its queue.
+Sends queue separate tasks in order. Steering joins only the named running turn and can be refused. After close or idle shutdown, a send can resume the conversation if the harness supports resume and saved a session ID. Results and request receipts survive until thread GC.
 
 Delegate a task, steer it while it runs, and answer its question:
 
@@ -161,7 +163,7 @@ dg wait --group pr-review --fields verdict,risk_count
 
 **A pure state machine.** Thread lifecycle lives in `delegate/machine.py`, which does no I/O: `step()` takes the current state and one input and returns `(new_state, effects)`. `delegate/supervisor.py` is the async shell that feeds it inputs and runs each effect under a timeout.
 
-**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task. Task, turn and dg output metrics go to `metrics/` there, are never pruned automatically (see `dg gc --help`), and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats --help` covers summaries. For large results, replies include a preview and the path to a private task file.
+**The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task. Record reads ignore unknown fields. Listing and waiting skip unreadable history. Task, turn and dg output metrics go to `metrics/` there, are never pruned automatically (see `dg gc --help`), and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats --help` covers summaries. For large results, replies include a preview and the path to a private task file.
 
 **Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all --verbose`. Adoption preserves stricter permissions and plan mode from either side. To adopt a resumable orphan, see `dg send --help --verbose`. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
 
