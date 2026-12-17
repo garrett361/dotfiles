@@ -1,1 +1,1 @@
-dg wait
+dg ls

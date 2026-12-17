@@ -1,1 +1,1 @@
-The supervisor uses a different control protocol. Let its running task finish, then try again.
+The supervisor uses a different control protocol. Use the build that started it.

@@ -1,10 +1,9 @@
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
 
-from delegate.config import Target, check_config
+from delegate.config import Target
 from delegate.harnesses.agy import AgyWorker
 from delegate.harnesses.base import EffortDiscoveryError
 from delegate.harnesses.prime_agent import PrimeAgentWorker
@@ -12,17 +11,6 @@ from delegate.routes.base import RouteEnv
 from tests.conftest import World
 from tests.test_effort import write_fake_acp_agent
 from tests.test_mcp import META_SESSION, SESSION, call, connected
-
-
-def test_removed_mode_config_names_replacement(tmp_path: Path) -> None:
-    path = tmp_path / "config.toml"
-    path.write_text('[targets.t]\nharness = "fake"\nmodel = "m"\nignore_mode_ceiling = true\n')
-    config, issues = check_config(path, environ={})
-    assert config is None
-    assert any(
-        issue.where == "targets.t.ignore_mode_ceiling" and "mode" in issue.detail
-        for issue in issues
-    )
 
 
 @pytest.mark.parametrize("effort", ["high", "low"])
@@ -117,27 +105,3 @@ def test_prime_failure_memo_is_per_provider_model(
         with pytest.raises(EffortDiscoveryError):
             worker.effort_values(Target(name="t", harness="prime-agent", model=model), RouteEnv())
     assert len(calls) == 2
-
-
-@pytest.mark.parametrize("ignored", [False, True])
-def test_old_target_defaults_and_migrates_mode_without_rewriting(
-    tmp_path: Path, ignored: bool
-) -> None:
-    from delegate.store import Store
-    from delegate.types import ThreadId
-
-    fixture = Path(__file__).parent / "fixtures" / "state" / "188c733.json"
-    record = json.loads(fixture.read_text())["thread"]
-    record["target"]["ignore_mode_ceiling"] = ignored
-    record["target"]["mode_limit"] = "auto-accept-edits"
-    store = Store(tmp_path)
-    folder = store.thread_dir(ThreadId("abcd"))
-    folder.mkdir()
-    path = folder / "thread.json"
-    path.write_text(json.dumps(record))
-    before = path.read_bytes()
-    thread = store.thread(ThreadId("abcd"))
-    assert thread.target.effort is None
-    assert thread.target.permissions == ("auto-accept-edits" if ignored else None)
-    assert thread.limits.max_permissions == "auto-accept-edits"
-    assert path.read_bytes() == before

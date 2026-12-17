@@ -291,9 +291,9 @@ REFUSALS = {
         ConfigIssue(kind="invalid_value", where="unavailable", detail="reserved"),
     ),
     "an unknown field": (
-        '[limits]\nmax_permissions = "auto"\nmax_moed = "auto"\n',
+        '[limits]\nmax_permissions = "auto"\nmax_mode = "auto"\n',
         ConfigIssue(
-            kind="invalid_value", where="limits.max_moed", detail="Unexpected keyword argument"
+            kind="invalid_value", where="limits.max_mode", detail="Unexpected keyword argument"
         ),
     ),
     "an unknown permissions value": (
@@ -312,34 +312,6 @@ REFUSALS = {
             where="targets.t.permissions",
             detail="Input should be 'approval-required', 'auto-accept-edits', 'auto' "
             "or 'full-access'",
-        ),
-    ),
-    "removed ignore_mode_ceiling": (
-        '[targets.t]\nharness = "h"\nmodel = "m"\nignore_mode_ceiling = true\n',
-        ConfigIssue(
-            kind="invalid_value",
-            where="targets.t.ignore_mode_ceiling",
-            detail="ignore_mode_ceiling",
-        ),
-    ),
-    "removed target mode": (
-        '[targets.t]\nharness = "h"\nmodel = "m"\nmode = "auto"\n',
-        ConfigIssue(kind="invalid_value", where="targets.t.mode", detail="mode"),
-    ),
-    "removed mode_limit": (
-        '[targets.t]\nharness = "h"\nmodel = "m"\nmode_limit = "auto"\n',
-        ConfigIssue(kind="invalid_value", where="targets.t.mode_limit", detail="mode_limit"),
-    ),
-    "removed max_mode": (
-        '[limits]\nmax_mode = "auto"\n',
-        ConfigIssue(kind="invalid_value", where="limits.max_mode", detail="max_mode"),
-    ),
-    "removed default_runtime_mode": (
-        '[limits]\ndefault_runtime_mode = "auto"\n',
-        ConfigIssue(
-            kind="invalid_value",
-            where="limits.default_runtime_mode",
-            detail="default_runtime_mode",
         ),
     ),
     "a route no table defines": (
@@ -560,21 +532,6 @@ def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
     nested = cli.rooted(inner, child_owner)
     assert not isinstance(nested, cli.Refusal)
     assert nested.config.targets["astra"].permissions == "full-access"
-
-
-def test_retired_keys_are_checked_per_layer_and_render_migration_text(tmp_path: Path) -> None:
-    from delegate.prompts.render import render_issue
-
-    write(tmp_path, '[limits]\nmax_mode = "auto"\n[targets.a]\nharness = "h"\nmodel = "m"\n')
-    (tmp_path / "config.local.toml").write_text('[targets.a]\nmode_limit = "auto"\n')
-    config, issues = check_config(environ={CONFIG_DIR_ENV: str(tmp_path)})
-    assert config is None
-    rendered = {
-        issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
-        for issue in issues
-    }
-    assert "max_permissions" in rendered["limits.max_mode"]
-    assert "max_permissions" in rendered["targets.a.mode_limit"]
 
 
 def test_merged_pin_above_max_permissions_is_refused(tmp_path: Path) -> None:

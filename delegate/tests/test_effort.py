@@ -702,7 +702,7 @@ def test_parse_effort_only_parses_decimal_digits_as_int() -> None:
     assert parse_effort("-²") == "-²"
 
 
-def test_config_check_flags_pinned_mode_above_mode_limit(
+def test_config_check_flags_permissions_above_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import io
@@ -717,8 +717,9 @@ def test_config_check_flags_pinned_mode_above_mode_limit(
             [targets.t]
             harness = "fake"
             model = "m"
-            mode = "full-access"
-            mode_limit = "approval-required"
+            permissions = "full-access"
+            [limits]
+            max_permissions = "approval-required"
             """
         )
     )
@@ -729,7 +730,7 @@ def test_config_check_flags_pinned_mode_above_mode_limit(
     monkeypatch.setattr("sys.stdout", buf)
     main(["config", "check", "--json"])
     data = json.loads(buf.getvalue())
-    assert any(issue["where"] == "targets.t.mode" for issue in data["issues"])
+    assert any(issue["where"] == "targets.t.permissions" for issue in data["issues"])
 
 
 def test_config_build_reports_other_issues_alongside_blank_effort(tmp_path: Path) -> None:

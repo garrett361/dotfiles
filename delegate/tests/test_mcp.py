@@ -84,11 +84,6 @@ def test_each_tool_is_listed_with_its_description_from_prompts(world: World) -> 
             assert tools["thread_close"].annotations.destructive_hint
             assert tools["thread_send"].input_schema["properties"]["delivery"]["default"] == "queue"
             assert tools["wait"].input_schema["properties"]["all"]["default"] is False
-            launch = tools["delegate_task"].input_schema["properties"]
-            assert (
-                not {"mode", "timeoutMs", "runtimeMode", "interactionMode", "taskTimeoutMs"}
-                & launch.keys()
-            )
             return {tool.name: tool.description or "" for tool in listed.tools}
 
     expected = {

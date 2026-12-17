@@ -547,7 +547,7 @@ def test_early_return_metrics_use_configured_dir_and_session(
 
     with pytest.raises(SystemExit):
         main(["--help"])
-    assert main(["delegate", "--mode", "auto"]) == 2
+    assert main(["delegate", "--unknown"]) == 2
     assert main(["config", "check"]) == 0
 
     rows = list(read_output(metrics_root))

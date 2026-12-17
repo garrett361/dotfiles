@@ -13,7 +13,6 @@ from urllib.parse import unquote
 
 from delegate.config import Config
 from delegate.model import TERMINAL, Task, Thread
-from delegate.state_version import METRICS_VERSION
 from delegate.store import Store, hostname, write_atomic
 from delegate.types import Message, TaskId, ToolCall, TurnEnded, TurnStarted
 from delegate.usage import PriceTable, cost
@@ -46,7 +45,7 @@ def append(
     folder = root / kind
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     day = datetime.fromtimestamp(time.time() if now is None else now, UTC).strftime("%Y-%m-%d")
-    data = (json.dumps({"v": METRICS_VERSION, **record}, allow_nan=False) + "\n").encode()
+    data = (json.dumps(record, allow_nan=False) + "\n").encode()
     fd = os.open(folder / f"{_host()}-{day}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         if os.write(fd, data) != len(data):

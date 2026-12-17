@@ -127,8 +127,7 @@ def test_upstream_prices_are_cached_and_used_for_mapped_models(
     asyncio.run(scenario())
     assert calls == ["https://example.com/v1/models"]
     cache = next((store.root / "prices").glob("*.json"))
-    assert json.loads(cache.read_text())["schema_version"] == 1
-    cache.write_text(json.dumps({"schema_version": 1}))
+    cache.write_text("{}")
     assert route.prices()["upstream-model"] == Price(input=2, output=6, cache_read=1)
     assert len(calls) == 2
 
@@ -338,27 +337,6 @@ def test_local_route_prices_meter_the_mapped_model(world: World) -> None:
     task = world.settled(owner.delegate("@usage 1000000 1000000 0 subscription", target="priced"))
     assert task.usage.cost_usd == 8
     assert task.usage.notional_usd == 0
-    assert owner.dg("usage").json["buckets"][0]["model"] == "example/upstream"
-
-
-@pytest.mark.slow
-def test_usage_maps_legacy_threads_without_a_saved_upstream_name(world: World) -> None:
-    from dataclasses import replace
-    from pathlib import Path
-
-    owner = world.orchestrator()
-    task_id = owner.delegate("@usage 10 5")
-    world.settled(task_id)
-    owner.dg("close", task_id)
-    thread = world.store.thread(world.task(task_id).thread_id)
-    world.store.save(
-        replace(thread, target=replace(thread.target, route="mapped"), usage_model=None)
-    )
-    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    config.write_text(
-        config.read_text()
-        + '\n[routes.mapped]\nkind = "direct"\nmodels = { scripted = "example/upstream" }\n'
-    )
     assert owner.dg("usage").json["buckets"][0]["model"] == "example/upstream"
 
 

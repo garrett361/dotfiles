@@ -77,11 +77,7 @@ def install(
             record = json.loads(receipt.read_text()) if receipt.exists() else None
             if receipt.is_symlink() or (
                 receipt.exists()
-                and (
-                    not isinstance(record, dict)
-                    or record.get("schema_version") != 1
-                    or not isinstance(record.get("target"), str)
-                )
+                and (not isinstance(record, dict) or not isinstance(record.get("target"), str))
             ):
                 raise ValueError(str(receipt))
             if os.path.lexists(link) and not (
@@ -95,7 +91,7 @@ def install(
             link = folder / source.name
             if link.is_symlink() and link.readlink() != source:
                 link.unlink()
-            write_atomic(folder / RECEIPT, json.dumps({"schema_version": 1, "target": str(source)}))
+            write_atomic(folder / RECEIPT, json.dumps({"target": str(source)}))
             if not link.is_symlink():
                 link.symlink_to(source, target_is_directory=True)
         for path, data in updates.items():

@@ -10,32 +10,6 @@ from delegate.config import RouteConfig
 from delegate.routes.pricing import route_prices
 
 
-def test_newer_price_cache_is_refetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = []
-
-    def fetch(*args: object, **kwargs: object) -> io.BytesIO:
-        calls.append(1)
-        return io.BytesIO(
-            b'{"data": [{"id": "model", "pricing": '
-            b'{"prompt": "0.000001", "completion": "0.000002"}}]}'
-        )
-
-    monkeypatch.setattr("urllib.request.urlopen", fetch)
-    config = RouteConfig(
-        name="priced", kind="direct", upstream="https://example.com", prices="upstream"
-    )
-    expected = route_prices(config, {}, tmp_path)
-    path = next((tmp_path / "prices").glob("*.json"))
-    record = json.loads(path.read_text())
-    record["schema_version"] = 999
-    path.write_text(json.dumps(record))
-    assert route_prices(config, {}, tmp_path) == expected
-    assert len(calls) == 2
-    assert json.loads(path.read_text())["schema_version"] == 1
-    assert route_prices(config, {}, tmp_path) == expected
-    assert len(calls) == 2
-
-
 def test_late_usage_is_owned_by_its_task() -> None:
     from dataclasses import replace
 
@@ -118,34 +92,6 @@ def test_unfinished_usage_is_incomplete_until_final(ending: str) -> None:
     assert state.task.usage.incomplete_turns == 0
     assert state.task.usage.input_tokens == 100
     assert state.task.usage.cost_usd == 1
-
-
-@pytest.mark.parametrize("tool", ["task_status", "wait"])
-def test_mcp_refuses_newer_state(world: "World", tool: str) -> None:
-    import asyncio
-
-    from test_failure_paths import in_process
-    from test_mcp import connected, text
-
-    store, _, task = in_process(world, "@say done", lambda: 1)
-    path = store.task_dir(task.id) / "task.json"
-    record = json.loads(path.read_text())
-    record["schema_version"] = 999
-
-    async def scenario() -> None:
-        async with connected(world) as client:
-            path.write_text(json.dumps(record))
-            arguments = {"taskId": task.id} if tool == "task_status" else {"taskIds": [task.id]}
-            response = await client.call_tool(tool, arguments)
-            assert response.is_error
-            assert "Upgrade dg to read it; keep the existing state folder." in text(response)
-            assert "Traceback" not in text(response)
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        record["schema_version"] = 1
-        path.write_text(json.dumps(record))
 
 
 def test_upstream_failures_are_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,7 +253,6 @@ def test_active_event_history_reads_only_tail(
     store, _, task = in_process(world, "@say done", lambda: 1)
     path = store.thread_dir(task.thread_id) / "events.jsonl"
     entry = {
-        "schema_version": 1,
         "type": "Message",
         "task_id": task.id,
         "text": "progress",
@@ -405,12 +350,8 @@ def test_route_model_mapping_preserves_frozen_usage(world: World) -> None:
     )
     config = replace(deps.config, routes={route.name: route})
     assert mapped_model(thread.target, config) == "new"
-    assert mapped_model(thread.target, None) == thread.target.model
-    _, buckets = usage(store, None, config=config)
+    _, buckets = usage(store, None)
     assert buckets[0].model == thread.usage_model
-    store.save(replace(thread, usage_model=None))
-    _, buckets = usage(store, None, config=config)
-    assert buckets[0].model == "new"
 
 
 def test_drain_persists_final_usage(world: World) -> None:

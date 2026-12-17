@@ -15,7 +15,7 @@ from conftest import World
 from test_store import created, fresh_task, thread
 
 from delegate.delegate import watch_item
-from delegate.store import EventTail, Store, hostname, is_running, proc_ref
+from delegate.store import EventTail, hostname, is_running, proc_ref
 from delegate.types import (
     Approval,
     Event,
@@ -414,7 +414,6 @@ def test_watch_follows_appended_events_until_the_task_settles(world: World) -> N
     settled = world.task(task_id)
     assert settled.status == "completed"
     assert settled.delivery != "read"
-    assert not (world.store.task_dir(TaskId(task_id)) / "read-receipt").exists()
 
 
 @pytest.mark.slow
@@ -513,7 +512,6 @@ def test_appended_keeps_a_partial_final_line_for_the_next_read(world: World) -> 
             "task_id": task.id,
             "turn_id": "t1",
             "text": "late",
-            "schema_version": 1,
         }
     )
     path.write_bytes(line.encode())
@@ -525,41 +523,12 @@ def test_appended_keeps_a_partial_final_line_for_the_next_read(world: World) -> 
     assert tail.appended() == ()
 
 
-def test_current_records_do_not_scan_every_task(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_events_without_a_task_id_are_ignored(world: World) -> None:
     task = created(world.store)
-    world.store.append_event(task.thread_id, Message(turn_id="t1", text="report"), task.id)
-
-    def scan(*args: object) -> None:
-        pytest.fail("every task was scanned for a current record")
-
-    monkeypatch.setattr(Store, "tasks", scan)
-    tail = EventTail(world.store, task, displayable=shown)
-    assert [event["text"] for event in tail.recent()] == ["report"]
-
-
-def test_recent_bounds_legacy_records_to_their_task(world: World) -> None:
-    parent = thread(world.store)
-    first = replace(
-        fresh_task(world.store.new_task_id(), parent.id), status="completed", finished_at=2.5
-    )
-    second = replace(
-        fresh_task(world.store.new_task_id(), parent.id),
-        status="completed",
-        created=3.0,
-        finished_at=3.5,
-    )
-    world.store.create(parent, first, "first", "first")
-    world.store.create(parent, second, "second", "second")
-    rows = [
-        {"type": "Message", "at": 2.5, "turn_id": "one", "text": "first legacy"},
-        {"type": "Message", "at": 3.5, "turn_id": "two", "text": "second legacy"},
-    ]
-    path = world.store.thread_dir(parent.id) / "events.jsonl"
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    tail = EventTail(world.store, first, displayable=shown)
-    assert [event["text"] for event in tail.recent()] == ["first legacy"]
+    path = world.store.thread_dir(task.thread_id) / "events.jsonl"
+    path.write_text(json.dumps({"type": "Message", "at": task.created, "text": "other"}) + "\n")
+    assert world.store.task_events(task) == []
+    assert EventTail(world.store, task).recent() == ()
 
 
 def test_watch_json_uses_the_same_bounded_lines_as_text(world: World) -> None:
@@ -609,12 +578,7 @@ def test_watch_reads_its_fallbacks_and_truncation_from_prompts(world: World) -> 
     path = world.store.thread_dir(world.task(task_id).thread_id) / "events.jsonl"
     with path.open("a") as file:
         for kind in ("TurnEnded", "HarnessFailed"):
-            file.write(
-                json.dumps(
-                    {"type": kind, "at": time.time(), "task_id": task_id, "schema_version": 1}
-                )
-                + "\n"
-            )
+            file.write(json.dumps({"type": kind, "at": time.time(), "task_id": task_id}) + "\n")
     ran = world.shell().dg("watch", task_id, json_output=False)
     assert ran.code == 0, ran
     [says] = [line for line in ran.stdout.splitlines() if " says " in line]
@@ -706,7 +670,6 @@ def test_watch_reports_a_lost_task_without_writing_its_state(world: World) -> No
             proc.kill()
             proc.wait()
     assert state_snapshot(world) == before
-    assert not (world.store.task_dir(TaskId(task_id)) / "read-receipt").exists()
 
 
 def test_watch_shows_note_events_in_text_and_json(world: World) -> None:

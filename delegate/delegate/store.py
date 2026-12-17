@@ -14,23 +14,14 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from delegate.config import NATIVE_ROUTE, Limits, Target
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
-from delegate.modes import runtime_rank
-from delegate.state_version import SCHEMA_VERSION, unversioned, versioned
-from delegate.state_version import UnsupportedVersion as UnsupportedVersion
 from delegate.types import (
-    FORBID,
-    Effort,
     Event,
-    InteractionMode,
-    NativeSessionId,
-    Permissions,
     PlanWindow,
     ProcRef,
     RequestId,
@@ -54,7 +45,6 @@ RESULT_FILE = "result.md"
 PROMPT_FILE = "prompt.md"
 SCHEMA_FILE = "schema.json"
 REJECTED_FILE = "rejected.json"
-READ_FILE = "read-receipt"
 ID_ATTEMPTS = 32
 PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
@@ -145,6 +135,13 @@ def owner_key(owner: Owner) -> str:
     return UNSAFE.sub("_", f"{proc.host}-{proc.pid}-{proc.start_key}")
 
 
+def parse_record(data: str | bytes) -> dict:
+    record = json.loads(data)
+    if not isinstance(record, dict):
+        raise ValueError("record")
+    return record
+
+
 def write_atomic(path: Path, data: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -157,152 +154,11 @@ def write_atomic(path: Path, data: str) -> None:
         raise
 
 
-@dataclass(frozen=True, kw_only=True, slots=True)
-class StoredTargetV1:
-    __pydantic_config__ = FORBID
-
-    name: str
-    harness: str
-    route: str = NATIVE_ROUTE
-    model: str
-    options: Mapping[str, str] = field(default_factory=dict)
-    effort: Effort | None = None
-    mode: Permissions | None = None
-    mode_limit: Permissions = "full-access"
-    ignore_mode_ceiling: bool = False
-    note: str = ""
-    stall_s: float | None = None
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class StoredLimitsV1:
-    __pydantic_config__ = FORBID
-
-    max_mode: Permissions = "auto"
-    default_runtime_mode: Permissions = "auto"
-    max_depth: int = 1
-    max_running: int = 8
-    idle_close_s: int = 120
-    stall_s: float = 600
-    result_budget_bytes: int = 16_000
-    max_cost_usd: float | None = None
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class StoredThreadV1:
-    __pydantic_config__ = FORBID
-
-    id: ThreadId
-    target: StoredTargetV1
-    cwd: Path
-    owner: Owner
-    runtime_mode: Permissions
-    interaction_mode: InteractionMode
-    depth: int
-    max_depth: int
-    created: float
-    native_id: NativeSessionId | None = None
-    usage_model: str | None = None
-    limits: StoredLimitsV1 = field(default_factory=StoredLimitsV1)
-    config_dir: Path | None = None
-
-
-def thread_from_v1(stored: StoredThreadV1) -> Thread:
-    cap = stored.target.mode_limit
-    pinned = stored.target.mode
-    if pinned is None and stored.target.ignore_mode_ceiling is True:
-        pinned = cap
-    if pinned is not None:
-        pinned = min(pinned, cap, key=runtime_rank)
-    target = Target(
-        name=stored.target.name,
-        harness=stored.target.harness,
-        route=stored.target.route,
-        model=stored.target.model,
-        options=stored.target.options,
-        effort=stored.target.effort,
-        permissions=pinned,
-        note=stored.target.note,
-        stall_s=stored.target.stall_s,
-    )
-    limits = Limits(
-        max_permissions=min(stored.limits.max_mode, cap, key=runtime_rank),
-        unknown_parent_permissions=stored.limits.default_runtime_mode,
-        max_depth=stored.limits.max_depth,
-        max_running=stored.limits.max_running,
-        idle_close_s=stored.limits.idle_close_s,
-        stall_s=stored.limits.stall_s,
-        result_budget_bytes=stored.limits.result_budget_bytes,
-        max_cost_usd=stored.limits.max_cost_usd,
-    )
-    return Thread(
-        id=stored.id,
-        target=target,
-        cwd=stored.cwd,
-        owner=stored.owner,
-        runtime_mode=min(stored.runtime_mode, cap, key=runtime_rank),
-        interaction_mode=stored.interaction_mode,
-        depth=stored.depth,
-        max_depth=stored.max_depth,
-        created=stored.created,
-        native_id=stored.native_id,
-        usage_model=stored.usage_model,
-        limits=limits,
-        config_dir=stored.config_dir,
-    )
-
-
-def thread_to_v1(thread: Thread) -> StoredThreadV1:
-    target = StoredTargetV1(
-        name=thread.target.name,
-        harness=thread.target.harness,
-        route=thread.target.route,
-        model=thread.target.model,
-        options=thread.target.options,
-        effort=thread.target.effort,
-        mode=thread.target.permissions,
-        note=thread.target.note,
-        stall_s=thread.target.stall_s,
-    )
-    limits = StoredLimitsV1(
-        max_mode=thread.limits.max_permissions,
-        default_runtime_mode=thread.limits.unknown_parent_permissions,
-        max_depth=thread.limits.max_depth,
-        max_running=thread.limits.max_running,
-        idle_close_s=thread.limits.idle_close_s,
-        stall_s=thread.limits.stall_s,
-        result_budget_bytes=thread.limits.result_budget_bytes,
-        max_cost_usd=thread.limits.max_cost_usd,
-    )
-    return StoredThreadV1(
-        id=thread.id,
-        target=target,
-        cwd=thread.cwd,
-        owner=thread.owner,
-        runtime_mode=thread.runtime_mode,
-        interaction_mode=thread.interaction_mode,
-        depth=thread.depth,
-        max_depth=thread.max_depth,
-        created=thread.created,
-        native_id=thread.native_id,
-        usage_model=thread.usage_model,
-        limits=limits,
-        config_dir=thread.config_dir,
-    )
-
-
 @cache
 def thread_adapter() -> "TypeAdapter[Thread]":
     from pydantic import TypeAdapter
 
     return TypeAdapter(Thread)
-
-
-@cache
-def thread_v1_adapter() -> "TypeAdapter[StoredThreadV1]":
-    from pydantic import TypeAdapter
-
-    return TypeAdapter(StoredThreadV1)
 
 
 @cache
@@ -394,7 +250,6 @@ class Store:
             path,
             json.dumps(
                 {
-                    "schema_version": SCHEMA_VERSION,
                     "observed_at": observed_at,
                     "windows": [asdict(window) for window in windows],
                 }
@@ -405,7 +260,7 @@ class Store:
         result = {}
         for path in sorted((self.root / "plans").glob("*.json")):
             try:
-                result[path.stem] = unversioned(path.read_bytes())
+                result[path.stem] = parse_record(path.read_bytes())
             except (OSError, ValueError):
                 continue
         return result
@@ -424,7 +279,7 @@ class Store:
         path = self.group_path(owner, name)
         if not path.exists():
             raise NotFound(name)
-        return group_adapter().validate_python(unversioned(path.read_bytes()))
+        return group_adapter().validate_json(path.read_bytes())
 
     def join_group(self, owner: Owner, name: str, task_id: TaskId) -> None:
         self.require_lock(owner)
@@ -441,22 +296,22 @@ class Store:
             scratch.symlink_to(folder.resolve(), target_is_directory=True)
         write_atomic(
             path,
-            versioned(group_adapter().dump_json(replace(group, members=(*group.members, task_id)))),
+            group_adapter().dump_json(replace(group, members=(*group.members, task_id))).decode(),
         )
 
     def prune_groups(self) -> None:
         for path in (self.root / "groups").glob("*.json"):
             try:
-                group = group_adapter().validate_python(unversioned(path.read_bytes()))
+                group = group_adapter().validate_json(path.read_bytes())
                 with self.lock(group.owner):
-                    group = group_adapter().validate_python(unversioned(path.read_bytes()))
+                    group = group_adapter().validate_json(path.read_bytes())
                     members = tuple(task_id for task_id in group.members if self.exists(task_id))
                     if not members:
                         path.unlink()
                     elif members != group.members:
                         write_atomic(
                             path,
-                            versioned(group_adapter().dump_json(replace(group, members=members))),
+                            group_adapter().dump_json(replace(group, members=members)).decode(),
                         )
             except (FileNotFoundError, ValueError):
                 continue
@@ -551,24 +406,24 @@ class Store:
 
     def reject(self, task_id: TaskId, output: str | None, problem: str) -> None:
         """Keep a structured result that failed its schema, and why, for status to show."""
-        record = {"output": output, "problem": problem, "schema_version": SCHEMA_VERSION}
+        record = {"output": output, "problem": problem}
         write_atomic(self.task_dir(task_id) / REJECTED_FILE, json.dumps(record))
 
     def rejected(self, task_id: TaskId) -> Mapping[str, str | None] | None:
         path = self.task_dir(task_id) / REJECTED_FILE
-        return unversioned(path.read_text()) if path.exists() else None
+        return parse_record(path.read_text()) if path.exists() else None
 
     def save(self, record: Thread | Task) -> None:
         """Write the record's file through a temporary file and os.replace."""
         if isinstance(record, Thread):
             path = self.thread_dir(record.id) / "thread.json"
-            data = thread_v1_adapter().dump_json(thread_to_v1(record), indent=2)
+            data = thread_adapter().dump_json(record, indent=2)
         else:
             path = self.task_dir(record.id) / TASK_FILE
             data = task_adapter().dump_json(record, indent=2)
             if record.result is not None:
                 write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
-        write_atomic(path, versioned(data))
+        write_atomic(path, data.decode())
         if isinstance(record, Task):
             for dependency in record.after:
                 folder = self.task_dir(dependency) / "reducers"
@@ -592,38 +447,19 @@ class Store:
     def thread(self, thread_id: ThreadId) -> Thread:
         path = self.thread_dir(thread_id) / "thread.json"
         try:
-            record = unversioned(path.read_text())
+            return thread_adapter().validate_json(path.read_bytes())
         except FileNotFoundError as error:
             raise NotFound(thread_id) from error
-        except ValueError as error:
-            raise Corrupt(thread_id) from error
-        target = record.get("target")
-        if (
-            isinstance(target, dict)
-            and "ignore_mode_ceiling" in target
-            and type(target["ignore_mode_ceiling"]) is not bool
-        ):
-            raise Corrupt(thread_id)
-        try:
-            return thread_from_v1(thread_v1_adapter().validate_python(record))
         except ValueError as error:
             raise Corrupt(thread_id) from error
 
     def task(self, task_id: TaskId) -> Task:
         try:
-            record = unversioned((self.task_dir(task_id) / TASK_FILE).read_text())
-            task = task_adapter().validate_python(record)
+            return task_adapter().validate_json((self.task_dir(task_id) / TASK_FILE).read_bytes())
         except FileNotFoundError as error:
             raise NotFound(task_id) from error
         except ValueError as error:
             raise Corrupt(task_id) from error
-        if (
-            task.status in TERMINAL
-            and task.delivery == "pending"
-            and (self.task_dir(task_id) / READ_FILE).exists()
-        ):
-            return replace(task, delivery="read")
-        return task
 
     def brief(self, task_id: TaskId) -> str:
         return (self.task_dir(task_id) / BRIEF_FILE).read_text()
@@ -672,7 +508,7 @@ class Store:
             task_id = TaskId(folder.name)
             tasks[task_id] = None
             try:
-                record = unversioned((folder / TASK_FILE).read_bytes())
+                record = parse_record((folder / TASK_FILE).read_bytes())
                 thread_id = record.get("thread_id")
                 if not isinstance(thread_id, str) or not ID.fullmatch(thread_id):
                     continue
@@ -711,7 +547,6 @@ class Store:
             "type": type(event).__name__,
             "at": time.time(),
             "task_id": task_id,
-            "schema_version": SCHEMA_VERSION,
         }
         record |= event_adapter().dump_python(event, mode="json")
         path = self.thread_dir(thread_id) / "events.jsonl"
@@ -721,22 +556,7 @@ class Store:
 
     def task_events(self, task: Task, *, tail_bytes: int | None = None) -> list[dict]:
         events = self.thread_events(task.thread_id, tail_bytes=tail_bytes)
-        boundary = float("inf")
-        if any("task_id" not in event for event in events):
-            boundary = min(
-                (
-                    other.created
-                    for other in self.tasks().tasks
-                    if other.thread_id == task.thread_id and other.created > task.created
-                ),
-                default=boundary,
-            )
-        return [
-            event
-            for event in events
-            if event.get("task_id") == task.id
-            or ("task_id" not in event and task.created <= event.get("at", 0) < boundary)
-        ]
+        return [event for event in events if event.get("task_id") == task.id]
 
     def latest_note(self, task: Task) -> str | None:
         """The newest Note event for task, scanning back from the end of its log."""
@@ -791,7 +611,7 @@ class Store:
         events = []
         for line in lines:
             try:
-                event = unversioned(line)
+                event = parse_record(line)
             except ValueError:
                 continue
             events.append(event)
@@ -799,7 +619,7 @@ class Store:
 
     def record_procs(self, thread_id: ThreadId, procs: Iterable[ProcRef]) -> None:
         """Append processes a session started to procs.jsonl, before anything is sent to them."""
-        lines = "".join(versioned(proc_adapter().dump_json(proc)) + "\n" for proc in procs)
+        lines = "".join(proc_adapter().dump_json(proc).decode() + "\n" for proc in procs)
         path = self.thread_dir(thread_id) / "procs.jsonl"
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, OWNER_ONLY)
         with os.fdopen(fd, "a") as file:
@@ -809,21 +629,18 @@ class Store:
         path = self.thread_dir(thread_id) / "procs.jsonl"
         if not path.exists():
             return []
-        return [
-            proc_adapter().validate_python(unversioned(line))
-            for line in path.read_text().splitlines()
-        ]
+        return [proc_adapter().validate_json(line) for line in path.read_text().splitlines()]
 
     def record_build(self, thread_id: ThreadId, supervisor: ProcRef, build: str) -> None:
-        """Remember which build the thread's supervisor runs, in a file older builds never read."""
+        """Remember which build the thread's supervisor runs."""
         record = {"pid": supervisor.pid, "start_key": supervisor.start_key, "build_id": build}
-        write_atomic(self.thread_dir(thread_id) / BUILD_FILE, versioned(json.dumps(record)))
+        write_atomic(self.thread_dir(thread_id) / BUILD_FILE, json.dumps(record))
 
     def build_of(self, thread_id: ThreadId, supervisor: ProcRef) -> str | None:
         """The build the thread's supervisor recorded, or None when none or another process did."""
         try:
-            record = unversioned((self.thread_dir(thread_id) / BUILD_FILE).read_text())
-        except (OSError, ValueError, UnsupportedVersion):
+            record = parse_record((self.thread_dir(thread_id) / BUILD_FILE).read_text())
+        except (OSError, ValueError):
             return None
         if record.get("pid") != supervisor.pid or record.get("start_key") != supervisor.start_key:
             return None
@@ -883,16 +700,6 @@ class Store:
         with self.lock(self.thread(self.task(task_id).thread_id).owner):
             return self.lose_if_dead(task_id, lose)
 
-    def mark_read(self, task_id: TaskId) -> Task | None:
-        """Under the owner's lock: the settled task with its undelivered result, claimed once
-        for this reader through a receipt no supervisor owns."""
-        with self.lock(self.thread(self.task(task_id).thread_id).owner):
-            task = self.task(task_id)
-            if task.status not in TERMINAL or task.delivery != "pending":
-                return None
-            write_atomic(self.task_dir(task_id) / READ_FILE, task_id)
-            return replace(task, delivery="read")
-
 
 class EventTail:
     """A task's recorded events: its recent tail, then each record appended later."""
@@ -906,7 +713,6 @@ class EventTail:
         window: int = 65536,
         displayable: Callable[[Mapping], bool] | None = None,
     ) -> None:
-        self.store = store
         self.task = task
         self.recent_count = recent
         self.window = window
@@ -914,25 +720,6 @@ class EventTail:
         self.path = store.thread_dir(task.thread_id) / "events.jsonl"
         self.offset = 0
         self.pending = b""
-        self.boundary: float | None = None
-
-    def belongs(self, event: Mapping) -> bool:
-        if event.get("task_id") == self.task.id:
-            return True
-        if "task_id" in event:
-            return False
-        boundary = self.boundary
-        if boundary is None:
-            boundary = min(
-                (
-                    other.created
-                    for other in self.store.tasks().tasks
-                    if other.thread_id == self.task.thread_id and other.created > self.task.created
-                ),
-                default=float("inf"),
-            )
-            self.boundary = boundary
-        return self.task.created <= event.get("at", 0) < boundary
 
     def recent(self) -> tuple[dict, ...]:
         try:
@@ -985,7 +772,9 @@ class EventTail:
 
     def _record(self, line: bytes) -> dict | None:
         try:
-            record = unversioned(line)
+            record = parse_record(line)
         except ValueError:
             return None
-        return record if self.belongs(record) and self.displayable(record) else None
+        return (
+            record if record.get("task_id") == self.task.id and self.displayable(record) else None
+        )

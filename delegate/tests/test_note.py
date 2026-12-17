@@ -313,7 +313,7 @@ def test_a_control_version_reply_refuses_a_note(world: World) -> None:
             server.close()
             await server.wait_closed()
 
-    assert asyncio.run(scenario()) == Refusal(kind="note_unrecorded", fields={})
+    assert asyncio.run(scenario()) == Refusal(kind="control_version", fields={})
 
 
 def test_a_note_timeout_refuses_without_waiting_for_the_supervisor(

@@ -2,11 +2,10 @@
 
 import asyncio
 import signal
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
-from functools import wraps
 from pathlib import Path
-from typing import Annotated, Any, Literal, NotRequired, ParamSpec, TypeVar
+from typing import Annotated, Any, Literal, NotRequired, TypeVar
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -64,19 +63,17 @@ from delegate.delegate import wait as wait_tasks
 from delegate.harnesses.base import EffortDiscoveryError
 from delegate.metrics import metrics_dir, record_output
 from delegate.model import TERMINAL, Failure, Owner, Status, Task
-from delegate.prompts.keys import TOOLS, Migration, PromptKey, Tool
+from delegate.prompts.keys import TOOLS, PromptKey, Tool
 from delegate.prompts.render import (
     render,
     render_guide,
     render_issue,
-    render_migration,
     render_notice,
     render_tool,
     render_tool_error,
     selected_fields,
 )
 from delegate.routes.base import RouteDown, RouteEnv
-from delegate.state_version import UnsupportedVersion
 from delegate.types import (
     Approval,
     BoundBy,
@@ -247,25 +244,6 @@ class ModelsResult(TypedDict):
     models: tuple[dict[str, Any], ...]
 
 
-Parameters = ParamSpec("Parameters")
-
-
-def version_errors(
-    function: Callable[Parameters, Awaitable[Value]],
-) -> Callable[Parameters, Awaitable[Value]]:
-    @wraps(function)
-    async def checked(*args: Parameters.args, **kwargs: Parameters.kwargs) -> Value:
-        try:
-            return await function(*args, **kwargs)
-        except UnsupportedVersion as error:
-            refusal = Refusal(kind="state_version", fields={"detail": str(error)})
-            raise ToolError(
-                render_tool_error(refusal, audience_harness=None, prompts_dir=None)
-            ) from error
-
-    return checked
-
-
 def working_dir(cwd: str | None) -> Path:
     return Path(cwd).expanduser().resolve() if cwd else Path.cwd()
 
@@ -414,7 +392,6 @@ class Tools:
             raise self.refused(Refusal(kind="bad_arguments", fields={"detail": detail})) from error
         return schema
 
-    @version_errors
     async def delegate_task(
         self,
         ctx: Context,
@@ -460,7 +437,6 @@ class Tools:
         started = self.ok(await delegate(request, owner=owner, services=services))
         return self.task_result(owner, started)
 
-    @version_errors
     async def task_status(
         self,
         ctx: Context,
@@ -479,19 +455,16 @@ class Tools:
             )
         return result
 
-    @version_errors
     async def task_cancel(self, ctx: Context, taskId: str) -> CancelResult:
         reply = self.ok(await cancel(self.services.store, taskId, services=self.services))
         if isinstance(reply, Task):
             return CancelResult(taskId=reply.id, status=reply.status)
         return CancelResult(taskId=reply.task_id, status="cancel_requested")
 
-    @version_errors
     async def thread_close(self, ctx: Context, taskId: str) -> CancelResult:
         task = self.ok(await close_thread(self.services.store, taskId, services=self.services))
         return CancelResult(taskId=task.id, status=task.status)
 
-    @version_errors
     async def thread_send(
         self,
         ctx: Context,
@@ -522,7 +495,6 @@ class Tools:
             next=self.advice(owner, [reply.task_id]),
         )
 
-    @version_errors
     async def wait(
         self,
         ctx: Context,
@@ -595,7 +567,6 @@ class Tools:
             result["notices"] = tuple(self.notice_result(notice) for notice in waited.notices)
         return result
 
-    @version_errors
     async def answer(
         self,
         ctx: Context,
@@ -613,7 +584,6 @@ class Tools:
         task = reply if isinstance(reply, Task) else self.ok(status(store, reply.task_id))
         return self.task_result(self.caller(ctx), task)
 
-    @version_errors
     async def capabilities(
         self,
         ctx: Context,
@@ -716,7 +686,6 @@ class Tools:
             else None,
         )
 
-    @version_errors
     async def group_digest(
         self,
         ctx: Context,
@@ -746,7 +715,6 @@ class Tools:
             overflowActionable=selection.overflow_actionable,
         )
 
-    @version_errors
     async def usage(
         self, ctx: Context, group: Text | None = None, verbose: bool = False
     ) -> UsageResult:
@@ -754,7 +722,7 @@ class Tools:
         members = (
             None if group is None else self.ok(group_members(self.services.store, owner, group))
         )
-        total, buckets = usage(self.services.store, owner, members, config=self.services.config)
+        total, buckets = usage(self.services.store, owner, members)
         dg_output = output_summary(
             self.services.config,
             self.services.store,
@@ -771,7 +739,6 @@ class Tools:
             dgOutput=dg_output,
         )
 
-    @version_errors
     async def models(
         self, ctx: Context, harness: str | None = None, search: str | None = None
     ) -> ModelsResult:
@@ -1024,37 +991,12 @@ class Server(MCPServer):
             )
         return reply
 
-    @version_errors
     async def dispatch_tool(
         self, name: str, arguments: dict[str, Any], context: Context | None = None
     ) -> CallToolResult | InputRequiredResult:
         from jsonschema import Draft202012Validator
         from jsonschema.exceptions import ValidationError
 
-        retired: dict[str, dict[str, Migration]] = {
-            "delegate_task": {
-                "runtimeMode": "runtimeMode",
-                "interactionMode": "interactionMode",
-                "mode": "launch_mode",
-                "role": "role",
-                "taskTimeoutMs": "taskTimeoutMs",
-                "timeoutMs": "timeoutMs",
-            },
-            "thread_send": {"mode": "thread_send_mode"},
-            "wait": {"any": "any"},
-        }
-        key = next((key for arg, key in retired.get(name, {}).items() if arg in arguments), None)
-        if key is None and name == "delegate_task" and arguments.get("permissions") == "inherit":
-            key = "inherit"
-        if name == "thread_send":
-            delivery = arguments.get("mode", arguments.get("delivery"))
-            if delivery in ("auto", "restart"):
-                key = "auto" if delivery == "auto" else "restart"
-        if key is not None:
-            refusal = Refusal(kind="bad_arguments", fields={"detail": render_migration(key)})
-            raise ToolError(
-                render_tool_error(refusal, audience_harness=None, prompts_dir=None, next_tool=name)
-            )
         if self.refresh is not None:
             self.refresh()
         registered = next((tool for tool in await self.list_tools() if tool.name == name), None)

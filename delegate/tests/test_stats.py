@@ -12,7 +12,6 @@ from delegate.stats import aggregate, read
 
 def record(wall: int, *, outcome: str = "completed", reasoning: int | None = 2) -> dict:
     return {
-        "v": 1,
         "harness": "fake",
         "model": "model",
         "effort": None,
@@ -116,14 +115,6 @@ def test_metrics_and_stats_follow_worker_turns(world: World) -> None:
     assert {turn["task_id"] for turn in turns} == {first, second}
 
 
-def test_newer_metric_version_is_refused_even_outside_date_filter(tmp_path: Path) -> None:
-    from delegate.state_version import UnsupportedVersion
-
-    append(tmp_path, "tasks", record(1) | {"v": 2})
-    with pytest.raises(UnsupportedVersion, match=r"metrics\.v=2"):
-        list(read(tmp_path, datetime(2030, 1, 1, tzinfo=UTC)))
-
-
 def test_unknown_metric_fields_are_ignored(tmp_path: Path) -> None:
     append(tmp_path, "tasks", record(1) | {"future": {"nested": [1, 2]}})
     assert aggregate(read(tmp_path), ()) == aggregate([record(1)], ())
@@ -132,9 +123,6 @@ def test_unknown_metric_fields_are_ignored(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"v": True},
-        {"v": 0},
-        {"v": "1"},
         {"wall_s": -1},
         {"wall_s": "bad"},
         {"ended_at": "2026-01-02"},
@@ -228,7 +216,7 @@ def test_output_bounded_fields_verbose_labels_and_pushes(tmp_path: Path) -> None
     assert "mean=150 spills=1/1" in lines
 
 
-def test_metrics_dated_files_legacy_readable_and_manual_prune(tmp_path: Path) -> None:
+def test_metrics_prune_only_old_local_files(tmp_path: Path) -> None:
     import re
 
     from delegate.metrics import append, prune_metrics
@@ -265,25 +253,10 @@ def test_metrics_dated_files_legacy_readable_and_manual_prune(tmp_path: Path) ->
         },
         now=now,
     )
-    legacy = root / "output" / f"{host}.jsonl"
-    legacy.write_text(
-        json.dumps(
-            {
-                "v": 1,
-                "at": "2026-05-01T12:00:00.000Z",
-                "surface": "cli",
-                "kind": "call",
-                "command": "ls",
-                "chars": 40,
-                "approx_tokens": 10,
-            }
-        )
-        + "\n"
-    )
     other_host = root / "output" / "other-host-2026-05-01.jsonl"
-    other_host.write_text(legacy.read_text())
+    other_host.write_text((root / "output" / f"{host}-2026-06-01.jsonl").read_text())
 
-    assert len(list(read_output(root))) == 4
+    assert len(list(read_output(root))) == 3
 
     dry = prune_metrics(root, 7 * 86400, apply=False, now=now)
     assert dry == [str(root / "output" / f"{host}-2026-06-01.jsonl")]
@@ -293,7 +266,6 @@ def test_metrics_dated_files_legacy_readable_and_manual_prune(tmp_path: Path) ->
     assert applied == dry
     assert not (root / "output" / f"{host}-2026-06-01.jsonl").exists()
     assert (root / "output" / f"{host}-2026-06-15.jsonl").exists()
-    assert legacy.exists()
     assert other_host.exists()
 
 
@@ -397,5 +369,4 @@ def test_cli_silent_hook_gc_metrics_and_export(world: World) -> None:
     exported = owner.dg("stats", "--export", json_output=False)
     assert exported.code == 0
     parsed = json.loads(exported.stdout)
-    assert parsed["v"] == 1
-    assert "metrics_dir" not in parsed
+    assert set(parsed) == {"tasks", "output"}

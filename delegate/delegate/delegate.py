@@ -43,7 +43,6 @@ from delegate.control import (
     build_id,
     call,
     socket_path,
-    stale,
 )
 from delegate.harnesses.base import (
     EffortDiscoveryError,
@@ -71,7 +70,6 @@ from delegate.prompts.render import (
     render_issue,
 )
 from delegate.routes.base import Route, RouteDown, RouteEnv
-from delegate.state_version import unversioned, versioned
 from delegate.stats import OutputSummary
 from delegate.store import (
     REQUEST,
@@ -720,8 +718,8 @@ def running_refusal(running: int, requested: int, limit: int) -> Refusal:
     return Refusal(kind="running_limit", fields=fields)
 
 
-def mapped_model(target: Target, config: Config | None) -> str:
-    route = config.routes.get(target.route) if config is not None else None
+def mapped_model(target: Target, config: Config) -> str:
+    route = config.routes.get(target.route)
     return route.models.get(target.model, target.model) if route is not None else target.model
 
 
@@ -1083,13 +1081,6 @@ def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
     return supervisor is not None and is_running(supervisor)
 
 
-def current_supervisor(store: Store, thread_id: ThreadId) -> ProcRef | None:
-    """The supervisor the thread records now, after another process may have replaced it."""
-    with contextlib.suppress(NotFound):
-        return store.latest(thread_id).supervisor
-    return None
-
-
 @cache
 def own_build_id() -> str:
     """This process's build id, hashed once so polling loops never rehash the package."""
@@ -1107,9 +1098,7 @@ def upgrade_spawn(services: Services | None, thread: Thread) -> Spawner | None:
     return services.spawn if caps.can_resume else None
 
 
-def retirable(
-    store: Store, records: list[Task], own: str, *, same_protocol: bool = True
-) -> ProcRef | None:
+def retirable(store: Store, records: list[Task], own: str) -> ProcRef | None:
     """The supervisor a settled thread should have replaced, or None when it should not."""
     if not records or not all(record.status in TERMINAL for record in records):
         return None
@@ -1120,56 +1109,23 @@ def retirable(
         or supervisor is None
         or supervisor.host != hostname()
         or supervisor.pid == os.getpid()
-        or not stale(
-            same_protocol=same_protocol,
-            recorded=store.build_of(latest.thread_id, supervisor),
-            own=own,
-        )
+        or store.build_of(latest.thread_id, supervisor) == own
     ):
         return None
     return supervisor
 
 
-def upgrade_supervisor(
-    store: Store, thread_id: ThreadId, spawn: Spawner, own: str, *, observed: ProcRef | None = None
-) -> bool:
-    """Retire the observed stale supervisor of a settled thread under the owner's lock, then
-    spawn its replacement only after releasing the lock."""
-    owner = store.thread(thread_id).owner
-    if store.held.get(owner_key(owner)) == threading.get_ident():
-        return False
-    with store.lock(owner):
-        records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
-        supervisor = retirable(store, records, own, same_protocol=observed is None)
-        if supervisor is None:
-            return False
-        if observed is not None and (supervisor.pid, supervisor.start_key) != (
-            observed.pid,
-            observed.start_key,
-        ):
-            return False
-        retire_supervisor(store, thread_id, supervisor)
-    return bool(spawn(thread_id))
-
-
-def retire_refuser(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> None:
-    """Stop the exact supervisor that refused a protocol mismatch, once the thread is settled."""
+def upgrade_supervisor(store: Store, thread_id: ThreadId, spawn: Spawner, own: str) -> None:
     owner = store.thread(thread_id).owner
     if store.held.get(owner_key(owner)) == threading.get_ident():
         return
     with store.lock(owner):
         records = [record for record in store.tasks().tasks if record.thread_id == thread_id]
-        if not records or not all(record.status in TERMINAL for record in records):
+        supervisor = retirable(store, records, own)
+        if supervisor is None:
             return
-        recorded = max(records, key=lambda record: record.created).supervisor
-        if (
-            recorded is None
-            or (recorded.pid, recorded.start_key) != (supervisor.pid, supervisor.start_key)
-            or recorded.host != hostname()
-            or not is_running(recorded)
-        ):
-            return
-        retire_supervisor(store, thread_id, recorded)
+        retire_supervisor(store, thread_id, supervisor)
+    spawn(thread_id)
 
 
 def retire_supervisor(store: Store, thread_id: ThreadId, supervisor: ProcRef) -> None:
@@ -1226,30 +1182,6 @@ async def ask(
             if resume is not None and ending(reply):
                 await asyncio.sleep(RETRY_S)
                 continue
-            if version_mismatch(reply):
-                spawn = await resolve_upgrade(upgrade)
-                if upgrade is not None and spawn is None and supervisor is not None:
-                    await asyncio.to_thread(retire_refuser, store, task.thread_id, supervisor)
-                replaced = (
-                    supervisor is not None
-                    and spawn is not None
-                    and await asyncio.to_thread(
-                        upgrade_supervisor, store, task.thread_id, spawn, own, observed=supervisor
-                    )
-                )
-                current = current_supervisor(store, task.thread_id)
-                superseded = (
-                    current is not None
-                    and supervisor is not None
-                    and (current.pid, current.start_key) != (supervisor.pid, supervisor.start_key)
-                )
-                if (
-                    replaced
-                    or superseded
-                    or (supervisor is not None and not is_running(supervisor))
-                ):
-                    supervisor = current
-                    continue
             return reply
         if not supervisor_alive(store, task.thread_id):
             current = [
@@ -1272,15 +1204,6 @@ async def ask(
 def ending(reply: Response) -> bool:
     """A supervisor answering from its last moments; a fresh one can resume the thread."""
     return reply.refusal is not None and reply.refusal.kind == "thread_ended"
-
-
-def version_mismatch(reply: Response | Refusal | None) -> bool:
-    """Whether a reply says its supervisor speaks another control protocol."""
-    if isinstance(reply, Refusal):
-        return reply.kind == "control_version"
-    return (
-        reply is not None and reply.refusal is not None and reply.refusal.kind == "control_version"
-    )
 
 
 def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent | Task | Refusal:
@@ -1376,8 +1299,6 @@ async def note(
     except (Unreachable, TimeoutError):
         return Refusal(kind="note_unrecorded", fields={})
     if reply.refusal is not None:
-        if reply.refusal.kind == "control_version":
-            return Refusal(kind="note_unrecorded", fields={})
         return reply.refusal
     if reply.task is None:
         return Refusal(kind="note_unrecorded", fields={})
@@ -1706,27 +1627,9 @@ def thread_upgrade(store: Store, task_id: TaskId, services: Services | None) -> 
     return resolve
 
 
-def collect_settled(store: Store, task_id: TaskId) -> Task | None:
-    """A settled task as a waiter gets it, straight from its record, claimed for one reader."""
-    task = store.task(task_id)
-    if task.status not in TERMINAL:
-        return None
-    if task.delivery == "pending":
-        claimed = store.mark_read(task_id)
-        if claimed is not None:
-            return claimed
-        task = store.task(task_id)
-        if task.delivery != "read":
-            return task
-    if task.delivery == "read":
-        return replace(task, result=None, result_json=None)
-    return task
-
-
 async def wait_one(
     store: Store, task_id: TaskId, caller: str | None = None, *, upgrade: Upgrader | None = None
 ) -> Task | Refusal:
-    upgrades = 0
     while True:
         task = store.task(task_id)
         reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller), upgrade=upgrade)
@@ -1734,28 +1637,7 @@ async def wait_one(
             return reply
         if reply is not None:
             if reply.refusal is not None:
-                if reply.refusal.kind != "control_version":
-                    return reply.refusal
-                current = store.task(task_id)
-                if current.status == "waiting":
-                    return current
-                if current.status in TERMINAL:
-                    spawn = await resolve_upgrade(upgrade)
-                    if spawn is not None and upgrades < RESUMES:
-                        upgrades += 1
-                        await asyncio.to_thread(
-                            upgrade_supervisor, store, task.thread_id, spawn, own_build_id()
-                        )
-                        continue
-                    claimed = await asyncio.to_thread(claim_dead, store, task_id)
-                    if claimed is not None:
-                        return claimed
-                    collected = await asyncio.to_thread(collect_settled, store, task_id)
-                    if collected is not None:
-                        return collected
-                    return reply.refusal
-                await asyncio.sleep(RETRY_S)
-                continue
+                return reply.refusal
             if reply.task is not None:
                 return reply.task
         claimed = await asyncio.to_thread(claim_dead, store, task_id)
@@ -1903,15 +1785,15 @@ def receipt_key(notice: NestedNotice) -> str:
 
 def read_receipts(folder: Path) -> frozenset[str]:
     try:
-        record = unversioned((folder / RECEIPTS_FILE).read_text())
+        record = json.loads((folder / RECEIPTS_FILE).read_text())
     except (OSError, ValueError):
         return frozenset()
-    found = record.get("receipts")
+    found = record.get("receipts") if isinstance(record, dict) else None
     return frozenset(found) if isinstance(found, list) else frozenset()
 
 
 def write_receipts(folder: Path, keys: frozenset[str]) -> None:
-    write_atomic(folder / RECEIPTS_FILE, versioned(json.dumps({"receipts": sorted(keys)})))
+    write_atomic(folder / RECEIPTS_FILE, json.dumps({"receipts": sorted(keys)}))
 
 
 @contextlib.contextmanager
@@ -2230,14 +2112,12 @@ def usage(
     store: Store,
     owner: Owner | None,
     members: tuple[TaskId, ...] | None = None,
-    *,
-    config: Config | None = None,
 ) -> tuple[Bucket, tuple[Bucket, ...]]:
     """The total and one bucket per (harness, model), over the owner's tree or every task."""
     entries, _ = listed(store, owner, members)
     groups: dict[tuple[str, str], list[Task]] = {}
     for task, thread in entries:
-        model = thread.usage_model or mapped_model(thread.target, config)
+        model = thread.usage_model or thread.target.model
         groups.setdefault((thread.target.harness, model), []).append(task)
     buckets = tuple(
         Bucket(

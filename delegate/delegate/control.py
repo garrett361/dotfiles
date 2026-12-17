@@ -10,7 +10,7 @@ import stat
 import struct
 import sys
 from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -215,8 +215,7 @@ def encode(record: Request | Response) -> bytes:
     if isinstance(record, Response):
         data = response_adapter().dump_json(record, exclude_none=True)
     else:
-        absent = {item.name for item in fields(record) if getattr(record, item.name) is None}
-        data = request_adapter().dump_json(record, exclude=absent)
+        data = request_adapter().dump_json(record)
     prefix = f'{{"protocol_version":{CONTROL_VERSION}'.encode()
     return prefix + (b"," + data[1:] if data != b"{}" else b"}") + b"\n"
 
@@ -232,7 +231,7 @@ async def connection(
             return
         try:
             raw = json.loads(await reader.readline())
-            if raw.pop("protocol_version", 1) != CONTROL_VERSION:
+            if raw.pop("protocol_version", None) != CONTROL_VERSION:
                 writer.write(encode(version_refusal()))
                 await writer.drain()
                 return
@@ -291,7 +290,7 @@ async def call(path: Path, request: Request, timeout_s: float | None = None) -> 
     if not line:
         return version_refusal()
     raw = json.loads(line)
-    if raw.pop("protocol_version", 1) != CONTROL_VERSION:
+    if raw.pop("protocol_version", None) != CONTROL_VERSION:
         return version_refusal()
     return response_adapter().validate_python(raw)
 
@@ -309,9 +308,3 @@ def build_id(root: Path | None = None) -> str:
             digest.update(path.relative_to(package).as_posix().encode() + b"\0")
             digest.update(path.read_bytes())
     return digest.hexdigest()[:12]
-
-
-def stale(*, same_protocol: bool, recorded: str | None, own: str) -> bool:
-    """Whether a supervisor predates this CLI: the protocol differs, the recorded build
-    id differs, or none is recorded, as for supervisors started before build ids."""
-    return not same_protocol or recorded != own

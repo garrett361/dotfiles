@@ -213,13 +213,11 @@ def check_config(
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
             return None, (ConfigIssue(kind="unreadable", where=str(resolved), detail=str(error)),)
     issues: list[ConfigIssue] = []
-    issues += retired_key_issues(raw)
     if local_present:
         try:
             local_raw = tomllib.loads(local.read_text())
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
             return None, (ConfigIssue(kind="unreadable", where=str(local), detail=str(error)),)
-        issues += retired_key_issues(local_raw)
         raw = merge_tables(raw, local_raw)
     shaped, unavailable = expand_config(raw, env, issues)
     issues += [
@@ -511,30 +509,6 @@ def unknown_routes(config: Config) -> list[ConfigIssue]:
         for where, route in uses
         if route != NATIVE_ROUTE and route not in config.routes
     ]
-
-
-RETIRED_LIMIT_KEYS = ("max_mode", "default_runtime_mode")
-RETIRED_TARGET_KEYS = ("mode", "ignore_mode_ceiling", "mode_limit")
-
-
-def retired_key_issues(raw: Mapping[str, object]) -> list[ConfigIssue]:
-    found: list[ConfigIssue] = []
-    limits = raw.get("limits")
-    if isinstance(limits, dict):
-        for key in RETIRED_LIMIT_KEYS:
-            if key in limits:
-                found.append(ConfigIssue(kind="invalid_value", where=f"limits.{key}", detail=key))
-    targets = raw.get("targets")
-    if isinstance(targets, dict):
-        for name, table in targets.items():
-            if not isinstance(table, dict):
-                continue
-            for key in RETIRED_TARGET_KEYS:
-                if key in table:
-                    found.append(
-                        ConfigIssue(kind="invalid_value", where=f"targets.{name}.{key}", detail=key)
-                    )
-    return found
 
 
 def pinned_mode_issues(config: Config) -> list[ConfigIssue]:

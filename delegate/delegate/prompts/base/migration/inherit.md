@@ -1,1 +1,0 @@
-Omit permissions to inherit.
