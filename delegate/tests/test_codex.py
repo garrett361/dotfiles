@@ -589,9 +589,7 @@ def test_legacy_runtime_settings_preserve_permission_ceiling(
     assert runtime_mode(context) == expected
 
 
-def test_push_cancellation_reaps_the_queue_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_push_cancellation_reaps_the_queue_process(monkeypatch: pytest.MonkeyPatch) -> None:
 
     from delegate.harnesses import codex
 

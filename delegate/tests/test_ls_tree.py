@@ -479,7 +479,7 @@ def pinned_tz(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def test_start_times_in_the_table_digest_and_json(
-    world: World, monkeypatch: pytest.MonkeyPatch, pinned_tz: None
+    world: World, monkeypatch: pytest.MonkeyPatch, pinned: None, pinned_tz: None
 ) -> None:
     from test_store import created
 
@@ -493,10 +493,6 @@ def test_start_times_in_the_table_digest_and_json(
         with store.lock(owner):
             store.join_group(owner, "batch", task.id)
     monkeypatch.setattr("delegate.cli.agent_owner", lambda _: owner)
-    monkeypatch.setattr(
-        "delegate.cli.time",
-        SimpleNamespace(time=lambda: NOW, localtime=time.localtime, strftime=time.strftime),
-    )
     ctx = context(world.env)
     assert isinstance(ctx, Context)
 
