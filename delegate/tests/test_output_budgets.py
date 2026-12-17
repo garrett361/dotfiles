@@ -1,4 +1,4 @@
-"""Output budgets, spill files, MCP wire shaping, and dg output metrics."""
+"""Output budgets, spill files, and dg output metrics."""
 
 from __future__ import annotations
 
@@ -183,11 +183,12 @@ def test_select_entries_rules() -> None:
 
 
 def test_output_metrics_aggregation(tmp_path: Path) -> None:
+    from delegate.metrics import append
+
     root = tmp_path / "metrics"
     samples = [
         ("cli", "call", "ls", 400, "claude", "s1", None),
         ("cli", "call", "ls", 201, "claude", "s1", None),
-        ("mcp", "discovery", "list_tools", 8000, "claude", "s1", None),
         ("internal", "brief", "brief", 1000, "claude", "s1", "t1"),
         ("cli", "call", "status", 100, "codex", "s2", None),
     ]
@@ -202,6 +203,22 @@ def test_output_metrics_aggregation(tmp_path: Path) -> None:
             session=session,
             task_id=task_id,
         )
+    append(
+        root,
+        "output",
+        {
+            "at": "2026-04-01T00:00:00Z",
+            "surface": "mcp",
+            "kind": "discovery",
+            "command": "list_tools",
+            "owner": "claude",
+            "session": "s1",
+            "task_id": None,
+            "chars": 8000,
+            "approx_tokens": 2000,
+            "format": "mcp",
+        },
+    )
 
     summary = aggregate_output(read_output(root), owner="claude", session="s1")
     assert summary["upper_bound"] is True

@@ -698,9 +698,7 @@ def close_dead(store: Store, thread_id: ThreadId) -> None:
             store.save(replace(lost(latest), thread_phase="ended"))
 
 
-async def end_thread(
-    store: Store, thread_id: ThreadId, environ: Mapping[str, str] | None = None
-) -> None:
+async def end_thread(store: Store, thread_id: ThreadId) -> None:
     """Cancel the thread and wait briefly for cleanup before stopping surviving processes."""
     supervisor = None
     with contextlib.suppress(NotFound, Corrupt):
@@ -715,7 +713,7 @@ async def end_thread(
     if supervisor is not None:
         procs.append(supervisor)
         if is_running(supervisor):
-            path = socket_path(store.root, thread_id, environ)
+            path = socket_path(store.root, thread_id)
             with contextlib.suppress(Unreachable, TimeoutError):
                 await call(path, CloseRequest(), TEARDOWN_TIMEOUT_S)
                 await asyncio.to_thread(wait_gone, procs, TEARDOWN_TIMEOUT_S)

@@ -391,7 +391,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if isinstance(found, Refusal):
         return found
     ctx = found
-    snap = run(capabilities_snapshot(services_for(ctx), owner, check_defaults=True))
+    snap = run(capabilities_snapshot(services_for(ctx), owner))
     orchestrator = None
     if owner is not None:
         notes = SKILLS / (owner.harness or "") / NOTES

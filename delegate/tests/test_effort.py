@@ -1,4 +1,4 @@
-"""Reasoning effort: defaults, CLI/MCP overrides, validation, capabilities and harness mapping."""
+"""Reasoning effort: defaults, CLI overrides, validation, capabilities and harness mapping."""
 
 import asyncio
 import json
