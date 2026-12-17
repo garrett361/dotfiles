@@ -1,5 +1,6 @@
 [limits]
-max_mode = "full-access"
+max_permissions = "full-access"
+unknown_parent_permissions = "auto"
 
 [routes.pi]
 kind = "gemini-translator"
@@ -15,7 +16,7 @@ model = "gpt-6.3-astra"
 note = "smart, on your ChatGPT plan: implementation and correctness reviews; runs tests and commits in a worktree"
 
 [targets.neon]
-mode = "full-access"
+permissions = "full-access"
 harness = "agy"
 route = "pi"
 model = "gemini-4-neon"
@@ -25,7 +26,7 @@ note = "smart, paid: design and correctness reviews; full access permits unatten
 effort = "max"
 harness = "prime-agent"
 model = "$DG_GLM_MODEL"
-mode = "full-access"
+permissions = "full-access"
 note = "free: implementing a narrowly scoped plan, checks with concrete edits; its reviews add findings, but its approval is a weak signal"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
 
@@ -33,6 +34,6 @@ options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = 
 effort = "max"
 harness = "prime-agent"
 model = "$DG_FLASH_MODEL"
-mode = "full-access"
+permissions = "full-access"
 note = "free: implementing a narrowly scoped plan, mechanical checks, summaries"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
