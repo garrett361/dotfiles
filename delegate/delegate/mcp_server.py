@@ -847,6 +847,19 @@ def shape_tool_result(
     return reply() if spilled else shaped
 
 
+def structured_counts(content: Mapping[str, object] | None) -> tuple[int | None, int | None]:
+    if not isinstance(content, Mapping):
+        return None, None
+    if isinstance(tasks := content.get("tasks"), (list, tuple)):
+        spilled = sum(1 for row in tasks if isinstance(row, dict) and "resultPath" in row)
+        return len(tasks), spilled
+    if "taskId" in content:
+        return 1, int("resultPath" in content)
+    if isinstance(targets := content.get("targets"), (list, tuple)):
+        return len(targets), None
+    return None, None
+
+
 class Server(MCPServer):
     refresh: Callable[[], None] | None = None
     tools_ref: Tools
@@ -888,10 +901,20 @@ class Server(MCPServer):
         self, name: str, arguments: dict[str, Any], context: Context | None = None
     ) -> CallToolResult | InputRequiredResult:
         tools = self.tools_ref
+        outcome: Literal["ok", "error", "timeout", "refused"] = "ok"
         try:
             result = await self.dispatch_tool(name, arguments, context)
             reply = shape_tool_result(name, result, arguments, tools)
+            if isinstance(reply, CallToolResult):
+                if reply.is_error:
+                    outcome = "error"
+                elif (
+                    isinstance(reply.structured_content, Mapping)
+                    and reply.structured_content.get("timedOut") is True
+                ):
+                    outcome = "timeout"
         except BaseException as error:
+            outcome = "refused" if isinstance(error, ToolError) else "error"
             reply = CallToolResult(
                 content=[TextContent(type="text", text=str(error))], is_error=True
             )
@@ -899,6 +922,9 @@ class Server(MCPServer):
         finally:
             services = tools.services
             owner = tools.caller(context) if context is not None else tools.owner
+            items, spilled = structured_counts(
+                reply.structured_content if isinstance(reply, CallToolResult) else None
+            )
             record_output(
                 metrics_dir(services.config, services.store.root, services.environ),
                 surface="mcp",
@@ -907,6 +933,10 @@ class Server(MCPServer):
                 chars=self.reply_size(reply, context),
                 owner=owner.harness,
                 session=owner.session,
+                outcome=outcome,
+                items=items,
+                spilled=spilled,
+                fmt="mcp",
             )
         return reply
 

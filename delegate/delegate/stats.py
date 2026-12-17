@@ -147,7 +147,9 @@ def aggregate(
 
 
 OUTPUT_SURFACES = ("cli", "mcp", "internal")
-OUTPUT_KINDS = ("call", "brief", "discovery")
+OUTPUT_KINDS = ("call", "brief", "discovery", "push")
+OUTPUT_OUTCOMES = ("ok", "error", "timeout", "refused")
+OUTPUT_FORMATS = ("text", "json", "mcp")
 
 
 class OutputBucket(TypedDict):
@@ -162,6 +164,9 @@ class CommandOutput(TypedDict):
     calls: int
     chars: int
     approx_tokens: int
+    mean_chars: int
+    spilled_calls: int
+    spilled_known: int
 
 
 class OutputSummary(TypedDict):
@@ -173,6 +178,7 @@ class OutputSummary(TypedDict):
     omitted_commands: int
     briefs: OutputBucket
     discovery: OutputBucket
+    pushes: OutputBucket
 
 
 def validate_output(row: object) -> dict[str, Any]:
@@ -187,6 +193,16 @@ def validate_output(row: object) -> dict[str, Any]:
         value = row.get(key)
         if type(value) is not int or value < 0:
             raise ValueError(key)
+    for key in ("items", "spilled"):
+        value = row.get(key)
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError(key)
+    outcome = row.get("outcome")
+    if outcome is not None and outcome not in OUTPUT_OUTCOMES:
+        raise ValueError("outcome")
+    fmt = row.get("format")
+    if fmt is not None and fmt not in OUTPUT_FORMATS:
+        raise ValueError("format")
     at = row.get("at")
     if not isinstance(at, str) or datetime.fromisoformat(at).tzinfo is None:
         raise ValueError("at")
@@ -195,6 +211,8 @@ def validate_output(row: object) -> dict[str, Any]:
 
 def read_output(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
     for row in read_jsonl(root / "output", validate_output):
+        if row["command"] == "hook" and row["chars"] == 0:
+            continue
         at = datetime.fromisoformat(row["at"])
         if since is None or at.astimezone(UTC) >= since:
             yield row
@@ -214,17 +232,26 @@ def aggregate_output(
     by_command: dict[tuple[str, str], list[int]] = {}
     kinds = {kind: [0, 0, 0] for kind in OUTPUT_KINDS}
     for row in records:
+        if row["command"] == "hook" and row["chars"] == 0:
+            continue
         if owner is not None and row.get("owner") != owner:
             continue
         if session is not None and row.get("session") != session:
             continue
-        totals = [kinds[row["kind"]]]
+        bucket = kinds[row["kind"]]
+        bucket[0] += 1
+        bucket[1] += row["chars"]
+        bucket[2] += row["approx_tokens"]
         if row["kind"] == "call":
-            totals.append(by_command.setdefault((row["surface"], row["command"]), [0, 0, 0]))
-        for bucket in totals:
-            bucket[0] += 1
-            bucket[1] += row["chars"]
-            bucket[2] += row["approx_tokens"]
+            cmd = by_command.setdefault((row["surface"], row["command"]), [0, 0, 0, 0, 0])
+            cmd[0] += 1
+            cmd[1] += row["chars"]
+            cmd[2] += row["approx_tokens"]
+            spilled = row.get("spilled")
+            if spilled is not None:
+                cmd[4] += 1
+                if spilled > 0:
+                    cmd[3] += 1
     all_commands = [
         CommandOutput(
             surface=surface,
@@ -232,8 +259,11 @@ def aggregate_output(
             calls=calls,
             chars=chars,
             approx_tokens=tokens,
+            mean_chars=round(chars / calls),
+            spilled_calls=spilled_calls,
+            spilled_known=spilled_known,
         )
-        for (surface, command), (calls, chars, tokens) in sorted(
+        for (surface, command), (calls, chars, tokens, spilled_calls, spilled_known) in sorted(
             by_command.items(), key=lambda item: (-item[1][1], item[0])
         )
     ]
@@ -247,4 +277,64 @@ def aggregate_output(
         omitted_commands=len(all_commands) - len(shown),
         briefs=_bucket(kinds["brief"]),
         discovery=_bucket(kinds["discovery"]),
+        pushes=_bucket(kinds["push"]),
     )
+
+
+def export_metrics(root: Path, since: datetime | None = None) -> dict[str, Any]:
+    """Aggregate-only daily export with allowlisted dimensions and no private identifiers."""
+    task_groups: dict[tuple[object, ...], list[Mapping[str, Any]]] = {}
+    for row in read(root, since):
+        day = datetime.fromisoformat(row["ended_at"]).astimezone(UTC).strftime("%Y-%m-%d")
+        key = (day, row.get("outcome"), row.get("billing"))
+        task_groups.setdefault(key, []).append(row)
+    tasks_out = [
+        {
+            "day": day,
+            "outcome": outcome,
+            "billing": billing,
+            "count": len(rows),
+            "median_wall_s": median(row["wall_s"] for row in rows),
+            "turns": total(rows, "turns"),
+            "tool_calls": total(rows, "tool_calls"),
+            "input_tokens": total(rows, "input_tokens"),
+            "output_tokens": total(rows, "output_tokens"),
+            "reasoning_tokens": total(rows, "reasoning_tokens"),
+        }
+        for (day, outcome, billing), rows in sorted(
+            task_groups.items(), key=lambda item: repr(item[0])
+        )
+    ]
+    output_groups: dict[tuple[object, ...], list[Mapping[str, Any]]] = {}
+    for row in read_output(root, since):
+        day = datetime.fromisoformat(row["at"]).astimezone(UTC).strftime("%Y-%m-%d")
+        key = (
+            day,
+            row["surface"],
+            row["kind"],
+            row["command"],
+            row.get("outcome"),
+            row.get("format"),
+        )
+        output_groups.setdefault(key, []).append(row)
+    output_out = [
+        {
+            "day": day,
+            "surface": surface,
+            "kind": kind,
+            "command": command,
+            "outcome": outcome,
+            "format": fmt,
+            "calls": len(rows),
+            "chars": sum(row["chars"] for row in rows),
+            "approx_tokens": sum(row["approx_tokens"] for row in rows),
+            "items": total(rows, "items"),
+            "spilled_calls": sum((row.get("spilled") or 0) > 0 for row in rows),
+            "spilled_known": sum(row.get("spilled") is not None for row in rows),
+            "spilled_items": total(rows, "spilled"),
+        }
+        for (day, surface, kind, command, outcome, fmt), rows in sorted(
+            output_groups.items(), key=lambda item: repr(item[0])
+        )
+    ]
+    return {"v": 1, "tasks": tasks_out, "output": output_out}

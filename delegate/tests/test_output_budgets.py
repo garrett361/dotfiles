@@ -214,7 +214,16 @@ def test_output_metrics_aggregation(tmp_path: Path) -> None:
     assert summary["briefs"] == {"count": 1, "chars": 1000, "approx_tokens": 250}
     assert summary["discovery"] == {"count": 1, "chars": 8000, "approx_tokens": 2000}
     assert summary["commands"] == [
-        {"surface": "cli", "command": "ls", "calls": 2, "chars": 601, "approx_tokens": 151}
+        {
+            "surface": "cli",
+            "command": "ls",
+            "calls": 2,
+            "chars": 601,
+            "approx_tokens": 151,
+            "mean_chars": 300,
+            "spilled_calls": 0,
+            "spilled_known": 0,
+        }
     ]
 
 

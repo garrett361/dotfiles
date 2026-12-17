@@ -169,3 +169,233 @@ def test_stats_table_marks_columns_that_leave_tasks_out() -> None:
     assert stats_cell(result, "output_tokens") == "8"
     (none_known,) = aggregate([record(1, reasoning=None)], ())
     assert stats_cell(none_known, "reasoning_tokens") == "unknown"
+
+
+def test_silent_hooks_skipped_and_nonempty_hooks_counted(tmp_path: Path) -> None:
+    from delegate.metrics import record_output
+    from delegate.stats import aggregate_output, read_output
+
+    root = tmp_path / "metrics"
+    record_output(root, surface="cli", kind="call", command="hook", chars=0, owner="claude")
+    record_output(root, surface="cli", kind="call", command="hook", chars=200, owner="claude")
+    record_output(root, surface="cli", kind="call", command="ls", chars=400, owner="claude")
+
+    summary = aggregate_output(read_output(root), owner="claude")
+    assert summary["calls"] == 2
+    assert summary["chars"] == 600
+    assert [row["command"] for row in summary["commands"]] == ["ls", "hook"]
+
+
+def test_output_bounded_fields_verbose_labels_and_pushes(tmp_path: Path) -> None:
+    from delegate.cli import dg_output_lines
+    from delegate.metrics import record_output
+    from delegate.stats import aggregate_output, read_output
+
+    root = tmp_path / "metrics"
+    record_output(
+        root,
+        surface="cli",
+        kind="call",
+        command="status",
+        chars=200,
+        outcome="ok",
+        items=1,
+        spilled=1,
+        fmt="json",
+    )
+    record_output(root, surface="cli", kind="call", command="status", chars=100)
+    record_output(root, surface="internal", kind="brief", command="brief", chars=400)
+    record_output(root, surface="internal", kind="brief", command="correction", chars=200)
+    record_output(root, surface="internal", kind="push", command="push", chars=300, items=2)
+    record_output(root, surface="mcp", kind="discovery", command="list_tools", chars=800)
+
+    rows = list(read_output(root))
+    assert any(r["command"] == "correction" for r in rows)
+    assert any(r["kind"] == "push" and r["items"] == 2 for r in rows)
+    summary = aggregate_output(rows)
+    assert summary["pushes"] == {"count": 1, "chars": 300, "approx_tokens": 75}
+    assert summary["briefs"] == {"count": 2, "chars": 600, "approx_tokens": 150}
+    cmd = summary["commands"][0]
+    assert cmd["mean_chars"] == 150
+    assert cmd["spilled_calls"] == 1
+
+    lines = "\n".join(dg_output_lines(summary, verbose=True, scope="session"))
+    assert "est_emitted,upper_bound" in lines
+    assert "scope=session" in lines
+    assert "pushes=~75tok" in lines
+    assert "worker_prompts=~150tok" in lines
+    assert "discovery(startup_est)=~200tok" in lines
+    assert "mean=150 spills=1/1" in lines
+
+
+def test_metrics_dated_files_legacy_readable_and_manual_prune(tmp_path: Path) -> None:
+    import re
+
+    from delegate.metrics import append, prune_metrics
+    from delegate.stats import read_output
+    from delegate.store import hostname
+
+    root = tmp_path / "metrics"
+    host = re.sub(r"[^A-Za-z0-9._-]", "_", hostname())
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC).timestamp()
+    old = datetime(2026, 6, 1, 12, 0, tzinfo=UTC).timestamp()
+    append(
+        root,
+        "output",
+        {
+            "at": "2026-06-01T12:00:00.000Z",
+            "surface": "cli",
+            "kind": "call",
+            "command": "ls",
+            "chars": 40,
+            "approx_tokens": 10,
+        },
+        now=old,
+    )
+    append(
+        root,
+        "output",
+        {
+            "at": "2026-06-15T12:00:00.000Z",
+            "surface": "cli",
+            "kind": "call",
+            "command": "ls",
+            "chars": 40,
+            "approx_tokens": 10,
+        },
+        now=now,
+    )
+    legacy = root / "output" / f"{host}.jsonl"
+    legacy.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "at": "2026-05-01T12:00:00.000Z",
+                "surface": "cli",
+                "kind": "call",
+                "command": "ls",
+                "chars": 40,
+                "approx_tokens": 10,
+            }
+        )
+        + "\n"
+    )
+    other_host = root / "output" / "other-host-2026-05-01.jsonl"
+    other_host.write_text(legacy.read_text())
+
+    assert len(list(read_output(root))) == 4
+
+    dry = prune_metrics(root, 7 * 86400, apply=False, now=now)
+    assert dry == [str(root / "output" / f"{host}-2026-06-01.jsonl")]
+    assert (root / "output" / f"{host}-2026-06-01.jsonl").exists()
+
+    applied = prune_metrics(root, 7 * 86400, apply=True, now=now)
+    assert applied == dry
+    assert not (root / "output" / f"{host}-2026-06-01.jsonl").exists()
+    assert (root / "output" / f"{host}-2026-06-15.jsonl").exists()
+    assert legacy.exists()
+    assert other_host.exists()
+
+
+def test_export_metrics_omits_private_fields(tmp_path: Path) -> None:
+    from delegate.metrics import append, record_output
+    from delegate.stats import export_metrics
+
+    root = tmp_path / "metrics"
+    append(
+        root,
+        "tasks",
+        {
+            "task_id": "secret-task-123",
+            "thread_id": "secret-thread-456",
+            "group": "secret-group",
+            "parent_task_id": None,
+            "target": "my-private-target",
+            "harness": "claude",
+            "harness_version": "1.0",
+            "model": "private-model-name",
+            "model_reported": None,
+            "effort": "high",
+            "mode": "auto",
+            "started_at": "2026-06-15T10:00:00.000Z",
+            "ended_at": "2026-06-15T10:01:00.000Z",
+            "wall_s": 60.0,
+            "outcome": "completed",
+            "failure_kind": None,
+            "turns": 2,
+            "tool_calls": 3,
+            "result_bytes": 100,
+            "billing": "api",
+            "cost_usd": 0.1,
+            "reasoning_cost_usd": None,
+            "input_tokens": 100,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "output_tokens": 50,
+            "reasoning_tokens": 10,
+        },
+    )
+    record_output(
+        root,
+        surface="cli",
+        kind="call",
+        command="hook",
+        chars=0,
+        owner="claude",
+        session="secret-session-789",
+    )
+    record_output(
+        root,
+        surface="cli",
+        kind="call",
+        command="status",
+        chars=200,
+        owner="claude",
+        session="secret-session-789",
+        task_id="secret-task-123",
+        outcome="ok",
+        items=1,
+        spilled=1,
+        fmt="json",
+    )
+
+    exported = export_metrics(root)
+    blob = json.dumps(exported)
+    for forbidden in (
+        "secret-task-123",
+        "secret-thread-456",
+        "secret-group",
+        "my-private-target",
+        "private-model-name",
+        "secret-session-789",
+        str(root),
+    ):
+        assert forbidden not in blob
+    assert len(exported["tasks"]) == 1
+    assert exported["tasks"][0]["day"] == "2026-06-15"
+    assert len(exported["output"]) == 1
+    assert exported["output"][0]["command"] == "status"
+    assert exported["output"][0]["spilled_calls"] == 1
+
+
+def test_cli_silent_hook_gc_metrics_and_export(world: World) -> None:
+    from delegate.stats import read_output
+
+    owner = world.orchestrator()
+    hook = owner.dg("hook", "fake", "PreToolUse", json_output=False)
+    assert hook.code == 0
+    assert hook.stdout == "" and hook.stderr == ""
+    assert not any(row["command"] == "hook" for row in read_output(world.store.root / "metrics"))
+
+    refused_gc = owner.dg("gc", "--metrics")
+    assert refused_gc.code != 0
+    dry_gc = owner.dg("gc", "--metrics", "--older-than", "7d")
+    assert dry_gc.code == 0 and dry_gc.json["dry_run"] is True
+
+    refused_export = owner.dg("stats", "--export", "--by", "harness")
+    assert refused_export.code != 0
+    exported = owner.dg("stats", "--export", json_output=False)
+    assert exported.code == 0
+    parsed = json.loads(exported.stdout)
+    assert parsed["v"] == 1
+    assert "metrics_dir" not in parsed
