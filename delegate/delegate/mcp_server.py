@@ -63,7 +63,7 @@ from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
 from delegate.harnesses.base import EffortDiscoveryError
 from delegate.metrics import metrics_dir, record_output
-from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
+from delegate.model import TERMINAL, Failure, Owner, Status, Task
 from delegate.prompts.keys import TOOLS, Migration, PromptKey, Tool
 from delegate.prompts.render import (
     render,
@@ -421,7 +421,6 @@ class Tools:
         harness: str | None = None,
         model: str | None = None,
         title: Text | None = None,
-        role: Role = "general",
         permissions: Permissions | None = None,
         plan: bool = False,
         effort: Effort | None = None,
@@ -447,7 +446,6 @@ class Tools:
             target=target,
             harness=harness,
             model=model,
-            role=role,
             permissions=permissions,
             plan=plan,
             effort=effort,
@@ -931,6 +929,8 @@ def structured_counts(content: Mapping[str, object] | None) -> tuple[int | None,
     if not isinstance(content, Mapping):
         return None, None
     if isinstance(tasks := content.get("tasks"), (list, tuple)):
+        if isinstance(notices := content.get("notices"), (list, tuple)):
+            tasks = (*tasks, *notices)
         spilled = sum(1 for row in tasks if isinstance(row, dict) and "resultPath" in row)
         return len(tasks), spilled
     if "taskId" in content:
@@ -1032,6 +1032,7 @@ class Server(MCPServer):
                 "runtimeMode": "runtimeMode",
                 "interactionMode": "interactionMode",
                 "mode": "launch_mode",
+                "role": "role",
                 "taskTimeoutMs": "taskTimeoutMs",
                 "timeoutMs": "timeoutMs",
             },

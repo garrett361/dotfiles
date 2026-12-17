@@ -37,7 +37,6 @@ class PromptKey(StrEnum):
     WATCH_ELLIPSIS = "watch_ellipsis"
     WATCH_HOLD = "watch_hold"
     SENT_BY = "sent_by"
-    ROLE = "role"
     RESULT = "result"
     RESULT_POINTER = "result_pointer"
     RESULT_HEADER = "result_header"
@@ -119,6 +118,7 @@ Command = Literal[
 COMMANDS: tuple[Command, ...] = get_args(Command)
 
 Migration = Literal[
+    "role",
     "delegate_mode",
     "delegate_wait",
     "delegate_timeout",
@@ -216,7 +216,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WATCH_ELLIPSIS: frozenset(),
     PromptKey.WATCH_HOLD: frozenset(),
     PromptKey.SENT_BY: frozenset({"harness", "session"}),
-    PromptKey.ROLE: frozenset({"role"}),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.RESULT_HEADER: RESULT_FIELDS,

@@ -17,7 +17,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 from delegate.config import NATIVE_ROUTE, Limits, Target
 from delegate.model import TERMINAL, Group, Owner, Task, Thread
@@ -61,7 +61,6 @@ BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
 NOTE_SCAN_BYTES = 65536
-Record = TypeVar("Record")
 
 
 class NotFound(LookupError):
@@ -611,7 +610,13 @@ class Store:
             raise Corrupt(thread_id) from error
 
     def task(self, task_id: TaskId) -> Task:
-        task = read(task_adapter(), self.task_dir(task_id) / TASK_FILE, task_id)
+        try:
+            record = unversioned((self.task_dir(task_id) / TASK_FILE).read_text())
+            task = task_adapter().validate_python(record)
+        except FileNotFoundError as error:
+            raise NotFound(task_id) from error
+        except ValueError as error:
+            raise Corrupt(task_id) from error
         if (
             task.status in TERMINAL
             and task.delivery == "pending"
@@ -651,6 +656,38 @@ class Store:
             if owner is None or owners[task.thread_id] == owner:
                 found.append(task)
         return Listing(tasks=tuple(found), unreadable=tuple(unreadable))
+
+    def inactive_folders(self) -> tuple[set[ThreadId], set[TaskId]]:
+        """Find folders without a live supervisor even when task schemas have changed."""
+        threads = {
+            ThreadId(p.name)
+            for p in self.threads_dir.glob("*/")
+            if ID.fullmatch(p.name) and not p.is_symlink()
+        }
+        tasks: dict[TaskId, ThreadId | None] = {}
+        active: set[ThreadId] = set()
+        for folder in self.tasks_dir.glob("*/"):
+            if not ID.fullmatch(folder.name) or folder.is_symlink():
+                continue
+            task_id = TaskId(folder.name)
+            tasks[task_id] = None
+            try:
+                record = unversioned((folder / TASK_FILE).read_bytes())
+                thread_id = record.get("thread_id")
+                if not isinstance(thread_id, str) or not ID.fullmatch(thread_id):
+                    continue
+                tasks[task_id] = ThreadId(thread_id)
+                supervisor = record.get("supervisor")
+                if supervisor is not None and not provably_dead(
+                    proc_adapter().validate_python(supervisor)
+                ):
+                    active.add(ThreadId(thread_id))
+            except (OSError, ValueError):
+                continue
+        for thread in threads.difference(tasks.values()):
+            if any(not provably_dead(proc) for proc in self.procs(thread)):
+                active.add(thread)
+        return threads - active, {task for task, thread in tasks.items() if thread not in active}
 
     def latest(self, thread_id: ThreadId) -> Task:
         """The most recently created task, which need not be the thread's active task."""
@@ -952,13 +989,3 @@ class EventTail:
         except ValueError:
             return None
         return record if self.belongs(record) and self.displayable(record) else None
-
-
-def read(adapter: "TypeAdapter[Record]", path: Path, record_id: str) -> Record:
-    try:
-        record = unversioned(path.read_text())
-        return adapter.validate_python(record)
-    except FileNotFoundError as error:
-        raise NotFound(record_id) from error
-    except ValueError as error:
-        raise Corrupt(record_id) from error

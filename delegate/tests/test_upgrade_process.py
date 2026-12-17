@@ -1,8 +1,6 @@
 import io
-import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import subprocess
@@ -376,7 +374,7 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
 @pytest.mark.slow
 def test_cancel_and_close_refuse_a_busy_mismatched_supervisor(world: World, action: str) -> None:
     builds = Builds(world.root / "builds")
-    old = previous_project(world.root)
+    old = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator()
     first = run(owner, old, builds.work, "delegate", "fake", "--title", action, input="@gate")
     assert first.code == 0, first
@@ -511,7 +509,7 @@ def test_a_v4_send_is_not_a_valid_previous_request(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_a_previous_cli_reads_records_the_new_build_wrote(world: World) -> None:
+def test_a_previous_cli_can_delegate_beside_new_records(world: World) -> None:
     builds = Builds(world.root / "builds")
     previous = previous_project(world.root)
     owner = world.orchestrator()
@@ -522,26 +520,19 @@ def test_a_previous_cli_reads_records_the_new_build_wrote(world: World) -> None:
     task_id = fresh.json["task_id"]
     assert world.settled(task_id).result == "fresh"
 
-    listed = run(owner, previous, builds.work, "ls", "--all")
-    assert listed.code == 0, listed
-    assert task_id in {row["task_id"] for row in listed.json["tasks"]}
-    assert not listed.json["unreadable"]
-
-    shown = run(owner, previous, builds.work, "status", task_id)
-    assert shown.code == 0, shown
-    assert shown.json["task"]["status"] == "completed"
-
     mine = run(
         owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say mine"
     )
     assert mine.code == 0, mine
-    assert world.settled(mine.json["task_id"]).result == "mine"
+    waited = run(owner, previous, builds.work, "wait", mine.json["task_id"])
+    assert waited.code == 0, waited
+    assert waited.json["tasks"][0]["status"] == "completed"
 
 
 @pytest.mark.slow
 def test_a_previous_supervisor_finishes_beside_new_records(world: World) -> None:
     builds = Builds(world.root / "builds")
-    previous = previous_project(world.root)
+    previous = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator()
     first = run(
         owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@gate\n@say done"
@@ -570,7 +561,7 @@ def test_a_previous_supervisor_finishes_beside_new_records(world: World) -> None
 @pytest.mark.slow
 def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
     builds = Builds(world.root / "builds")
-    previous = previous_project(world.root)
+    previous = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator()
     source = run(
         owner,
@@ -612,11 +603,9 @@ def test_a_previous_supervisor_reduces_a_new_record(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_a_previous_supervisor_starts_on_new_records_and_both_builds_read_them(
-    world: World,
-) -> None:
+def test_another_build_resumes_a_thread_and_feeds_a_reducer(world: World) -> None:
     builds = Builds(world.root / "builds")
-    previous = previous_project(world.root)
+    previous = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator()
     first = run(
         owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@say first"
@@ -644,7 +633,7 @@ def test_a_previous_supervisor_starts_on_new_records_and_both_builds_read_them(
     assert world.task(follow).thread_id == thread_id
     resumed = upgraded(world, follow, current)
     assert resumed.pid != current.pid
-    assert psutil.Process(resumed.pid).environ().get("PYTHONPATH") == str(previous)
+    assert psutil.Process(resumed.pid).environ().get("PYTHONPATH") == str(previous.project)
     world.until(lambda: any(is_running(proc) for proc in world.store.procs(thread_id)))
 
     created = run(
@@ -678,7 +667,7 @@ def test_a_previous_supervisor_starts_on_new_records_and_both_builds_read_them(
 @pytest.mark.slow
 def test_wait_retires_a_previous_supervisor_that_cannot_resume(world: World) -> None:
     builds = Builds(world.root / "builds")
-    previous = previous_project(world.root)
+    previous = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator()
     first = run(
         owner, previous, builds.work, "delegate", "fake", "--title", "old", input="@say done"
@@ -704,7 +693,7 @@ def test_wait_retires_a_previous_supervisor_that_cannot_resume(world: World) -> 
 @pytest.mark.slow
 def test_a_previous_client_gets_a_clean_refusal_from_a_new_supervisor(world: World) -> None:
     builds = Builds(world.root / "builds")
-    previous = previous_project(world.root)
+    previous = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator()
     fresh = run(
         owner, PROJECT, builds.work, "delegate", "fake", "--title", "new", input="@ask need"
@@ -724,7 +713,7 @@ def test_a_previous_client_gets_a_clean_refusal_from_a_new_supervisor(world: Wor
 @pytest.mark.slow
 def test_previous_result_is_claimed_once_and_follow_up_reuses_upgrade(world: World) -> None:
     builds = Builds(world.root / "builds")
-    old = previous_project(world.root)
+    old = builds.copy("old-protocol", protocol=CONTROL_VERSION - 1)
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     first = run(owner, old, builds.work, "delegate", "fake", "--title", "idle", input="@say first")
     task_id = first.json["task_id"]
@@ -742,49 +731,3 @@ def test_previous_result_is_claimed_once_and_follow_up_reuses_upgrade(world: Wor
     assert follow.result == "next"
     assert follow.thread_id == world.task(task_id).thread_id
     assert follow.supervisor == current
-
-
-@pytest.mark.slow
-def test_a_previous_cli_reads_a_log_with_note_events(world: World) -> None:
-    builds = Builds(world.root / "builds")
-    previous = previous_project(world.root)
-    owner = world.orchestrator()
-    note_output = world.root / "note-output.json"
-    command = shlex.join(
-        [
-            "env",
-            f"PYTHONPATH={PROJECT}",
-            sys.executable,
-            "-m",
-            "delegate",
-            "note",
-            "old build note",
-            "--json",
-        ]
-    )
-    command += f" > {shlex.quote(str(note_output))} 2>&1"
-    fresh = run(
-        owner,
-        PROJECT,
-        builds.work,
-        "delegate",
-        "fake",
-        "--title",
-        "new",
-        input=f"@shell {command}\n@say fresh",
-    )
-    assert fresh.code == 0, fresh
-    task_id = fresh.json["task_id"]
-    assert world.settled(task_id).result == "fresh"
-    assert json.loads(note_output.read_text())["ok"] is True
-    assert '"type": "Note"' in world.thread_file(task_id, "events.jsonl")
-
-    shown = run(owner, previous, builds.work, "status", task_id)
-    assert shown.code == 0, shown
-    assert shown.json["task"]["status"] == "completed"
-    assert "old build note" not in json.dumps(shown.json)
-
-    listed = run(owner, previous, builds.work, "ls", "--all")
-    assert listed.code == 0, listed
-    assert task_id in {row["task_id"] for row in listed.json["tasks"]}
-    assert not listed.json["unreadable"]

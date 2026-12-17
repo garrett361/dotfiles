@@ -82,7 +82,6 @@ CLI_GREEN = [
     ("delegate", "fake", "--after", "ffff"),
     ("delegate", "fake", "--after", ""),
     ("delegate", "fake", "--request-id", "../bad"),
-    ("delegate", "fake", "--role", "bad"),
     ("delegate", "fake", "--permissions", "bad"),
     ("delegate", "fake", "--max-depth", "0"),
     ("delegate", "fake", "--max-depth", "abc"),
@@ -209,7 +208,6 @@ MCP_INPUTS = [
     ("wait", {"group": "g", "taskIds": ["ffff"]}),
     ("delegate_task", {"task": " "}),
     ("delegate_task", {"task": "unused", "target": "missing"}),
-    ("delegate_task", {"task": "unused", "role": "bad"}),
     ("delegate_task", {"task": "unused", "mode": "bad"}),
     ("delegate_task", {"task": "unused", "runtimeMode": "bad"}),
     ("delegate_task", {"task": "unused", "interactionMode": "bad"}),
@@ -693,6 +691,7 @@ def test_invalid_route_kind_lists_choices(world: World) -> None:
     [
         (("delegate", "fake", "--permissions", "auto", "--mode=auto"), "--permissions"),
         (("delegate", "fake", "--wait"), "dg wait"),
+        (("delegate", "fake", "--role", "review"), "in the brief"),
         (("delegate", "fake", "--timeout=1"), "--deadline"),
         (("send", "ffff", "--mode", "queue"), "--delivery"),
         (("send", "ffff", "--delivery=auto"), "queue"),
@@ -713,6 +712,7 @@ def test_retired_flags_precede_file_reads(
     code, result = local_cli(world, args, monkeypatch, capsys)
     assert code == 2
     assert hint in result["error"]["message"]
+    assert result["error"]["next"] == f"dg {args[0]} --help"
     assert snapshot(world) == before
 
 
@@ -720,6 +720,7 @@ def test_retired_flags_precede_file_reads(
     "tool,args,hint",
     [
         ("delegate_task", {"mode": "wait"}, "call wait"),
+        ("delegate_task", {"role": "review"}, "in the brief"),
         ("delegate_task", {"runtimeMode": "auto", "permissions": "auto"}, "permissions"),
         ("delegate_task", {"interactionMode": "plan"}, "boolean plan"),
         ("delegate_task", {"taskTimeoutMs": 1}, "deadlineMs"),

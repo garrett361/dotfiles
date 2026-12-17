@@ -25,7 +25,6 @@ Status = Literal[
 ]
 TERMINAL: frozenset[Status] = frozenset({"completed", "failed", "cancelled", "interrupted"})
 Delivery = Literal["pending", "pushed", "read"]
-Role = Literal["implementation", "research", "review", "design", "test", "general"]
 Failure = FailureKind | Literal["supervisor_lost", "output_invalid", "deadline"]
 WatchKind = Literal[
     "turn_started",
@@ -98,7 +97,6 @@ class Task:
     id: TaskId
     thread_id: ThreadId
     title: str
-    role: Role
     status: Status
     created: float
     supervisor: ProcRef | None = None

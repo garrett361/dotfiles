@@ -60,7 +60,6 @@ def make_task(
         id=task_id,
         thread_id="th1",
         title=f"task-{task_id}",
-        role="general",
         status=status,
         delivery=delivery,
         created=created,
@@ -579,3 +578,7 @@ def test_tree_wait_spills_large_approval_actions(world: World) -> None:
             return result.structured_content["notices"][0]["resultPath"]
 
     assert Path(asyncio.run(scenario())).read_text() == action
+    rows = read_output(world.store.root / "metrics")
+    assert {
+        (row["surface"], row["items"], row["spilled"]) for row in rows if row["command"] == "wait"
+    } == {("cli", 1, 1), ("mcp", 1, 1)}

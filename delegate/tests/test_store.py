@@ -83,7 +83,7 @@ def thread(store: Store, by: Owner | None = None) -> Thread:
 
 
 def fresh_task(task_id: TaskId, thread_id: ThreadId) -> Task:
-    return new_task(task_id=task_id, thread_id=thread_id, title="t", role="review", created=2.0)
+    return new_task(task_id=task_id, thread_id=thread_id, title="t", created=2.0)
 
 
 def created(store: Store, supervisor: ProcRef | None = None, by: Owner | None = None) -> Task:

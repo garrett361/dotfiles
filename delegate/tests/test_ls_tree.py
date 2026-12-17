@@ -90,7 +90,6 @@ def add(
             task_id=store.new_task_id(),
             thread_id=record.id,
             title="task",
-            role="review",
             created=created,
         ),
         status=status,

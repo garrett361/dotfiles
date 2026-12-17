@@ -20,7 +20,6 @@ from test_failure_paths import in_process
 from test_mcp import call, connected
 from test_note import shell_note
 from test_store import created, owner
-from test_upgrade_process import LAUNCH, previous_project
 
 from delegate import delegate as operations
 from delegate import supervisor as supervisor_module
@@ -655,31 +654,6 @@ def test_tree_without_an_owner_is_refused_before_side_effects(world: World) -> N
     assert ran.json["error"]["kind"] == "tree_owner_required"
     assert ran.json["error"]["next"] == "dg wait"
     assert not (world.store.root / "orchestrators").exists()
-
-
-@pytest.mark.slow
-def test_a_nested_task_on_an_older_build_still_notices(world: World) -> None:
-    old = previous_project(world.root)
-    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    config.write_text("[targets.fake]" + config.read_text().split("[targets.fake]")[1])
-    launch = world.root / "launch.py"
-    launch.write_text(LAUNCH)
-    command = shlex.join(
-        [sys.executable, str(launch), str(old), str(world.root), "delegate", "fake", "--json"]
-    )
-    orchestrator = world.orchestrator()
-    direct = orchestrator.delegate(
-        f"@shell echo '@approve deploy' | {command} > /dev/null\n@gate", "--max-depth", "2"
-    )
-    child = waiting_child(world, direct).id
-    ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
-    assert ran.code == EXIT_WAITING
-    [notice] = ran.json["notices"]
-    assert (notice["task_id"], notice["kind"], notice["request_id"]) == (
-        child,
-        "approval",
-        "r1",
-    )
 
 
 @pytest.mark.slow

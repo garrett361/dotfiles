@@ -53,7 +53,7 @@ from delegate.harnesses.base import (
     WorkerRole,
 )
 from delegate.machine import Sent, lost, new_task, unseen
-from delegate.model import TERMINAL, Owner, Role, Task, Thread, WatchItem
+from delegate.model import TERMINAL, Owner, Task, Thread, WatchItem
 from delegate.modes import (
     permission_bound,
     resolve_permissions,
@@ -133,7 +133,6 @@ class DelegateRequest:
     target: str | None = None
     harness: str | None = None
     model: str | None = None
-    role: Role = "general"
     permissions: Permissions | None = None
     plan: bool = False
     deadline_s: float | None = None
@@ -574,7 +573,6 @@ def first_prompt(req: DelegateRequest, owner: Owner, target: Target, config: Con
         text = SEPARATOR.join([lead, *named, text])
     text = append_schema(text, req.output_schema, audience=audience, prompts_dir=prompts_dir)
     return render_brief(
-        req.role,
         text,
         harness=owner.harness or "",
         session=owner.session or str(owner.proc.pid),
@@ -753,9 +751,7 @@ def create_prepared(
         limits=limits,
         config_dir=config_dir if parent is None else parent.config_dir,
     )
-    created = new_task(
-        task_id=task_id, thread_id=thread_id, title=req.title, role=req.role, created=now
-    )
+    created = new_task(task_id=task_id, thread_id=thread_id, title=req.title, created=now)
     task = replace(created, supervisor=proc_ref(), after=req.after, timeout_s=req.deadline_s)
     prompt = first_prompt(req, owner, target, config)
     store.create(thread, task, req.brief, prompt, req.output_schema)
@@ -1065,7 +1061,6 @@ TASK_METADATA = {
     "last_event_at",
     "timeout_s",
     "supervisor",
-    "role",
     "seen_requests",
     "seen_stalls",
     "dropped_sends",
@@ -1426,7 +1421,6 @@ async def send(
     )
     if owner is not None:
         text = render_brief(
-            "general",
             text,
             harness=owner.harness or "",
             session=owner.session or str(owner.proc.pid),
@@ -2194,28 +2188,34 @@ def clear_scratch(store: Store) -> list[TaskId]:
 
 
 def collect(store: Store, older_than_s: float) -> list[ThreadId]:
-    """Delete threads on this host whose every task settled before the cutoff."""
+    """Delete inactive threads on this host and their tasks."""
     cutoff = time.time() - older_than_s
-    by_thread: dict[ThreadId, list[Task]] = {}
-    for task in store.tasks().tasks:
-        by_thread.setdefault(task.thread_id, []).append(task)
-    deleted = []
-    for thread_id, tasks in sorted(by_thread.items()):
-        newest = max(tasks, key=lambda task: task.created)
-        supervisor = newest.supervisor
-        if supervisor is not None and (supervisor.host != hostname() or is_running(supervisor)):
-            continue
-        if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
-            continue
+    if older_than_s == 0:
+        threads, task_ids = store.inactive_folders()
+    else:
+        threads = set()
+        task_ids = set()
+        by_thread: dict[ThreadId, list[Task]] = {}
+        for task in store.tasks().tasks:
+            by_thread.setdefault(task.thread_id, []).append(task)
+        for thread_id, tasks in by_thread.items():
+            newest = max(tasks, key=lambda task: task.created)
+            if newest.supervisor is not None and not provably_dead(newest.supervisor):
+                continue
+            if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
+                continue
+            threads.add(thread_id)
+            task_ids.update(task.id for task in tasks)
+    for thread_id in threads:
         stop(store.procs(thread_id))
-        for task in tasks:
-            remove_group_scratch(store, task.id)
-            shutil.rmtree(store.task_dir(task.id), ignore_errors=True)
+    for task_id in task_ids:
+        remove_group_scratch(store, task_id)
+        shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
+    for thread_id in threads:
         shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
-        deleted.append(thread_id)
     store.prune_groups()
     store.prune_orchestrator_scratch(cutoff)
-    return deleted
+    return sorted(threads)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

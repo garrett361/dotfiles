@@ -7,7 +7,7 @@ import pytest
 
 from delegate.config import ConfigIssue
 from delegate.machine import new_task
-from delegate.model import Role, Task
+from delegate.model import Task
 from delegate.prompts import render as render_module
 from delegate.prompts.keys import COMMANDS, FIELDS, Command, Migration, PromptKey, template_fields
 from delegate.prompts.render import (
@@ -71,34 +71,22 @@ def test_every_template_renders_for_every_harness(name: str, audience: str | Non
 
 
 NOTE = '[dg: the agent in claude session "019b" sent this message, not the user.]'
-REVIEWER = "Act as the review sub-agent for this task."
-BRIEFS: dict[str, tuple[Role, str, str]] = {
-    "a general brief gets only the sender line": (
-        "general",
+BRIEFS: dict[str, tuple[str, str]] = {
+    "a brief gets only the sender line": (
         "Review {this} diff.",
         f"{NOTE}\n\nReview {{this}} diff.",
     ),
-    "another role adds T3's role line": (
-        "review",
-        "Review the diff.",
-        f"{NOTE}\n\n{REVIEWER}\n\nReview the diff.",
-    ),
-    "a leading slash command stays as sent": ("general", "/review the diff", "/review the diff"),
-    "a leading skill mention stays as sent": ("general", "  $deploy now", "  $deploy now"),
-    "a dollar amount is not a command": ("general", "$5 budget", f"{NOTE}\n\n$5 budget"),
-    "a role line comes first, so the sender line stays": (
-        "review",
-        "/review the diff",
-        f"{NOTE}\n\n{REVIEWER}\n\n/review the diff",
-    ),
-    "an empty general brief is the sender line alone": ("general", "", NOTE),
+    "a leading slash command stays as sent": ("/review the diff", "/review the diff"),
+    "a leading skill mention stays as sent": ("  $deploy now", "  $deploy now"),
+    "a dollar amount is not a command": ("$5 budget", f"{NOTE}\n\n$5 budget"),
+    "an empty brief is the sender line alone": ("", NOTE),
 }
 
 
-@pytest.mark.parametrize(("role", "brief", "expected"), BRIEFS.values(), ids=BRIEFS.keys())
-def test_the_brief_follows_t3s_role_and_sender_rules(role: Role, brief: str, expected: str) -> None:
+@pytest.mark.parametrize(("brief", "expected"), BRIEFS.values(), ids=BRIEFS.keys())
+def test_the_brief_follows_t3s_sender_rules(brief: str, expected: str) -> None:
     text = render_brief(
-        role, brief, harness="claude", session="019b", audience_harness="codex", prompts_dir=None
+        brief, harness="claude", session="019b", audience_harness="codex", prompts_dir=None
     )
     assert text == expected
 
@@ -183,9 +171,7 @@ def test_overrides_win_in_order(
 
 
 def finished(task_id: str, result: str | None) -> Task:
-    task = new_task(
-        task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
-    )
+    task = new_task(task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", created=1.0)
     return replace(task, status="completed", result=result, finished_at=task.created)
 
 
@@ -324,9 +310,7 @@ def test_an_empty_result_waited_with_fields_keeps_the_pointer() -> None:
 
 
 def stalled(task_id: str) -> Task:
-    task = new_task(
-        task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", role="review", created=1.0
-    )
+    task = new_task(task_id=TaskId(task_id), thread_id=ThreadId("b7e2"), title="t", created=1.0)
     return replace(task, status="running", stall_at=40.0, last_event_at=1.0)
 
 
