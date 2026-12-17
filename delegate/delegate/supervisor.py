@@ -367,13 +367,7 @@ class Shell:
                         turns=self.finished_turns,
                         python_live_bytes=tracemalloc.get_traced_memory()[0],
                     )
-                previous_id = self.turn_tasks.pop(item.turn_id, state.task.id)
-                if previous_id != state.task.id:
-                    previous = self.store.task(previous_id)
-                    reconciled, _ = usage_event(initial_state(previous), item, self.caps())
-                    if reconciled.task != previous:
-                        self.store.save(reconciled.task)
-                    self.measure_settled(reconciled.task)
+                if self.reconcile_late_turn(item, state.task.id):
                     continue
             if isinstance(item, SendCmd) and item.delivery == "queue":
                 if state.phase == "closed" or self.grouped or self.worker.scratch_roots_at_open:
@@ -825,20 +819,24 @@ class Shell:
             else:
                 self.store.append_event(self.thread.id, item, previous.task.id)
 
+    def reconcile_late_turn(self, item: TurnEnded, current_id: TaskId) -> bool:
+        previous_id = self.turn_tasks.pop(item.turn_id, current_id)
+        if previous_id == current_id:
+            return False
+        previous = self.store.task(previous_id)
+        reconciled, _ = usage_event(initial_state(previous), item, self.caps())
+        if reconciled.task != previous:
+            self.store.save(reconciled.task)
+        self.measure_settled(reconciled.task)
+        return True
+
     async def drain(self, state: ThreadState) -> ThreadState:
         """Answer the inputs still queued once the thread has ended, as step() decides."""
         while not self.inputs.empty():
             item = self.inputs.get_nowait()
             self.measure(item, state.task.id)
-            if isinstance(item, TurnEnded):
-                previous_id = self.turn_tasks.pop(item.turn_id, state.task.id)
-                if previous_id != state.task.id:
-                    previous = self.store.task(previous_id)
-                    reconciled, _ = usage_event(initial_state(previous), item, self.caps())
-                    if reconciled.task != previous:
-                        self.store.save(reconciled.task)
-                    self.measure_settled(reconciled.task)
-                    continue
+            if isinstance(item, TurnEnded) and self.reconcile_late_turn(item, state.task.id):
+                continue
             state, effects = step(state, item, self.caps())
             for effect in effects:
                 if isinstance(effect, AddNote):
