@@ -16,7 +16,6 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 import zlib
@@ -29,7 +28,7 @@ from typing import TYPE_CHECKING, Any, cast
 from typing_extensions import override
 
 from delegate.config import RouteConfig, Target, load_config, resolve_secret
-from delegate.routes.base import Route, RouteBusy, RouteDown, RouteEnv, RouteProcess
+from delegate.routes.base import Route, RouteBusy, RouteDown, RouteEnv, RouteProcess, write_atomic
 from delegate.routes.pricing import route_prices
 from delegate.state_version import unversioned, versioned
 from delegate.usage import Price
@@ -684,17 +683,6 @@ def read_health(port: int) -> Json | None:
     except (OSError, ValueError, urllib.error.URLError):
         return None
     return found if isinstance(found, dict) else None
-
-
-def write_atomic(path: Path, text: str) -> None:
-    fd, name = tempfile.mkstemp(dir=path.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, "w") as file:
-            file.write(text)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 class GeminiTranslatorRoute(Route):

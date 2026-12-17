@@ -672,7 +672,7 @@ class Shell:
 
     def consumed_by_reducer(self, task: Task) -> bool:
         return any(
-            candidate.status not in ("failed", "cancelled", "lost")
+            candidate.status not in ("failed", "cancelled")
             and owner_key(self.store.thread(candidate.thread_id).owner)
             == owner_key(self.thread.owner)
             for candidate in self.store.reducers(task.id)
