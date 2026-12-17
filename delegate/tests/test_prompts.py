@@ -15,7 +15,6 @@ from delegate.prompts.render import (
     ErrorText,
     TemplateError,
     render,
-    render_brief,
     render_delivery,
     render_error,
     render_help,
@@ -71,27 +70,6 @@ def test_every_template_renders_for_every_harness(name: str, audience: str | Non
     assert text.strip()
 
 
-NOTE = '[dg: the agent in claude session "019b" sent this message, not the user.]'
-BRIEFS: dict[str, tuple[str, str]] = {
-    "a brief gets only the sender line": (
-        "Review {this} diff.",
-        f"{NOTE}\n\nReview {{this}} diff.",
-    ),
-    "a leading slash command stays as sent": ("/review the diff", "/review the diff"),
-    "a leading skill mention stays as sent": ("  $deploy now", "  $deploy now"),
-    "a dollar amount is not a command": ("$5 budget", f"{NOTE}\n\n$5 budget"),
-    "an empty brief is the sender line alone": ("", NOTE),
-}
-
-
-@pytest.mark.parametrize(("brief", "expected"), BRIEFS.values(), ids=BRIEFS.keys())
-def test_the_brief_follows_t3s_sender_rules(brief: str, expected: str) -> None:
-    text = render_brief(
-        brief, harness="claude", session="019b", audience_harness="codex", prompts_dir=None
-    )
-    assert text == expected
-
-
 @pytest.mark.parametrize("kind", get_args(ErrorKind))
 def test_a_refusal_accepts_exactly_its_kinds_fields(kind: ErrorKind) -> None:
     fields = {name: name for name in ERROR_FIELDS[kind]}
@@ -120,15 +98,15 @@ def test_every_command_has_a_one_paragraph_description(command: Command) -> None
 
 
 FIELD_MISMATCHES = {
-    "missing field": {"harness": "claude"},
-    "extra field": {"harness": "claude", "session": "s", "user": "u"},
+    "missing field": {},
+    "extra field": {"schema": "{}", "user": "u"},
 }
 
 
 @pytest.mark.parametrize("fields", FIELD_MISMATCHES.values(), ids=FIELD_MISMATCHES.keys())
 def test_render_refuses_fields_that_differ_from_the_declared_ones(fields: dict[str, str]) -> None:
     with pytest.raises(TemplateError):
-        render(PromptKey.SENT_BY, audience_harness=None, prompts_dir=None, **fields)
+        render(PromptKey.OUTPUT_SCHEMA, audience_harness=None, prompts_dir=None, **fields)
 
 
 def write(root: Path, rel: str, text: str) -> None:

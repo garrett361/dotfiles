@@ -337,7 +337,8 @@ def strict_schema(value: object) -> bool:
                 return False
             if value.get("additionalProperties") is not False:
                 return False
-            if set(value.get("required", ())) != set(properties):
+            required = value.get("required", ())
+            if not isinstance(required, (list, tuple)) or set(required) != set(properties):
                 return False
         return all(strict_schema(child) for child in value.values())
     if isinstance(value, (list, tuple)):
@@ -936,6 +937,10 @@ class CodexWorker(WorkerRole):
 
     def __init__(self, command: Sequence[str] = COMMAND) -> None:
         self.command = tuple(command)
+
+    @override
+    def enforces_schema(self, schema: Mapping[str, object]) -> bool:
+        return strict_schema(schema)
 
     @override
     def login_status(

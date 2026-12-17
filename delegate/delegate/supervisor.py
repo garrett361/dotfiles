@@ -453,13 +453,7 @@ class Shell:
             self.backlog.append(OutputChecked(value=value))
             return
         self.store.reject(task_id, text, problem)
-        correction = render(
-            PromptKey.OUTPUT_REJECTED,
-            audience_harness=self.thread.target.harness,
-            prompts_dir=self.deps.config.prompts_dir,
-            detail=problem,
-        )
-        self.backlog.append(OutputChecked(correction=correction))
+        self.backlog.append(OutputChecked(problem=problem))
 
     def session(self) -> Session:
         if self.live is None:
@@ -484,11 +478,7 @@ class Shell:
                     await self.close()
                     await self.open(state.task.id)
                 await self.session().prompt(text, self.store.schema(state.task.id))
-                self.metrics.record_brief(
-                    state.task.id,
-                    len(text),
-                    command="correction" if isinstance(item, OutputChecked) else "brief",
-                )
+                self.metrics.record_brief(state.task.id, len(text))
             case Steer(send=send, turn_id=turn_id):
                 steering = self.session().steering
                 if steering is None:

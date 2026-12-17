@@ -109,7 +109,10 @@ def test_a_result_that_fails_its_schema_shows_the_output_and_the_problem(world: 
     task = world.settled(task_id)
     assert (task.status, task.failure) == ("failed", "output_invalid")
     ran = orchestrator.dg("status", task_id, json_output=False)
-    assert "Last output:\nturns=3\nWhat did not fit:\nExpecting value" in ran.stdout
+    assert (
+        "Last output:\n{\"x\": \"three\"}\nWhat did not fit:\n'three' is not of type 'integer'"
+        in ran.stdout
+    )
     assert f"next: dg send {task_id}" in ran.stdout
 
 

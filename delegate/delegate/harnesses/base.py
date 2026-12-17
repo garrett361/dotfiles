@@ -137,6 +137,10 @@ class WorkerRole(ABC):
     def accepts_option(self, name: str) -> bool:
         return name in self.option_names
 
+    def enforces_schema(self, schema: Mapping[str, object]) -> bool:
+        """Whether this worker enforces output_schema natively for schema."""
+        return False
+
     def passed_env_names(self, target: Target) -> tuple[str, ...]:
         """Variables this worker copies from dg's environment because target options name them."""
         return ()

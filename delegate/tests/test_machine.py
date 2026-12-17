@@ -7,7 +7,6 @@ import pytest
 
 from delegate.machine import (
     BEST_EFFORT,
-    CORRECTION_CAP,
     PENDING_CAP,
     QUEUE_CAP,
     AddNote,
@@ -793,21 +792,15 @@ def test_a_schema_task_checks_its_output_before_settling() -> None:
     )
 
 
-def test_a_rejected_output_prompts_the_correction_until_the_cap() -> None:
-    state = TURN
-    for _ in range(CORRECTION_CAP):
-        state, _ = run(state, ended(), caps=SCHEMA)
-        state, effects = step(state, OutputChecked(correction="fix it"), SCHEMA)
-        assert effects == (Prompt(text="fix it"),)
-        state, _ = run(
-            state, TurnStarted(turn_id="t1"), Message(turn_id="t1", text="draft"), caps=SCHEMA
-        )
-    state, _ = run(state, ended(), OutputChecked(correction="fix it"), caps=SCHEMA)
-    assert (state.phase, state.task.status, state.task.failure) == (
+def test_a_rejected_output_fails_immediately_with_output_invalid() -> None:
+    state, effects = run(TURN, ended(), OutputChecked(problem="bad"), caps=SCHEMA)
+    assert (state.phase, state.task.status, state.task.failure, state.task.result) == (
         "ended",
         "failed",
         "output_invalid",
+        "bad",
     )
+    assert not any(isinstance(effect, Prompt) for effect in effects)
 
 
 def test_a_send_queued_during_the_check_runs_once_the_output_passes() -> None:
@@ -852,7 +845,7 @@ EVENTS_AND_SIGNALS: list[Input] = [
     IdleTick(now=1e9),
     SessionOpened(text="more"),
     OutputChecked(value={}),
-    OutputChecked(correction="fix it"),
+    OutputChecked(problem="fix it"),
     EffectFailed(effect=Prompt(text="x"), kind="crashed"),
     EffectFailed(effect=Push(task=COMPLETED), kind="crashed"),
 ]
@@ -1082,7 +1075,7 @@ def fuzz_input(rng: random.Random, state: ThreadState, serial: int, clock: float
         case 13:
             return Message(turn_id=turn, text=f"m{serial}")
         case 14:
-            return rng.choice([OutputChecked(value={"k": serial}), OutputChecked(correction="fix")])
+            return rng.choice([OutputChecked(value={"k": serial}), OutputChecked(problem="fix")])
         case _:
             return WaitCmd(call=call, task_id=TaskId("older"))
 
