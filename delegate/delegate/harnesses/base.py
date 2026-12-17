@@ -13,7 +13,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TypeGuard
+from typing import Literal, TypeGuard
 
 from delegate.config import Target
 from delegate.model import Owner
@@ -101,7 +101,7 @@ class SessionSpec:
 
 
 class Steering:
-    async def steer_turn(self, turn_id: str, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> Literal["prompt"] | None:
         raise HarnessError("steer_rejected")
 
 

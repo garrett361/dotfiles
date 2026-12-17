@@ -124,6 +124,7 @@ def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
     assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
     assert orchestrator.dg("answer", task_id, "--option", "dev").json["ok"] is True
     world.until(lambda: any(r.request_id == "r2" for r in world.task(task_id).pending))
+    assert orchestrator.dg("answer", task_id, "--request", "r1", "--option", "dev").code == 0
     refused = orchestrator.dg("answer", task_id, "--request", "r2", input="yes")
     assert refused.json["error"]["kind"] == "cannot_approve"
     from_agent = orchestrator.dg("approve", task_id)

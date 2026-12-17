@@ -701,7 +701,7 @@ class AcpSession(Session):
                 if self.pending or (turn.tools and not held):
                     turn.activity_at = time.monotonic()
                 elif time.monotonic() - turn.activity_at >= limit_s:
-                    turn.failure = HarnessFailed(kind="protocol")
+                    turn.failure = HarnessFailed(kind="silence_expired")
                     turn.errored = True
                     self.finish(turn)
 
@@ -765,8 +765,9 @@ class AcpSession(Session):
                     return
                 if self.pending or turn.open or turn.tools:
                     quiet_since = time.monotonic()
-                elif time.monotonic() - quiet_since >= limit_s:
-                    turn.background_pending = False
+                elif time.monotonic() - max(quiet_since, turn.activity_at) >= limit_s:
+                    turn.failure = HarnessFailed(kind="silence_expired")
+                    turn.errored = True
                     self.finish(turn)
 
     def join(self, turn: Turn, text: str) -> bool:
@@ -901,12 +902,14 @@ class PromptSteering(Steering):
         self.session = session
 
     @override
-    async def steer_turn(self, turn_id: str, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> Literal["prompt"] | None:
         session = self.session
         turn = session.turn
         if turn is None or turn.id != turn_id or turn.interrupted or session.pending:
             raise HarnessError("steer_rejected")
+        settled = not turn.open
         session.send_prompt(turn, text)
+        return "prompt" if settled else None
 
 
 class MethodSteering(Steering):
@@ -918,7 +921,7 @@ class MethodSteering(Steering):
         self.accepted = accepted
 
     @override
-    async def steer_turn(self, turn_id: str, text: str) -> None:
+    async def steer_turn(self, turn_id: str, text: str) -> Literal["prompt"] | None:
         from acp.exceptions import RequestError
 
         session = self.session
@@ -930,7 +933,7 @@ class MethodSteering(Steering):
         ):
             raise HarnessError("steer_rejected")
         if session.join(session.turn, text):
-            return
+            return "prompt"
         params = {"sessionId": session.native_id, "prompt": [{"type": "text", "text": text}]}
         try:
             result = await session.request(self.method, params)

@@ -33,6 +33,7 @@ from delegate.control import (
     WatchRequest,
     build_id,
     call,
+    replay_send,
     serve,
     socket_path,
 )
@@ -368,6 +369,13 @@ class Shell:
                     )
                 if self.reconcile_late_turn(item, state.task.id):
                     continue
+            if (
+                isinstance(item, SendCmd)
+                and item.receipt
+                and (prior := replay_send(self.store, self.thread.id, item.receipt))
+            ):
+                self.answer(item.call, response(prior))
+                continue
             if isinstance(item, SendCmd) and item.delivery == "queue":
                 if state.phase == "closed" or self.grouped or self.worker.scratch_roots_at_open:
                     await self.resuming
@@ -483,7 +491,10 @@ class Shell:
                 steering = self.session().steering
                 if steering is None:
                     raise HarnessError("steer_rejected")
-                await steering.steer_turn(turn_id, send.text)
+                outcome = await steering.steer_turn(turn_id, send.text)
+                self.sent(
+                    send, Sent(task_id=send.task_id, delivery="steer", outcome=outcome or "steered")
+                )
             case Interrupt():
                 await self.session().interrupt()
             case Respond(reply=reply):
@@ -508,18 +519,20 @@ class Shell:
                     self.answer(call, response(state.task))
             case AnswerCaller(call=call, answer=answer):
                 if isinstance(answer, Sent) and isinstance(item, SendCmd):
-                    self.store.append_event(
-                        self.thread.id,
-                        Send(text=item.text, delivery=answer.outcome),
-                        answer.task_id,
-                    )
-                self.answer(call, response(answer))
+                    self.sent(item, answer)
+                else:
+                    self.answer(call, response(answer))
             case Notify(calls=calls, task=task):
                 delivered = [self.answer(call, Response(task=task)) for call in calls]
                 if not any(delivered):
                     raise Undelivered(task.id)
             case _:
                 assert_never(effect)
+
+    def sent(self, send: SendCmd, answer: Sent) -> None:
+        event = Send(text=send.text, delivery=answer.outcome, receipt=send.receipt)
+        self.store.append_event(self.thread.id, event, answer.task_id)
+        self.answer(send.call, response(answer))
 
     async def open(self, task_id: TaskId) -> None:
         self.follow(task_id)
@@ -757,13 +770,14 @@ class Shell:
                     delivery=request.delivery,
                     now=self.deps.clock(),
                     schema=request.schema,
+                    receipt=request.receipt,
                 )
             case ReplyRequest():
                 reply = self.reply(request, peer)
                 if reply is None:
                     fields = {"task_id": self.task_id, "request_id": request.request_id}
                     return Response(refusal=Refusal(kind="cannot_approve", fields=fields))
-                item = ReplyCmd(call=call, reply=reply)
+                item = ReplyCmd(call=call, task_id=request.task_id, reply=reply)
             case CloseRequest():
                 item = CloseCmd(call=call)
             case ReownRequest(thread=thread):

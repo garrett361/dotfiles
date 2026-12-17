@@ -65,7 +65,7 @@ def test_worker_input_preserves_whitespace_and_sender_like_text_and_records_prov
 
     second = world.orchestrator()
     adopted_text = f"  {SENDER_LIKE}@say adopted\n"
-    adopted = second.dg("send", queued_id, input=adopted_text)
+    adopted = second.dg("send", queued_id, "--adopt", input=adopted_text)
     assert adopted.code == 0, adopted
     adopted_id = adopted.json["task_id"]
     world.settled(adopted_id)

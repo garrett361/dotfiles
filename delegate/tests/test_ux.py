@@ -101,7 +101,11 @@ def test_send_adopts_only_after_owner_exits(world: World) -> None:
     assert world.all_gone()
     listing = second.dg("ls", "--all", "--verbose").json["tasks"]
     assert next(task for task in listing if task["task_id"] == task_id)["owner_gone"]
-    sent = second.dg("send", task_id, input="continue")
+    before = world.store.thread(world.task(task_id).thread_id)
+    refused = second.dg("send", task_id, input="continue")
+    assert refused.json["error"]["next"] == f"dg send {task_id} --adopt"
+    assert world.store.thread(before.id) == before and world.all_gone()
+    sent = second.dg("send", task_id, "--adopt", input="continue")
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "turns=2"
     assert world.store.thread(world.task(task_id).thread_id).owner.proc.pid == second.proc.pid
@@ -128,7 +132,7 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
     refused = second.dg("send", task_id, "--delivery", "steer", input="also check")
     assert refused.json["error"]["kind"] == "no_running_turn"
     assert store.thread(thread.id).owner.proc.pid == dead.pid
-    sent = second.dg("send", task_id, input="@say also check")
+    sent = second.dg("send", task_id, "--adopt", input="@say also check")
     assert sent.code == 0, sent
     assert (sent.json["outcome"], sent.json["task_id"] != task_id) == ("queued", True)
 
@@ -239,3 +243,31 @@ def test_concurrent_adoptions_share_the_new_owner(
 
     adopted = asyncio.run(scenario())
     assert all(result.owner == owner for result in adopted)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("delivery", ["queue", "steer"])
+def test_send_replays_once(world: World, delivery: str) -> None:
+    import json
+
+    owner = world.orchestrator()
+    task_id = owner.delegate("@gate")
+    world.started(task_id)
+    args = ("send", task_id, "--delivery", delivery, "--request-id", "retry")
+    calls = {owner.background(*args, input="again") for _ in range(2)}
+    world.until(lambda: sum(row.get("background") in calls for row in owner.inbox()) == 2)
+    first, second = [
+        json.loads(row["stdout"]) for row in owner.inbox() if row.get("background") in calls
+    ]
+    assert first["task_id"] == second["task_id"]
+    assert first["outcome"] == second["outcome"] == ("queued" if delivery == "queue" else "steered")
+    world.gate(task_id)
+    finished = world.settled(first["task_id"])
+    if delivery == "steer":
+        assert finished.result == "turns=1 steered=again"
+    assert owner.dg("close", task_id).code == 0
+    retry = owner.dg(*args, input="again").json
+    assert (retry["task_id"], retry["outcome"]) == (first["task_id"], first["outcome"])
+    assert owner.dg(*args, input="changed").json["error"]["kind"] == "request_conflict"
+    events = world.store.thread_events(world.task(task_id).thread_id)
+    assert [event["text"] for event in events if event["type"] == "Send"] == ["again"]

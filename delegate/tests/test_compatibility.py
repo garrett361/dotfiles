@@ -29,7 +29,7 @@ def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -
     requests = [
         SendRequest(task_id="a41c", text="hello", delivery="queue"),
         SendRequest(task_id="a41c", text="hello", delivery="queue", schema={"type": "object"}),
-        ReplyRequest(request_id=RequestId("r1")),
+        ReplyRequest(task_id=TaskId("a41c"), request_id=RequestId("r1")),
         CancelRequest(task_id="a41c"),
         WaitRequest(task_id=TaskId("1234")),
         CloseRequest(),

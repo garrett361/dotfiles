@@ -256,6 +256,8 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     wait.add_argument("--tree", action="store_true")
     send = add("send")
     send.add_argument("task_id")
+    send.add_argument("--adopt", action="store_true")
+    send.add_argument("--request-id")
     send.add_argument("--brief-file", type=Path, action="append")
     send.add_argument("--output-schema", type=Path)
     send.add_argument("--delivery", choices=get_args(SendDelivery), default="queue")
@@ -1380,6 +1382,8 @@ def send_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             args.task_id,
             text,
             args.delivery,
+            adopt=args.adopt,
+            request_id=args.request_id,
             owner=owner,
             services=services_for(ctx),
             output_schema=schema,

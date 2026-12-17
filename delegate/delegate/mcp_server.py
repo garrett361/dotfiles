@@ -493,6 +493,8 @@ class Tools:
         task_id: str,
         message: Text,
         delivery: SendDelivery = "queue",
+        adopt: bool = False,
+        request_id: ClientRequestId | None = None,
         output_schema: Mapping[str, object] | None = None,
     ) -> SendResult:
         self.ok(validate_send(delivery, output_schema))
@@ -503,6 +505,8 @@ class Tools:
                 task_id,
                 message,
                 delivery,
+                adopt=adopt,
+                request_id=RequestId(request_id) if request_id is not None else None,
                 owner=owner,
                 services=services,
                 output_schema=self.checked_schema(output_schema),

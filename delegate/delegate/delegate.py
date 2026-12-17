@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import difflib
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -46,6 +47,7 @@ from delegate.control import (
     WaitRequest,
     build_id,
     call,
+    replay_send,
     socket_path,
 )
 from delegate.harnesses.base import (
@@ -56,7 +58,7 @@ from delegate.harnesses.base import (
     WorkerCapabilities,
     WorkerRole,
 )
-from delegate.machine import Sent, lost, new_task, unseen
+from delegate.machine import Sent, lost, new_task, replay_answer, unseen
 from delegate.model import TERMINAL, Owner, Task, Thread, WatchItem
 from delegate.modes import (
     permission_bound,
@@ -89,6 +91,7 @@ from delegate.store import (
     write_atomic,
 )
 from delegate.types import (
+    Answer,
     Approval,
     BadArguments,
     BoundBy,
@@ -1043,7 +1046,7 @@ def watch_item(record: Mapping) -> WatchItem | None:
         delivery = record.get("delivery")
         return WatchItem(
             at=at,
-            kind="steer" if delivery in ("steered", "restarted") else "followup",
+            kind="steer" if delivery in ("steered", "prompt", "restarted") else "followup",
             text=str(record.get("text") or ""),
         )
     if kind == "Question":
@@ -1368,6 +1371,8 @@ async def send(
     owner: Owner | None,
     services: Services,
     output_schema: Mapping[str, object] | None = None,
+    adopt: bool = False,
+    request_id: RequestId | None = None,
 ) -> Sent | Task | Refusal:
     """Message a task's thread; resume if it can."""
     if refusal := validate_send(delivery, output_schema):
@@ -1377,17 +1382,29 @@ async def send(
     if isinstance(task, Refusal):
         return task
     thread = store.thread(task.thread_id)
+    receipt = None
+    if request_id is not None:
+        if not REQUEST.fullmatch(request_id):
+            return Refusal(kind="bad_arguments", fields={"detail": request_id})
+        payload = json.dumps((task.id, delivery, text, output_schema), sort_keys=True)
+        receipt = (request_id, hashlib.sha256(payload.encode()).hexdigest())
+        if prior := replay_send(store, thread.id, receipt):
+            return prior
     if store.latest(thread.id).thread_phase == "ended":
         return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
     adopting = owner is not None and owner_key(owner) != owner_key(thread.owner)
     if delivery == "steer" and (task.status in TERMINAL or adopting):
         return Refusal(kind="no_running_turn", fields={"task_id": task.id})
+    if adopting and not adopt:
+        if not provably_dead(thread.owner.proc):
+            return Refusal(kind="owner_alive", fields={"thread_id": thread.id})
+        return Refusal(kind="adopt_required", fields={"task_id": task.id})
     upgrade = upgrade_spawn(services, thread) if delivery == "queue" else None
     if adopting and owner is not None:
         if upgrade is None:
             return Refusal(kind="thread_ended", fields={"thread_id": thread.id})
         return await asyncio.to_thread(
-            adopt_and_send, task, thread, text, owner, services, output_schema
+            adopt_and_send, task, thread, text, owner, services, output_schema, request_id
         )
     task = settle_lost(store, task)
     text = append_schema(
@@ -1400,7 +1417,9 @@ async def send(
     reply = await ask(
         store,
         task,
-        SendRequest(task_id=task.id, text=text, delivery=delivery, schema=output_schema),
+        SendRequest(
+            task_id=task.id, text=text, delivery=delivery, schema=output_schema, receipt=receipt
+        ),
         resume=upgrade,
         upgrade=lambda: upgrade,
     )
@@ -1414,6 +1433,7 @@ def adopt_and_send(
     owner: Owner,
     services: Services,
     output_schema: Mapping[str, object] | None = None,
+    request_id: RequestId | None = None,
 ) -> Sent | Task | Refusal:
     store = services.store
     root = root_owner(store, owner)
@@ -1423,7 +1443,13 @@ def adopt_and_send(
             return adopted
         return asyncio.run(
             send(
-                task.id, text, "queue", owner=owner, services=services, output_schema=output_schema
+                task.id,
+                text,
+                "queue",
+                owner=owner,
+                services=services,
+                output_schema=output_schema,
+                request_id=request_id,
             )
         )
 
@@ -1510,6 +1536,10 @@ async def answer(
     task = find_task(store, task_id)
     if isinstance(task, Refusal):
         return task
+    if request_id is not None:
+        reply = Answer(request_id=RequestId(request_id), text=text, choice=choice)
+        if prior := replay_answer(task, reply):
+            return prior
     request = pick_request(task, request_id)
     if isinstance(request, Refusal):
         return request
@@ -1529,7 +1559,7 @@ async def answer(
             "choices": ", ".join(request.choices),
         }
         return Refusal(kind="invalid_choice", fields=fields)
-    message = ReplyRequest(request_id=request.request_id, text=text, choice=choice)
+    message = ReplyRequest(task_id=task.id, request_id=request.request_id, text=text, choice=choice)
     upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
     return outcome(store, task, await ask(store, task, message, upgrade=upgrade))
 
@@ -1553,7 +1583,7 @@ async def decide(
         return Refusal(
             kind="request_unknown", fields={"task_id": task.id, "request_id": request.request_id}
         )
-    message = ReplyRequest(request_id=request.request_id, verdict=verdict)
+    message = ReplyRequest(task_id=task.id, request_id=request.request_id, verdict=verdict)
     upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
     return outcome(store, task, await ask(store, task, message, upgrade=upgrade))
 
@@ -1606,6 +1636,8 @@ async def close_thread(
 ) -> Task | Refusal:
     task = status(store, task_id)
     if isinstance(task, Refusal):
+        return task
+    if store.latest(task.thread_id).thread_phase == "ended":
         return task
     upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
     reply = await ask(store, task, CloseRequest(), upgrade=upgrade)

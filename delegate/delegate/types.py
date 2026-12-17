@@ -43,8 +43,8 @@ CallId = NewType("CallId", str)
 
 SendMode = Literal["auto", "queue", "steer", "restart"]
 SendDelivery = Literal["queue", "steer"]
-SendOutcome = Literal["started", "queued", "steered"]
-RecordedSendOutcome = Literal["started", "queued", "steered", "restarted"]
+SendOutcome = Literal["started", "queued", "steered", "prompt"]
+RecordedSendOutcome = SendOutcome | Literal["restarted"]
 NoticeKind = Literal["approval", "stall"]
 
 
@@ -52,6 +52,7 @@ NoticeKind = Literal["approval", "stall"]
 class Send:
     text: str
     delivery: RecordedSendOutcome
+    receipt: tuple[str, str] | None = None
 
 
 FailureKind = Literal[
@@ -59,6 +60,7 @@ FailureKind = Literal[
     "auth",
     "protocol",
     "protocol_drift",
+    "silence_expired",
     "crashed",
     "usage_limit",
     "steer_rejected",
@@ -72,6 +74,8 @@ ErrorKind = Literal[
     "skill_unavailable",
     "owner_not_found",
     "owner_alive",
+    "adopt_required",
+    "request_conflict",
     "tree_owner_required",
     "depth_limit",
     "budget_exceeded",
@@ -128,6 +132,8 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "model_ambiguous": MODEL_FIELDS,
     "skill_unavailable": frozenset({"skill", "harness"}),
     "owner_not_found": frozenset(),
+    "adopt_required": frozenset({"task_id"}),
+    "request_conflict": frozenset({"request_id"}),
     "owner_alive": frozenset({"thread_id"}),
     "tree_owner_required": frozenset(),
     "depth_limit": frozenset({"depth", "max_depth"}),
@@ -325,6 +331,13 @@ class Answer:
     request_id: RequestId
     text: str | None = None
     choice: str | None = None
+
+    def digest(self) -> str:
+        import hashlib
+        import json
+
+        payload = json.dumps((self.text, self.choice.casefold() if self.choice else self.choice))
+        return hashlib.sha256(payload.encode()).hexdigest()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

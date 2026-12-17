@@ -154,7 +154,7 @@ def refused(kind: ErrorKind, **fields: str) -> AnswerCaller:
 
 
 def reply(answer: Answer | Decision) -> ReplyCmd:
-    return ReplyCmd(call=CALL, reply=answer)
+    return ReplyCmd(call=CALL, task_id=TASK_ID, reply=answer)
 
 
 def wait(task_id: TaskId = TASK_ID) -> WaitCmd:
@@ -227,7 +227,7 @@ def test_steer_requires_a_live_turn(state: ThreadState) -> None:
 
 def test_steer_binds_the_named_task_and_turn() -> None:
     command = send("steer")
-    assert step(TURN, command, CAPS) == (TURN, (Steer(send=command, turn_id="t1"), sent("steered")))
+    assert step(TURN, command, CAPS) == (TURN, (Steer(send=command, turn_id="t1"),))
     assert step(TURN, replace(command, schema={}), CAPS) == (
         TURN,
         (refused("steer_rejected", task_id=TASK_ID),),
@@ -455,13 +455,18 @@ ALLOW_P1 = Decision(request_id=RequestId("p1"), verdict="allow_once")
 def test_resolving_the_last_request_resumes_the_turn(
     state: ThreadState, answer: Answer | Decision
 ) -> None:
-    effects = (Record(task=RUNNING), AnswerCaller(call=CALL, answer=RUNNING), Respond(reply=answer))
-    assert step(state, reply(answer), CAPS) == (replace(state, task=RUNNING), effects)
+    task = (
+        replace(RUNNING, answered=(("q1", answer.digest()),))
+        if isinstance(answer, Answer)
+        else RUNNING
+    )
+    effects = (Record(task=task), AnswerCaller(call=CALL, answer=task), Respond(reply=answer))
+    assert step(state, reply(answer), CAPS) == (replace(state, task=task), effects)
 
 
 def test_answering_one_of_several_requests_keeps_the_task_waiting() -> None:
     state = replace(WAITING, task=replace(ASKED, pending=(Q1, Q2)))
-    task = replace(ASKED, pending=(Q2,))
+    task = replace(ASKED, pending=(Q2,), answered=(("q1", ANSWER_Q1.digest()),))
     effects = (Record(task=task), AnswerCaller(call=CALL, answer=task), Respond(reply=ANSWER_Q1))
     assert step(state, reply(ANSWER_Q1), CAPS) == (replace(state, task=task), effects)
 
@@ -605,6 +610,10 @@ def test_cancel_queued_removes_only_its_waiters() -> None:
 
 def test_close_cancels_the_active_task_and_queue() -> None:
     after, effects = step(holding(TURN), CloseCmd(call=CALL), CAPS)
+    assert step(after, CloseCmd(call=CALL), CAPS) == (
+        after,
+        (AnswerCaller(call=CALL, answer=after.task),),
+    )
     assert after.phase == "ended" and not after.queue
     assert {
         e.task.id
@@ -1059,7 +1068,7 @@ def fuzz_input(rng: random.Random, state: ThreadState, serial: int, clock: float
                     Decision(request_id=request_id, verdict="deny"),
                 ]
             )
-            return ReplyCmd(call=call, reply=answer)
+            return ReplyCmd(call=call, task_id=state.task.id, reply=answer)
         case 7:
             return CancelCmd(call=call, task_id=state.task.id)
         case 8:
@@ -1126,6 +1135,7 @@ def fuzz_violations(seed: int) -> list[str]:
                     case Prompt(text=text):
                         delivered.add(text)
                     case Steer(send=steered) if not fails:
+                        answered[steered.call] = answered.get(steered.call, 0) + 1
                         delivered.add(steered.text)
                     case _:
                         pass

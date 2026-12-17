@@ -88,6 +88,7 @@ class SendCmd:
     delivery: SendDelivery
     text: str
     now: float
+    receipt: tuple[str, str] | None = None
     new_task_id: TaskId | None = None
     schema: Mapping[str, object] | None = None
 
@@ -115,6 +116,7 @@ class Sent:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ReplyCmd:
+    task_id: TaskId
     call: CallId
     reply: Reply
 
@@ -477,6 +479,8 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
                 fields = {"task_id": state.task.id}
                 return state, answer(call, Refusal(kind="note_no_task", fields=fields))
             return state, (AddNote(call=call, text=text, expires_at=expires_at),)
+        case "ended", CloseCmd(call=call) if state.task.thread_phase == "ended":
+            return state, answer(call, state.task)
         case "ended", SendCmd() | ReplyCmd() | CancelCmd() | CloseCmd() | ReownCmd() as command:
             refusal = Refusal(kind="thread_ended", fields={"thread_id": state.task.thread_id})
             return state, answer(command.call, refusal)
@@ -970,17 +974,34 @@ def steer(state: ThreadState, send: SendCmd, caps: Caps) -> Step:
         return state, answer(
             send.call, Refusal(kind="steer_unsupported", fields={"task_id": send.task_id})
         )
-    sent = Sent(delivery="steer", outcome="steered", task_id=state.task.id)
-    return state, (Steer(send=send, turn_id=state.turn_id), *answer(send.call, sent))
+    return state, (Steer(send=send, turn_id=state.turn_id),)
+
+
+def replay_answer(task: Task, reply: Answer) -> Task | Refusal | None:
+    digest = dict(task.answered).get(reply.request_id)
+    if digest is None:
+        return None
+    if reply.digest() != digest:
+        return Refusal(kind="request_conflict", fields={"request_id": reply.request_id})
+    return task
 
 
 def reply(state: ThreadState, command: ReplyCmd) -> Step:
     task = state.task
     request_id = command.reply.request_id
+    if command.task_id != task.id:
+        fields = {"task_id": command.task_id, "request_id": request_id}
+        return state, answer(command.call, Refusal(kind="request_unknown", fields=fields))
+    if isinstance(command.reply, Answer) and (prior := replay_answer(task, command.reply)):
+        return state, answer(command.call, prior)
     request = next((known for known in task.pending if known.request_id == request_id), None)
     fields = {"task_id": task.id, "request_id": request_id}
     match request, command.reply:
         case (Question(), Answer()) | (Approval(), Decision()):
+            if isinstance(command.reply, Answer):
+                task = replace(
+                    task, answered=(*task.answered, (request_id, command.reply.digest()))
+                )
             pending = tuple(known for known in task.pending if known != request)
             task = replace(task, status="waiting" if pending else "running", pending=pending)
             effects = (Record(task=task), *answer(command.call, task))

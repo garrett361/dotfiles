@@ -38,7 +38,11 @@ def test_answer_resets_silence() -> None:
     waiting, _ = step(WAITING, TurnStarted(turn_id="t1"), replace(CAPS, now=1))
     resumed, _ = step(
         waiting,
-        ReplyCmd(call=CallId("reply"), reply=Answer(request_id=Q1.request_id, text="yes")),
+        ReplyCmd(
+            call=CallId("reply"),
+            task_id=waiting.task.id,
+            reply=Answer(request_id=Q1.request_id, text="yes"),
+        ),
         replace(CAPS, now=1000),
     )
     assert resumed.task.last_event_at == 1000

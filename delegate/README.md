@@ -1,6 +1,6 @@
 # dg
 
-Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Launch returns task IDs immediately. Queue follow-ups, steer a live turn, cancel one task or close its whole thread.
+Delegate tasks from one terminal coding agent to worker agents on any mix of harnesses and models. Launch returns task IDs immediately. Queue follow-ups, steer a live turn, cancel one task or close its whole thread. Sends and named answers support retries.
 
 `dg` models delegation as a tree of worker threads owned by a live orchestrator process (Claude Code, Codex, agy, or prime-agent). Each worker runs inside its own harness session with a self-contained brief and none of the orchestrator's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model and model-facing wording (MIT-licensed) without T3's GUI or always-on server. For example, a fan-out review with a reducer:
 
@@ -161,7 +161,7 @@ dg wait --group pr-review --fields verdict,risk_count
 
 **The state folder.** State lives in `${DG_STATE_DIR:-~/.local/state/delegate}` with owner-only permissions, one folder per thread and per task. Task, turn and dg output metrics go to `metrics/` there, are never pruned automatically (see `dg gc --help`), and hold no prompts or results, though identifiers can reveal your configuration. `metrics_dir` or `DG_METRICS_DIR` moves them, and `dg stats --help` covers summaries and export. For large results, replies include a preview and the path to a private task file.
 
-**Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all --verbose`, and another orchestrator can adopt one with `dg send <task_id>` where the harness can resume. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
+**Teardown when the orchestrator exits.** Every process a worker spawns is recorded before its first prompt. When the orchestrator exits, the supervisor cancels active work and stops every recorded process group (`SIGTERM`, then `SIGKILL` after 2 s). Orphaned threads remain in `dg ls --all --verbose`. To adopt a resumable orphan, see `dg send --help --verbose`. A supervisor killed outright cannot clean up; a later `dg` command stops its recorded groups.
 
 **Clean worker environments.** Workers receive an allowlisted environment, not the orchestrator's whole shell, and credentials never appear on a command line. A worker allowed to delegate further also gets the variables `config.toml` references.
 
@@ -180,7 +180,7 @@ For prime-agent, dg stops the session a worker opened when the worker ends and l
 
 The four permission levels are `approval-required`, `auto-accept-edits`, `auto`, and `full-access`. A worker inherits its orchestrator's permissions (or `limits.unknown_parent_permissions` when unknown), capped by `limits.max_permissions`; a target's `permissions` pin replaces the parent bound while still respecting `limits.max_permissions`. `dg capabilities` shows the effective permissions.
 
-Codex and ACP workers keep a task running while their background commands finish, then report in a continuation turn.
+Codex and ACP workers keep a task running while their background commands finish, then report in a continuation turn. An ACP silence timeout fails the task with `silence_expired`.
 
 On Linux, Codex's sandbox requires `bwrap` (bubblewrap); on Ubuntu 24.04, install `apparmor-profiles`, copy `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`, and load it with `apparmor_parser -r` so unprivileged user namespaces are allowed. Inside containers where user namespaces are restricted, the sandbox cannot run, so pin the target to `permissions = "full-access"` in `config.local.toml` on that host (with `limits.max_permissions = "full-access"`).
 
