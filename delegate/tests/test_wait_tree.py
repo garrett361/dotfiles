@@ -673,9 +673,9 @@ def test_cli_and_mcp_report_the_same_nested_notice(world: World, question: bool)
                 client,
                 "wait",
                 {META_SESSION: "parity"},
-                taskIds=[direct],
+                task_ids=[direct],
                 tree=True,
-                timeoutMs=10000,
+                timeout="10s",
             )
 
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
@@ -683,12 +683,12 @@ def test_cli_and_mcp_report_the_same_nested_notice(world: World, question: bool)
     assert ran.code == EXIT_WAITING
     [notice] = ran.json["notices"]
     [result] = served["notices"]
-    assert (result["taskId"], result["kind"], result["requestId"]) == (
+    assert (result["task_id"], result["kind"], result["request_id"]) == (
         notice["task_id"],
         notice["kind"],
         notice["request_id"],
     )
-    assert (result["parentThreadId"], result["target"], result["action"]) == (
+    assert (result["parent_thread"], result["target"], result["action"]) == (
         notice["parent_thread"],
         notice["target"],
         notice["action"],
@@ -708,23 +708,23 @@ def test_two_sessions_of_one_server_each_get_a_nested_notice_once(world: World) 
             two = {META_SESSION: "s-two"}
             started = await call(
                 client,
-                "delegate_task",
+                "delegate",
                 one,
-                task=f"@shell {delegate_line('@approve deploy')}\n@gate",
-                target="fake",
-                maxDepth=2,
+                brief=f"@shell {delegate_line('@approve deploy')}\n@gate",
+                targets=["fake"],
+                max_depth=2,
             )
-            direct = started["taskId"]
-            first = await call(client, "wait", one, taskIds=[direct], tree=True, timeoutMs=20000)
-            second = await call(client, "wait", two, taskIds=[direct], tree=True, timeoutMs=20000)
-            third = await call(client, "wait", one, taskIds=[direct], tree=True, timeoutMs=500)
+            direct = started["task_id"]
+            first = await call(client, "wait", one, task_ids=[direct], tree=True, timeout="20s")
+            second = await call(client, "wait", two, task_ids=[direct], tree=True, timeout="20s")
+            third = await call(client, "wait", one, task_ids=[direct], tree=True, timeout="0.5s")
             return first, second, third
 
     first, second, third = asyncio.run(scenario())
     assert len(first["notices"]) == 1
     assert len(second["notices"]) == 1
-    assert first["notices"][0]["taskId"] == second["notices"][0]["taskId"]
-    assert (third["notices"], third["timedOut"]) == ([], True)
+    assert first["notices"][0]["task_id"] == second["notices"][0]["task_id"]
+    assert (third["notices"], third["timed_out"]) == ([], True)
 
 
 @pytest.mark.slow

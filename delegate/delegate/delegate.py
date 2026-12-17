@@ -15,10 +15,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from functools import cache, partial
 from pathlib import Path
 from typing import Literal, cast
+
+from typing_extensions import TypedDict
 
 from delegate.config import (
     NATIVE_ROUTE,
@@ -88,6 +91,7 @@ from delegate.store import (
 )
 from delegate.types import (
     Approval,
+    BadArguments,
     BoundBy,
     Effort,
     InteractionMode,
@@ -102,6 +106,7 @@ from delegate.types import (
     SteeringAvailability,
     TaskId,
     ThreadId,
+    task_duration,
 )
 from delegate.usage import UsageTotals, load_prices, over_budget
 
@@ -422,13 +427,15 @@ def validate_send(delivery: SendDelivery, schema: Mapping[str, object] | None) -
     return None
 
 
-def wait_seconds(timeout_ms: float | None = None) -> float | Refusal:
-    if timeout_ms is None:
-        return 30.0
-    if not 1 <= timeout_ms <= 45000:
+def wait_seconds(timeout: str = "30s") -> float | Refusal:
+    try:
+        seconds = task_duration(timeout)
+    except BadArguments:
+        seconds = 0
+    if not 0 < seconds <= 45:
         detail = render(PromptKey.WAIT_RANGE, audience_harness=None, prompts_dir=None)
         return Refusal(kind="bad_arguments", fields={"detail": detail})
-    return timeout_ms / 1000
+    return seconds
 
 
 def target_policy(
@@ -777,6 +784,29 @@ async def launch(task: Task, services: Services) -> Task:
         store.save(settled)
         return settled
     return store.task(task.id)
+
+
+class Launch(TypedDict):
+    target: str
+    task_id: TaskId
+    depth: int
+    max_depth: int
+
+
+async def fanout(
+    request: DelegateRequest, targets: Sequence[str], *, owner: Owner, services: Services
+) -> tuple[Launch, ...] | Refusal:
+    requests = tuple(replace(request, target=target) for target in targets)
+    tasks = await delegate_many(requests, owner=owner, services=services)
+    if isinstance(tasks, Refusal):
+        return tasks
+    rows = []
+    for target, task in zip(targets, tasks, strict=True):
+        thread = services.store.thread(task.thread_id)
+        rows.append(
+            Launch(target=target, task_id=task.id, depth=thread.depth, max_depth=thread.max_depth)
+        )
+    return tuple(rows)
 
 
 async def delegate_many(
@@ -1517,6 +1547,21 @@ async def decide(
     message = ReplyRequest(request_id=request.request_id, verdict=verdict)
     upgrade = partial(upgrade_spawn, services, store.thread(task.thread_id))
     return outcome(store, task, await ask(store, task, message, upgrade=upgrade))
+
+
+async def act_on_tasks(
+    services: Services, task_ids: Sequence[str], *, close: bool
+) -> list[Task] | Refusal:
+    operation = close_thread if close else cancel
+    replies = await asyncio.gather(
+        *(operation(services.store, task_id, services=services) for task_id in task_ids)
+    )
+    tasks = []
+    for reply in replies:
+        if isinstance(reply, Refusal):
+            return reply
+        tasks.append(reply if isinstance(reply, Task) else services.store.task(reply.task_id))
+    return tasks
 
 
 async def cancel(
@@ -2452,15 +2497,31 @@ def usage_snapshot(
     owner: Owner | None,
     members: tuple[TaskId, ...] | None,
     *,
-    output_owner: Owner | None,
+    session: bool,
     verbose: bool,
-) -> tuple[Bucket, tuple[Bucket, ...], int, OutputSummary]:
+) -> tuple[Bucket, tuple[Bucket, ...], int, OutputSummary, tuple[str, ...]] | Refusal:
+    readable, unreadable = readable_tasks(services.store)
+    scope = owner
+    if session:
+        if owner is None:
+            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
+        root = root_owner(services.store, owner)
+        if not root.session:
+            return Refusal(kind="bad_arguments", fields={"detail": "--session"})
+        scope = root
+        members = tuple(
+            task.id
+            for task, thread in readable
+            if (found := root_owner(services.store, thread.owner)).harness == root.harness
+            and found.session == root.session
+        )
+        owner = None
     total, buckets = usage(services.store, owner, members)
     dg_output = output_summary(
-        services.config, services.store, services.environ, owner=output_owner, verbose=verbose
+        services.config, services.store, services.environ, owner=scope, verbose=verbose
     )
     shown = buckets if verbose else buckets[:OUTPUT_COMMANDS_LIMIT]
-    return total, shown, len(buckets) - len(shown), dg_output
+    return total, shown, len(buckets) - len(shown), dg_output, unreadable
 
 
 LS_HISTORY_LIMIT = 10
@@ -2509,6 +2570,97 @@ def spill_payload(
         suffix=".json" if data is not None else ".txt",
         tag=",".join(fields) if fields else None,
     )
+
+
+LS_FIELDS = {
+    "task_id",
+    "thread_id",
+    "parent_thread",
+    "owner_gone",
+    "depth",
+    "title",
+    "target",
+    "harness",
+    "model",
+    "permissions",
+    "plan",
+    "pinned_permissions",
+    "status",
+    "waiting_inputs",
+    "unsuccessful_inputs",
+    "silent",
+    "activity",
+    "note",
+    "age_s",
+    "started_at",
+    "usage",
+    "host",
+    "asks",
+}
+
+
+def started_at(created: float) -> str:
+    return datetime.fromtimestamp(created).astimezone().isoformat(timespec="seconds")
+
+
+def request_text(request: Question | Approval) -> str:
+    return request.text if isinstance(request, Question) else request.action
+
+
+def waiting_inputs(store: Store, task: Task) -> tuple[TaskId, ...]:
+    return tuple(
+        task_id
+        for task_id in task.after
+        if task.status == "starting" and store.task(task_id).status not in TERMINAL
+    )
+
+
+def silence(config: Config, task: Task) -> str:
+    if task.status != "running" or task.stall_at is None or task.last_event_at is None:
+        return ""
+    from delegate.prompts.render import duration_text
+
+    return render(
+        PromptKey.SILENT,
+        audience_harness=None,
+        prompts_dir=config.prompts_dir,
+        duration=duration_text(time.time() - task.last_event_at),
+    )
+
+
+def listing_row(
+    store: Store, config: Config, task: Task, thread: Thread, owner_dead: bool, now: float
+) -> dict[str, object]:
+    active = task.status not in TERMINAL
+    latest = activity(store.task_events(task, tail_bytes=65536), task) if active else None
+    note = store.latest_note(task) if active else None
+    return {
+        "task_id": task.id,
+        "thread_id": task.thread_id,
+        "parent_thread": thread.owner.parent_thread,
+        "owner_gone": owner_dead,
+        "depth": thread.depth,
+        "title": task.title,
+        "target": thread.target.name,
+        "harness": thread.target.harness,
+        "model": thread.target.model,
+        "permissions": thread.runtime_mode,
+        "plan": thread.interaction_mode == "plan",
+        "pinned_permissions": thread.target.permissions,
+        "status": task.status,
+        "waiting_inputs": list(waiting_inputs(store, task)),
+        "unsuccessful_inputs": list(task.unsuccessful_inputs),
+        "silent": silence(config, task),
+        "activity": asdict(latest) if latest is not None else None,
+        "note": note,
+        "age_s": round(now - task.created),
+        "started_at": started_at(task.created),
+        "usage": asdict(task.usage),
+        "host": task.supervisor.host
+        if task.supervisor and task.supervisor.host != hostname()
+        else "",
+        "asks": "; ".join(request_text(request) for request in task.pending),
+    }
 
 
 def group_fields(store: Store, entries: Sequence[tuple[Task, Thread]]) -> set[str]:

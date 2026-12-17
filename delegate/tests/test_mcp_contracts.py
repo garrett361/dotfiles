@@ -59,17 +59,17 @@ def test_launch_records_permissions_plan_and_deadline(
     owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
     monkeypatch.setattr(Tools, "caller", lambda self, ctx: owner)
     result = asyncio.run(
-        Tools(services, owner).delegate_task(
+        Tools(services, owner).delegate(
             Mock(),
-            task="work",
+            brief="work",
             harness="fake",
             model="scripted",
             permissions="approval-required",
             plan=True,
-            deadlineMs=1500,
+            deadline="1.5s",
         )
     )
-    task = services.store.task(result["taskId"])
+    task = services.store.task(result["task_id"])
     thread = services.store.thread(task.thread_id)
     assert (thread.runtime_mode, thread.interaction_mode, task.timeout_s) == (
         "approval-required",

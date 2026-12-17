@@ -179,9 +179,9 @@ def render_tool_error(
         if kind == "running_limit" and wake
         else "wait"
         if kind == "running_limit"
-        else "thread_send"
+        else "send"
         if kind in ("steer_unsupported", "steer_rejected")
-        else "delegate_task"
+        else "delegate"
         if kind in ("thread_ended", "unresumable")
         else "capabilities",
     }

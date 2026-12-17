@@ -90,7 +90,7 @@ def test_running_usage_visible_in_cli_and_mcp(world: World) -> None:
 
     async def check() -> None:
         async with connected(world) as client:
-            result = await call(client, "task_status", taskId=task_id)
+            result = await call(client, "status", task_id=task_id)
             assert result["usage"]["input_tokens"] == 20
             assert result["usage"]["output_tokens"] == 2
 

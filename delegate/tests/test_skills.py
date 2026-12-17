@@ -79,18 +79,3 @@ def test_every_documented_command_parses(path: Path) -> None:
 def test_the_skill_documents_the_commands_an_orchestrator_needs() -> None:
     used = {argv[0] for argv in invocations(GUIDE)}
     assert {"capabilities", "models", "delegate", "send", "answer", "status"} <= used
-
-
-def test_the_guide_covers_count_and_effort_mapping() -> None:
-    text = GUIDE.read_text()
-    commands = invocations(GUIDE)
-    assert any(argv[0] == "delegate" and "--effort" in argv for argv in commands)
-    assert "closest" in text and "accepted" in text
-
-
-def test_the_guide_defers_commit_attribution_to_the_repository() -> None:
-    text = GUIDE.read_text()
-    assert "follow the repository's attribution rules" in text
-    assert "DG_TARGET and DG_HARNESS" in text
-    assert "Co-Authored-By" not in text
-    assert "DG_MODEL and DG_HARNESS for model attribution" not in text

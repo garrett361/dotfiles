@@ -603,9 +603,9 @@ def test_mcp_status_and_wait_carry_notes(world: World) -> None:
 
     async def scenario() -> tuple[dict, dict, dict]:
         async with connected(world) as client:
-            failed_status = await call(client, "task_status", taskId=failed)
-            done_status = await call(client, "task_status", taskId=done)
-            waited = await call(client, "wait", taskIds=[done])
+            failed_status = await call(client, "status", task_id=failed)
+            done_status = await call(client, "status", task_id=done)
+            waited = await call(client, "wait", task_ids=[done])
             return failed_status, done_status, waited
 
     failed_status, done_status, waited = asyncio.run(scenario())
@@ -635,13 +635,13 @@ def test_mcp_wait_never_carries_a_note_for_a_cancelled_stall(world: World) -> No
 
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
-            alive = await mcp_call(client, "wait", taskIds=[running])
-            gone = await mcp_call(client, "wait", taskIds=[cancelled])
+            alive = await mcp_call(client, "wait", task_ids=[running])
+            gone = await mcp_call(client, "wait", task_ids=[cancelled])
             return alive, gone
 
     alive, gone = asyncio.run(scenario())
     assert alive["tasks"][0]["note"] == "still working"
-    assert alive["tasks"][0]["silentSince"] is not None
+    assert alive["tasks"][0]["silent_since"] is not None
     assert "note" not in gone["tasks"][0]
     orchestrator.dg("cancel", running)
     world.settled(running)

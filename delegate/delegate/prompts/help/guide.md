@@ -1,24 +1,11 @@
-Delegation workflow.
+Delegation guide.
 
-1. Run `dg capabilities --verbose --json`. It lists the targets with their notes, names your harness and its NOTES.md, and prints the config folder: before your first delegation, read that NOTES.md and the folder's README.md if it has one. Skip any target with `ready: false`, or run its `next` command first.
-2. Map the user's words to target, count and effort, or to a harness and model with `dg models --search TEXT`. If the harness or the model id is not unambiguous, ask the user with the candidates; never guess. Check accepted_efforts in capabilities before choosing --effort; if the exact value is not offered, pick the closest accepted value and tell the user. A count of two means `dg delegate TARGET TARGET --effort VALUE`.
-3. Write a self-contained brief: goal, paths, constraints, done criteria, and what to report. Workers have none of your context and may not read your instruction files, so restate the rules that apply (for example, where heavy work may run on a shared cluster). For commits, ask workers to follow the repository's attribution rules. No secrets.
-4. Write brief files in `orchestrator_scratch` from capabilities; dg stores each brief with its task. `dg delegate TARGET --title SHORT --brief-file FILE` (or the brief on stdin) prints a task id and how you will get the result. Add `--max-depth 2` only when the user asked for deeper delegation. On an error, run the command in its `next`.
-5. Keep working. If results wake you, do not wait or poll: end your turn when no other work is left. Otherwise run `dg wait` with no ids, in the background if your shell allows; it drains all ready results, questions, approvals and stall notices, or waits for the next event.
-6. Send follow-ups and re-checks to the worker’s own thread with `dg send ID`. To redirect a running worker, use `dg send ID --delivery steer`. A follow-up gets a new task id. A steer changes only that running task or is refused.
-7. A worker waiting on a question: answer with `dg answer ID --option CHOICE` (or the text from `--brief-file FILE` or stdin) if the user's instructions settle it; otherwise ask the user. Never try to approve permission requests; tell the user to run `dg approve ID` from their own terminal.
-8. Verify results against the code. Report the outcome in a few lines with the task id. Do not paste whole results. Workers can record progress with `dg note TEXT`.
+`dg capabilities` lists targets and limits. Verbose output includes notes, config paths and orchestrator_scratch for brief files. `dg models` lists models for ad-hoc launches.
 
-`dg ls --all --verbose` marks threads whose owner has exited; `dg send ID` adopts one and resumes its conversation when the harness supports resume.
+`dg delegate TARGET` starts a worker with the brief from stdin or a file and no parent history. dg stores each brief with its task. Multiple targets start one worker each in a group. A task with dependencies receives their results when all settle.
 
-Check `permissions.effective` in capabilities before launching. A target pin replaces the parent bound within `limits.max_permissions`.
+`dg wait` collects ready events or waits for the next. `dg ls` lists tasks. `dg status ID` reads one task. `dg watch ID --pane` follows events in tmux without collecting the result.
 
-For isolated work, make a git worktree or archive yourself and pass `--cwd`. For fan-out, use `dg delegate T1 T2 --group G --output-schema SCHEMA`, then a reducer with `dg delegate TARGET --after ID1,ID2`, which receives its inputs' results. Wait for the group with `dg wait --group G --all --fields F`. Group scratch lives at `groups/OWNER/G/ID/` under the state directory, one group folder per orchestrator, with its parent available for shared files; `dg ls --group G` prints that folder. Read the digest with `dg ls --group G --fields F`; `--fields F` picks fields of the output schema.
+`dg answer ID` replies to a question. Approvals require a user terminal. `dg send ID` queues a follow-up or steers a running turn. `dg cancel ID` stops one task. `dg close ID` ends its thread and cancels queued tasks.
 
-`dg status ID` shows a task; `dg cancel ID` stops only that task. `dg close ID` also cancels queued work and ends the thread. `dg watch ID` follows a task's recorded events live from any shell without collecting its result, and `dg watch ID --pane` opens that view in a tmux pane beside yours and holds the final status until you press Enter.
-
-Improving dg: when this guide, a harness's NOTES.md, a prompt template under delegate/delegate/prompts/, or dg itself turns out wrong, missing or awkward, suggest a concrete change to the user with proposed wording or code and what exposed the gap. Edit only after the user approves, following delegate/AGENTS.md.
-
-`dg capabilities` and `dg usage` include the latest reported plan windows, overage and reset times per harness, with an observation timestamp; an absent value is unknown, and an old observation may no longer describe the plan.
-
-Workers receive DG_TARGET, DG_HARNESS and DG_MODEL naming their configured target, worker harness and selected model; DG_TARGET is empty for an ad-hoc target. These describe the worker, not its orchestrator. When model ids are private, use DG_TARGET and DG_HARNESS for commit attribution. DG_THREAD_ID, DG_TASK_ID and DG_SCRATCH identify the worker thread, task and writable scratch folder.
+Workers receive DG_TARGET (empty for ad-hoc launches), DG_HARNESS, DG_MODEL, DG_THREAD_ID, DG_TASK_ID and DG_SCRATCH. Group scratch folders share a parent per orchestrator and group.

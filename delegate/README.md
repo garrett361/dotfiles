@@ -202,7 +202,7 @@ The full gate adds the slow lifecycle tests, `tests/smoke.py`, and the performan
 
 With `--json`, commands print an `ok` result or a structured error with its kind, message, and next step; `dg wait --help --verbose` lists wait exit codes.
 
-`dg mcp` serves the delegation verbs as typed MCP tools over stdio, reloads `config.toml` on each call, and tears down its threads when stdin closes or it receives `SIGTERM` or `SIGHUP`. It omits `approve` and `deny`, which require a real terminal with no agent in its ancestry. Results pair a short text summary with structuredContent. Restart MCP servers and refresh tool discovery after upgrading.
+`dg mcp` serves typed MCP tools over stdio with CLI verb names, snake_case fields and CLI durations (MCP waits default to 30 seconds and allow up to 45), reloads `config.toml` on each call, and tears down its threads when stdin closes or it receives `SIGTERM` or `SIGHUP`. It omits `approve` and `deny`, which require a real terminal with no agent in its ancestry. Results pair a short text summary with structuredContent. Restart MCP servers and refresh tool discovery after upgrading.
 
 ### Codex MCP approvals
 

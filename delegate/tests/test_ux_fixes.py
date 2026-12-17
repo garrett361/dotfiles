@@ -437,7 +437,7 @@ def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> Non
     from delegate.prompts.render import render_guide
 
     guide = render_guide()
-    assert "Write brief files in `orchestrator_scratch` from capabilities;" in guide
+    assert "orchestrator_scratch" in guide
     assert "dg stores each brief with its task." in guide
     notes = (SKILLS / "codex" / "NOTES.md").read_text()
     assert "only a command that starts with `dg` and has no pipe, redirect or heredoc" in notes

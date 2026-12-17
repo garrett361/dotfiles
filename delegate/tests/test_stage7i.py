@@ -59,8 +59,8 @@ def test_mcp_capabilities_reports_questions(world: World) -> None:
 
     async def scenario() -> None:
         async with connected(world) as client:
-            result = await call(client, "capabilities", fields=["asksQuestions"])
-            assert result["targets"][0]["asksQuestions"] is True
+            result = await call(client, "capabilities", fields=["asks_questions"])
+            assert result["targets"][0]["asks_questions"] is True
 
     asyncio.run(scenario())
 
@@ -80,7 +80,7 @@ def test_mcp_reloads_config_and_reports_paths(world: World, feature: str) -> Non
         async with connected(world) as client:
             before = await call(client, "capabilities")
             if feature == "readme":
-                assert "configReadme" not in before
+                assert "config_readme" not in before
                 return
             if feature == "notes":
                 assert "notes" not in before["orchestrator"]
@@ -104,7 +104,7 @@ def test_mcp_read_tools_and_refusal_hints(world: World, feature: str) -> None:
         async with connected(world) as client:
             if feature == "annotations":
                 tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-                assert tools["task_status"].annotations.read_only_hint is True
+                assert tools["status"].annotations.read_only_hint is True
                 return
             if feature == "models":
                 assert (await call(client, "models"))["models"]
@@ -114,20 +114,20 @@ def test_mcp_read_tools_and_refusal_hints(world: World, feature: str) -> None:
                 return
             task = await call(
                 client,
-                "delegate_task",
-                target="fake",
-                task="@say done",
+                "delegate",
+                targets=["fake"],
+                brief="@say done",
                 group="example",
             )
-            await call(client, "wait", taskIds=[task["taskId"]])
+            await call(client, "wait", task_ids=[task["task_id"]])
             if feature == "digest":
-                digest = await call(client, "group_digest", group="example")
-                assert digest["tasks"][0]["taskId"] == task["taskId"]
+                digest = await call(client, "ls", group="example")
+                assert digest["tasks"][0]["task_id"] == task["task_id"]
                 assert digest["tasks"][0]["summary"] == "done"
                 return
-            refused = await client.call_tool("answer", {"taskId": task["taskId"], "option": "x"})
+            refused = await client.call_tool("answer", {"task_id": task["task_id"], "option": "x"})
             assert refused.is_error
-            assert "thread_send" in text(refused)
+            assert "send" in text(refused)
             assert "dg " not in text(refused)
 
     asyncio.run(scenario())

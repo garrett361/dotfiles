@@ -1,5 +1,5 @@
 Drain ready results, questions, approvals and stall notices or block for the next event. Without ids, select your outstanding tasks. --all waits for all selected tasks unless a question, approval or stall notice arrives.
---timeout DURATION stops waiting without cancelling tasks.
+--timeout DURATION (seconds or s/m/h/d) stops waiting without cancelling tasks.
 Exit codes: 0 completed, 1 failed, cancelled or interrupted, 3 waiting on a question or approval, 4 timed out, 5 refused.
 
 Use --group NAME to select the members of your named group.

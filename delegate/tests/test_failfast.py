@@ -199,32 +199,38 @@ def test_invalid_messages_do_not_change_task(world: World) -> None:
 
 
 MCP_INPUTS = [
-    ("delegate_task", {"task": "unused"}),
-    ("delegate_task", {"task": "unused", "target": "fake", "harness": "fake"}),
-    ("delegate_task", {"task": "unused", "target": "fake", "model": "scripted"}),
-    ("delegate_task", {"task": "unused", "target": "fake", "deadlineMs": 0}),
-    ("wait", {"timeoutMs": 0}),
-    ("wait", {"timeoutMs": 45001}),
+    ("delegate", {"brief": "work", "targets": ["fake", "missing"]}),
+    ("delegate", {"brief": "work", "targets": ["fake", "fake"], "request_id": "dup"}),
+    ("delegate", {"brief": "work", "targets": ["fake"], "deadline": "bad"}),
+    ("cancel", {"task_id": "ffff", "group": "g"}),
+    ("close", {}),
+    ("ls", {"all": True, "group": "g"}),
+    ("delegate", {"brief": "unused"}),
+    ("delegate", {"brief": "unused", "targets": ["fake"], "harness": "fake"}),
+    ("delegate", {"brief": "unused", "targets": ["fake"], "model": "scripted"}),
+    ("delegate", {"brief": "unused", "targets": ["fake"], "deadline": "0.0s"}),
+    ("wait", {"timeout": "0.0s"}),
+    ("wait", {"timeout": "45.001s"}),
     ("wait", {"fields": [""]}),
-    ("wait", {"group": "g", "taskIds": ["ffff"]}),
-    ("delegate_task", {"task": " "}),
-    ("delegate_task", {"task": "unused", "target": "missing"}),
-    ("delegate_task", {"task": "unused", "permissions": "bad"}),
-    ("delegate_task", {"task": "unused", "maxDepth": 0}),
-    ("delegate_task", {"task": "unused", "clientRequestId": ""}),
-    ("delegate_task", {"task": "unused", "outputSchema": {"type": "bad"}}),
-    ("delegate_task", {"task": "unused", "cwd": "/nonexistent-example"}),
-    ("delegate_task", {"task": "unused", "group": " "}),
-    ("delegate_task", {"task": "unused", "after": ["ffff"]}),
-    ("delegate_task", {"task": "unused", "skills": ["missing"]}),
-    ("task_status", {"taskId": "../bad"}),
-    ("task_cancel", {"taskId": "../bad"}),
-    ("thread_send", {"taskId": "ffff", "message": " "}),
-    ("thread_send", {"taskId": "ffff", "message": "unused", "delivery": "bad"}),
-    ("wait", {"taskIds": ["ffff"]}),
-    ("wait", {"timeoutMs": -1}),
-    ("answer", {"taskId": "ffff"}),
-    ("answer", {"taskId": "ffff", "text": " "}),
+    ("wait", {"group": "g", "task_ids": ["ffff"]}),
+    ("delegate", {"brief": " "}),
+    ("delegate", {"brief": "unused", "targets": ["missing"]}),
+    ("delegate", {"brief": "unused", "permissions": "bad"}),
+    ("delegate", {"brief": "unused", "max_depth": 0}),
+    ("delegate", {"brief": "unused", "request_id": ""}),
+    ("delegate", {"brief": "unused", "output_schema": {"type": "bad"}}),
+    ("delegate", {"brief": "unused", "cwd": "/nonexistent-example"}),
+    ("delegate", {"brief": "unused", "group": " "}),
+    ("delegate", {"brief": "unused", "after": ["ffff"]}),
+    ("delegate", {"brief": "unused", "skill": ["missing"]}),
+    ("status", {"task_id": "../bad"}),
+    ("cancel", {"task_id": "../bad"}),
+    ("send", {"task_id": "ffff", "message": " "}),
+    ("send", {"task_id": "ffff", "message": "unused", "delivery": "bad"}),
+    ("wait", {"task_ids": ["ffff"]}),
+    ("wait", {"timeout": "-0.001s"}),
+    ("answer", {"task_id": "ffff"}),
+    ("answer", {"task_id": "ffff", "text": " "}),
 ]
 
 
@@ -394,7 +400,7 @@ def test_mcp_invalid_messages_do_not_change_task(world: World) -> None:
     async def scenario() -> None:
         async with connected(world) as client:
             before = snapshot(world)
-            result = await client.call_tool("task_status", {"taskId": task.id, "messages": "::0"})
+            result = await client.call_tool("status", {"task_id": task.id, "messages": "::0"})
             assert result.is_error, text(result)
             assert snapshot(world) == before
 
@@ -433,8 +439,8 @@ def test_empty_title_is_refused(world: World) -> None:
     "tool,args",
     [
         ("capabilities", {"typo": True}),
-        ("delegate_task", {"task": "unused", "target": "fake", "cwd": ""}),
-        ("delegate_task", {"task": "unused", "target": "fake", "title": ""}),
+        ("delegate", {"brief": "unused", "targets": ["fake"], "cwd": ""}),
+        ("delegate", {"brief": "unused", "targets": ["fake"], "title": ""}),
     ],
 )
 def test_mcp_rejects_ignored_arguments(world: World, tool: str, args: dict) -> None:
@@ -549,13 +555,13 @@ def test_unknown_names_list_choices(
 @pytest.mark.parametrize(
     "tool,args",
     [
-        ("delegate_task", {"task": "unused", "target": "fake", "harness": "missing"}),
-        ("delegate_task", {"task": "unused", "target": "fake", "model": "missing"}),
-        ("delegate_task", {"task": "unused", "target": "fake", "skills": [1]}),
+        ("delegate", {"brief": "unused", "targets": ["fake"], "harness": "missing"}),
+        ("delegate", {"brief": "unused", "targets": ["fake"], "model": "missing"}),
+        ("delegate", {"brief": "unused", "targets": ["fake"], "skill": [1]}),
         ("wait", {"all": "bad"}),
-        ("wait", {"taskIds": [1]}),
-        ("answer", {"taskId": "ffff", "option": 1}),
-        ("answer", {"taskId": "ffff", "text": "unused", "requestId": 1}),
+        ("wait", {"task_ids": [1]}),
+        ("answer", {"task_id": "ffff", "option": 1}),
+        ("answer", {"task_id": "ffff", "text": "unused", "request": 1}),
     ],
 )
 def test_mcp_remaining_invalid_arguments_are_read_only(world: World, tool: str, args: dict) -> None:

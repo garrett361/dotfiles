@@ -118,31 +118,31 @@ def test_mcp_capabilities_and_delegate_task_effort(world: World) -> None:
             caps = await call(client, "capabilities", meta, verbose=True)
             overridden = await call(
                 client,
-                "delegate_task",
+                "delegate",
                 meta,
-                task="@effort",
-                target="smart",
+                brief="@effort",
+                targets=["smart"],
                 effort="low",
             )
             numeric = await call(
                 client,
-                "delegate_task",
+                "delegate",
                 meta,
-                task="@effort",
-                target="numeric",
+                brief="@effort",
+                targets=["numeric"],
                 effort=2,
             )
             for task in (overridden, numeric):
-                await call(client, "wait", meta, taskIds=[task["taskId"]])
+                await call(client, "wait", meta, task_ids=[task["task_id"]])
             return caps, overridden, numeric
 
     caps, overridden, numeric = asyncio.run(scenario())
     by_name = {target["name"]: target for target in caps["targets"]}
     assert by_name["smart"]["effort"] == "high"
-    assert by_name["smart"]["acceptedEfforts"] == ["low", "medium", "high"]
-    assert by_name["numeric"]["acceptedEfforts"] == [1, 2, 3]
-    assert world.settled(overridden["taskId"]).result == '"low"'
-    assert world.settled(numeric["taskId"]).result == "2"
+    assert by_name["smart"]["accepted_efforts"] == ["low", "medium", "high"]
+    assert by_name["numeric"]["accepted_efforts"] == [1, 2, 3]
+    assert world.settled(overridden["task_id"]).result == '"low"'
+    assert world.settled(numeric["task_id"]).result == "2"
 
 
 def test_claude_worker_advertises_sdk_efforts_and_passes_flag(tmp_path: Path) -> None:

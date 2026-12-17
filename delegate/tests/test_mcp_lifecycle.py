@@ -148,8 +148,8 @@ def test_launch_deadline_cancels_the_task(world: World) -> None:
 
     async def scenario() -> None:
         async with connected(world) as client:
-            start = await call(client, "delegate_task", task="@gate", target="fake", deadlineMs=500)
-            result = await call(client, "wait", taskIds=[start["taskId"]])
+            start = await call(client, "delegate", brief="@gate", targets=["fake"], deadline="0.5s")
+            result = await call(client, "wait", task_ids=[start["task_id"]])
             [task] = result["tasks"]
             assert (task["status"], task["failure"]) == ("cancelled", "deadline")
 
