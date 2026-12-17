@@ -23,7 +23,7 @@ from delegate.control import (
     version_refusal,
 )
 from delegate.delegate import note
-from delegate.machine import AddNote, Effect, Input, NoteCmd, Record, SendCmd, ThreadState
+from delegate.machine import AddNote, Effect, Input, NoteCmd, Prompt, ThreadState
 from delegate.model import Owner, Task
 from delegate.store import Store
 from delegate.supervisor import Deps, Shell, supervise
@@ -653,55 +653,60 @@ def test_an_expired_queued_note_is_refused_without_a_cli_write(
     thread = store.thread(thread_id)
     monkeypatch.setattr(delegate_module, "NOTE_TIMEOUT_S", 0.1)
     real_carry_out = Shell.carry_out
-    real_answer = Shell.answer
-    blocked = asyncio.Event()
-    release = asyncio.Event()
-    send_answered = asyncio.Event()
+    follow_up: list[TaskId] = []
+    follow_up_prompted = asyncio.Event()
+    release_prompt = asyncio.Event()
     note_processed = asyncio.Event()
-
-    def watched_answer(self: Shell, call_id: CallId, reply: Response) -> bool:
-        if reply.sent is not None:
-            send_answered.set()
-        return real_answer(self, call_id, reply)
+    observed: list[tuple[TaskId, bool]] = []
 
     async def gated(self: Shell, effect: Effect, state: ThreadState, item: Input) -> None:
-        if isinstance(effect, Record) and isinstance(item, SendCmd) and not blocked.is_set():
-            blocked.set()
-            await release.wait()
+        if isinstance(effect, Prompt) and follow_up and state.task.id == follow_up[0]:
+            follow_up_prompted.set()
+            await release_prompt.wait()
             await real_carry_out(self, effect, state, item)
             return
         if isinstance(effect, AddNote):
-            assert send_answered.is_set()
+            observed.append((state.task.id, time.monotonic() >= effect.expires_at))
             await real_carry_out(self, effect, state, item)
             note_processed.set()
             return
         await real_carry_out(self, effect, state, item)
 
     monkeypatch.setattr(Shell, "carry_out", gated)
-    monkeypatch.setattr(Shell, "answer", watched_answer)
 
     async def scenario() -> tuple[Refusal, dict[str, bytes], dict[str, bytes]]:
         async with asyncio.TaskGroup() as group:
             running = group.create_task(supervise(thread_id, deps))
             await until(lambda: store.task(task.id).status == "running")
             path = socket_path(store.root, thread_id, deps.environ)
-            queued = group.create_task(call(path, SendRequest(text="@say after", mode="queue")))
-            await asyncio.wait_for(blocked.wait(), 5)
+            sent = await call(path, SendRequest(text="@say after", mode="queue"))
+            assert sent.sent is not None
+            follow_up.append(sent.sent.task_id)
+            await asyncio.to_thread(world.gate, task.id)
+            await asyncio.wait_for(follow_up_prompted.wait(), 5)
+            assert store.task(task.id).status == "completed"
             before = thread_files(store, thread_id)
             refused = await note(store, thread, "dropped", environ=world.env)
             after = thread_files(store, thread_id)
-            release.set()
-            sent = await queued
-            assert sent.sent is not None
+            release_prompt.set()
             await asyncio.wait_for(note_processed.wait(), 5)
+            await until(
+                lambda: any(
+                    event["type"] == "TurnStarted" and event.get("task_id") == follow_up[0]
+                    for event in store.thread_events(thread_id)
+                )
+            )
             await call(path, CancelRequest())
             await running
             return refused, before, after
 
     refused, before, after = asyncio.run(scenario())
+    events = store.thread_events(thread_id)
     assert refused == Refusal(kind="note_unrecorded", fields={})
+    assert observed == [(follow_up[0], True)]
     assert after == before
-    assert not [event for event in store.thread_events(thread_id) if event["type"] == "Note"]
+    assert not [event for event in events if event["type"] == "Note"]
+    assert {task.id, follow_up[0]} <= {event.get("task_id") for event in events}
 
 
 def test_a_note_request_without_an_expiry_is_refused(world: World) -> None:
