@@ -4,10 +4,10 @@ import json
 import shlex
 import sys
 import time
-from collections.abc import Callable
 
 import pytest
 from conftest import World
+from support import in_process, until
 
 from delegate.control import (
     CONTROL_VERSION,
@@ -25,7 +25,7 @@ from delegate.delegate import note
 from delegate.machine import AddNote, Effect, Input, NoteCmd, Prompt, ThreadState
 from delegate.model import Owner, Task
 from delegate.store import Store
-from delegate.supervisor import Deps, Shell, supervise
+from delegate.supervisor import Shell, supervise
 from delegate.types import CallId, Event, Note, Refusal, Send, TaskId, ThreadId
 
 
@@ -62,19 +62,6 @@ def wait_note(world: World, task_id: str) -> dict:
 def worker_owner(store: Store, task: Task) -> Owner:
     thread = store.thread(task.thread_id)
     return Owner(proc=thread.owner.proc, harness="fake", parent_thread=thread.id)
-
-
-def in_process(world: World, brief: str, clock: Callable[[], float]) -> tuple[Store, Deps, Task]:
-    from test_failure_paths import in_process as prepared
-
-    return prepared(world, brief, clock)
-
-
-async def until(check: Callable[[], bool], timeout_s: float = 10.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while not check():
-        assert time.monotonic() < deadline
-        await asyncio.sleep(0.01)
 
 
 def test_a_leaf_worker_records_a_note_on_its_task(world: World) -> None:
