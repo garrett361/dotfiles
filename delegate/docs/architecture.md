@@ -6,7 +6,7 @@
 %%{init: {"fontFamily": "system-ui, -apple-system, sans-serif", "flowchart": {"htmlLabels": false, "wrappingWidth": 160, "padding": 12}}}%%
 flowchart TB
   O["ORCHESTRATOR
-  your agent, e.g. Claude Code"]
+  your agent"]
   O -->|dg commands| OPS["dg CLI"]
   OPS <-->|Unix socket| SUP
   subgraph thread["one per worker thread"]
@@ -17,7 +17,7 @@ flowchart TB
     SUP <--> SM
   end
   SUP -->|harness protocol| W["WORKER
-  agent in its own session"]
+  worker session"]
   SUP --> ST[("State folder")]
   OPS --> ST
   SUP -.->|push results| O
@@ -47,7 +47,7 @@ flowchart TB
   class O,N agent
 ```
 
-- **Thread**: one worker conversation. After an idle timeout (default 1 hour) or `dg close`, its worker stops while the thread stays resumable on the next `dg queue` where the harness supports resume.
+- **Thread**: one worker conversation. After an idle timeout (default 1 hour) or `dg close`, its worker stops; the next `dg queue` resumes it when the harness supports resume and saved a session ID.
 - **Task**: one request to a worker and its answer. `dg start` creates the first; each `dg queue` adds one. `dg steer` redirects the running task instead. Status, deadline, schema and result are per task.
 - **Group**: a label over several tasks, to wait on together or view with `dg group NAME`.
 - **Nested orchestrator**: a worker allowed to delegate; its threads belong to it and stop with it.
@@ -61,8 +61,8 @@ stateDiagram-v2
   starting --> active: thread free
   state active {
     [*] --> running
-    running --> waiting: question
-    waiting --> running: answer
+    running --> waiting: question, approval
+    waiting --> running: all resolved
   }
   active --> completed: finished
   active --> failed: error
@@ -72,7 +72,7 @@ stateDiagram-v2
   class completed, failed, cancelled, interrupted final
 ```
 
-A `dg queue` waits in `starting` until the thread is free. `dg steer` redirects a running task without creating one. A deadline also cancels, and a task can be cancelled or fail before it starts. The four end states (heavy border) are final: to continue, queue a follow-up task in the same thread.
+A `dg queue` waits in `starting` until the thread is free. `dg steer` redirects a running task without creating one. A task stays in `waiting` until all pending questions and approvals are resolved. A deadline also cancels, and a task can be cancelled or fail before it starts. The four end states (heavy border) are final: to continue, queue a follow-up task in the same thread.
 
 ## 4. Commands
 
@@ -86,9 +86,7 @@ A `dg queue` waits in `starting` until the thread is free. `dg steer` redirects 
 | `dg status ID` / `dg messages ID` | read one task / its worker's messages |
 | `dg ls` / `dg group NAME` | list tasks / view one group |
 | `dg cancel ID` / `dg close ID` | stop one task / stop the worker and its queue |
-| `dg gc threads\|scratch\|metrics` | delete old records (dry run without `--apply`) |
-
-The CLI is the only surface. `dg close` stops the worker and cancels running and queued tasks while leaving the thread resumable.
+| `dg gc threads\|scratch\|metrics` | prune old records, scratch, or metrics (dry run without `--apply`) |
 
 ## 5. Code structure
 
@@ -105,11 +103,11 @@ flowchart TB
     DEL["delegate.py
     start, fan-out"]
     TASKS["tasks.py
-    queue, steer, cancel, close, adopt"]
+    queue, steer, status, stop"]
     WAIT["waiting.py
     wait"]
     LIST["listing.py
-    ls, group, status, messages"]
+    ls, group, messages"]
     TGT["targets.py
     capabilities, models"]
     DOC["doctor.py
@@ -130,7 +128,7 @@ flowchart TB
   STORE[("store.py
   records, locks")]
   REG["registry.py
-  wires harnesses, store, spawner"]
+  wires deps"]
   DEL --> STORE
   TASKS --> CTRL
   TASKS --> STORE
@@ -188,7 +186,7 @@ classDiagram
     orchestrator
   }
   class WorkerRole {
-    open() Session
+    open()
   }
   class Session {
     prompt()
@@ -214,14 +212,14 @@ classDiagram
 
 ```mermaid
 sequenceDiagram
-  participant O as Orchestrator
-  participant C as dg queue (tasks.py)
+  participant O as Caller
+  participant C as dg queue
   participant S as Supervisor
-  participant M as machine.step
+  participant M as machine
   participant W as Session
   participant D as Store
   O->>C: dg queue ID
-  C->>S: SendRequest (Unix socket)
+  C->>S: SendRequest
   S->>M: SendCmd
   M-->>S: new state, effects
   S->>D: Record (new task)
@@ -232,7 +230,7 @@ sequenceDiagram
   S->>M: each event
   M-->>S: Record, Push
   S->>D: Record (result)
-  S-->>O: Push, or later dg wait reads it
+  S-->>O: Push / dg wait
 ```
 
 Every input (a request, a worker event, a tick, the owner exiting) goes through `machine.step`, which returns the new state and a list of effects. `Supervisor` runs those effects (open, prompt, interrupt, respond, close, record, push) with timeouts. Status changes happen only in `machine.py`.
