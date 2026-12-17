@@ -49,7 +49,7 @@ def test_start_times_in_the_table_digest_and_json(
     ctx = context(world.env)
     assert isinstance(ctx, Context)
 
-    tree = ls_command(build_parser().parse_args(["ls", "--all"]), ctx)
+    tree = ls_command(build_parser().parse_args(["ls", "--all", "--verbose"]), ctx)
     assert isinstance(tree, Outcome)
     text = tree.text.splitlines()
     header = text[0].split()

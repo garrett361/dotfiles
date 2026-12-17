@@ -135,10 +135,12 @@ def test_a_delegation_runs_to_its_result_and_pushes_to_the_meta_session(world: W
             return waited, started, read
 
     waited, started, read = asyncio.run(scenario())
-    assert (waited["status"], waited["summary"]) == ("completed", "done")
+    assert (waited["status"], waited["summary"], waited.get("next")) == ("completed", "done", None)
     assert started["status"] in ("starting", "running")
     assert started["next"] and "wakes" in started["next"]
-    assert [(task["status"], task["summary"]) for task in read["tasks"]] == [("completed", None)]
+    assert [(task["status"], task.get("summary")) for task in read["tasks"]] == [
+        ("completed", None)
+    ]
     assert [line["session"] for line in pushed(world, "later")] == [SESSION]
     assert world.all_gone()
 
@@ -229,7 +231,7 @@ def test_wait_with_fields_without_a_structured_result_has_no_output(world: World
 
     read = asyncio.run(scenario())
     [task] = read["tasks"]
-    assert (task["status"], task["summary"], task["output"]) == ("completed", None, None)
+    assert (task["status"], task.get("summary"), task.get("output")) == ("completed", None, None)
 
 
 @pytest.mark.slow
@@ -398,7 +400,7 @@ def test_task_status_returns_the_earlier_report_notice_as_data(world: World) -> 
             return plain, await call(client, "task_status", taskId=first["taskId"])
 
     plain, flagged = asyncio.run(scenario())
-    assert plain["notice"] is None
+    assert plain.get("notice") is None
     assert "may be there" in flagged["notice"] and "-3:" in flagged["notice"]
 
 
@@ -418,7 +420,11 @@ def test_wait_with_fields_returns_only_the_selected_output(world: World) -> None
 
     read = asyncio.run(scenario())
     [task] = read["tasks"]
-    assert (task["status"], task["output"], task["summary"]) == ("completed", {"score": 7}, None)
+    assert (task["status"], task["output"], task.get("summary")) == (
+        "completed",
+        {"score": 7},
+        None,
+    )
     assert "LONG_REPORT_TEXT" not in json.dumps(read)
 
 

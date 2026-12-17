@@ -31,7 +31,9 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
     from delegate.cli import build_parser
 
     help_text = build_parser().format_help()
-    assert help_text.index("Delegation workflow.") < help_text.index("usage:")
+    assert help_text.index("Delegate work") < help_text.index("usage:")
+    verbose_help = build_parser(verbose_help=True).format_help()
+    assert verbose_help.index("Delegation workflow.") < verbose_help.index("usage:")
     assert "dg send ID" in help_text
 
 
@@ -48,15 +50,16 @@ def test_mcp_capabilities_returns_the_same_workflow_guide(world: World) -> None:
 
     from test_mcp import call, connected
 
-    from delegate.cli import build_parser
-
-    async def scenario() -> dict:
+    async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
-            return await call(client, "capabilities")
+            return await call(client, "capabilities"), await call(
+                client, "capabilities", verbose=True
+            )
 
-    result = asyncio.run(scenario())
-    assert result["guide"] in build_parser().format_help()
-    assert "dg send ID" in result["guide"]
+    compact, verbose = asyncio.run(scenario())
+    assert "guide" not in compact
+    assert "Delegation workflow." in verbose["guide"]
+    assert "dg send ID" in verbose["guide"]
 
 
 def test_upstream_prices_are_cached_and_used_for_mapped_models(
@@ -204,7 +207,11 @@ def test_usage_buckets_name_the_upstream_model_and_align_long_names(world: World
         "scripted",
         "example/a-very-long-upstream-model-name",
     }
-    lines = owner.dg("usage", json_output=False).stdout.strip().splitlines()
+    lines = [
+        line
+        for line in owner.dg("usage", json_output=False).stdout.strip().splitlines()
+        if " tasks " in line
+    ]
     assert len({line.index(" tasks ") for line in lines}) == 1
 
 
@@ -293,7 +300,11 @@ def test_usage_columns_align_without_model_mapping(world: World) -> None:
     owner = world.orchestrator()
     for target in ("fake", "long"):
         world.settled(owner.delegate("@usage 10 5", target=target))
-    lines = owner.dg("usage", json_output=False).stdout.strip().splitlines()
+    lines = [
+        line
+        for line in owner.dg("usage", json_output=False).stdout.strip().splitlines()
+        if " tasks " in line
+    ]
     assert len({line.index(" tasks ") for line in lines}) == 1
 
 

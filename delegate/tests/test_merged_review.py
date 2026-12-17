@@ -258,7 +258,7 @@ def test_ls_skips_terminal_event_history(world: World, monkeypatch: pytest.Monke
     monkeypatch.setattr(Store, "task_events", unexpected)
     ctx = context(world.env)
     assert isinstance(ctx, Context)
-    result = ls_command(build_parser().parse_args(["ls", "--all"]), ctx)
+    result = ls_command(build_parser().parse_args(["ls", "--all", "--verbose"]), ctx)
     assert isinstance(result, Outcome)
     assert result.envelope["tasks"][0]["activity"] is None
 

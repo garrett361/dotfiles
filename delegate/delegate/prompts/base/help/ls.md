@@ -2,6 +2,6 @@ List the tree of threads and tasks newest first: target, modes, status, age, sta
 
 Use --group NAME to select the members of your named group.
 
-Group listings show a one-line digest per task. Use --fields a,b to select top-level structured result fields; long values are marked [truncated]; otherwise the digest includes the result’s first line.
+Group digests show the first result line or the top-level fields selected by --fields a,b. Read large results from the file at result_path.
 
 Use --pending for your running tasks, open questions or approvals, and settled results awaiting delivery.

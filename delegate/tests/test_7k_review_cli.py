@@ -26,9 +26,9 @@ def test_claude_send_uses_no_id_wait(tmp_path: Path) -> None:
     assert result.envelope["next"].strip() == "dg wait"
 
 
-def test_ls_help_explains_the_field_truncation_marker(world: World) -> None:
-    result = world.orchestrator().dg("ls", "--help", json_output=False)
-    assert "long values are marked [truncated]" in result.stdout
+def test_ls_help_explains_spilled_results(world: World) -> None:
+    result = world.orchestrator().dg("ls", "--help", "--verbose", json_output=False)
+    assert "Read large results from the file at result_path" in result.stdout
 
 
 def test_mixed_usage_total_keeps_priced_spend(world: World) -> None:

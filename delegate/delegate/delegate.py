@@ -69,6 +69,7 @@ from delegate.prompts.render import (
     render_issue,
 )
 from delegate.routes.base import Route, RouteDown, RouteEnv
+from delegate.stats import OutputSummary
 from delegate.store import (
     REQUEST,
     Corrupt,
@@ -2110,3 +2111,141 @@ async def probe_targets_readiness(
             )
         results[target.name] = TargetReadiness(ready=False, reason=reason, next=next_hint)
     return results
+
+
+LS_HISTORY_LIMIT = 10
+LS_ACTIONABLE_LIMIT = 20
+OUTPUT_COMMANDS_LIMIT = 5
+
+
+def spill_result(
+    directory: Path, payload: str, *, suffix: str = ".txt", tag: str | None = None
+) -> tuple[str, str]:
+    """Atomically write a large payload to a private task file and return its path and preview."""
+    import hashlib
+
+    from delegate.prompts.render import PREVIEW_CHARS
+    from delegate.store import write_atomic
+
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    digest = hashlib.sha256(f"{tag or ''}\0{payload}".encode()).hexdigest()[:12]
+    target = directory / f"result-{digest}{suffix}"
+    write_atomic(target, payload)
+    preview = payload[:PREVIEW_CHARS]
+    if len(payload) > PREVIEW_CHARS:
+        preview = preview.rstrip() + "..."
+    return str(target.resolve()), preview
+
+
+def spill_payload(
+    store: Store,
+    task_id: TaskId,
+    text: str | None,
+    data: Mapping[str, object] | None,
+    fields: Sequence[str] | None,
+    *,
+    force_spill: bool = False,
+) -> tuple[str, str] | None:
+    from delegate.prompts.render import PREVIEW_CHARS, SPILL_CHARS
+
+    payload = json.dumps(data, ensure_ascii=False) if data is not None else text
+    if payload is None or max(len(payload), len(text or "")) <= (
+        PREVIEW_CHARS if force_spill else SPILL_CHARS
+    ):
+        return None
+    return spill_result(
+        store.task_dir(task_id),
+        payload,
+        suffix=".json" if data is not None else ".txt",
+        tag=",".join(fields) if fields else None,
+    )
+
+
+def group_fields(store: Store, entries: Sequence[tuple[Task, Thread]]) -> set[str]:
+    accepted: set[str] = set()
+    for task, _ in entries:
+        accepted.update(task.result_json or {})
+        properties = (store.schema(task.id) or {}).get("properties")
+        if isinstance(properties, dict):
+            accepted.update(properties)
+    return accepted
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class EntrySelection:
+    shown: tuple[tuple[Task, Thread], ...]
+    omitted_history: int
+    overflow_actionable: int
+
+
+def dead_owners(entries: Sequence[tuple[Task, Thread]]) -> dict[TaskId, bool]:
+    return {task.id: provably_dead(thread.owner.proc) for task, thread in entries}
+
+
+def select_entries(
+    entries: Sequence[tuple[Task, Thread]],
+    *,
+    owner_dead: Mapping[TaskId, bool],
+    status: str | None = None,
+    target: str | None = None,
+    limit: int | None = None,
+    verbose: bool = False,
+) -> EntrySelection:
+    """Partition into never-hidden actionable rows and recent settled history, applying budgets."""
+    actionable: list[tuple[Task, Thread]] = []
+    history: list[tuple[Task, Thread]] = []
+    for task, thread in entries:
+        if (status is not None and task.status != status) or (
+            target is not None and thread.target.name != target
+        ):
+            continue
+        if (
+            task.status not in TERMINAL
+            or task.pending
+            or (task.delivery == "pending" and not owner_dead[task.id])
+        ):
+            actionable.append((task, thread))
+        else:
+            history.append((task, thread))
+    history.sort(
+        key=lambda pair: max(pair[0].last_event_at or 0, pair[0].finished_at or 0, pair[0].created),
+        reverse=True,
+    )
+    if verbose:
+        shown_actionable, shown_history = actionable, history
+    elif limit is not None:
+        shown_actionable = actionable[:limit]
+        shown_history = history[: max(0, limit - len(shown_actionable))]
+    else:
+        shown_actionable = actionable[:LS_ACTIONABLE_LIMIT]
+        shown_history = history[:LS_HISTORY_LIMIT] if len(actionable) <= LS_ACTIONABLE_LIMIT else []
+    return EntrySelection(
+        shown=tuple([*shown_actionable, *shown_history]),
+        omitted_history=len(history) - len(shown_history),
+        overflow_actionable=len(actionable) - len(shown_actionable),
+    )
+
+
+def output_summary(
+    config: Config,
+    store: Store,
+    environ: Mapping[str, str],
+    *,
+    owner: Owner | None,
+    verbose: bool = False,
+) -> OutputSummary:
+    """Read and aggregate dg's own output metrics, bounded unless verbose."""
+    from delegate.metrics import metrics_dir
+    from delegate.stats import InvalidMetrics, aggregate_output, read_output
+
+    root = metrics_dir(config, store.root, environ)
+    limit = None if verbose else OUTPUT_COMMANDS_LIMIT
+    try:
+        return aggregate_output(
+            read_output(root),
+            owner=owner.harness if owner else None,
+            session=owner.session if owner else None,
+            limit=limit,
+        )
+    except (InvalidMetrics, OSError):
+        return aggregate_output((), limit=limit)

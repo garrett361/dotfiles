@@ -21,7 +21,7 @@ def test_ls_and_digest_show_latest_activity(world: World, brief: str, kind: str)
             for event in world.store.task_events(world.task(task_id))
         )
     )
-    for args in [("ls",), ("ls", "--group", "workers")]:
+    for args in [("ls", "--verbose"), ("ls", "--group", "workers", "--verbose")]:
         result = owner.dg(*args)
         row = next(row for row in result.json["tasks"] if row["task_id"] == task_id)
         assert row["activity"]["kind"] == kind
@@ -36,5 +36,5 @@ def test_activity_includes_latest_worker_events(world: World, kind: str) -> None
     world.started(task_id)
     if kind == "usage":
         world.until(lambda: world.task(task_id).usage.input_tokens == 20)
-    row = owner.dg("ls").json["tasks"][0]
+    row = owner.dg("ls", "--verbose").json["tasks"][0]
     assert row["activity"]["kind"] == kind

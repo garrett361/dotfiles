@@ -59,10 +59,11 @@ def dead_ref() -> ProcRef:
 
 def state_snapshot(world: World) -> dict[str, bytes]:
     root = Path(world.env["DG_STATE_DIR"])
+    output_metrics = root / "metrics" / "output"
     return {
         str(path.relative_to(root)): path.read_bytes()
         for path in sorted(root.rglob("*"))
-        if path.is_file()
+        if path.is_file() and not path.is_relative_to(output_metrics)
     }
 
 
@@ -211,6 +212,8 @@ def test_watch_shows_recent_events_and_the_final_status(world: World) -> None:
 
 
 def test_watch_json_prints_one_object_per_line(world: World) -> None:
+    from delegate.stats import read_output
+
     task_id = finished(world)
     record(world, task_id, TurnStarted(turn_id="t1"))
     record(world, task_id, Message(turn_id="t1", text="hello"))
@@ -232,6 +235,8 @@ def test_watch_json_prints_one_object_per_line(world: World) -> None:
     assert rows[-1]["status"] == "completed"
     assert rows[-1]["next"] == f"dg status {task_id}"
     assert len(rows) == 4
+    [metric] = read_output(world.store.root / "metrics")
+    assert (metric["command"], metric["chars"]) == ("watch", len(ran.stdout))
 
 
 def test_watch_refuses_an_unknown_id_before_touching_tmux(world: World) -> None:

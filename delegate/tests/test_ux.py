@@ -99,14 +99,16 @@ def test_send_adopts_only_after_owner_exits(world: World) -> None:
     assert refused.json["error"]["kind"] == "owner_alive"
     first.kill()
     assert world.all_gone()
-    listing = second.dg("ls", "--all").json["tasks"]
+    listing = second.dg("ls", "--all", "--verbose").json["tasks"]
     assert next(task for task in listing if task["task_id"] == task_id)["owner_gone"]
     sent = second.dg("send", task_id, input="continue")
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "turns=2"
     assert world.store.thread(world.task(task_id).thread_id).owner.proc.pid == second.proc.pid
     assert not next(
-        task for task in second.dg("ls", "--all").json["tasks"] if task["task_id"] == task_id
+        task
+        for task in second.dg("ls", "--all", "--verbose").json["tasks"]
+        if task["task_id"] == task_id
     )["owner_gone"]
 
 
@@ -160,7 +162,7 @@ def test_answer_option_is_case_insensitive(world: World) -> None:
 
 
 def test_capabilities_flags_approval_capable_workers(world: World) -> None:
-    targets = world.orchestrator().dg("capabilities").json["targets"]
+    targets = world.orchestrator().dg("capabilities", "--verbose").json["targets"]
     assert not any(target["may_request_approval"] for target in targets)
 
 

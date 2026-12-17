@@ -2,11 +2,11 @@
 
 import json
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
-from typing import Any
+from typing import Any, TypedDict
 
 from delegate.state_version import METRICS_VERSION, UnsupportedVersion
 
@@ -27,7 +27,7 @@ class InvalidMetrics(ValueError):
     pass
 
 
-def validate(row: object) -> dict[str, Any]:
+def validate_version(row: object) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise ValueError("record")
     version = row.get("v")
@@ -35,6 +35,11 @@ def validate(row: object) -> dict[str, Any]:
         raise ValueError("v")
     if version > METRICS_VERSION:
         raise UnsupportedVersion(version, field="metrics.v", supported=METRICS_VERSION)
+    return row
+
+
+def validate(row: object) -> dict[str, Any]:
+    row = validate_version(row)
     for key in GROUP_KEYS:
         value = row.get(key)
         allowed = (str, int) if key == "effort" else (str,)
@@ -62,23 +67,29 @@ def validate(row: object) -> dict[str, Any]:
     return row
 
 
-def read(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
-    seen: set[str] = set()
-    for path in sorted((root / "tasks").glob("*.jsonl")):
+def read_jsonl(
+    folder: Path, validator: Callable[[object], dict[str, Any]]
+) -> Iterable[dict[str, Any]]:
+    for path in sorted(folder.glob("*.jsonl")):
         with path.open() as file:
             for number, line in enumerate(file, 1):
                 try:
-                    row = validate(json.loads(line))
+                    yield validator(json.loads(line))
                 except (ValueError, TypeError, OverflowError) as error:
                     raise InvalidMetrics(f"{path}:{number}; invalid_record") from error
-                task_id = row.get("task_id")
-                if isinstance(task_id, str):
-                    if task_id in seen:
-                        continue
-                    seen.add(task_id)
-                ended = datetime.fromisoformat(row["ended_at"])
-                if since is None or ended.astimezone(UTC) >= since:
-                    yield row
+
+
+def read(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
+    seen: set[str] = set()
+    for row in read_jsonl(root / "tasks", validate):
+        task_id = row.get("task_id")
+        if isinstance(task_id, str):
+            if task_id in seen:
+                continue
+            seen.add(task_id)
+        ended = datetime.fromisoformat(row["ended_at"])
+        if since is None or ended.astimezone(UTC) >= since:
+            yield row
 
 
 def total(rows: list[Mapping[str, Any]], key: str) -> int | float | None:
@@ -133,3 +144,107 @@ def aggregate(
             }
         )
     return tuple(output)
+
+
+OUTPUT_SURFACES = ("cli", "mcp", "internal")
+OUTPUT_KINDS = ("call", "brief", "discovery")
+
+
+class OutputBucket(TypedDict):
+    count: int
+    chars: int
+    approx_tokens: int
+
+
+class CommandOutput(TypedDict):
+    surface: str
+    command: str
+    calls: int
+    chars: int
+    approx_tokens: int
+
+
+class OutputSummary(TypedDict):
+    upper_bound: bool
+    calls: int
+    chars: int
+    approx_tokens: int
+    commands: list[CommandOutput]
+    omitted_commands: int
+    briefs: OutputBucket
+    discovery: OutputBucket
+
+
+def validate_output(row: object) -> dict[str, Any]:
+    row = validate_version(row)
+    if row.get("surface") not in OUTPUT_SURFACES:
+        raise ValueError("surface")
+    if row.get("kind") not in OUTPUT_KINDS:
+        raise ValueError("kind")
+    if not isinstance(row.get("command"), str) or not row["command"]:
+        raise ValueError("command")
+    for key in ("chars", "approx_tokens"):
+        value = row.get(key)
+        if type(value) is not int or value < 0:
+            raise ValueError(key)
+    at = row.get("at")
+    if not isinstance(at, str) or datetime.fromisoformat(at).tzinfo is None:
+        raise ValueError("at")
+    return row
+
+
+def read_output(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
+    for row in read_jsonl(root / "output", validate_output):
+        at = datetime.fromisoformat(row["at"])
+        if since is None or at.astimezone(UTC) >= since:
+            yield row
+
+
+def _bucket(totals: list[int]) -> OutputBucket:
+    return OutputBucket(count=totals[0], chars=totals[1], approx_tokens=totals[2])
+
+
+def aggregate_output(
+    records: Iterable[Mapping[str, Any]],
+    *,
+    owner: str | None = None,
+    session: str | None = None,
+    limit: int | None = None,
+) -> OutputSummary:
+    by_command: dict[tuple[str, str], list[int]] = {}
+    kinds = {kind: [0, 0, 0] for kind in OUTPUT_KINDS}
+    for row in records:
+        if owner is not None and row.get("owner") != owner:
+            continue
+        if session is not None and row.get("session") != session:
+            continue
+        totals = [kinds[row["kind"]]]
+        if row["kind"] == "call":
+            totals.append(by_command.setdefault((row["surface"], row["command"]), [0, 0, 0]))
+        for bucket in totals:
+            bucket[0] += 1
+            bucket[1] += row["chars"]
+            bucket[2] += row["approx_tokens"]
+    all_commands = [
+        CommandOutput(
+            surface=surface,
+            command=command,
+            calls=calls,
+            chars=chars,
+            approx_tokens=tokens,
+        )
+        for (surface, command), (calls, chars, tokens) in sorted(
+            by_command.items(), key=lambda item: (-item[1][1], item[0])
+        )
+    ]
+    shown = all_commands[:limit]
+    return OutputSummary(
+        upper_bound=True,
+        calls=kinds["call"][0],
+        chars=kinds["call"][1],
+        approx_tokens=kinds["call"][2],
+        commands=shown,
+        omitted_commands=len(all_commands) - len(shown),
+        briefs=_bucket(kinds["brief"]),
+        discovery=_bucket(kinds["discovery"]),
+    )

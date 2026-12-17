@@ -61,7 +61,7 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     )
     orchestrator = world.orchestrator()
 
-    caps = orchestrator.dg("capabilities").json["targets"]
+    caps = orchestrator.dg("capabilities", "--verbose").json["targets"]
     by_name = {target["name"]: target for target in caps}
     assert by_name["smart"]["effort"] == "high"
     assert by_name["smart"]["accepted_efforts"] == ["low", "medium", "high"]
@@ -70,7 +70,7 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     assert by_name["opaque"]["accepted_efforts"] is None
     assert by_name["noeffort"]["accepted_efforts"] == []
 
-    text_caps = orchestrator.dg("capabilities", json_output=False).stdout
+    text_caps = orchestrator.dg("capabilities", "--verbose", json_output=False).stdout
     assert "effort=high" in text_caps
     assert "efforts=low,medium,high" in text_caps
 
@@ -115,7 +115,7 @@ def test_mcp_capabilities_and_delegate_task_effort(world: World) -> None:
     async def scenario() -> tuple[dict, dict, dict]:
         async with connected(world) as client:
             meta = {META_SESSION: SESSION}
-            caps = await call(client, "capabilities", meta)
+            caps = await call(client, "capabilities", meta, verbose=True)
             overridden = await call(
                 client,
                 "delegate_task",

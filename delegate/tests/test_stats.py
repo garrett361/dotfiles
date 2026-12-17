@@ -59,6 +59,16 @@ def test_stats_reads_tasks_and_filters_by_end_date(tmp_path: Path) -> None:
     assert aggregate(rows, ())[0]["reasoning_output_share"] == 0.5
 
 
+def test_stats_bounds_rows_after_aggregation(world: World) -> None:
+    for index in range(7):
+        append(world.store.root / "metrics", "tasks", record(1) | {"model": f"m{index}"})
+    shell = world.shell()
+    compact = shell.dg("stats", "--by", "model").json
+    full = shell.dg("stats", "--by", "model", "--verbose").json
+    assert compact["rows"] == full["rows"][:5]
+    assert (compact["omitted"], full["omitted"], len(full["rows"])) == (2, 0, 7)
+
+
 @pytest.mark.parametrize(
     "args",
     [

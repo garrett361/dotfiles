@@ -10,7 +10,9 @@ from delegate.cli import build_parser
 
 
 def snapshot(world: World) -> tuple:
-    roots = (Path(world.env["DG_STATE_DIR"]), world.runtime, world.root / "sessions")
+    state_root = Path(world.env["DG_STATE_DIR"])
+    output_metrics = state_root / "metrics" / "output"
+    roots = (state_root, world.runtime, world.root / "sessions")
     files = tuple(
         (
             str(path),
@@ -19,6 +21,9 @@ def snapshot(world: World) -> tuple:
         )
         for root in roots
         for path in ([root, *sorted(root.rglob("*"))] if root.exists() else [])
+        if path != state_root / "metrics"
+        and path != output_metrics
+        and not path.is_relative_to(output_metrics)
     )
     processes = set()
     for proc in psutil.process_iter():
@@ -95,6 +100,8 @@ CLI_GREEN = [
     ),
     *((command, "--group", "missing") for command in ("wait", "cancel", "close", "ls", "usage")),
     ("ls", "--fields", "score"),
+    ("ls", "--status", "unknown"),
+    ("ls", "--group", "g", "--all", "--fields", "score"),
     ("wait", "ffff", "--fields", "score,"),
     ("gc", "--older-than", ""),
     ("gc", "--older-than", "-1d"),

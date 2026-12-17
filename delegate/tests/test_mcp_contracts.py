@@ -102,7 +102,7 @@ def test_shutdown_signals_run_cleanup_once(
             await asyncio.sleep(0)
             cleaned.append(args)
 
-        monkeypatch.setattr(mcp_server, "build", lambda *args: Mock(run_stdio_async=stdio))
+        monkeypatch.setattr(mcp_server.Server, "run_stdio_async", staticmethod(stdio))
         monkeypatch.setattr(mcp_server, "teardown", cleanup)
         with contextlib.suppress(asyncio.CancelledError):
             await mcp_server.serve(services, owner)

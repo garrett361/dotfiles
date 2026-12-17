@@ -1,8 +1,10 @@
 """Append-only task and turn measurements without conversation content."""
 
 import json
+import math
 import os
 import re
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,7 +31,9 @@ def timestamp(value: float) -> str:
     )
 
 
-def append(root: Path, kind: Literal["tasks", "turns"], record: Mapping[str, object]) -> None:
+def append(
+    root: Path, kind: Literal["tasks", "turns", "output"], record: Mapping[str, object]
+) -> None:
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = root / kind
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -41,6 +45,37 @@ def append(root: Path, kind: Literal["tasks", "turns"], record: Mapping[str, obj
             raise OSError("metrics_short_write")
     finally:
         os.close(fd)
+
+
+def record_output(
+    root: Path,
+    *,
+    surface: Literal["cli", "mcp", "internal"],
+    kind: Literal["call", "brief", "discovery"],
+    command: str,
+    chars: int,
+    owner: str | None = None,
+    session: str | None = None,
+    task_id: str | None = None,
+) -> None:
+    try:
+        append(
+            root,
+            "output",
+            {
+                "at": timestamp(time.time()),
+                "surface": surface,
+                "kind": kind,
+                "command": command,
+                "owner": owner,
+                "session": session,
+                "task_id": task_id,
+                "chars": chars,
+                "approx_tokens": math.ceil(chars / 4),
+            },
+        )
+    except OSError:
+        return
 
 
 class Recorder:
@@ -92,7 +127,16 @@ class Recorder:
         }
 
     def record_brief(self, task_id: TaskId, chars: int) -> None:
-        pass
+        record_output(
+            self.root,
+            surface="internal",
+            kind="brief",
+            command="brief",
+            chars=chars,
+            owner=self.thread.owner.harness,
+            session=self.thread.owner.session,
+            task_id=task_id,
+        )
 
     def event(
         self,

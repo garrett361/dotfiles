@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -11,7 +13,7 @@ import traceback
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar, assert_never, get_args
+from typing import TYPE_CHECKING, Literal, NoReturn, TextIO, TypeVar, assert_never, cast, get_args
 
 from typing_extensions import override
 
@@ -22,6 +24,7 @@ from delegate.prompts.render import (
     render_guide,
     render_help,
     render_migration,
+    render_quickstart,
     sender_note_pattern,
 )
 from delegate.types import Permissions, Refusal, SendDelivery, ThreadId
@@ -34,6 +37,7 @@ if TYPE_CHECKING:
     from delegate.harnesses.base import Harness, Harnesses, WorkerRole
     from delegate.machine import Sent
     from delegate.model import Owner, Task, Thread, WatchItem
+    from delegate.stats import OutputSummary
     from delegate.store import Store
     from delegate.types import Approval, Question, TaskId
     from delegate.usage import UsageTotals
@@ -62,6 +66,7 @@ NOTES = "NOTES.md"
 README = "README.md"
 TOTAL = "total"
 Result = TypeVar("Result")
+COMPACT_COLUMNS = ("ID", "TARGET", "STATUS", "AGE", "TITLE")
 COLUMNS = (
     "ID",
     "TITLE",
@@ -83,12 +88,33 @@ class BadArguments(Exception):
         self.detail = detail
 
 
+def positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise BadArguments(f"--limit={value}") from error
+    if parsed < 1:
+        raise BadArguments(f"--limit={value}")
+    return parsed
+
+
 class Parser(argparse.ArgumentParser):
+    verbose_help: bool = False
+
     @override
     def format_help(self) -> str:
         if self.prog == PROG:
-            return f"{render_guide()}\n\n{self.format_usage()}"
-        return super().format_help()
+            guide = render_guide() if self.verbose_help else render_quickstart()
+            return f"{guide}\n\n{self.format_usage()}"
+        if self.verbose_help:
+            return super().format_help()
+        usage_line = self.format_usage().rstrip()
+        summary = (self.description or "").splitlines()[0] if self.description else ""
+        parts = [usage_line]
+        if summary:
+            parts.append(summary)
+        parts.append(f"{self.prog} --help --verbose")
+        return "\n\n".join(parts) + "\n"
 
     @override
     def error(self, message: str) -> NoReturn:
@@ -153,10 +179,21 @@ def stats_since(value: str) -> object:
 
 def add_output_options(parser: argparse.ArgumentParser, command: Command) -> None:
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    if command == "capabilities":
+        parser.add_argument("--target")
+        parser.add_argument("--fields")
+    elif command == "ls":
+        from delegate.model import Status
+
+        parser.add_argument("--status", choices=get_args(Status))
+        parser.add_argument("--target")
+        parser.add_argument("--limit", type=positive_int)
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     parser = Parser(prog=PROG, allow_abbrev=False)
+    parser.verbose_help = verbose_help
     parser.add_argument("--config-dir", type=Path)
     parser.add_argument("--verbose", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
@@ -168,6 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
             description=help_text(command),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
+        sub.verbose_help = verbose_help
         add_output_options(sub, command)
         return sub
 
@@ -507,6 +545,7 @@ def explained(
     *,
     refer: bool = True,
     fields: Sequence[str] | None = None,
+    pointers: Mapping[str, str] | None = None,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
     from delegate.delegate import delivered, empty_result, last_message_or_tool
@@ -533,6 +572,7 @@ def explained(
             refer=refer,
             fields=fields,
             empty=empty,
+            pointers=pointers,
             waiting=lambda task: ctx.store.delegated_running(task.thread_id),
         )
     ]
@@ -551,6 +591,34 @@ def explained(
     return "\n\n".join(part for part in parts if part)
 
 
+def project_record(
+    store: Store,
+    task: Task,
+    record: dict[str, object],
+    fields: Sequence[str] | None = None,
+    *,
+    force: bool = False,
+) -> str:
+    from delegate.delegate import spill_payload
+    from delegate.prompts.render import selected_fields
+
+    data, text = task.result_json, task.result
+    if fields is not None:
+        text = None
+        data = selected_fields(task, fields) if data is not None else None
+        record["fields"] = data
+    pointer = spill_payload(store, task.id, text, data, fields, force_spill=force)
+    if fields is not None or pointer:
+        record.pop("result", None)
+        record.pop("result_json", None)
+    if pointer:
+        path, preview = pointer
+        record.pop("fields", None)
+        record.update(result_path=path, preview=preview)
+        return f"result_path={path}\n{preview}"
+    return ""
+
+
 def tasks_outcome(
     ctx: Context,
     owner: Owner | None,
@@ -560,22 +628,28 @@ def tasks_outcome(
 ) -> Outcome:
     from delegate.delegate import delivered
     from delegate.model import TERMINAL
-    from delegate.prompts.render import selected_fields
 
-    text = explained(ctx, owner, tasks, fields=fields)
+    shown = [delivered(task) for task in tasks]
+    records = [{**task_json(task), "rejected": ctx.store.rejected(task.id)} for task in shown]
     after = follow(ctx, owner, tasks)
-    records = [
-        {**task_json(delivered(task)), "rejected": ctx.store.rejected(task.id)} for task in tasks
-    ]
-    if fields is not None:
-        records = [
-            {key: value for key, value in record.items() if key not in ("result", "result_json")}
-            | {"fields": selected_fields(task, fields) if task.result_json is not None else None}
-            if task.status in TERMINAL
-            else record
-            for record, task in zip(records, tasks, strict=True)
-        ]
-    envelope = {"ok": True, "tasks": records, "text": text, "timed_out": timed_out, "next": after}
+    envelope: dict[str, object] = {
+        "ok": True,
+        "tasks": records,
+        "timed_out": timed_out,
+        "next": after,
+    }
+    pointers: dict[str, str] = {}
+    text = ""
+    for force in (False, True):
+        for task, record in zip(shown, records, strict=True):
+            if task.status not in TERMINAL or task.id in pointers:
+                continue
+            if pointer := project_record(ctx.store, task, record, fields, force=force):
+                pointers[task.id] = pointer
+        text = explained(ctx, owner, shown, fields=fields, pointers=pointers)
+        envelope["text"] = text
+        if force or len(compact_json(envelope)) < (2000 if len(tasks) == 1 else 1200):
+            break
     lines = "\n\n".join(part for part in (text, after and f"next: {after}") if part)
     return Outcome(envelope=envelope, text=lines, code=exit_code(tasks, timed_out))
 
@@ -991,14 +1065,14 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return task
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
-    text = explained(ctx, owner, [task], refer=False) if task.status not in UNSETTLED else ""
     head = (
         f"{task.id} {task_status(ctx, task)} {usage_field(ctx, task.usage)} {silence(ctx, task)}"
     ).rstrip()
     after = follow(ctx, owner, [task])
-    envelope = {
+    record = task_json(task)
+    envelope: dict[str, object] = {
         "ok": True,
-        "task": task_json(task),
+        "task": record,
         "target": thread.target.name,
         "pinned_mode": thread.target.permissions,
         "pending": [request_json(request) for request in task.pending],
@@ -1006,16 +1080,22 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "rejected": ctx.store.rejected(task.id),
         "next": after,
     }
-    result = task.result if task.result and task.delivery == "pushed" else ""
     events = ctx.store.task_events(task)
+    latest = activity(events, task)
+    envelope["activity"] = asdict(latest) if latest is not None else None
+    text = ""
     if args.messages is not None:
         selected = messages(events, args.messages)
         if isinstance(selected, Refusal):
             return selected
         envelope["messages"] = list(selected)
-        text, result = "\n\n".join(selected), ""
-    latest = activity(events, task)
-    envelope["activity"] = asdict(latest) if latest is not None else None
+        text = "\n\n".join(selected)
+    result = project_record(ctx.store, task, record, force=len(compact_json(envelope)) >= 2000)
+    if args.messages is not None:
+        result = ""
+    elif not result and task.status not in UNSETTLED:
+        text = explained(ctx, owner, [task], refer=False)
+        result = task.result if task.result and task.delivery == "pushed" else ""
     peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
     lines = [head, peek, text, result, after and f"next: {after}"]
     return Outcome(
@@ -1385,31 +1465,69 @@ def request_text(request: Question | Approval) -> str:
     return request.text if isinstance(request, Question) else request.action
 
 
-def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import activity, listed, usage
-    from delegate.model import TERMINAL
-    from delegate.prompts.render import fields_text, selected_fields
-    from delegate.store import hostname, owner_key, provably_dead
+def format_table(rows: Sequence[Sequence[str]]) -> list[str]:
+    widths = [max(len(line[index]) for line in rows) for index in range(len(rows[0]))]
+    return [
+        "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
+        for line in rows
+    ]
 
-    if args.fields is not None and (
-        args.group is None or any(not key for key in args.fields.split(","))
-    ):
-        raise BadArguments(args.fields)
+
+def omission_lines(omitted_history: int, overflow_actionable: int) -> list[str]:
+    lines: list[str] = []
+    if overflow_actionable:
+        lines.append(f"+{overflow_actionable} actionable (--verbose)")
+    if omitted_history:
+        lines.append(f"+{omitted_history} omitted (--verbose)")
+    return lines
+
+
+def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
+    from delegate.delegate import activity, dead_owners, group_fields, listed, select_entries, usage
+    from delegate.model import TERMINAL
+    from delegate.prompts.render import fields_text
+    from delegate.store import hostname, owner_key
+
+    verbose = args.verbose
+    valid_ls_fields = {
+        "task_id",
+        "thread_id",
+        "parent_thread",
+        "owner_gone",
+        "depth",
+        "title",
+        "target",
+        "harness",
+        "model",
+        "runtime_mode",
+        "interaction_mode",
+        "pinned_mode",
+        "status",
+        "waiting_inputs",
+        "unsuccessful_inputs",
+        "silent",
+        "activity",
+        "age_s",
+        "started_at",
+        "usage",
+        "host",
+        "asks",
+    }
+    field_keys = args.fields.split(",") if args.fields is not None else None
+    if field_keys is not None:
+        if any(not key for key in field_keys):
+            raise BadArguments(args.fields)
+        if args.group is None and (set(field_keys) - valid_ls_fields):
+            raise BadArguments(f"--fields={args.fields}")
 
     owner = None if args.all else agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
     entries, unreadable = listed(ctx.store, owner, members)
-    if args.fields is not None:
-        accepted = set()
-        for task, _ in entries:
-            accepted.update(task.result_json or {})
-            schema = ctx.store.schema(task.id) or {}
-            properties = schema.get("properties", {})
-            if isinstance(properties, dict):
-                accepted.update(properties)
-        unknown = set(args.fields.split(",")) - accepted
+    if field_keys is not None and args.group is not None:
+        accepted = group_fields(ctx.store, entries)
+        unknown = set(field_keys) - accepted
         if unknown:
             return Refusal(
                 kind="fields_unknown",
@@ -1427,25 +1545,36 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             (task, thread)
             for task, thread in entries
             if owner_key(thread.owner) == owner_key(caller)
-            and (task.status in (*UNSETTLED, "waiting") or task.delivery == "pending")
+            and (task.status not in TERMINAL or task.pending or task.delivery == "pending")
         ]
+    total, _ = usage(ctx.store, owner, members, config=ctx.config)
+    owner_dead = dead_owners(entries)
+    selection = select_entries(
+        entries,
+        owner_dead=owner_dead,
+        status=args.status,
+        target=args.target,
+        limit=args.limit,
+        verbose=verbose,
+    )
+    shown_entries = selection.shown
     now = time.time()
     activities = {
         task.id: activity(ctx.store.task_events(task, tail_bytes=65536), task)
         if task.status not in TERMINAL
         else None
-        for task, _ in entries
+        for task, _ in shown_entries
     }
     labels = {
         task_id: f"{latest.kind} {age(latest.age_s)}" if latest is not None else ""
         for task_id, latest in activities.items()
     }
-    rows = [
+    rows: list[dict[str, object]] = [
         {
             "task_id": task.id,
             "thread_id": task.thread_id,
             "parent_thread": thread.owner.parent_thread,
-            "owner_gone": provably_dead(thread.owner.proc),
+            "owner_gone": owner_dead[task.id],
             "depth": thread.depth,
             "title": task.title,
             "target": thread.target.name,
@@ -1467,64 +1596,96 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             else "",
             "asks": "; ".join(request_text(request) for request in task.pending),
         }
-        for task, thread in entries
+        for task, thread in shown_entries
     ]
-    if members is not None and owner is not None:
-        keys = args.fields.split(",") if args.fields is not None else []
-        folder = str(ctx.store.group_folder(owner, args.group))
-        lines = [folder]
-        for row, (task, _thread) in zip(rows, entries, strict=True):
-            selected = selected_fields(task, keys)
-            row["fields"] = selected
-            row["result"] = None if keys else (task.result or "").split("\n", 1)[0]
-            result = fields_text(selected) if keys else (task.result or "").split("\n", 1)[0]
-            lines.append(
-                f"{task.id} {task_status(ctx, task)} "
-                f"{age((task.finished_at or now) - task.created)} "
-                f"{start_time(task.created, now)} "
-                f"{usage_field(ctx, task.usage)} {silence(ctx, task)} {labels[task.id]} {result}"
-            )
-        total, _ = usage(ctx.store, owner, members, config=ctx.config)
-        return Outcome(
-            envelope={
-                "ok": True,
-                "tasks": rows,
-                "total": bucket_json(total),
-                "folder": folder,
-                "unreadable": list(unreadable),
-            },
-            text="\n".join(lines),
-        )
-    cells = [
-        (
-            "  " * (thread.depth - 1) + task.id,
-            task.title,
-            thread.target.name,
-            " ".join(part for part in (task_status(ctx, task), silence(ctx, task)) if part),
-            age(now - task.created),
-            start_time(task.created, now),
-            usage_field(ctx, task.usage),
-            labels[task.id],
-            task.supervisor.host if task.supervisor and task.supervisor.host != hostname() else "",
-            "; ".join(request_text(request) for request in task.pending),
-            str(provably_dead(thread.owner.proc)).lower(),
-        )
-        for task, thread in entries
-    ]
-    table = [COLUMNS, *cells]
-    widths = [max(len(line[index]) for line in table) for index in range(len(COLUMNS))]
-    lines = [
-        "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
-        for line in table
-    ]
-    total, _ = usage(ctx.store, owner, members, config=ctx.config)
-    lines.append(usage_row(ctx, TOTAL, total))
-    envelope = {
+    envelope: dict[str, object] = {
         "ok": True,
         "tasks": rows,
         "total": bucket_json(total),
         "unreadable": list(unreadable),
     }
+    hints = omission_lines(selection.omitted_history, selection.overflow_actionable)
+    if selection.omitted_history or members is not None:
+        envelope["omitted"] = selection.omitted_history
+    if selection.overflow_actionable or members is not None:
+        envelope["overflow_actionable"] = selection.overflow_actionable
+    if members is not None or args.pending:
+        lines = []
+        for row, (task, _) in zip(rows, shown_entries, strict=True):
+            digest_keys = field_keys if members is not None else None
+            result = project_record(ctx.store, task, row, digest_keys).replace("\n", " ", 1)
+            if not result:
+                if digest_keys:
+                    result = fields_text(cast("dict[str, object]", row["fields"]) or {})
+                    row["result"] = None
+                else:
+                    result = (task.result or "").split("\n", 1)[0]
+                    row.update(result=result, fields=task.result_json if args.pending else {})
+            if members is not None:
+                lines.append(
+                    f"{task.id} {task_status(ctx, task)} "
+                    f"{age((task.finished_at or now) - task.created)} "
+                    f"{start_time(task.created, now)} "
+                    f"{usage_field(ctx, task.usage)} {row['silent']} {labels[task.id]} {result}"
+                )
+        if members is not None:
+            if owner is not None:
+                folder = str(ctx.store.group_folder(owner, args.group))
+                envelope["folder"] = folder
+                lines.insert(0, folder)
+            return Outcome(envelope=envelope, text="\n".join([*lines, *hints]))
+    if field_keys is not None:
+        json_rows = [{key: row.get(key) for key in field_keys} for row in rows]
+        active_columns = tuple(key.upper() for key in field_keys)
+        cells = [tuple(str(row.get(key, "")) for key in field_keys) for row in rows]
+    else:
+        has_asks = any(row["asks"] for row in rows)
+        active_columns = (
+            COLUMNS if verbose else (*COMPACT_COLUMNS, "ASKS") if has_asks else COMPACT_COLUMNS
+        )
+        cells = []
+        for row, (task, thread) in zip(rows, shown_entries, strict=True):
+            task_id = "  " * (thread.depth - 1) + task.id
+            status = f"{task_status(ctx, task)} {row['silent']}".rstrip()
+            common = (thread.target.name, status, age(now - task.created))
+            if verbose:
+                cells.append(
+                    (
+                        task_id,
+                        task.title,
+                        *common,
+                        start_time(task.created, now),
+                        usage_field(ctx, task.usage),
+                        labels[task.id],
+                        str(row["host"]),
+                        str(row["asks"]),
+                        str(row["owner_gone"]).lower(),
+                    )
+                )
+            else:
+                cells.append(
+                    (task_id, *common, task.title, *((str(row["asks"]),) if has_asks else ()))
+                )
+        json_rows = rows
+        if not verbose:
+            keys = ("task_id", "target", "status", "age_s", "title", "asks")
+            if args.pending:
+                keys += (
+                    "waiting_inputs",
+                    "unsuccessful_inputs",
+                    "fields",
+                    "result",
+                    "result_path",
+                    "preview",
+                )
+            json_rows = [
+                {key: row[key] for key in keys if row.get(key) not in ("", None, [])}
+                for row in rows
+            ]
+    envelope["tasks"] = json_rows
+    lines = format_table([active_columns, *cells])
+    lines.extend(hints)
+    lines.append(usage_row(ctx, TOTAL, total))
     return Outcome(envelope=envelope, text="\n".join(lines))
 
 
@@ -1539,12 +1700,17 @@ def stats_cell(row: Mapping[str, object], key: str) -> str:
 
 
 def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
+    from delegate.delegate import OUTPUT_COMMANDS_LIMIT
     from delegate.metrics import metrics_dir
-    from delegate.stats import InvalidMetrics, aggregate, read
+    from delegate.stats import InvalidMetrics, aggregate, aggregate_output, read, read_output
 
+    verbose = args.verbose
     root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
     try:
         rows = aggregate(read(root, args.since), args.by)
+        dg_output = aggregate_output(
+            read_output(root, args.since), limit=None if verbose else OUTPUT_COMMANDS_LIMIT
+        )
     except (InvalidMetrics, OSError) as error:
         raise BadArguments(f"{error}; next=dg stats --help") from error
     columns = (
@@ -1564,31 +1730,71 @@ def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome:
         "cost_usd",
         "notional_usd",
     )
-    table = [columns]
-    for row in rows:
-        table.append(tuple(stats_cell(row, key) for key in columns))
-    widths = [max(len(row[index]) for row in table) for index in range(len(columns))]
-    text = "\n".join(
-        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
-        for row in table
+    omitted = 0 if verbose else max(0, len(rows) - OUTPUT_COMMANDS_LIMIT)
+    rows = rows[: len(rows) - omitted]
+    table = [columns, *(tuple(stats_cell(row, key) for key in columns) for row in rows)]
+    lines = format_table(table)
+    lines.extend(omission_lines(omitted, 0))
+    lines.extend(dg_output_lines(dg_output))
+    return Outcome(
+        envelope={
+            "ok": True,
+            "metrics_dir": str(root),
+            "rows": rows,
+            "omitted": omitted,
+            "dg_output": dg_output,
+        },
+        text="\n".join(lines),
     )
-    return Outcome(envelope={"ok": True, "metrics_dir": str(root), "rows": rows}, text=text)
+
+
+def dg_output_lines(summary: OutputSummary) -> list[str]:
+    calls = summary["calls"]
+    chars = summary["chars"]
+    tokens = summary["approx_tokens"]
+    brief_tokens = summary["briefs"]["approx_tokens"]
+    disc_tokens = summary["discovery"]["approx_tokens"]
+    if calls == 0 and brief_tokens == 0 and disc_tokens == 0:
+        return []
+    lines = [
+        f"dg_output(approx,upper_bound): calls={calls} chars={chars} ~{tokens}tok"
+        + (f" briefs=~{brief_tokens}tok" if brief_tokens else "")
+        + (f" discovery=~{disc_tokens}tok" if disc_tokens else "")
+    ]
+    for item in summary["commands"]:
+        lines.append(
+            f"  {item['surface']}:{item['command']} "
+            f"calls={item['calls']} chars={item['chars']} ~{item['approx_tokens']}tok"
+        )
+    omitted = summary["omitted_commands"]
+    if omitted:
+        lines.append(f"  +{omitted} commands (--verbose)")
+    return lines
 
 
 def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.delegate import readable_tasks, root_owner, usage
+    from delegate.delegate import (
+        OUTPUT_COMMANDS_LIMIT,
+        output_summary,
+        readable_tasks,
+        root_owner,
+        usage,
+    )
 
+    verbose = args.verbose
     owner = None if args.all else agent_owner(ctx)
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
     readable, unreadable = readable_tasks(ctx.store)
+    scope = owner
     if args.session:
         if owner is None:
             return Refusal(kind="bad_arguments", fields={"detail": "--session"})
         root = root_owner(ctx.store, owner)
         if not root.session:
             return Refusal(kind="bad_arguments", fields={"detail": "--session"})
+        scope = root
         members = tuple(
             task.id
             for task, thread in readable
@@ -1597,6 +1803,15 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
         owner = None
     total, buckets = usage(ctx.store, owner, members, config=ctx.config)
+    dg_output = output_summary(
+        ctx.config,
+        ctx.store,
+        ctx.environ,
+        owner=scope,
+        verbose=verbose,
+    )
+    omitted = 0 if verbose else max(0, len(buckets) - OUTPUT_COMMANDS_LIMIT)
+    buckets = buckets[: len(buckets) - omitted]
     labels = [f"{bucket.harness}/{bucket.model}" for bucket in buckets]
     width = max([30, *(len(label) for label in labels)])
     lines = [usage_row(ctx, TOTAL, total, width)]
@@ -1604,11 +1819,15 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     lines += [
         usage_row(ctx, label, bucket, width) for label, bucket in zip(labels, buckets, strict=True)
     ]
+    lines.extend(omission_lines(omitted, 0))
+    lines.extend(dg_output_lines(dg_output))
     envelope = {
         "ok": True,
         "total": bucket_json(total),
         "buckets": [bucket_json(bucket) for bucket in buckets],
+        "omitted": omitted,
         "plans": ctx.store.plans(),
+        "dg_output": dg_output,
         "unreadable": list(unreadable),
     }
     return Outcome(envelope=envelope, text="\n".join(lines))
@@ -2001,21 +2220,29 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
     rows, harness_rows = run(probe_all())
     targets = [row for row, _ in rows]
-    lines = [
-        render(PromptKey.DOCTOR_ROW, audience_harness=None, prompts_dir=prompts_dir, **fields)
-        for _, fields in rows
-    ]
+    verbose = args.verbose
+    displayed = rows if verbose else [(row, fields) for row, fields in rows if not row["ready"]]
+    ready = [str(row["name"]) for row in targets if row["ready"]]
+    ok = len(ready) == len(targets)
+    lines = (
+        [] if verbose else [f"doctor: passed={len(ready)}/{len(targets)} failed={len(displayed)}"]
+    )
     lines += [
-        render(
-            PromptKey.DOCTOR_HARNESS,
-            audience_harness=None,
-            prompts_dir=prompts_dir,
-            harness=row["harness"],
-            path=row["binary"],
-            version=row["version"],
-        )
-        for row in harness_rows
+        render(PromptKey.DOCTOR_ROW, audience_harness=None, prompts_dir=prompts_dir, **fields)
+        for _, fields in displayed
     ]
+    if verbose:
+        lines += [
+            render(
+                PromptKey.DOCTOR_HARNESS,
+                audience_harness=None,
+                prompts_dir=prompts_dir,
+                harness=row["harness"],
+                path=row["binary"],
+                version=row["version"],
+            )
+            for row in harness_rows
+        ]
     problem_next = next(
         (
             str(row["next"])
@@ -2024,10 +2251,9 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         ),
         "",
     )
-    ready = [str(row["name"]) for row in targets if row["ready"]]
     if problem_next:
         after = problem_next
-    elif any(not row["ready"] for row in targets):
+    elif not ok:
         after = next_config
     elif ready:
         after = render(
@@ -2038,16 +2264,32 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         )
     else:
         after = next_config
-    lines.append(
-        render(PromptKey.DOCTOR_NEXT, audience_harness=None, prompts_dir=prompts_dir, next=after)
-    )
-    ok = all(bool(row["ready"]) for row in targets)
+    if after:
+        lines.append(
+            render(
+                PromptKey.DOCTOR_NEXT, audience_harness=None, prompts_dir=prompts_dir, next=after
+            )
+        )
     code = EXIT_OK if ok else EXIT_FAILED
-    return Outcome(
-        envelope={"ok": ok, "targets": targets, "harnesses": harness_rows, "next": after},
-        text="\n".join(lines),
-        code=code,
-    )
+    if verbose:
+        envelope: dict[str, object] = {
+            "ok": ok,
+            "targets": targets,
+            "harnesses": harness_rows,
+            "next": after,
+        }
+    else:
+        failures = [row for row, _ in displayed]
+        envelope = {
+            "ok": ok,
+            "passed": len(ready),
+            "failed": len(failures),
+            "total": len(targets),
+            "next": after,
+        }
+        if failures:
+            envelope["failures"] = failures
+    return Outcome(envelope=envelope, text="\n".join(lines), code=code)
 
 
 def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -2206,24 +2448,174 @@ def supervise(argv: list[str]) -> int:
     return run(thread_id, registry.deps(environ, ctx.config), args.ready_fd)
 
 
+def compact_json(envelope: Mapping[str, object]) -> str:
+    return json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+
+
 def emit(outcome: Outcome, as_json: bool) -> int:
     if as_json:
-        print(json.dumps(outcome.envelope))
+        print(compact_json(outcome.envelope))
     elif outcome.text:
         stream = sys.stdout if outcome.envelope.get("ok") else sys.stderr
         print(outcome.text, file=stream)
     return outcome.code
 
 
+class CountingStream(io.TextIOBase):
+    def __init__(self, wrapped: TextIO) -> None:
+        self.wrapped = wrapped
+        self.chars = 0
+
+    @override
+    def write(self, data: str) -> int:
+        self.chars += len(data)
+        return self.wrapped.write(data)
+
+    @override
+    def flush(self) -> None:
+        self.wrapped.flush()
+
+    @override
+    def isatty(self) -> bool:
+        return self.wrapped.isatty()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.wrapped, name)
+
+
+def canonical_cli_command(args_list: Sequence[str]) -> str:
+    known = {*COMMANDS, "config", "skills"}
+    found: str | None = None
+    index = 0
+    while index < len(args_list):
+        token = args_list[index]
+        if token == "--config-dir":
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        if token in known:
+            found = token
+        break
+    if not args_list or "-h" in args_list or "--help" in args_list:
+        return f"{found}:help" if found is not None else "help"
+    return found or "unknown"
+
+
 def main(argv: list[str] | None = None) -> int:
-    return dispatch(list(sys.argv[1:] if argv is None else argv))
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list[:1] == [SUPERVISE]:
+        return dispatch(args_list)
+    out_stream = CountingStream(sys.stdout)
+    err_stream = CountingStream(sys.stderr)
+    meta: dict[str, object] = {}
+    code = EXIT_USAGE
+    try:
+        with (
+            contextlib.redirect_stdout(out_stream),
+            contextlib.redirect_stderr(err_stream),
+        ):
+            code = dispatch(args_list, metrics_meta=meta)
+            return code
+    finally:
+        from delegate.metrics import record_output
+        from delegate.store import state_dir
+
+        command = canonical_cli_command(args_list)
+
+        default_metrics = state_dir() / "metrics"
+        configured = os.environ.get("DG_METRICS_DIR")
+        root = cast("Path | None", meta.get("root"))
+        if root is None:
+            root = Path(configured).expanduser() if configured else default_metrics
+        if (
+            code == EXIT_OK
+            or command.endswith("help")
+            or configured
+            or root != default_metrics
+            or root.parent.exists()
+        ):
+            record_output(
+                root,
+                surface="cli",
+                kind="call",
+                command=command,
+                chars=out_stream.chars + err_stream.chars,
+                owner=cast("str | None", meta.get("owner")),
+                session=cast("str | None", meta.get("session")),
+                task_id=os.environ.get("DG_TASK_ID") or None,
+            )
 
 
-def shape_output(command: Command, outcome: Outcome, *, as_json: bool) -> Outcome:
-    return outcome
+def shape_output(command: Command, outcome: Outcome, *, args: argparse.Namespace) -> Outcome:
+    if command != "capabilities" or (args.verbose and args.target is None and args.fields is None):
+        return outcome
+    from delegate.prompts.render import fields_text
+
+    source = outcome.envelope
+    targets = cast("list[dict[str, object]]", source["targets"])
+    keys = args.fields.split(",") if args.fields is not None else None
+    if keys and (not all(keys) or set(keys) - {key for item in targets for key in item}):
+        raise BadArguments(f"--fields={args.fields}")
+    if args.target is not None:
+        targets = [item for item in targets if item["name"] == args.target]
+    if keys:
+        targets = [{key: item.get(key) for key in keys} for item in targets]
+    if args.verbose:
+        envelope = dict(source)
+        lines = []
+    else:
+        envelope = {
+            key: source[key] for key in ("ok", "max_running", "unavailable", "next") if source[key]
+        }
+        header = f"max_running={source['max_running']} targets={len(targets)}"
+        orch = source["orchestrator"]
+        if isinstance(orch, dict) and orch.get("permissions"):
+            header += f" permissions={orch['permissions']}"
+        lines = [header]
+        if not keys:
+            keep = (
+                "name",
+                "harness",
+                "model",
+                "ready",
+                "can_plan",
+                "can_steer",
+                "can_resume",
+                "permissions",
+                "effort",
+                "accepted_efforts",
+            )
+            targets = [
+                {
+                    key: item[key]
+                    for key in (keep if item["ready"] else (*keep, "reason", "next"))
+                    if item.get(key) is not None
+                }
+                for item in targets
+            ]
+    for item in targets:
+        if keys or args.verbose:
+            lines.append("  " + fields_text(item))
+            continue
+        parts = [
+            str(item["name"]),
+            f"{item['harness']}/{item['model']}",
+            f"ready={'yes' if item['ready'] else 'no'}",
+        ]
+        permissions = item["permissions"]
+        if isinstance(permissions, dict):
+            parts.append(f"permissions={permissions['effective']}")
+        for key in ("effort", "reason"):
+            if key in item:
+                parts.append(f"{key}={item[key]}")
+        lines.append("  " + "  ".join(parts))
+    envelope["targets"] = targets
+    return Outcome(envelope=envelope, text="\n".join(lines), code=outcome.code)
 
 
-def dispatch(args_list: list[str]) -> int:
+def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = None) -> int:
     from delegate.store import UnsupportedVersion
 
     for index in range(len(args_list) - 2, -1, -1):
@@ -2261,7 +2653,7 @@ def dispatch(args_list: list[str]) -> int:
                 key = "inherit"
             if key is not None:
                 raise BadArguments(render_migration(key))
-        args = build_parser().parse_args(args_list)
+        args = build_parser(verbose_help="--verbose" in args_list).parse_args(args_list)
         if args.command == "delegate" and args.deadline is not None and args.deadline <= 0:
             raise BadArguments(str(args.deadline))
         if args.command == "delegate" and (
@@ -2300,6 +2692,14 @@ def dispatch(args_list: list[str]) -> int:
         ctx = context(environment(args.config_dir))
         if isinstance(ctx, Refusal):
             return emit(error_outcome(ctx, None, None), as_json)
+        if metrics_meta is not None:
+            from delegate.metrics import metrics_dir
+
+            metrics_meta["root"] = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
+            caller = agent_owner(ctx)
+            if caller is not None:
+                metrics_meta["owner"] = caller.harness
+                metrics_meta["session"] = caller.session
         result = COMMANDS[args.command](args, ctx)
     except UnsupportedVersion as error:
         refusal = Refusal(kind="state_version", fields={"detail": str(error)})
@@ -2314,7 +2714,12 @@ def dispatch(args_list: list[str]) -> int:
     if isinstance(result, Refusal):
         wake = result.kind == "running_limit" and wakes(ctx, agent_owner(ctx))
         return emit(error_outcome(result, ctx.config.prompts_dir, None, wake=wake), as_json)
-    code = emit(shape_output(args.command, result, as_json=as_json), as_json)
+    try:
+        shaped = shape_output(args.command, result, args=args)
+    except BadArguments as error:
+        refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
+        return emit(error_outcome(refusal, None, None), as_json)
+    code = emit(shaped, as_json)
     if (
         args.command == "watch"
         and getattr(args, "pane_child", False)

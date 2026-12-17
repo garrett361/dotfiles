@@ -214,7 +214,7 @@ def test_a_missing_brief_file_is_bad_arguments(world: World) -> None:
 def test_capabilities_text_names_the_config_folder_and_its_readme(world: World) -> None:
     folder = Path(world.env["DG_CONFIG_DIR"])
     (folder / "README.md").write_text("Use fake for everything.\n")
-    ran = world.orchestrator().dg("capabilities", json_output=False)
+    ran = world.orchestrator().dg("capabilities", "--verbose", json_output=False)
     assert f"config: {folder}" in ran.stdout
     assert f"readme: {folder / 'README.md'}" in ran.stdout
     assert "{" not in ran.stdout
@@ -228,7 +228,7 @@ def test_pinned_permissions_predict_launch(world: World) -> None:
         + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\npermissions = "full-access"\n'
     )
     orchestrator = world.orchestrator("--mode", "approval-required")
-    caps = orchestrator.dg("capabilities").json["targets"]
+    caps = orchestrator.dg("capabilities", "--verbose").json["targets"]
     pinned = next(target for target in caps if target["name"] == "pinned")
     policy = pinned["permissions"]
     assert policy["bound_by"] == "pinned"

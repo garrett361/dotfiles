@@ -40,7 +40,7 @@ def test_option_validation_is_shared(world: World) -> None:
 
 def test_capabilities_reports_questions(world: World) -> None:
     owner = world.orchestrator()
-    assert owner.dg("capabilities").json["targets"][0]["asks_questions"] is True
+    assert owner.dg("capabilities", "--verbose").json["targets"][0]["asks_questions"] is True
 
 
 def test_answer_without_request_points_to_send(world: World) -> None:
@@ -59,7 +59,7 @@ def test_mcp_capabilities_reports_questions(world: World) -> None:
 
     async def scenario() -> None:
         async with connected(world) as client:
-            result = await call(client, "capabilities")
+            result = await call(client, "capabilities", fields=["asksQuestions"])
             assert result["targets"][0]["asksQuestions"] is True
 
     asyncio.run(scenario())
@@ -80,10 +80,10 @@ def test_mcp_reloads_config_and_reports_paths(world: World, feature: str) -> Non
         async with connected(world) as client:
             before = await call(client, "capabilities")
             if feature == "readme":
-                assert before["configReadme"] == str(readme)
+                assert "configReadme" not in before
                 return
             if feature == "notes":
-                assert "notes" in before["orchestrator"]
+                assert "notes" not in before["orchestrator"]
                 return
             path.write_text(
                 path.read_text() + '\n[targets.new]\nharness = "fake"\nmodel = "scripted"\n'
@@ -135,7 +135,7 @@ def test_mcp_read_tools_and_refusal_hints(world: World, feature: str) -> None:
 
 def test_capabilities_waits_for_next_event(world: World) -> None:
     owner = world.orchestrator()
-    assert owner.dg("capabilities").json["orchestrator"]["wait_command"] == ""
+    assert owner.dg("capabilities", "--verbose").json["orchestrator"]["wait_command"] == ""
 
 
 def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

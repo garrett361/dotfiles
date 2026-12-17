@@ -6,16 +6,26 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from functools import wraps
 from pathlib import Path
-from typing import Annotated, Any, Literal, ParamSpec, TypeVar
+from typing import Annotated, Any, Literal, NotRequired, ParamSpec, TypeVar
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    InputRequiredResult,
+    ListToolsResult,
+    TextContent,
+    ToolAnnotations,
+)
+from mcp.types import Tool as MCPTool
+from mcp_types import SERVER_INFO_META_KEY
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import Field
 from typing_extensions import TypedDict, override
 
 from delegate.config import NATIVE_ROUTE, ConfigIssue, Target, config_dir
 from delegate.delegate import (
+    OUTPUT_COMMANDS_LIMIT,
     DelegateRequest,
     Services,
     advice,
@@ -23,16 +33,21 @@ from delegate.delegate import (
     cancel,
     close_thread,
     config_issues,
+    dead_owners,
     delegate,
     delivered,
+    group_fields,
     group_members,
     listed,
     may_request_approval,
     orchestrator_caps,
+    output_summary,
     outstanding,
     parent_modes,
     probe_targets_readiness,
+    select_entries,
     send,
+    spill_payload,
     status,
     target_efforts,
     target_policies,
@@ -46,8 +61,9 @@ from delegate.delegate import answer as answer_task
 from delegate.delegate import messages as task_messages
 from delegate.delegate import wait as wait_tasks
 from delegate.harnesses.base import EffortDiscoveryError
+from delegate.metrics import metrics_dir, record_output
 from delegate.model import TERMINAL, Failure, Owner, Role, Status, Task
-from delegate.prompts.keys import Migration, PromptKey, Tool
+from delegate.prompts.keys import TOOLS, Migration, PromptKey, Tool
 from delegate.prompts.render import (
     render,
     render_guide,
@@ -120,6 +136,8 @@ class TaskResult(TypedDict):
     pendingApproval: ApprovalResult | None
     notice: str | None
     next: str | None
+    resultPath: NotRequired[str | None]
+    preview: NotRequired[str | None]
 
 
 class CancelResult(TypedDict):
@@ -189,12 +207,16 @@ class CapabilitiesResult(TypedDict):
 
 class DigestResult(TypedDict):
     tasks: tuple[TaskResult, ...]
+    omitted: int
+    overflowActionable: int
 
 
 class UsageResult(TypedDict):
     plans: dict[str, Any]
     total: dict[str, Any]
     buckets: tuple[dict[str, Any], ...]
+    dgOutput: NotRequired[Mapping[str, Any]]
+    omitted: int
 
 
 class ModelsResult(TypedDict):
@@ -271,7 +293,13 @@ class Tools:
             command=WAIT_TOOL,
         )
 
-    def task_result(self, owner: Owner, task: Task) -> TaskResult:
+    def task_result(
+        self,
+        owner: Owner,
+        task: Task,
+        *,
+        fields: Sequence[str] | None = None,
+    ) -> TaskResult:
         questions = tuple(
             QuestionResult(
                 requestId=request.request_id, question=request.text, choices=request.choices
@@ -285,6 +313,9 @@ class Tools:
             if isinstance(request, Approval)
         )
         thread = self.services.store.thread(task.thread_id)
+        data = task.result_json
+        if fields is not None and data is not None:
+            data = selected_fields(task, fields)
         return TaskResult(
             depth=thread.depth,
             maxDepth=thread.max_depth,
@@ -292,9 +323,9 @@ class Tools:
             childThreadId=task.thread_id,
             title=task.title,
             status=task.status,
-            summary=task.result,
+            summary=task.result if fields is None else None,
             messages=(),
-            output=task.result_json,
+            output=data,
             failure=task.failure,
             usage=asdict(task.usage),
             silentSince=task.last_event_at
@@ -387,7 +418,7 @@ class Tools:
         if messages is not None:
             self.ok(task_messages((), messages))
         task = self.ok(status(self.services.store, taskId))
-        result = self.task_result(self.caller(ctx), task)
+        result = self.task_result(self.caller(ctx), task, fields=fields)
         if messages is not None:
             result["messages"] = self.ok(
                 task_messages(self.services.store.task_events(task), messages)
@@ -471,15 +502,8 @@ class Tools:
         tasks = tuple(
             self.task_result(
                 owner,
-                replace(
-                    delivered(task),
-                    result=None,
-                    result_json=selected_fields(task, fields)
-                    if task.result_json is not None
-                    else None,
-                )
-                if fields is not None and task.status in TERMINAL
-                else delivered(task),
+                delivered(task),
+                fields=fields if task.status in TERMINAL else None,
             )
             for task in waited.tasks
         )
@@ -609,46 +633,57 @@ class Tools:
 
     @version_errors
     async def group_digest(
-        self, ctx: Context, group: Text, fields: tuple[Text, ...] | None = None
+        self,
+        ctx: Context,
+        group: Text,
+        fields: tuple[Text, ...] | None = None,
+        limit: int | None = None,
+        verbose: bool = False,
     ) -> DigestResult:
-        from delegate.prompts.render import bounded_field
-
         owner = self.caller(ctx)
         members = self.ok(group_members(self.services.store, owner, group))
         entries, _ = listed(self.services.store, owner, members)
         if fields is not None:
-            accepted = set()
-            for task, _ in entries:
-                accepted.update(task.result_json or {})
-                properties = (self.services.store.schema(task.id) or {}).get("properties", {})
-                if isinstance(properties, dict):
-                    accepted.update(properties)
+            accepted = group_fields(self.services.store, entries)
             if not fields or set(fields) - accepted:
                 raise self.refused(
                     Refusal(kind="bad_arguments", fields={"detail": ", ".join(fields)})
                 )
-        results = []
-        for task, _ in entries:
-            result = self.task_result(owner, task)
-            if fields is not None:
-                result["output"] = {
-                    key: bounded_field((task.result_json or {}).get(key)) for key in fields
-                }
-                result["summary"] = None
-            results.append(result)
-        return DigestResult(tasks=tuple(results))
+        if limit is not None and limit < 1:
+            raise self.refused(Refusal(kind="bad_arguments", fields={"detail": f"limit={limit}"}))
+        selection = select_entries(
+            entries, owner_dead=dead_owners(entries), limit=limit, verbose=verbose
+        )
+        results = [self.task_result(owner, task, fields=fields) for task, _ in selection.shown]
+        return DigestResult(
+            tasks=tuple(results),
+            omitted=selection.omitted_history,
+            overflowActionable=selection.overflow_actionable,
+        )
 
     @version_errors
-    async def usage(self, ctx: Context, group: Text | None = None) -> UsageResult:
+    async def usage(
+        self, ctx: Context, group: Text | None = None, verbose: bool = False
+    ) -> UsageResult:
         owner = self.caller(ctx)
         members = (
             None if group is None else self.ok(group_members(self.services.store, owner, group))
         )
         total, buckets = usage(self.services.store, owner, members, config=self.services.config)
+        dg_output = output_summary(
+            self.services.config,
+            self.services.store,
+            self.services.environ,
+            owner=owner,
+            verbose=verbose,
+        )
+        shown = buckets if verbose else buckets[:OUTPUT_COMMANDS_LIMIT]
         return UsageResult(
+            omitted=len(buckets) - len(shown),
             total=asdict(total),
-            buckets=tuple(asdict(bucket) for bucket in buckets),
+            buckets=tuple(asdict(bucket) for bucket in shown),
             plans=self.services.store.plans(),
+            dgOutput=dg_output,
         )
 
     @version_errors
@@ -681,23 +716,194 @@ class Tools:
         return ModelsResult(models=tuple(found))
 
 
-def shape_tool_result(
-    name: str, result: CallToolResult | InputRequiredResult
-) -> CallToolResult | InputRequiredResult:
+CAPABILITIES_OMIT_TOP = frozenset({"guide", "orchestratorScratch", "configDir", "configReadme"})
+
+
+def prune_structured(data: Mapping[str, Any], *, top: bool = True) -> dict[str, Any]:
+    result = {}
+    for key, value in data.items():
+        if value is None or (not top and value in ([], {}, ())):
+            continue
+        if key != "output":
+            if isinstance(value, dict):
+                value = prune_structured(value, top=False)
+            elif isinstance(value, list):
+                value = [
+                    prune_structured(item, top=False) if isinstance(item, dict) else item
+                    for item in value
+                ]
+        result[key] = value
     return result
+
+
+def one_line_summary(name: str, data: Mapping[str, Any]) -> str:
+    parts: list[str] = [name]
+    tasks = data.get("tasks", [])
+    single = tasks[0] if len(tasks) == 1 else data
+    if "tasks" in data:
+        parts.append(f"tasks={len(tasks)}")
+    if data.get("omitted") or data.get("overflowActionable"):
+        parts.append("verbose=true")
+    for key, label in (
+        ("taskId", "id"),
+        ("status", "status"),
+        ("delivery", "delivery"),
+        ("outcome", "outcome"),
+        ("resultPath", "resultPath"),
+    ):
+        if key in single:
+            parts.append(f"{label}={single[key]}")
+    if len(tasks) > 1:
+        ids = [
+            f"{t['taskId']}:{t.get('status', '')}"
+            + (f"({t['resultPath']})" if t.get("resultPath") else "")
+            for t in tasks[:5]
+        ]
+        parts.extend(ids)
+    targets = data.get("targets")
+    if isinstance(targets, list):
+        parts.append(f"targets={len(targets)}")
+    if data.get("timedOut"):
+        parts.append("timedOut=true")
+    if data.get("next"):
+        parts.append(f"next={data['next']}")
+    return " ".join(parts)
+
+
+def shape_tool_result(
+    name: str,
+    result: CallToolResult | InputRequiredResult,
+    arguments: Mapping[str, Any],
+    tools: Tools,
+) -> CallToolResult | InputRequiredResult:
+    if not isinstance(result, CallToolResult) or result.structured_content is None:
+        return result
+    compact = result.structured_content
+    fields = arguments.get("fields")
+    if name == "capabilities":
+        if fields is not None and (not fields or set(fields) - TargetResult.__annotations__.keys()):
+            raise tools.refused(Refusal(kind="bad_arguments", fields={"detail": "fields"}))
+        target = arguments.get("target")
+        targets = [row for row in compact.pop("targets") if target is None or row["name"] == target]
+        if not arguments.get("verbose"):
+            for key in CAPABILITIES_OMIT_TOP:
+                compact.pop(key, None)
+            compact["orchestrator"].pop("notes", None)
+            compact = prune_structured(compact, top=False)
+            if not fields:
+                for row in targets:
+                    for key in (
+                        "note",
+                        "route",
+                        "harness",
+                        "model",
+                        "asksQuestions",
+                        "mayRequestApproval",
+                        "acceptedEfforts",
+                    ):
+                        row.pop(key, None)
+                targets = [prune_structured(row, top=False) for row in targets]
+        compact["targets"] = (
+            [{key: row.get(key) for key in fields} for row in targets] if fields else targets
+        )
+    else:
+        compact = prune_structured(compact)
+
+    def reply() -> CallToolResult:
+        return CallToolResult(
+            content=[TextContent(type="text", text=one_line_summary(name, compact))],
+            structured_content=compact,
+            is_error=result.is_error,
+        )
+
+    shaped = reply()
+    rows = [row for row in compact.get("tasks", [compact]) if "summary" in row or "output" in row]
+    if not rows:
+        return shaped
+    force = len(shaped.model_dump_json(by_alias=True, exclude_none=True)) > 2400
+    spilled = False
+    for row in rows:
+        pointer = spill_payload(
+            tools.services.store,
+            row["taskId"],
+            row.get("summary"),
+            row.get("output"),
+            fields,
+            force_spill=force,
+        )
+        if pointer:
+            spilled = True
+            path, preview = pointer
+            row.pop("summary", None)
+            row.pop("output", None)
+            row.update(resultPath=path, preview=preview)
+    return reply() if spilled else shaped
 
 
 class Server(MCPServer):
     refresh: Callable[[], None] | None = None
+    tools_ref: Tools
+
+    def reply_size(
+        self,
+        reply: CallToolResult | InputRequiredResult | ListToolsResult,
+        context: Context | None = None,
+    ) -> int:
+        if context is None or context.request_context.protocol_version in MODERN_PROTOCOL_VERSIONS:
+            meta = {SERVER_INFO_META_KEY: self._lowlevel_server.server_info_stamp}
+            reply = reply.model_copy(update={"meta": meta})
+        return len(reply.model_dump_json(by_alias=True, exclude_none=True))
 
     @override
-    @version_errors
+    async def list_tools(self) -> list[MCPTool]:
+        tools = await super().list_tools()
+
+        def strip_titles(obj: object) -> object:
+            if isinstance(obj, dict):
+                return {
+                    k: strip_titles(v)
+                    for k, v in obj.items()
+                    if not (k == "title" and isinstance(v, str))
+                }
+            if isinstance(obj, list):
+                return [strip_titles(v) for v in obj]
+            return obj
+
+        return [
+            tool.model_copy(
+                update={"output_schema": None, "input_schema": strip_titles(tool.input_schema)}
+            )
+            for tool in tools
+        ]
+
+    @override
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context | None = None
     ) -> CallToolResult | InputRequiredResult:
-        result = await self.dispatch_tool(name, arguments, context)
-        return shape_tool_result(name, result)
+        tools = self.tools_ref
+        try:
+            result = await self.dispatch_tool(name, arguments, context)
+            reply = shape_tool_result(name, result, arguments, tools)
+        except BaseException as error:
+            reply = CallToolResult(
+                content=[TextContent(type="text", text=str(error))], is_error=True
+            )
+            raise
+        finally:
+            services = tools.services
+            owner = tools.caller(context) if context is not None else tools.owner
+            record_output(
+                metrics_dir(services.config, services.store.root, services.environ),
+                surface="mcp",
+                kind="call",
+                command=name if name in TOOLS else "unknown",
+                chars=self.reply_size(reply, context),
+                owner=owner.harness,
+                session=owner.session,
+            )
+        return reply
 
+    @version_errors
     async def dispatch_tool(
         self, name: str, arguments: dict[str, Any], context: Context | None = None
     ) -> CallToolResult | InputRequiredResult:
@@ -742,7 +948,7 @@ class Server(MCPServer):
 
 def build(
     services: Services, owner: Owner, reload: Callable[[], Services | Refusal] | None = None
-) -> MCPServer:
+) -> Server:
     """The server with every tool, each described by its template in prompts/."""
     tools = Tools(services, owner)
     server = Server(NAME, log_level=LOG_LEVEL)
@@ -753,6 +959,7 @@ def build(
             tools.prompts_dir = tools.services.config.prompts_dir
 
     server.refresh = refresh
+    server.tools_ref = tools
     registered: tuple[tuple[Tool, Callable[..., object], ToolAnnotations], ...] = (
         ("delegate_task", tools.delegate_task, OPEN_WORLD),
         ("task_status", tools.task_status, READ_ONLY),
@@ -790,7 +997,18 @@ async def serve(
     for signum in SIGNALS:
         loop.add_signal_handler(signum, cancel_once)
     try:
-        await build(services, owner, reload).run_stdio_async()
+        server = build(services, owner, reload)
+        listing = ListToolsResult(tools=await server.list_tools())
+        record_output(
+            metrics_dir(services.config, services.store.root, services.environ),
+            surface="mcp",
+            kind="discovery",
+            command="list_tools",
+            chars=server.reply_size(listing),
+            owner=owner.harness,
+            session=owner.session,
+        )
+        await server.run_stdio_async()
     finally:
         for signum in SIGNALS:
             loop.add_signal_handler(signum, lambda: None)

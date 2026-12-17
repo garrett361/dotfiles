@@ -445,7 +445,7 @@ def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> Non
     assert "pass text with `--brief-file`, not stdin." in notes
 
     owner = world.orchestrator()
-    assert owner.dg("capabilities").json["orchestrator_scratch"]
+    assert owner.dg("capabilities", "--verbose").json["orchestrator_scratch"]
     task_id = owner.delegate("@say stored brief")
     assert (world.store.task_dir(task_id) / "brief.md").read_text().strip() == "@say stored brief"
 

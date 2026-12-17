@@ -89,7 +89,7 @@ def test_digest_bounds_long_fields(world: World) -> None:
     world.settled(task)
     result = owner.dg("ls", "--group", "g", "--fields", "items", json_output=False)
     assert len(result.stdout) < 1000
-    assert "[truncated]" in result.stdout
+    assert "result_path=" in result.stdout
 
 
 def test_mcp_digest_selects_fields(world: World) -> None:
@@ -118,7 +118,7 @@ def test_push_status_and_capabilities_do_not_advise_wait(world: World) -> None:
     owner = world.orchestrator()
     task = owner.delegate("@gate")
     assert owner.dg("status", task).json["next"] == ""
-    caps = owner.dg("capabilities").json["orchestrator"]
+    caps = owner.dg("capabilities", "--verbose").json["orchestrator"]
     assert "wakes" in caps["wait_advice"]
     assert caps["wait_command"] == ""
 
@@ -137,7 +137,7 @@ def test_claude_advice_uses_background_wait_without_ids(tmp_path: Path) -> None:
 
 
 def test_targets_advertise_late_followups(world: World) -> None:
-    result = world.orchestrator().dg("capabilities")
+    result = world.orchestrator().dg("capabilities", "--verbose")
     assert all(target["can_resume"] for target in result.json["targets"])
 
 
@@ -179,14 +179,14 @@ def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
     from delegate.store import proc_adapter, write_atomic
 
     owner = world.orchestrator()
-    first = owner.dg("capabilities").json["orchestrator_scratch"]
-    other = world.orchestrator().dg("capabilities").json["orchestrator_scratch"]
+    first = owner.dg("capabilities", "--verbose").json["orchestrator_scratch"]
+    other = world.orchestrator().dg("capabilities", "--verbose").json["orchestrator_scratch"]
     assert first != other
     scratch = Path(first)
     assert scratch.is_dir() and scratch.is_relative_to(world.store.root)
     assert scratch.stat().st_mode & 0o777 == 0o700
     (scratch / "brief.md").write_text("brief")
-    assert owner.dg("capabilities").json["orchestrator_scratch"] == first
+    assert owner.dg("capabilities", "--verbose").json["orchestrator_scratch"] == first
     collect(world.store, 0)
     assert scratch.exists()
     proc_file = scratch.parent / "owner.json"

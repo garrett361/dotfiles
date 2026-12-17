@@ -135,7 +135,9 @@ def test_reducer_waits_for_settled_inputs_and_writes_manifest(world: World) -> N
     reducer = started.json["task_id"]
     assert world.task(reducer).status == "starting"
     assert not world.store.procs(world.task(reducer).thread_id)
-    row = next(row for row in owner.dg("ls").json["tasks"] if row["task_id"] == reducer)
+    row = next(
+        row for row in owner.dg("ls", "--verbose").json["tasks"] if row["task_id"] == reducer
+    )
     assert row["waiting_inputs"] == [first, second]
     shown = owner.dg("status", reducer, json_output=False).stdout
     assert f"waiting for inputs: {first}, {second}" in shown
@@ -332,11 +334,13 @@ def test_json_digest_preserves_requested_values(world: World) -> None:
         "values",
         "--output-schema",
         str(schema),
-        input='@json {"score": 7}',
+        input='@json {"score": 7, "status": "reviewed"}',
     ).json["task_id"]
     world.settled(task_id)
-    result = owner.dg("ls", "--group", "values", "--fields", "score")
-    assert result.json["tasks"][0]["fields"] == {"score": 7}
+    result = owner.dg("ls", "--group", "values", "--fields", "score,status")
+    [row] = result.json["tasks"]
+    assert row["status"] == "completed"
+    assert row["fields"] == {"score": 7, "status": "reviewed"}
 
 
 def test_relative_state_directory_exports_usable_scratch(

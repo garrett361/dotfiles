@@ -28,6 +28,8 @@ from delegate.types import Approval, Question, Refusal
 
 PROMPTS = Path(__file__).parent
 BASE = "base"
+SPILL_CHARS = 1600
+PREVIEW_CHARS = 80
 SEPARATOR = "\n\n"
 NO_CHOICES = "-"
 GENERAL_ROLE = "general"
@@ -160,6 +162,10 @@ def render_guide() -> str:
     return (PROMPTS / "help" / "guide.md").read_text().removesuffix("\n")
 
 
+def render_quickstart() -> str:
+    return (PROMPTS / "help" / "quickstart.md").read_text().removesuffix("\n")
+
+
 def render_help(command: Command, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
     return fill(
         help_template(command), {}, audience_harness=audience_harness, prompts_dir=prompts_dir
@@ -244,6 +250,7 @@ def render_results(
     refer: bool = True,
     fields: Sequence[str] | None = None,
     empty: Mapping[str, str] | None = None,
+    pointers: Mapping[str, str] | None = None,
 ) -> str:
     """T3's delivery: each result whole while the shared byte budget lasts, else a pointer.
 
@@ -286,6 +293,9 @@ def render_results(
             if task.earlier_report
             else []
         )
+        if pointers and task.id in pointers:
+            parts.append("\n".join([f"{task.id} {label['status']} {pointers[task.id]}", *notice]))
+            continue
         if task.result is not None and fields is None:
             whole = fill(
                 PromptKey.RESULT,
@@ -391,6 +401,7 @@ def render_delivery(
     refer: bool = True,
     fields: Sequence[str] | None = None,
     empty: Mapping[str, str] | None = None,
+    pointers: Mapping[str, str] | None = None,
     waiting: Callable[[Task], Sequence[Task]] | None = None,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
@@ -421,6 +432,7 @@ def render_delivery(
                 refer=refer,
                 fields=fields,
                 empty=empty,
+                pointers=pointers,
             )
         ]
         if finished
@@ -434,14 +446,9 @@ def render_delivery(
     return SEPARATOR.join([*parts, *stalls])
 
 
-def bounded_field(value: object, limit: int = 400) -> object:
-    text = json.dumps(value, ensure_ascii=False)
-    return value if len(text) <= limit else text[:limit] + " [truncated]"
-
-
 def selected_fields(task: Task, keys: Sequence[str]) -> dict[str, object]:
-    """The named top-level fields of the task's structured result, long values truncated."""
-    return {key: bounded_field((task.result_json or {}).get(key)) for key in keys}
+    """The named top-level fields of the task's structured result, preserving types."""
+    return {key: (task.result_json or {}).get(key) for key in keys}
 
 
 def fields_text(selected: Mapping[str, object]) -> str:
