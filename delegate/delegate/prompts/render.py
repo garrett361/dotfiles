@@ -178,7 +178,7 @@ def render_tool_error(
         else "wait"
         if kind == "running_limit"
         else "send"
-        if kind in ("steer_unsupported", "steer_rejected")
+        if kind in ("steer_unsupported", "steer_rejected", "adopt_required", "request_conflict")
         else "delegate"
         if kind in ("thread_ended", "unresumable")
         else "capabilities",

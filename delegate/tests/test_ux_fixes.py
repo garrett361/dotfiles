@@ -44,6 +44,7 @@ def test_cancel_queued_leaves_predecessor_running(world: World) -> None:
     world.started(first)
     queued = owner.dg("send", first, input="@say second").json["task_id"]
     assert owner.dg("cancel", queued).code == 0
+    assert owner.dg("cancel", queued).code == 0
     assert world.task(queued).status == "cancelled"
     assert world.task(first).status == "running"
     world.gate(first)
@@ -97,6 +98,7 @@ def test_close_with_a_queue_cannot_resume(world: World) -> None:
     world.started(first)
     queued = owner.dg("send", first, input="@say second").json["task_id"]
     assert owner.dg("close", first).code == 0
+    assert owner.dg("close", queued).code == 0
     result = owner.dg("send", queued, input="@say reopened")
     assert result.json["error"]["kind"] == "thread_ended"
 
@@ -109,8 +111,11 @@ def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    queued = owner.dg("send", first, input="@say queued").json["task_id"]
-    task = world.task(queued)
+    args = ("send", first, "--request-id", "retry")
+    owner.background(*args, input="@say queued")
+    world.until(lambda: '"type": "Send"' in world.thread_file(first, "events.jsonl"))
+    task = world.store.latest(world.task(first).thread_id)
+    queued = task.id
     assert world.store.prompt(task.id).endswith("@say queued")
     assert task.supervisor is not None
     os.kill(task.supervisor.pid, signal.SIGKILL)
@@ -118,6 +123,8 @@ def test_queued_prompt_survives_supervisor_restart(world: World) -> None:
     sent = owner.dg("send", first, input="@say later")
     assert sent.code == 0, sent
     assert world.settled(queued).result == "queued"
+    retry = owner.dg(*args, input="@say queued").json
+    assert (retry["task_id"], retry["outcome"]) == (queued, "queued")
 
 
 @pytest.mark.parametrize("directive", ["@ask ready?", "@approve deploy"])
@@ -374,7 +381,9 @@ def test_nonresumable_adoption_refuses_without_writes(
         spawn=lambda _: False,
         environ=world.env,
     )
-    result = asyncio.run(send(task.id, "resume", "queue", owner=adopter, services=services))
+    result = asyncio.run(
+        send(task.id, "resume", "queue", adopt=True, owner=adopter, services=services)
+    )
     assert isinstance(result, Refusal)
     assert result.kind == "thread_ended"
     assert store.thread(thread.id) == old
@@ -395,7 +404,7 @@ def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
     first.kill()
     assert world.all_gone()
     second = world.orchestrator()
-    calls = {second.background("send", task_id, input="@gate") for task_id in old}
+    calls = {second.background("send", task_id, "--adopt", input="@gate") for task_id in old}
     world.until(lambda: sum(row.get("background") in calls for row in second.inbox()) == 2)
     results = [
         json.loads(row["stdout"]) for row in second.inbox() if row.get("background") in calls

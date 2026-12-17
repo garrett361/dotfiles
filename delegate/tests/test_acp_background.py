@@ -8,7 +8,7 @@ import pytest
 
 from delegate.harnesses import acp
 from delegate.harnesses.prime_agent import PrimeAgentWorker
-from delegate.types import TurnEnded
+from delegate.types import HarnessFailed, TurnEnded
 from tests.test_acp_lifecycle import session_for
 
 
@@ -304,17 +304,19 @@ def test_a_silent_hold_ends_after_its_bound(
     async def run() -> None:
         async with asyncio.TaskGroup() as group:
             session, turn, _ = await held_session(tmp_path, group)
-            try:
-                await asyncio.wait_for(turn.done.wait(), 1)
-            except TimeoutError:
-                turn.done.set()
-                pytest.fail("a hold with no continuation never ended")
+            clock = iter((0, 1800, 1800, 3600, 3600))
+            turn.activity_at = 0
+            monkeypatch.setattr(acp, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+            await asyncio.sleep(0)
+            turn.activity_at = 1800
+            await asyncio.wait_for(turn.done.wait(), 1)
             events = drained(session)
             assert [event.text for event in events if isinstance(event, Message)] == ["STARTED"]
             ended = [event for event in events if isinstance(event, TurnEnded)]
-            assert [event.outcome for event in ended] == ["completed"]
+            assert [event.outcome for event in ended] == ["failed"]
+            assert HarnessFailed(kind="silence_expired") in events
+            assert next(clock, None) is None
 
-    monkeypatch.setattr(PrimeAgentWorker, "hold_limit_s", 0.05, raising=False)
     asyncio.run(run())
 
 
@@ -338,7 +340,7 @@ def test_a_steer_on_a_held_turn_reaches_the_worker_as_a_prompt(
                 if method
                 else acp.PromptSteering(session)
             )
-            await steering.steer_turn(turn.id, "next")
+            assert await steering.steer_turn(turn.id, "next") == "prompt"
             await asyncio.sleep(0)
             assert [name for name, _ in sent] == ["session/prompt"]
             assert sent[0][1]["prompt"] == [{"type": "text", "text": "next"}]

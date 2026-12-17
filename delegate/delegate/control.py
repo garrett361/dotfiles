@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from delegate.machine import Sent
 from delegate.model import Task, Thread
+from delegate.store import Store
 from delegate.types import Refusal, RequestId, SendDelivery, TaskId, ThreadId
 
 if TYPE_CHECKING:
@@ -26,7 +27,7 @@ RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
-CONTROL_VERSION = 4
+CONTROL_VERSION = 5
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
@@ -41,6 +42,7 @@ class ReplyRequest:
     __pydantic_config__ = FORBID
 
     op: Literal["reply"] = "reply"
+    task_id: TaskId
     request_id: RequestId
     text: str | None = None
     choice: str | None = None
@@ -97,6 +99,22 @@ class SendRequest:
     delivery: SendDelivery
     text: str
     schema: Mapping[str, object] | None = None
+    receipt: tuple[str, str] | None = None
+
+
+def replay_send(
+    store: Store, thread_id: ThreadId, receipt: tuple[str, str]
+) -> Sent | Refusal | None:
+    key, digest = receipt
+    for event in store.thread_events(thread_id):
+        recorded = event.get("receipt")
+        if event.get("type") == "Send" and recorded and recorded[0] == key:
+            if recorded[1] != digest:
+                return Refusal(kind="request_conflict", fields={"request_id": key})
+            outcome = event["delivery"]
+            delivery = "steer" if outcome in ("steered", "prompt") else "queue"
+            return Sent(task_id=event["task_id"], delivery=delivery, outcome=outcome)
+    return None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

@@ -206,7 +206,9 @@ def test_a_send_starts_a_follow_up_task_and_status_reads_it(world: World) -> Non
     async def scenario() -> tuple[dict, dict]:
         async with connected(world) as client:
             first = await completed(client, "@say one")
-            sent = await call(client, "send", task_id=first["task_id"], message="@say two")
+            args = dict(task_id=first["task_id"], message="@say two", request_id="retry")
+            sent = await call(client, "send", **args)
+            assert (await call(client, "send", **args))["task_id"] == sent["task_id"]
             await call(client, "wait", task_ids=[sent["task_id"]])
             return sent, await call(client, "status", task_id=sent["task_id"])
 

@@ -130,6 +130,7 @@ Tool = Literal[
 ]
 TOOLS: tuple[Tool, ...] = get_args(Tool)
 TOOL_ERROR_KINDS: tuple[ErrorKind, ...] = (
+    "adopt_required",
     "steer_unsupported",
     "steer_rejected",
     "no_request",
