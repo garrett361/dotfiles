@@ -8,7 +8,12 @@ prices = "upstream"
 upstream = "$DG_PI_URL"
 key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
-models = { "gemini-4-neon" = "google/gemini-4-neon", "gemini-3.1-flash-lite" = "$DG_FLASH_MODEL" }
+
+[routes.pi.models]
+"gemini-4-neon" = "google/gemini-4-neon"
+"gemini-4-hydrogen" = "thinkingmachines/inkling-2-mini-fast"
+"gemini-4-carbon" = "thinkingmachines/inkling-2-small-fast"
+"gemini-3.1-flash-lite" = "$DG_FLASH_MODEL"
 
 [routes.pi-responses]
 kind = "direct"
@@ -38,42 +43,58 @@ note = "smart, paid: design and correctness reviews; full access permits unatten
 
 [targets.glm]
 effort = "max"
+harness = "claude"
+route = "pi-messages"
+model = "$DG_GLM_MODEL"
+permissions = "full-access"
+note = "paid: implementing a narrowly scoped plan, checks with concrete edits; its reviews add findings, but its approval is a weak signal"
+
+[targets.flash]
+effort = "max"
+harness = "claude"
+route = "pi-messages"
+model = "$DG_FLASH_MODEL"
+permissions = "full-access"
+note = "paid: implementing a narrowly scoped plan, mechanical checks, summaries"
+
+[targets.mini]
+effort = "high"
+harness = "agy"
+route = "pi"
+model = "gemini-4-hydrogen"
+permissions = "full-access"
+note = "paid ($0.15/$0.60 per million input/output tokens): extracting facts and summarizing long logs"
+
+[targets.small]
+effort = "high"
+harness = "agy"
+route = "pi"
+model = "gemini-4-carbon"
+permissions = "full-access"
+note = "paid ($0.30/$1 per million input/output tokens): tracing code paths and checking a diff against a plan"
+
+[targets.glm54]
+effort = "max"
+harness = "claude"
+route = "pi-messages"
+model = "z-ai/glm-5.4"
+permissions = "full-access"
+note = "paid ($1.20/$4 per million input/output tokens): scoped implementation and a second review pass"
+
+[targets.glm-pa]
+effort = "max"
 harness = "prime-agent"
 model = "$DG_GLM_MODEL"
 permissions = "full-access"
-note = "free: implementing a narrowly scoped plan, checks with concrete edits; its reviews add findings, but its approval is a weak signal"
+note = "paid: prime-agent dogfooding only"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
 
-[targets.flash]
+[targets.flash-pa]
 effort = "max"
 harness = "prime-agent"
 model = "$DG_FLASH_MODEL"
 permissions = "full-access"
-note = "free: implementing a narrowly scoped plan, mechanical checks, summaries"
-options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
-
-[targets.mini]
-effort = "high"
-harness = "prime-agent"
-model = "thinkingmachines/inkling-2-mini-fast"
-permissions = "full-access"
-note = "paid ($0.15/$0.60 per million input/output tokens): extracting facts and summarizing long logs"
-options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
-
-[targets.small]
-effort = "high"
-harness = "prime-agent"
-model = "thinkingmachines/inkling-2-small-fast"
-permissions = "full-access"
-note = "paid ($0.30/$1 per million input/output tokens): tracing code paths and checking a diff against a plan"
-options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
-
-[targets.glm54]
-effort = "max"
-harness = "prime-agent"
-model = "z-ai/glm-5.4"
-permissions = "full-access"
-note = "paid ($1.20/$4 per million input/output tokens): scoped implementation and a second review pass"
+note = "paid: prime-agent dogfooding only"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
 
 [targets.pi-astra]
