@@ -474,10 +474,8 @@ def test_bad_local_config_reports_against_local_file(tmp_path: Path) -> None:
 
     local.write_text('[targets.astra]\nmode = "bogus"\n')
     refused = cli.context({CONFIG_DIR_ENV: str(tmp_path)})
-    assert isinstance(refused, cli.Refusal)
-    assert refused.kind == "config_invalid"
-    assert "config.local.toml" in refused.fields["path"]
-    assert "config.toml" in refused.fields["path"]
+    assert isinstance(refused, cli.Outcome)
+    assert "config.toml + config.local.toml" in refused.text
 
 
 def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
@@ -494,7 +492,7 @@ def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
     state = tmp_path / "state"
     env = {"DG_STATE_DIR": str(state), CONFIG_DIR_ENV: str(cfg)}
     ctx = cli.context(env)
-    assert not isinstance(ctx, cli.Refusal)
+    assert isinstance(ctx, cli.Context)
     proc = ProcRef(pid=1, start_key="1", host="h", started=0.0)
     owner = Owner(proc=proc, harness="h", session="s", parent_thread=None)
     parent = Thread(
@@ -515,9 +513,9 @@ def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
     other_cfg = tmp_path / "other-cfg"
     other_cfg.mkdir()
     inner = cli.context({"DG_STATE_DIR": str(state), CONFIG_DIR_ENV: str(other_cfg)})
-    assert not isinstance(inner, cli.Refusal)
+    assert isinstance(inner, cli.Context)
     nested = cli.rooted(inner, child_owner)
-    assert not isinstance(nested, cli.Refusal)
+    assert isinstance(nested, cli.Context)
     assert nested.config.targets["astra"].permissions == "full-access"
 
 

@@ -27,8 +27,6 @@ from delegate.tasks import is_outstanding, remove_group_scratch, root_owner, set
 from delegate.types import Approval, Question, Refusal, TaskId, ThreadId
 from delegate.usage import UsageTotals
 
-PANE_TIMEOUT_S = 5.0
-
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Activity:

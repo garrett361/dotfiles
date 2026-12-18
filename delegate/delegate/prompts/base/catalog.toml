@@ -11,6 +11,7 @@
 "nested_approval" = "Nested task {task_id} under worker {parent_thread} ({target}) needs approval. Ask the user to run dg approve {worker_id} --request {request_id} or dg deny {worker_id} --request {request_id} in their terminal."
 "nested_stall" = "Nested task {task_id} under worker {parent_thread} ({target}) has been silent {duration}. Inspect with dg status {task_id}."
 "doctor" = "dg doctor"
+"doctor_help" = "dg doctor --help"
 "next_start" = "dg start TARGET --title TITLE --brief-file FILE"
 "next_doctor" = "dg start {target} --brief-file FILE"
 "next_doctor_target" = "dg doctor {target}"

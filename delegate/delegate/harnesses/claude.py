@@ -158,7 +158,6 @@ KEPT: Mapping[str, Mapping[str, Any]] = {
             "session_id",
             "model",
             "apiKeySource",
-            "permissionMode",
             "user_message_uuids",
         )
     ),
@@ -646,11 +645,6 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
-def permission_mode(spec: SessionSpec) -> str:
-    """T3's mapping (ClaudeAdapterV2.ts permissionModeForClaudeRuntimePolicy)."""
-    return PERMISSION_MODES[spec.runtime_mode]
-
-
 def usage_of(ledgers: Iterable[Ledger], model: str, billing: Billing) -> Usage:
     entries = list(ledgers)
     thinking = [entry.thinkingTokens for entry in entries if entry.thinkingTokens is not None]
@@ -1092,7 +1086,7 @@ class ClaudeSession(Session):
 
 def command(spec: SessionSpec, native_id: NativeSessionId) -> list[str]:
     """claude's argv: stream-json both ways, permission asks to the SDK, the user's settings."""
-    mode = permission_mode(spec)
+    mode = PERMISSION_MODES[spec.runtime_mode]
     session = f"--resume={spec.resume}" if spec.resume else f"--session-id={native_id}"
     argv = [BINARY, "--output-format", PROTOCOL, "--verbose", f"--model={spec.target.model}"]
     if spec.target.effort is not None:
@@ -1285,14 +1279,13 @@ class ClaudeOrchestrator(OrchestratorRole):
 
     @override
     def on_hook(self, event: str, payload: Mapping[str, object]) -> None:
-        """Record the last known session permissions."""
+        """Record session permissions before each tool call."""
         session, mode = payload.get("session_id"), payload.get("permission_mode")
         path = self.record(session) if isinstance(session, str) else None
         if event != PRE_TOOL_USE or path is None or not isinstance(mode, str):
             return
-        runtime = LIVE_MODES.get(mode)
-        if runtime is not None:
-            write_record(path, {"runtime": runtime})
+        if mode != "plan":
+            write_record(path, {"runtime": LIVE_MODES.get(mode)})
 
 
 def parse_auth_status(text: str) -> LoginState:

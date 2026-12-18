@@ -33,6 +33,16 @@ class DoctorCredential:
     via: str | None
 
 
+def describe(issue: ConfigIssue) -> dict[str, str]:
+    from delegate.prompts.render import render_issue
+
+    return {
+        "kind": issue.kind,
+        "where": issue.where,
+        "message": render_issue(issue, audience_harness=None),
+    }
+
+
 def diagnose(
     args: argparse.Namespace,
     ctx: Context,
@@ -45,7 +55,7 @@ def diagnose(
 
     from delegate.config import NATIVE_ROUTE
     from delegate.env import probe_env
-    from delegate.prompts.render import render, render_issue
+    from delegate.prompts.render import render
     from delegate.routes.base import RouteDown, RouteEnv
     from delegate.targets import (
         DOCTOR_PROBE_TIMEOUT_S,
@@ -58,13 +68,6 @@ def diagnose(
 
     parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
     issues = config_issues(ctx.config, ctx.harnesses)
-
-    def describe(issue: ConfigIssue) -> dict[str, str]:
-        return {
-            "kind": issue.kind,
-            "where": issue.where,
-            "message": render_issue(issue, audience_harness=None),
-        }
 
     general = [
         describe(issue)

@@ -90,7 +90,8 @@ def test_an_invalid_config_is_refused_with_its_issues(
     code, envelope = run_main(["doctor"], capsys, monkeypatch)
     assert code == 5
     assert envelope["error"]["kind"] == "config_invalid"
-    assert "limits.max_running" in envelope["error"]["message"]
+    assert [issue["where"] for issue in envelope["issues"]] == ["limits.max_running"]
+    assert envelope["error"]["next"] == "dg doctor --help"
 
 
 EXITS = {

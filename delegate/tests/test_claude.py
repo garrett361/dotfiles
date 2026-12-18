@@ -30,7 +30,6 @@ from delegate.harnesses.claude import (
     Spawned,
     cli_version,
     command,
-    permission_mode,
     recorded,
     route_env,
     workspace_paths,
@@ -466,7 +465,7 @@ def test_modes_map_to_permission_modes_as_t3_does(
     runtime: RuntimeMode, expected: str, tmp_path: Path
 ) -> None:
     spec = replace(base_spec(tmp_path, {}), runtime_mode=runtime)
-    assert permission_mode(spec) == expected
+    assert f"--permission-mode={expected}" in command(spec, NativeSessionId("s"))
 
 
 def test_capabilities_match_the_probes(tmp_path: Path) -> None:
@@ -522,6 +521,8 @@ def test_the_hook_records_live_modes_by_session_and_keeps_the_last_runtime(
     role.on_hook(hook, {"session_id": "../escape", "permission_mode": "default"})
     role.on_hook("post-tool-use", {"session_id": session, "permission_mode": "default"})
     assert role.modes(me, session) == "full-access"
+    role.on_hook(hook, {"session_id": session, "permission_mode": "unknown"})
+    assert role.modes(me, session) is None
     assert sorted(path.name for path in (tmp_path / "claude").iterdir()) == [f"{session}.json"]
     assert role.session_env == "CLAUDE_CODE_SESSION_ID"
 

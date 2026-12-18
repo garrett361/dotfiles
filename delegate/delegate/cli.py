@@ -278,7 +278,7 @@ def environment(flag: Path | None) -> dict[str, str]:
     return environ
 
 
-def context(environ: dict[str, str]) -> Context | Refusal:
+def context(environ: dict[str, str], *, doctor: bool = False) -> Context | Outcome:
     from delegate import registry
     from delegate.config import check_config, failed_config_path
     from delegate.control import runtime_refusal
@@ -289,11 +289,19 @@ def context(environ: dict[str, str]) -> Context | Refusal:
         refusing = tuple(issue for issue in issues if issue.refuses)
         problem = "; ".join(render_issue(issue, audience_harness=None) for issue in refusing)
         fields = {"path": failed_config_path(refusing, environ=environ), "problem": problem}
-        return Refusal(kind="config_invalid", fields=fields)
+        refusal = Refusal(kind="config_invalid", fields=fields)
+        if doctor:
+            from delegate.doctor import describe
+
+            failed = error_outcome(refusal, say(PromptKey.DOCTOR_HELP))
+            return replace(
+                failed, envelope={**failed.envelope, "issues": [describe(i) for i in issues]}
+            )
+        return error_outcome(refusal, None)
     store = registry.store(environ)
     blocked = runtime_refusal(store.root, environ)
     if blocked is not None:
-        return blocked
+        return error_outcome(blocked, None)
     return Context(
         environ=environ,
         config=config,
@@ -303,7 +311,7 @@ def context(environ: dict[str, str]) -> Context | Refusal:
     )
 
 
-def rooted(ctx: Context, owner: Owner | None) -> Context | Refusal:
+def rooted(ctx: Context, owner: Owner | None, *, doctor: bool = False) -> Context | Outcome:
     """Inside a worker, the context with the config its tree started with, whatever the env says."""
     from delegate.config import CONFIG_DIR_ENV
 
@@ -313,8 +321,8 @@ def rooted(ctx: Context, owner: Owner | None) -> Context | Refusal:
     environ = {key: value for key, value in ctx.environ.items() if key != CONFIG_DIR_ENV}
     if recorded is not None:
         environ[CONFIG_DIR_ENV] = str(recorded)
-    found = context(environ)
-    return found if isinstance(found, Refusal) else replace(found, harnesses=ctx.harnesses)
+    found = context(environ, doctor=doctor)
+    return found if isinstance(found, Outcome) else replace(found, harnesses=ctx.harnesses)
 
 
 def find_owner(ctx: Context) -> Owner | Refusal:
@@ -367,7 +375,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         raise BadArguments(f"--fields={args.fields}")
     owner = agent_owner(ctx)
     found = rooted(ctx, owner)
-    if isinstance(found, Refusal):
+    if isinstance(found, Outcome):
         return found
     ctx = found
     snap = run(capabilities_snapshot(services_for(ctx), owner))
@@ -549,7 +557,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     if isinstance(owner, Refusal):
         return owner
     found = rooted(ctx, owner)
-    if isinstance(found, Refusal):
+    if isinstance(found, Outcome):
         return found
     ctx = found
     brief = read_text("start", args.brief_file)
@@ -1361,8 +1369,8 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.doctor import diagnose
 
     owner = agent_owner(ctx)
-    found = rooted(ctx, owner)
-    if isinstance(found, Refusal):
+    found = rooted(ctx, owner, doctor=True)
+    if isinstance(found, Outcome):
         return found
     return diagnose(args, found, owner, registry.routes)
 
@@ -1447,8 +1455,8 @@ def supervise(argv: list[str]) -> int:
             raise BadArguments(str(args.ready_fd))
     environ = dict(os.environ)
     ctx = context(environ)
-    if isinstance(ctx, Refusal):
-        return emit(error_outcome(ctx, None), args.json)
+    if isinstance(ctx, Outcome):
+        return emit(ctx, args.json)
     thread_id = ThreadId(args.thread_id)
     try:
         ctx.store.thread(thread_id)
@@ -1678,9 +1686,9 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             except (OSError, ValueError, RuntimeError) as error:
                 raise BadArguments(str(error)) from error
             return emit(Outcome(envelope={"ok": True, "text": text}, text=text), as_json)
-        ctx = context(environment(args.config_dir))
-        if isinstance(ctx, Refusal):
-            return emit(error_outcome(ctx, None), as_json)
+        ctx = context(environment(args.config_dir), doctor=args.command == "doctor")
+        if isinstance(ctx, Outcome):
+            return emit(ctx, as_json)
         if metrics_meta is not None:
             from delegate.metrics import metrics_dir
 
