@@ -8,7 +8,7 @@ It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT
 
 ## Usage
 
-`TARGET` names a `target`, an entry in your config: a harness, a model and their settings. `dg start` and `dg queue` return a `TASK_ID` such as `a1b2.1`. Its `WORKER_ID` is `a1b2`, and its next `task` is `a1b2.2`.
+`TARGET` names a `target`, an entry in your config: a harness, a model and their settings. `dg start` and `dg queue` return a `TASK_ID` such as `neon.b.1`. Its `WORKER_ID` is `neon.b`, and its next `task` is `neon.b.2`.
 
 ```sh
 dg start TARGET          # start a worker with a self-contained brief
@@ -37,11 +37,11 @@ Update the retry backoff in src/client.py to cap at 30s and add a unit test.
 Report the files changed and test output.
 EOF
 
-echo "Keep jitter deterministic in tests by injecting the RNG." | dg steer a1b2
+echo "Keep jitter deterministic in tests by injecting the RNG." | dg steer coder.b
 
 dg wait
 
-dg answer a1b2 --option "Use exponential base 2"
+dg answer coder.b --option "Use exponential base 2"
 ```
 
 Fan a review out to two `target`s with a shared `group` and output schema:

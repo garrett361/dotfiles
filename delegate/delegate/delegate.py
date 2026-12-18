@@ -203,7 +203,7 @@ def create_prepared(
     target, parent, limits = checked.target, checked.parent, checked.limits
     depth, max_depth = checked.depth, checked.max_depth
     config, store, config_dir = services.config, services.store, services.config_dir
-    thread_id = store.new_thread_id()
+    thread_id = store.new_thread_id(target.name)
     now = time.time()
     thread = Thread(
         id=thread_id,

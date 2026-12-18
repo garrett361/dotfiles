@@ -14,13 +14,14 @@ from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import SPILL_CHARS, render
 from delegate.stats import OutputSummary
 from delegate.store import (
-    TASK_ID,
+    TASK_KEY,
     Corrupt,
     NotFound,
     Store,
     hostname,
     owner_key,
     provably_dead,
+    storage_key,
     task_adapter,
 )
 from delegate.supervisor import LOCK_FILE, exclusive
@@ -258,11 +259,11 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
                     if store.task(newest.id).supervisor != newest.supervisor:
                         continue
                 else:
-                    prefix = f"{thread_id}."
+                    prefix = f"{storage_key(thread_id)}."
                     current = {
                         path.name
                         for path in store.tasks_dir.glob(f"{prefix}*/")
-                        if TASK_ID.fullmatch(path.name) and not path.is_symlink()
+                        if TASK_KEY.fullmatch(path.name) and not path.is_symlink()
                     }
                     if current != {task for task in task_ids if task.startswith(prefix)}:
                         continue

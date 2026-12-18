@@ -7,7 +7,7 @@ import pytest
 from conftest import World
 
 from delegate.control import CloseRequest, call
-from delegate.store import Store
+from delegate.store import NotFound, Store
 from delegate.types import RequestId, TaskId, ThreadId
 
 
@@ -76,7 +76,7 @@ def test_unreadable_history_is_skipped(world: World, record: str) -> None:
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     good, bad = (owner.delegate("@say done") for _ in range(2))
     task = world.settled(bad)
-    assert owner.dg("close", bad.partition(".")[0]).code == 0
+    assert owner.dg("close", bad.rpartition(".")[0]).code == 0
     folder = (
         world.store.task_dir(task.id)
         if record == "task"
@@ -86,6 +86,8 @@ def test_unreadable_history_is_skipped(world: World, record: str) -> None:
     listing = owner.dg("ls").json
     assert [row["task_id"] for row in listing["tasks"]] == [good]
     assert listing["unreadable"] == [bad]
+    wrong = owner.dg("cancel", bad.replace("fake.", "wrong."))
+    assert wrong.json["error"]["next"] == f"dg cancel {bad}"
     assert [row["id"] for row in owner.dg("wait", good, bad, "--all").json["tasks"]] == [good]
     assert owner.dg("status", bad).json["error"]["kind"] == "unknown_task"
     assert owner.dg("wait", "--all").json["tasks"] == []
@@ -155,3 +157,19 @@ def test_control_requires_an_addressed_task() -> None:
     assert responses.dump_python(responses.validate_python(receipt), exclude_none=True) == receipt
     with pytest.raises(ValidationError):
         responses.validate_python({"sent": {"task_id": "a", "delivery": "restarted"}})
+
+
+def test_hex_worker_keeps_numbered_tasks(world: World) -> None:
+    from dataclasses import replace
+
+    from test_store import fresh_task, thread
+
+    store = world.store
+    worker = replace(thread(store), id=ThreadId("a1b2"))
+    store.thread_dir(worker.id).mkdir()
+    task = fresh_task(store.new_task_id(worker.id), worker.id)
+    store.create(worker, task, "old", "old")
+    assert world.shell().dg("status", "a1b2.1").json["task"]["id"] == task.id
+    assert store.current("a1b2") == "a1b2.1"
+    with pytest.raises(NotFound):
+        store.task(TaskId("wrong.a1b2.1"))

@@ -59,7 +59,7 @@ def owner(pid: int) -> Owner:
 
 def thread(store: Store, by: Owner, created: float, depth: int = 1) -> Thread:
     return Thread(
-        id=store.new_thread_id(),
+        id=store.new_thread_id("fake"),
         target=Target(name="fake", harness="fake", model="scripted"),
         cwd=store.root,
         owner=by,
@@ -262,7 +262,7 @@ def test_a_task_missing_an_ancestor_record_is_unreadable_and_skipped(
     orphan_task = add(store, orphan, NOW - 250, "running", tokens=(5, 5), last_event_at=NOW - 10)
     visible = thread(store, by, NOW - 200)
     visible_task = add(store, visible, NOW - 100, "completed", tokens=(1, 2), finished_at=NOW - 50)
-    absent = store.new_thread_id()
+    absent = store.new_thread_id("fake")
     store.save(replace(orphan, owner=replace(orphan.owner, parent_thread=absent)))
 
     result = listing(world, monkeypatch, "--all", "--limit", "4")
@@ -433,7 +433,7 @@ def test_the_default_cli_prints_a_real_thread_tree(world: World) -> None:
     parent_thread = world.store.thread(world.task(parent).thread_id)
     child_thread = replace(
         parent_thread,
-        id=world.store.new_thread_id(),
+        id=world.store.new_thread_id("fake"),
         owner=replace(parent_thread.owner, parent_thread=parent_thread.id),
         created=parent_thread.created - 100,
         depth=parent_thread.depth + 1,

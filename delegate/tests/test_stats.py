@@ -11,7 +11,7 @@ def test_metrics_follow_worker_turns(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate("@say one")
     world.settled(first)
-    sent = orchestrator.dg("queue", first.partition(".")[0], input="@say two")
+    sent = orchestrator.dg("queue", first.rpartition(".")[0], input="@say two")
     assert sent.code == 0
     second = sent.json["task_id"]
     world.settled(second)

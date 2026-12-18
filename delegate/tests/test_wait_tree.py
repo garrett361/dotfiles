@@ -333,7 +333,7 @@ def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
     assert notice["parent_thread"] == world.task(direct).thread_id
     assert (notice["kind"], notice["action"], notice["request_id"]) == ("approval", "deploy", "r1")
     assert notice["target"] == "fake"
-    assert f"dg approve {child.partition('.')[0]} --request r1" in ran.json["text"]
+    assert f"dg approve {child.rpartition('.')[0]} --request r1" in ran.json["text"]
     assert f"under worker {world.task(direct).thread_id}" in ran.json["text"]
     assert ran.json["tasks"] == []
     assert ran.json["next"] == f"dg status {child}"
@@ -574,7 +574,7 @@ def test_an_approval_answered_before_the_wait_is_not_noticed(world: World) -> No
     )
     child = waiting_child(world, direct).id
     code, output = in_terminal(
-        world, ["approve", child.partition(".")[0], "--request", "r1", "--json"]
+        world, ["approve", child.rpartition(".")[0], "--request", "r1", "--json"]
     )
     assert code == 0, output
     world.settled(child)
@@ -910,8 +910,9 @@ def test_a_warm_tree_scan_reads_only_watched_task_records(
     real_task, real_thread = store.task, store.thread
 
     def reading_task(task_id: TaskId) -> Task:
-        tasks.append(task_id)
-        return real_task(task_id)
+        task = real_task(task_id)
+        tasks.append(task.id)
+        return task
 
     def reading_thread(thread_id: ThreadId) -> Thread:
         threads.append(thread_id)

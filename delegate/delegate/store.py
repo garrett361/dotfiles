@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import shutil
 import socket
 import sys
@@ -36,7 +35,10 @@ if TYPE_CHECKING:
 
 STATE_ENV = "DG_STATE_DIR"
 DEFAULT_STATE = Path("~/.local/state/delegate")
-WORKER_ID = re.compile(r"[0-9a-f]{4,16}")
+HEX_ID = r"[0-9a-f]{4,16}"
+WORKER_ID = re.compile(rf"(?:{HEX_ID}|.+\.[a-z]+)")
+WORKER_KEY = re.compile(rf"(?:{HEX_ID}|[a-z]+)")
+TASK_KEY = re.compile(rf"{WORKER_KEY.pattern}\.[1-9][0-9]*")
 TASK_ID = re.compile(rf"{WORKER_ID.pattern}\.[1-9][0-9]*")
 REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
@@ -47,11 +49,23 @@ RESULT_FILE = "result.md"
 PROMPT_FILE = "prompt.md"
 SCHEMA_FILE = "schema.json"
 REJECTED_FILE = "rejected.json"
-ID_ATTEMPTS = 32
 PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
+
+
+def storage_key(record_id: str) -> str:
+    if TASK_ID.fullmatch(record_id):
+        return ".".join(record_id.rsplit(".", 2)[-2:])
+    return record_id.rpartition(".")[2] if WORKER_ID.fullmatch(record_id) else record_id
+
+
+def next_letters(letters: str) -> str:
+    stem = letters.rstrip("z")
+    if not stem:
+        return "a" * (len(letters) + 1)
+    return stem[:-1] + chr(ord(stem[-1]) + 1) + "a" * (len(letters) - len(stem))
 
 
 class NotFound(LookupError):
@@ -293,7 +307,7 @@ class Store:
         if task_id in group.members:
             return
         path.parent.mkdir(mode=0o700, exist_ok=True)
-        folder = self.group_folder(owner, name) / task_id
+        folder = self.group_folder(owner, name) / storage_key(task_id)
         folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         scratch = self.task_dir(task_id) / "scratch"
         if not scratch.is_symlink():
@@ -328,33 +342,45 @@ class Store:
         return self.folder(self.tasks_dir, task_id)
 
     def folder(self, parent: Path, record_id: str) -> Path:
-        if not WORKER_ID.fullmatch(record_id) and not (
-            parent == self.tasks_dir and TASK_ID.fullmatch(record_id)
+        key = storage_key(record_id)
+        if not WORKER_KEY.fullmatch(key) and not (
+            parent == self.tasks_dir and TASK_KEY.fullmatch(key)
         ):
             raise NotFound(record_id)
-        return parent / record_id
+        return parent / key
 
-    def new_thread_id(self) -> ThreadId:
+    def new_thread_id(self, target: str) -> ThreadId:
         self.initialize()
-        for attempt in range(ID_ATTEMPTS):
-            record_id = secrets.token_hex(2 + attempt // 8)
+        letters = max(
+            (p.name for p in self.threads_dir.glob("*/") if re.fullmatch("[a-z]+", p.name)),
+            key=lambda name: (len(name), name),
+            default="",
+        )
+        while True:
+            letters = next_letters(letters)
             try:
-                (self.threads_dir / record_id).mkdir(mode=0o700)
+                (self.threads_dir / letters).mkdir(mode=0o700)
             except FileExistsError:
                 continue
-            return ThreadId(record_id)
-        raise FileExistsError(self.threads_dir)
+            return ThreadId(f"{target}.{letters}")
 
     def new_task_id(self, worker: ThreadId, number: int = 1) -> TaskId:
         task_id = TaskId(f"{worker}.{number}")
         self.task_dir(task_id).mkdir(mode=0o700)
         return task_id
 
+    def worker_id(self, worker: str, number: str) -> str:
+        with contextlib.suppress(NotFound, Corrupt):
+            return self.thread(ThreadId(worker)).id
+        with contextlib.suppress(NotFound, Corrupt):
+            return self.task(TaskId(f"{worker}.{number}")).thread_id
+        return worker
+
     def current(self, worker: str) -> TaskId:
         latest, active = 0, None
-        for path in self.tasks_dir.glob(f"{worker}.*/task.json"):
+        for path in self.tasks_dir.glob(f"{storage_key(worker)}.*/task.json"):
             task_id = TaskId(path.parent.name)
-            if not TASK_ID.fullmatch(task_id):
+            if not TASK_KEY.fullmatch(task_id):
                 continue
             try:
                 task = self.task(task_id)
@@ -418,10 +444,9 @@ class Store:
         path = self.task_dir(task_id) / "scratch"
         if path.is_symlink():
             resolved = path.resolve()
-            if (
-                resolved.is_relative_to((self.root / "groups").resolve())
-                and resolved.name == task_id
-            ):
+            if resolved.is_relative_to(
+                (self.root / "groups").resolve()
+            ) and resolved.name == storage_key(task_id):
                 return resolved
         return path
 
@@ -501,7 +526,8 @@ class Store:
                 if owner is not None and task.thread_id not in owners:
                     owners[task.thread_id] = self.thread(task.thread_id).owner
             except (Corrupt, NotFound):
-                unreadable.append(path.parent.name)
+                worker, dot, number = path.parent.name.partition(".")
+                unreadable.append(f"{self.worker_id(worker, number)}{dot}{number}")
                 continue
             if owner is None or owners[task.thread_id] == owner:
                 found.append(task)
@@ -510,20 +536,20 @@ class Store:
     def inactive_folders(self) -> tuple[set[ThreadId], dict[TaskId, ThreadId | None]]:
         """Find folders without a live supervisor even when task schemas have changed."""
         threads = {
-            ThreadId(p.name)
+            ThreadId(p.name): ThreadId(p.name)
             for p in self.threads_dir.glob("*/")
-            if WORKER_ID.fullmatch(p.name) and not p.is_symlink() and any(p.iterdir())
+            if WORKER_KEY.fullmatch(p.name) and not p.is_symlink() and any(p.iterdir())
         }
         tasks: dict[TaskId, ThreadId | None] = {}
         active: set[ThreadId] = set()
         for folder in self.tasks_dir.glob("*/"):
             if (
-                not (TASK_ID.fullmatch(folder.name) or WORKER_ID.fullmatch(folder.name))
+                not (TASK_KEY.fullmatch(folder.name) or WORKER_KEY.fullmatch(folder.name))
                 or folder.is_symlink()
             ):
                 continue
             task_id = TaskId(folder.name)
-            if TASK_ID.fullmatch(task_id) and not self.exists(task_id):
+            if TASK_KEY.fullmatch(task_id) and not self.exists(task_id):
                 active.add(ThreadId(task_id.partition(".")[0]))
                 continue
             tasks[task_id] = None
@@ -532,19 +558,24 @@ class Store:
                 thread_id = record.get("thread_id")
                 if not isinstance(thread_id, str) or not WORKER_ID.fullmatch(thread_id):
                     continue
-                tasks[task_id] = ThreadId(thread_id)
+                key = ThreadId(storage_key(thread_id))
+                if key in threads:
+                    threads[key] = ThreadId(thread_id)
+                tasks[task_id] = key
                 supervisor = record.get("supervisor")
                 if supervisor is not None and not provably_dead(
                     proc_adapter().validate_python(supervisor, extra="ignore")
                 ):
-                    active.add(ThreadId(thread_id))
+                    active.add(key)
             except (OSError, ValueError):
                 continue
-        for thread in threads.difference(tasks.values()):
+        for thread in threads.keys() - set(tasks.values()):
             if any(not provably_dead(proc) for proc in self.procs(thread)):
                 active.add(thread)
-        return threads - active, {
-            task: thread for task, thread in tasks.items() if thread not in active
+        return {threads[key] for key in threads.keys() - active}, {
+            task: threads.get(thread) if thread else None
+            for task, thread in tasks.items()
+            if thread not in active
         }
 
     def latest(self, thread_id: ThreadId) -> Task:

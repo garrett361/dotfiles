@@ -145,7 +145,6 @@ class Recorder:
         group = (
             unquote(scratch.parent.name)
             if scratch.is_relative_to((self.store.root / "groups").resolve())
-            and scratch.name == task.id
             else None
         )
         return {

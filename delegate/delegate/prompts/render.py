@@ -1,6 +1,7 @@
 """render(): the only path from typed values to text a model reads."""
 
 import json
+import shlex
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -69,7 +70,10 @@ def fill(
     text = find(name, audience_harness)
     values = {key: str(value) for key, value in fields.items()}
     if "task_id" in values:
-        values["worker_id"] = values["task_id"].partition(".")[0]
+        values["worker_id"] = values["task_id"].rsplit(".", 1)[0]
+    for key in ("id", "task_id", "worker_id"):
+        if key in values:
+            values[key] = shlex.quote(values[key])
     return text.format_map(values)
 
 

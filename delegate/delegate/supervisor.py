@@ -604,10 +604,7 @@ class Supervisor:
 
     def group_folder(self, task_id: TaskId) -> Path | None:
         task_scratch = self.store.scratch(task_id)
-        if (
-            task_scratch.is_relative_to((self.store.root / "groups").resolve())
-            and task_scratch.name == task_id
-        ):
+        if task_scratch.is_relative_to((self.store.root / "groups").resolve()):
             return task_scratch.parent
         return None
 

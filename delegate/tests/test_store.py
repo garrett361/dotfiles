@@ -12,7 +12,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from delegate import store as store_module
 from delegate.config import Target
 from delegate.machine import lost, new_task
 from delegate.model import Owner, Status, Task, Thread
@@ -69,7 +68,7 @@ def owner(pid: int = 51122) -> Owner:
 
 def thread(store: Store, by: Owner | None = None) -> Thread:
     return Thread(
-        id=store.new_thread_id(),
+        id=store.new_thread_id("astra"),
         target=Target(name="astra", harness="codex", model="gpt", effort="high"),
         cwd=Path("/work/repo"),
         owner=by or owner(),
@@ -220,9 +219,11 @@ def test_a_task_holds_a_failure_only_when_failed_and_a_reset_time_only_on_a_usag
 
 def test_concurrent_id_creation_never_collides(store: Store) -> None:
     with ThreadPoolExecutor(max_workers=16) as pool:
-        ids = list(pool.map(lambda _: store.new_thread_id(), range(400)))
+        ids = list(pool.map(lambda _: store.new_thread_id("astra"), range(400)))
     assert len(set(ids)) == 400
-    assert {path.name for path in store.threads_dir.iterdir()} == set(ids)
+    assert {path.name for path in store.threads_dir.iterdir()} == {
+        worker.removeprefix("astra.") for worker in ids
+    }
 
 
 def test_worker_selects_the_first_unfinished_then_last_task(store: Store) -> None:
@@ -233,7 +234,7 @@ def test_worker_selects_the_first_unfinished_then_last_task(store: Store) -> Non
     store.save(first)
     later = replace(first, id=store.new_task_id(worker, 10))
     store.save(later)
-    stray = store.tasks_dir / f"{worker}.bak"
+    stray = store.tasks_dir / "a.bak"
     stray.mkdir()
     (stray / "task.json").write_text("{}")
     assert store.current(worker) == first.id
@@ -243,15 +244,13 @@ def test_worker_selects_the_first_unfinished_then_last_task(store: Store) -> Non
     assert store.current(worker) == later.id
 
 
-def test_gc_never_reissues_a_task_id(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gc_never_reissues_a_task_id(store: Store) -> None:
     from delegate.listing import collect
 
-    drawn = iter(["aaaa", "aaaa", "aaaa", "bbbb"])
-    monkeypatch.setattr(store_module.secrets, "token_hex", lambda _: next(drawn))
     first = created(store)
     assert collect(store, 0, apply=True) == [first.thread_id]
     assert not store.exists(first.id)
-    assert created(store).id == "bbbb.1"
+    assert created(store).id == "astra.b.1"
 
 
 def claim(store: Store, by: Owner, request: str, task_id: TaskId) -> TaskId:
@@ -452,7 +451,7 @@ def test_groups_of_the_same_name_keep_each_orchestrators_files_apart(store: Stor
         with store.lock(by):
             store.join_group(by, "notes", task.id)
         scratch = store.scratch(task.id)
-        assert scratch.name == task.id and scratch.is_dir()
+        assert scratch.name == task.id.removeprefix("astra.") and scratch.is_dir()
         (scratch.parent / "mean.md").write_text(f"written for {by.proc.pid}")
         folders.append(scratch.parent)
     assert folders[0] != folders[1]
@@ -523,3 +522,13 @@ def test_failed_creation_releases_task_folder(store: Store, follow_up: bool) -> 
             store.new_task_id(worker.id)
             store.create(worker, task, "brief", "prompt", {"bad": object()})
     assert store.new_task_id(worker.id) == task.id
+
+
+def test_letters_are_global_and_ignore_mixed_hex_ids(store: Store) -> None:
+    (store.threads_dir / "a1b2").mkdir()
+    assert store.new_thread_id("one") == "one.a"
+    (store.threads_dir / "z").mkdir()
+    assert store.new_thread_id("two") == "two.aa"
+    assert store.new_thread_id("one") == "one.ab"
+    (store.threads_dir / "ffff").mkdir()
+    assert store.new_thread_id("one") == "one.fffg"

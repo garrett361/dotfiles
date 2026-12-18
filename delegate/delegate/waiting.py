@@ -12,7 +12,7 @@ from delegate.control import WaitRequest
 from delegate.listing import readable_tasks, spill_payload
 from delegate.machine import lost, unseen
 from delegate.model import TERMINAL, Owner, Task, Thread
-from delegate.store import TASK_ID, Corrupt, NotFound, Store, owner_key, write_atomic
+from delegate.store import TASK_ID, Corrupt, NotFound, Store, owner_key, storage_key, write_atomic
 from delegate.tasks import (
     RETRY_S,
     Services,
@@ -148,7 +148,7 @@ class TreeWatch:
         running = self.running_parents(records)
         found: list[NestedNotice] = []
         for thread_id, tasks in records.items():
-            thread = self.threads[thread_id][1]
+            thread = self.threads[ThreadId(storage_key(thread_id))][1]
             for task in tasks:
                 found.extend(task_notices(self.store, task, thread, running=thread_id in running))
         return tuple(found)
@@ -173,10 +173,10 @@ class TreeWatch:
 
     def watched_threads(self) -> frozenset[ThreadId]:
         children: dict[ThreadId, list[ThreadId]] = {}
-        for thread_id, (_, thread) in self.threads.items():
+        for _, thread in self.threads.values():
             parent = thread.owner.parent_thread
             if parent is not None:
-                children.setdefault(parent, []).append(thread_id)
+                children.setdefault(parent, []).append(thread.id)
         found: set[ThreadId] = set()
         frontier = list(self.roots)
         while frontier:
@@ -215,7 +215,8 @@ class TreeWatch:
             parent
             for thread_id, tasks in records.items()
             if any(task.status not in TERMINAL for task in tasks)
-            and (parent := self.threads[thread_id][1].owner.parent_thread) is not None
+            and (parent := self.threads[ThreadId(storage_key(thread_id))][1].owner.parent_thread)
+            is not None
         )
 
 

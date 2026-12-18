@@ -49,7 +49,7 @@ def test_an_approval_is_not_pushed_but_a_question_is(world: World) -> None:
     world.until(lambda: world.task(approval).status == "waiting")
     assert not world.logged(approval, "Push")
     ran = orchestrator.dg("wait", approval)
-    assert f"dg approve {approval.partition('.')[0]} --request r1" in ran.json["text"]
+    assert f"dg approve {approval.rpartition('.')[0]} --request r1" in ran.json["text"]
 
 
 def test_a_wait_after_a_push_keeps_the_result_marked_pushed() -> None:
@@ -82,7 +82,7 @@ def test_cancel_preserves_fifo_and_settled_predecessor(world: World) -> None:
     first = owner.delegate("@gate")
     world.started(first)
     second, third = [
-        owner.dg("queue", first.partition(".")[0], input=text).json["task_id"]
+        owner.dg("queue", first.rpartition(".")[0], input=text).json["task_id"]
         for text in ("@gate\n@say second", "@say third")
     ]
     assert len({first, second, third}) == 3
@@ -221,9 +221,9 @@ def test_ended_thread_hint_names_a_fresh_delegation(world: World) -> None:
     owner = world.orchestrator()
     task = owner.delegate("@say done")
     world.settled(task)
-    owner.dg("close", task.partition(".")[0])
+    owner.dg("close", task.rpartition(".")[0])
     world.store.save(replace(world.store.thread(world.task(task).thread_id), native_id=None))
-    result = owner.dg("queue", task.partition(".")[0], input="again")
+    result = owner.dg("queue", task.rpartition(".")[0], input="again")
     assert result.json["error"]["next"] == "dg start TARGET --title TITLE --brief-file FILE"
 
 

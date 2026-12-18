@@ -32,17 +32,17 @@ One surface, the CLI. No central daemon: each worker's supervisor is its own bac
 ```mermaid
 %%{init: {"fontFamily": "system-ui, -apple-system, sans-serif", "flowchart": {"htmlLabels": false, "wrappingWidth": 160, "padding": 12}}}%%
 flowchart TB
-  O["ORCHESTRATOR"] --> T1["Worker a1b2"]
-  O --> T2["Worker b2c3"]
-  T1 --> K1["Task a1b2.1: start"]
-  T1 --> K2["Task a1b2.2: queue"]
-  T2 --> K3["Task b2c3.1: start"]
-  K3 --> N["Worker b2c3
+  O["ORCHESTRATOR"] --> T1["Worker neon.b"]
+  O --> T2["Worker astra.c"]
+  T1 --> K1["Task neon.b.1: start"]
+  T1 --> K2["Task neon.b.2: queue"]
+  T2 --> K3["Task astra.c.1: start"]
+  K3 --> N["Worker astra.c
   acts as orchestrator"]
-  N --> T3["Worker c3d4"]
-  N --> T4["Worker d4e5"]
-  T3 --> K4["Task c3d4.1: start"]
-  T4 --> K5["Task d4e5.1: start"]
+  N --> T3["Worker neon.d"]
+  N --> T4["Worker astra.e"]
+  T3 --> K4["Task neon.d.1: start"]
+  T4 --> K5["Task astra.e.1: start"]
   classDef agent fill:#2f5fb3,color:#ffffff,stroke:#2f5fb3
   class O,N agent
 ```
@@ -220,13 +220,13 @@ sequenceDiagram
   participant M as machine
   participant W as Session
   participant D as Store
-  O->>C: dg queue a1b2
+  O->>C: dg queue neon.b
   C->>S: SendRequest
   S->>M: SendCmd
   M-->>S: new state, effects
   S->>D: Record (new task)
-  S-->>C: Sent (a1b2.2)
-  C-->>O: a1b2.2
+  S-->>C: Sent (neon.b.2)
+  C-->>O: neon.b.2
   S->>W: Prompt
   W-->>S: events
   S->>M: each event

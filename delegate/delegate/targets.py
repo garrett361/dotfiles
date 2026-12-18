@@ -1,4 +1,5 @@
 import asyncio
+import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -261,7 +262,7 @@ def orchestrator_caps(owner: Owner | None, harnesses: Harnesses) -> Orchestrator
 
 def wait_command(task_ids: Sequence[str], caps: OrchestratorCapabilities | None) -> str:
     """How this orchestrator should wait: in the background, or under its shell's time limit."""
-    ids = " ".join(task_ids)
+    ids = shlex.join(task_ids)
     if caps is None or caps.runs_background_commands or caps.shell_timeout_s is None:
         command = render(PromptKey.NEXT_WAIT, audience_harness=None, task_ids=ids)
     else:
@@ -271,7 +272,7 @@ def wait_command(task_ids: Sequence[str], caps: OrchestratorCapabilities | None)
             task_ids=ids,
             timeout_s=str(max(caps.shell_timeout_s - SHELL_MARGIN_S, 1)),
         )
-    return " ".join(command.split())
+    return command if task_ids else " ".join(command.split())
 
 
 def delivery(

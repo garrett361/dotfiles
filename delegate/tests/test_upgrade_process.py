@@ -146,7 +146,9 @@ def test_idle_resumable_thread_upgrades_under_a_new_protocol(world: World) -> No
     previous = supervisor(world, task_id)
     assert supervised(old)
 
-    sent = run(owner, PROJECT, builds.work, "queue", task_id.partition(".")[0], input="@say second")
+    sent = run(
+        owner, PROJECT, builds.work, "queue", task_id.rpartition(".")[0], input="@say second"
+    )
 
     assert sent.code == 0, sent
     follow_up = sent.json["task_id"]
@@ -173,7 +175,7 @@ def test_idle_thread_that_cannot_resume_is_refused_with_a_new_task(world: World)
     count = len(world.store.tasks().tasks)
 
     refused = run(
-        owner, current, builds.work, "queue", task_id.partition(".")[0], input="@say second"
+        owner, current, builds.work, "queue", task_id.rpartition(".")[0], input="@say second"
     )
 
     error = refusal(refused)
@@ -213,12 +215,12 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
     previous = supervisor(world, task_id)
 
     if action == "answer":
-        ran = run(owner, PROJECT, builds.work, "answer", task_id.partition(".")[0], input="fine")
+        ran = run(owner, PROJECT, builds.work, "answer", task_id.rpartition(".")[0], input="fine")
     elif action in ("approve", "deny", "wait"):
-        target = task_id if action == "wait" else task_id.partition(".")[0]
+        target = task_id if action == "wait" else task_id.rpartition(".")[0]
         ran = run(owner, PROJECT, builds.work, action, target)
     else:
-        ran = run(owner, PROJECT, builds.work, "steer", task_id.partition(".")[0], input="hint")
+        ran = run(owner, PROJECT, builds.work, "steer", task_id.rpartition(".")[0], input="hint")
 
     error = refusal(ran)
     assert error["kind"] == "control_version", error
@@ -239,7 +241,7 @@ def test_cancel_and_close_refuse_a_busy_mismatched_supervisor(world: World, acti
     world.started(task_id)
     previous = supervisor(world, task_id)
 
-    target = task_id if action == "cancel" else task_id.partition(".")[0]
+    target = task_id if action == "cancel" else task_id.rpartition(".")[0]
     ran = run(owner, PROJECT, builds.work, action, target)
 
     error = refusal(ran)
@@ -262,7 +264,9 @@ def test_idle_thread_upgrades_when_only_the_build_differs(world: World) -> None:
     previous = supervisor(world, task_id)
     assert supervised(old)
 
-    sent = run(owner, PROJECT, builds.work, "queue", task_id.partition(".")[0], input="@say second")
+    sent = run(
+        owner, PROJECT, builds.work, "queue", task_id.rpartition(".")[0], input="@say second"
+    )
 
     assert sent.code == 0, sent
     follow_up = sent.json["task_id"]
@@ -293,9 +297,9 @@ def test_running_thread_stays_on_the_old_build_when_only_it_differs(world: World
     world.until(lambda: world.task(task_id).pending)
     previous = supervisor(world, task_id)
 
-    answered = run(owner, PROJECT, builds.work, "answer", task_id.partition(".")[0], input="fine")
+    answered = run(owner, PROJECT, builds.work, "answer", task_id.rpartition(".")[0], input="fine")
     assert answered.code == 0, answered
-    steered = run(owner, PROJECT, builds.work, "steer", task_id.partition(".")[0], input="hint")
+    steered = run(owner, PROJECT, builds.work, "steer", task_id.rpartition(".")[0], input="hint")
     assert steered.code == 0, steered
     world.gate(task_id)
     settled = world.settled(task_id)

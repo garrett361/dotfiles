@@ -141,7 +141,7 @@ def test_delegate_returns_within_one_second_at_p80(world: World) -> None:
         started = time.perf_counter()
         task_id = orchestrator.delegate("@gate")
         samples.append(time.perf_counter() - started)
-        assert orchestrator.dg("close", task_id.partition(".")[0]).code == 0
+        assert orchestrator.dg("close", task_id.rpartition(".")[0]).code == 0
     report("start", **quantiles(samples))
     assert statistics.quantiles(samples, n=10)[7] < 1.0
 

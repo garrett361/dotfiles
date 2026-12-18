@@ -53,7 +53,7 @@ def test_cancel_acts_on_the_named_task_not_the_threads_newer_one(world: World) -
     orchestrator = world.orchestrator()
     old = orchestrator.delegate("@say first")
     world.settled(old)
-    newer = orchestrator.dg("queue", old.partition(".")[0], input="@sleep 30").json["task_id"]
+    newer = orchestrator.dg("queue", old.rpartition(".")[0], input="@sleep 30").json["task_id"]
     ran = orchestrator.dg("cancel", old)
     assert (ran.code, ran.json["task"]["id"], ran.json["task"]["status"]) == (0, old, "completed")
     assert world.task(newer).status == "running"
@@ -63,7 +63,7 @@ def test_an_answer_must_be_one_of_the_questions_choices(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(QUESTION)
     waiting(world, task_id)
-    ran = orchestrator.dg("answer", task_id.partition(".")[0], "--option", "feature")
+    ran = orchestrator.dg("answer", task_id.rpartition(".")[0], "--option", "feature")
     assert (ran.code, ran.json["error"]["kind"]) == (2, "invalid_choice")
     assert world.task(task_id).status == "waiting"
 
@@ -72,7 +72,7 @@ def test_answering_a_task_with_nothing_open_is_refused_plainly(world: World) -> 
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say done")
     world.settled(task_id)
-    ran = orchestrator.dg("answer", task_id.partition(".")[0], "--option", "x")
+    ran = orchestrator.dg("answer", task_id.rpartition(".")[0], "--option", "x")
     assert ran.json["error"]["kind"] == "no_request"
     assert "  " not in ran.json["error"]["message"]
 
@@ -117,7 +117,7 @@ def test_a_result_that_fails_its_schema_shows_the_output_and_the_problem(world: 
         "Last output:\n{\"x\": \"three\"}\nWhat did not fit:\n'three' is not of type 'integer'"
         in ran.stdout
     )
-    assert f"next: dg queue {task_id.partition('.')[0]}" in ran.stdout
+    assert f"next: dg queue {task_id.rpartition('.')[0]}" in ran.stdout
 
 
 def test_a_malformed_schema_is_bad_arguments_naming_the_file(world: World) -> None:
@@ -134,7 +134,7 @@ def test_a_follow_up_can_require_a_structured_result(world: World) -> None:
     world.settled(first)
     followed = orchestrator.dg(
         "queue",
-        first.partition(".")[0],
+        first.rpartition(".")[0],
         "--output-schema",
         str(schema_file(world)),
         input='@json {"x": 3}',
@@ -152,7 +152,7 @@ def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None
     orchestrator = world.orchestrator()
     first = orchestrator.delegate('@json {"x": 3}', "--output-schema", str(schema_file(world)))
     world.settled(first)
-    followed = orchestrator.dg("queue", first.partition(".")[0], input='@json {"x": "three"}')
+    followed = orchestrator.dg("queue", first.rpartition(".")[0], input='@json {"x": "three"}')
     assert followed.code == 0, followed
     second = world.settled(followed.json["task_id"])
     assert (second.status, second.result, second.result_json) == (
@@ -168,7 +168,7 @@ def test_a_queued_schema_is_isolated_from_the_running_task(world: World) -> None
     world.started(task_id)
     sent = orchestrator.dg(
         "queue",
-        task_id.partition(".")[0],
+        task_id.rpartition(".")[0],
         "--output-schema",
         str(schema_file(world)),
         input='@json {"x": 3}',
@@ -190,7 +190,7 @@ def test_steer_refuses_output_schema_at_parser(world: World) -> None:
     world.started(task_id)
     sent = orchestrator.dg(
         "steer",
-        task_id.partition(".")[0],
+        task_id.rpartition(".")[0],
         "--output-schema",
         "missing",
     )
@@ -208,7 +208,7 @@ def test_a_malformed_schema_on_send_is_refused_before_anything_starts(world: Wor
     bad.write_text("{not json")
     before = world.store.tasks().tasks
     ran = orchestrator.dg(
-        "queue", first.partition(".")[0], "--output-schema", str(bad), input="@say again"
+        "queue", first.rpartition(".")[0], "--output-schema", str(bad), input="@say again"
     )
     assert (ran.code, ran.json["error"]["kind"]) == (2, "bad_arguments")
     assert str(bad) in ran.json["error"]["message"]
@@ -515,7 +515,7 @@ def test_group_scratch_folder(world: World, monkeypatch: pytest.MonkeyPatch) -> 
     owner = store.thread(task.thread_id).owner
     with store.lock(owner):
         store.join_group(owner, "batch", task.id)
-    expected = store.root / "groups" / owner_key(owner) / "batch" / task.id
+    expected = store.root / "groups" / owner_key(owner) / "batch" / task.id.removeprefix("fake.")
     assert store.scratch(task.id).resolve() == expected
     assert expected.is_dir()
     monkeypatch.setattr("delegate.cli.agent_owner", lambda _: owner)
@@ -557,7 +557,7 @@ def test_group_follow_up_writes_to_its_own_scratch(world: World) -> None:
     world.settled(first)
     sent = owner.dg(
         "queue",
-        first.partition(".")[0],
+        first.rpartition(".")[0],
         input='@shell printf done > "$DG_SCRATCH/follow-up"\n@say done',
     )
     second = sent.json["task_id"]
@@ -738,7 +738,7 @@ def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     world.settled(task_id)
     assert world.store.prompt(task_id).endswith("@say first\n\n@say second")
     follow = owner.dg(
-        "queue", task_id.partition(".")[0], "--brief-file", str(second), "--brief-file", str(first)
+        "queue", task_id.rpartition(".")[0], "--brief-file", str(second), "--brief-file", str(first)
     )
     assert follow.code == 0, follow
     assert world.settled(follow.json["task_id"]).result == "first"
@@ -797,7 +797,7 @@ def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
     owner = world.orchestrator()
     done = owner.delegate("@say done")
     world.settled(done)
-    owner.dg("close", done.partition(".")[0])
+    owner.dg("close", done.rpartition(".")[0])
     active = owner.delegate("@gate")
     question = owner.delegate("@ask ready?")
     world.until(lambda: world.task(question).status == "waiting")
@@ -866,7 +866,7 @@ def test_followup_worker_uses_its_current_task_scratch(world: World) -> None:
     first = owner.delegate('@shell printf first > "$DG_SCRATCH/note"')
     world.settled(first)
     second = owner.dg(
-        "queue", first.partition(".")[0], input='@shell printf second > "$DG_SCRATCH/note"'
+        "queue", first.rpartition(".")[0], input='@shell printf second > "$DG_SCRATCH/note"'
     ).json["task_id"]
     world.settled(second)
     assert (world.store.scratch(first) / "note").read_text() == "first"
@@ -956,7 +956,7 @@ def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
     active = owner.delegate("@gate", "--group", "mixed")
     for task_id in (empty, removed):
         world.settled(task_id)
-        owner.dg("close", task_id.partition(".")[0])
+        owner.dg("close", task_id.rpartition(".")[0])
         world.until(lambda task_id=task_id: not is_running(world.task(task_id).supervisor))
     group_owner = world.store.thread(world.task(active).thread_id).owner
     path = world.store.group_path(group_owner, "empty")
@@ -1039,8 +1039,8 @@ def test_answer_without_request_points_to_send(world: World) -> None:
     owner = world.orchestrator()
     task = owner.delegate("@say done")
     world.settled(task)
-    result = owner.dg("answer", task.partition(".")[0], "--option", "x")
-    assert result.json["error"]["next"] == f"dg queue {task.partition('.')[0]}"
+    result = owner.dg("answer", task.rpartition(".")[0], "--option", "x")
+    assert result.json["error"]["next"] == f"dg queue {task.rpartition('.')[0]}"
 
 
 def test_capabilities_waits_for_next_event(world: World) -> None:
@@ -1174,7 +1174,7 @@ def test_send_reads_dev_stdin(world: World) -> None:
     task = owner.delegate("@say first")
     world.settled(task)
     result = owner.dg(
-        "queue", task.partition(".")[0], "--brief-file", "/dev/stdin", input="@say followup"
+        "queue", task.rpartition(".")[0], "--brief-file", "/dev/stdin", input="@say followup"
     )
     assert result.code == 0, result
     assert world.settled(result.json["task_id"]).result == "followup"

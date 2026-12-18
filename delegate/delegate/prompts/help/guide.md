@@ -1,4 +1,4 @@
-A worker (WORKER_ID `a1b2`) has numbered tasks (TASK_ID `a1b2.1`, `a1b2.2`, ...).
+A `worker` (WORKER_ID `neon.b`) has numbered `task`s (TASK_ID `neon.b.1`, `neon.b.2`, ...). Letters are unique across `target`s in the store.
 
 `dg capabilities` lists targets, limits, delivery and orchestrator_scratch for brief files. Verbose output includes config paths.
 

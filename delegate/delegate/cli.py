@@ -1463,7 +1463,8 @@ def supervise(argv: list[str]) -> int:
         return emit(ctx, args.json)
     thread_id = ThreadId(args.thread_id)
     try:
-        ctx.store.thread(thread_id)
+        if ctx.store.thread(thread_id).id != thread_id:
+            raise BadArguments(args.thread_id)
     except NotFound as error:
         raise BadArguments(args.thread_id) from error
     return run(thread_id, registry.deps(environ, ctx.config), args.ready_fd)
@@ -1654,17 +1655,24 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
         args = build_parser(verbose_help="--verbose" in args_list).parse_args(args_list)
-        from delegate.store import TASK_ID, WORKER_ID, NotFound
+        from delegate.store import TASK_ID, WORKER_ID, NotFound, Store, state_dir
 
         worker = args.command in ("queue", "steer", "answer", "approve", "deny", "close", "watch")
         ids = getattr(args, "task_ids", ()) or (getattr(args, "task_id", None),)
         for value in ids:
-            if value is None or (WORKER_ID if worker else TASK_ID).fullmatch(value):
+            if value is None:
                 continue
             expected = "WORKER_ID" if worker else "TASK_ID"
-            if not (TASK_ID if worker else WORKER_ID).fullmatch(value):
+            if TASK_ID.fullmatch(value):
+                name, _, number = value.rpartition(".")
+            elif WORKER_ID.fullmatch(value):
+                name, number = value, "1"
+            else:
                 raise BadArguments(expected)
-            corrected = value.partition(".")[0] if worker else f"{value}.1"
+            name = Store(state_dir(), initialize=False).worker_id(name, number)
+            corrected = name if worker else f"{name}.{number}"
+            if value == corrected:
+                continue
             refusal = Refusal(kind="bad_arguments", fields={"detail": expected})
             remedy = render(
                 PromptKey.NEXT_ID,

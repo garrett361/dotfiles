@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from delegate.machine import Sent
 from delegate.model import Task, Thread
-from delegate.store import Store
+from delegate.store import Store, storage_key
 from delegate.types import Refusal, RequestId, SendDelivery, TaskId, ThreadId
 
 if TYPE_CHECKING:
@@ -170,7 +170,7 @@ def socket_path(
 ) -> Path:
     """A short path on local disk, unique per state folder and thread."""
     digest = hashlib.sha256(str(state_root.resolve()).encode()).hexdigest()[:8]
-    return runtime_dir(environ) / f"{digest}-{thread_id}.sock"
+    return runtime_dir(environ) / f"{digest}-{storage_key(thread_id)}.sock"
 
 
 def private_socket(

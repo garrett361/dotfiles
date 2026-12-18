@@ -52,7 +52,7 @@ def test_the_sidecar_names_the_only_supervisor_whose_build_it_records(world: Wor
     sidecar = world.store.thread_dir(settled.thread_id) / "build.json"
     sidecar.unlink()
     assert world.store.build_of(settled.thread_id, supervisor) is None
-    sent = owner.dg("queue", task_id.partition(".")[0], input="again")
+    sent = owner.dg("queue", task_id.rpartition(".")[0], input="again")
     followup = world.settled(sent.json["task_id"])
     assert (followup.supervisor, followup.result) == (supervisor, "turns=2")
     sidecar.write_text("not json")

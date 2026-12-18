@@ -99,7 +99,7 @@ def read_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
 
 def watching(world: World, task_id: TaskId) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
-        [sys.executable, "-m", "delegate", "watch", task_id.partition(".")[0]],
+        [sys.executable, "-m", "delegate", "watch", task_id.rpartition(".")[0]],
         cwd=ROOT,
         env=world.env,
         stdout=subprocess.PIPE,
@@ -149,10 +149,10 @@ def test_watch_shows_recent_events_and_the_final_status(world: World) -> None:
     )
     record(world, task_id, HarnessFailed(kind="crashed"))
     record(world, task_id, TurnEnded(turn_id="t1", outcome="failed", usage=None))
-    ran = world.shell().dg("watch", task_id.partition(".")[0], json_output=False)
+    ran = world.shell().dg("watch", task_id.rpartition(".")[0], json_output=False)
     assert ran.code == 0, ran
     lines = ran.stdout.splitlines()
-    assert lines[0] == f"dg watch {task_id.partition('.')[0]} (astra in codex)"
+    assert lines[0] == f"dg watch {task_id.rpartition('.')[0]} (astra in codex)"
     assert re.fullmatch(r"\d\d:\d\d:\d\d turn started", lines[1])
     assert any(re.fullmatch(r"\d\d:\d\d:\d\d tool  rg flush src/", line) for line in lines)
     assert "says  the lock is released before the flush" in ran.stdout
@@ -174,7 +174,7 @@ def test_watch_json_prints_one_object_per_line(world: World) -> None:
     task_id = finished(world)
     record(world, task_id, TurnStarted(turn_id="t1"))
     record(world, task_id, Message(turn_id="t1", text="hello"))
-    ran = world.shell().dg("watch", task_id.partition(".")[0])
+    ran = world.shell().dg("watch", task_id.rpartition(".")[0])
     assert ran.code == 0, ran
     assert ran.stderr == ""
     rows = [json.loads(line) for line in ran.stdout.splitlines()]
@@ -225,7 +225,7 @@ def test_watch_exits_quietly_on_ctrl_c(world: World) -> None:
     world.store.append_event(task.thread_id, TurnStarted(turn_id="t1"), task.id)
     proc = watching(world, task.id)
     try:
-        assert read_line(proc) == f"dg watch {task.id.partition('.')[0]} (astra in codex)\n"
+        assert read_line(proc) == f"dg watch {task.id.rpartition('.')[0]} (astra in codex)\n"
         proc.send_signal(signal.SIGINT)
         assert proc.wait(timeout=10) == 0
         out = proc.stdout.read().decode() if proc.stdout is not None else ""
@@ -245,7 +245,7 @@ def test_watch_follows_appended_events_until_the_task_settles(world: World) -> N
     world.started(task_id)
     proc = watching(world, TaskId(task_id))
     try:
-        assert read_line(proc) == f"dg watch {task_id.partition('.')[0]} (fake in fake)\n"
+        assert read_line(proc) == f"dg watch {task_id.rpartition('.')[0]} (fake in fake)\n"
         assert re.fullmatch(r"\d\d:\d\d:\d\d turn started", read_line(proc).rstrip())
         task = world.task(task_id)
         world.store.append_event(
@@ -272,7 +272,7 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    steered = owner.dg("steer", first.partition(".")[0], input="also check shutdown")
+    steered = owner.dg("steer", first.rpartition(".")[0], input="also check shutdown")
     assert (steered.code, steered.json["outcome"]) == (0, "steered")
     world.until(
         lambda: any(
@@ -286,10 +286,10 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     assert (send["delivery"], send["task_id"]) == ("steered", first)
     world.gate(first)
     assert world.settled(first).status == "completed"
-    first_view = owner.dg("watch", first.partition(".")[0], json_output=False).stdout
+    first_view = owner.dg("watch", first.rpartition(".")[0], json_output=False).stdout
     [steer_line] = [line for line in first_view.splitlines() if " steer " in line]
     assert re.fullmatch(r"\d\d:\d\d:\d\d steer also check shutdown", steer_line)
-    second = owner.dg("queue", first.partition(".")[0], input="@say second").json["task_id"]
+    second = owner.dg("queue", first.rpartition(".")[0], input="@say second").json["task_id"]
     world.settled(second)
     [follow] = [
         event
@@ -298,7 +298,7 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     ]
     assert follow["text"].endswith("@say second")
     assert (follow["delivery"], follow["task_id"]) == ("started", second)
-    second_view = owner.dg("watch", second.partition(".")[0], json_output=False).stdout
+    second_view = owner.dg("watch", second.rpartition(".")[0], json_output=False).stdout
     [follow_line] = [line for line in second_view.splitlines() if " follow-up " in line]
     assert re.fullmatch(r"\d\d:\d\d:\d\d follow-up @say second", follow_line)
     assert "also check shutdown" not in second_view
@@ -389,8 +389,8 @@ def test_watch_json_uses_the_same_bounded_lines_as_text(world: World) -> None:
     record(world, task_id, ToolCall(turn_id="t1", name="run\nshell", summary="a " + "y" * 300))
     record(world, task_id, Message(turn_id="t1", text="first\nsecond " + "x" * 300))
     shell = world.shell()
-    plain = shell.dg("watch", task_id.partition(".")[0], json_output=False)
-    structured = shell.dg("watch", task_id.partition(".")[0])
+    plain = shell.dg("watch", task_id.rpartition(".")[0], json_output=False)
+    structured = shell.dg("watch", task_id.rpartition(".")[0])
     assert plain.code == structured.code == 0
     events = [
         json.loads(line)
@@ -412,7 +412,7 @@ def test_watch_fallbacks_and_truncation(world: World) -> None:
     with path.open("a") as file:
         for kind in ("TurnEnded", "HarnessFailed"):
             file.write(json.dumps({"type": kind, "at": time.time(), "task_id": task_id}) + "\n")
-    ran = world.shell().dg("watch", task_id.partition(".")[0], json_output=False)
+    ran = world.shell().dg("watch", task_id.rpartition(".")[0], json_output=False)
     assert ran.code == 0, ran
     [says] = [line for line in ran.stdout.splitlines() if " says " in line]
     assert says.endswith("...")
@@ -424,7 +424,7 @@ def test_watch_preserves_sender_like_user_content(world: World) -> None:
     note = '[dg: the agent in codex session "019b" sent this message, not the user.]'
     task_id = finished(world)
     record(world, task_id, Send(text=f"{note}\n\nalso check shutdown", delivery="steered"))
-    ran = world.shell().dg("watch", task_id.partition(".")[0], json_output=False)
+    ran = world.shell().dg("watch", task_id.rpartition(".")[0], json_output=False)
     assert ran.code == 0, ran
     assert note in ran.stdout
     assert "also check shutdown" in ran.stdout
@@ -481,7 +481,7 @@ def test_watch_reports_a_lost_task_without_writing_its_state(world: World) -> No
     before = state_snapshot(world)
     proc = watching(world, TaskId(task_id))
     try:
-        assert read_line(proc) == f"dg watch {task_id.partition('.')[0]} (fake in fake)\n"
+        assert read_line(proc) == f"dg watch {task_id.rpartition('.')[0]} (fake in fake)\n"
         while not (line := read_line(proc, timeout=5.0)).startswith("final: "):
             assert not line.startswith("Traceback")
         assert line.strip() == "final: lost"

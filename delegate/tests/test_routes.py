@@ -527,7 +527,7 @@ def test_proxy_credential_change_refuses_reuse(world: World) -> None:
     other = world.orchestrator(env={"EXAMPLE_API_KEY": "changed"})
     ran = other.dg("start", "translated", input="@say hi")
     assert ran.json["error"]["kind"] == "route_busy"
-    assert task.partition(".")[0] in ran.json["error"]["message"]
+    assert task.rpartition(".")[0] in ran.json["error"]["message"]
 
 
 def test_shared_translator_is_pruned_from_descendants(world: World) -> None:

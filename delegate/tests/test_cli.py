@@ -77,7 +77,7 @@ def test_text_from_a_terminal_is_refused_rather_than_awaited(
     terminal = io.StringIO("")
     monkeypatch.setattr(terminal, "isatty", lambda: True)
     monkeypatch.setattr(sys, "stdin", terminal)
-    code, envelope = run_main(["queue", task_id.partition(".")[0]], capsys, monkeypatch)
+    code, envelope = run_main(["queue", task_id.rpartition(".")[0]], capsys, monkeypatch)
     assert code == 2
     assert envelope["error"]["kind"] == "input_required"
 
@@ -127,7 +127,7 @@ def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
 ) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(f"{QUESTION}\n@approve rm -r build")
-    worker = task_id.partition(".")[0]
+    worker = task_id.rpartition(".")[0]
     assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
     assert orchestrator.dg("answer", worker, "--option", "dev").json["ok"] is True
     world.until(lambda: any(r.request_id == "r2" for r in world.task(task_id).pending))
@@ -156,7 +156,7 @@ def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
     assert (ran.code, ran.json["task"]["status"]) == (0, "cancelled")
     again = orchestrator.dg("cancel", task_id)
     assert (again.code, again.json["task"]["status"]) == (0, "cancelled")
-    assert orchestrator.dg("close", task_id.partition(".")[0]).code == 0
+    assert orchestrator.dg("close", task_id.rpartition(".")[0]).code == 0
     assert world.all_gone()
 
 
@@ -187,11 +187,11 @@ def test_a_question_is_answered_from_a_file(world: World, tmp_path: Path) -> Non
     reply = tmp_path / "reply.txt"
     reply.write_text("the dev branch")
     both = orchestrator.dg(
-        "answer", task_id.partition(".")[0], "--option", "dev", "--brief-file", str(reply)
+        "answer", task_id.rpartition(".")[0], "--option", "dev", "--brief-file", str(reply)
     )
     assert both.code == 2
     assert (
-        orchestrator.dg("answer", task_id.partition(".")[0], "--brief-file", str(reply)).json["ok"]
+        orchestrator.dg("answer", task_id.rpartition(".")[0], "--brief-file", str(reply)).json["ok"]
         is True
     )
     assert world.settled(task_id).result == "answer=the dev branch"

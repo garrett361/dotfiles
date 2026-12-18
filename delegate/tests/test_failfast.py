@@ -527,3 +527,26 @@ def test_wrong_id_kind(
     assert ("TASK_ID" if task else "WORKER_ID") in str(result["error"])
     assert result["error"]["next"] == (f"dg {command} abcd.1" if task else f"dg {command} abcd")
     assert snapshot(world) == before
+
+
+def test_target_prefix_and_short_paths(world: World) -> None:
+    from delegate.control import private_socket
+
+    target = "model-2.test /" + "x" * 120
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(config.read_text().replace("targets.fake", f'targets."{target}"'))
+    owner = world.orchestrator()
+    task = owner.delegate("@gate", target=target)
+    world.started(task)
+    assert task == f"{target}.a.1"
+    store = world.store
+    worker = store.task(task).thread_id
+    assert store.task_dir(task).name == "a.1"
+    assert private_socket(store.root, worker, world.env).name.endswith("-a-pa.sock")
+    before = store.task(task)
+    for command, wrong, right in (("close", "fake.a", worker), ("cancel", "fake.a.1", task)):
+        ran = owner.dg(command, wrong)
+        assert ran.code == 2
+        assert shlex.split(ran.json["error"]["next"]) == ["dg", command, right]
+    assert store.task(task) == before
+    assert owner.dg("queue", worker, input="more").json["task_id"] == f"{worker}.2"
