@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, assert_never, get_args
 
-from delegate.config import Config
+from delegate.config import ROUTE_KINDS, Config
 from delegate.control import (
     CancelRequest,
     CloseRequest,
@@ -168,9 +168,11 @@ def response(answer: Sent | Task | Refusal) -> Response:
 
 
 def daemons(deps: Deps) -> Callable[[Sequence[str]], bool]:
-    """A predicate for a shared service a harness's orchestrator keeps outside its client."""
-    return lambda argv: any(
-        harness.orchestrator.daemon(argv) for harness in deps.harnesses.values()
+    """Identify shared proxies and harness daemons outside the worker's lifetime."""
+    proxy = ("-m", ROUTE_KINDS["proxy"][0], "serve")
+    return lambda argv: (
+        tuple(argv[1:4]) == proxy
+        or any(harness.orchestrator.daemon(argv) for harness in deps.harnesses.values())
     )
 
 

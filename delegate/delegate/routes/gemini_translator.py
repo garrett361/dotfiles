@@ -119,12 +119,13 @@ def any_free_port() -> int:
         return probe.getsockname()[1]
 
 
-def fingerprint(config: RouteConfig) -> str:
+def fingerprint(config: RouteConfig, environ: Mapping[str, str] = os.environ) -> str:
     """A digest of the configuration served by the translator."""
     shape = {
         "source": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "upstream": config.upstream,
         "key_env": config.key_env,
+        "credential": environ.get(config.key_env) if config.key_env else None,
         "headers": dict(sorted(config.headers.items())),
         "models": dict(sorted(config.models.items())),
     }
@@ -791,7 +792,8 @@ class GeminiTranslatorRoute(Route):
     def start_locked(self, retries: int = 3) -> None:
         """Start the translator unless one serving this config already runs; record it."""
         current = self.running()
-        if current is not None and current.fingerprint == fingerprint(self.config):
+        identity = fingerprint(self.config, self.environ)
+        if current is not None and current.fingerprint == identity:
             return
         previous = self.record()
         if current is not None and (threads := self.active_threads()):
@@ -821,7 +823,7 @@ class GeminiTranslatorRoute(Route):
                 and health.get("pid") == process.pid
                 and health.get("route") == self.name
             ):
-                record = Record(pid=process.pid, port=port, fingerprint=fingerprint(self.config))
+                record = Record(pid=process.pid, port=port, fingerprint=identity)
                 write_atomic(self.record_path, json.dumps(asdict(record)))
                 return
             time.sleep(POLL_S)

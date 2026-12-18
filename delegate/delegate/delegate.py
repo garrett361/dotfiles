@@ -2,7 +2,6 @@ import asyncio
 import math
 import os
 import select
-import shutil
 import subprocess
 import sys
 import threading
@@ -34,7 +33,6 @@ from delegate.tasks import (
     SEPARATOR,
     Services,
     append_schema,
-    remove_group_scratch,
     root_owner,
     running_refusal,
     settle_lost,
@@ -230,21 +228,17 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
     limits, store = checked.limits, services.store
     root = root_owner(store, owner)
     with store.lock(root, admission=True), tree_locks(store, root, owner):
+        if req.request_id is not None:
+            earlier = store.claim_request(owner, req.request_id)
+            if earlier is not None:
+                return store.task(earlier)
+        if refusal := admit(store, root, limits, 1) or start_route(services, checked.target):
+            return refusal
         thread_id = store.new_thread_id()
         task_id = store.new_task_id(thread_id)
-        if req.request_id is not None:
-            earlier = store.claim_request(owner, req.request_id, task_id)
-            if earlier != task_id:
-                discard(store, thread_id, task_id)
-                return store.task(earlier)
-        refusal = admit(store, root, limits, 1)
-        if refusal is not None:
-            discard(store, thread_id, task_id)
-            return refusal
-        if failure := start_route(services, checked.target):
-            discard(store, thread_id, task_id)
-            return failure
         task = create_prepared(req, checked, owner, services, thread_id, task_id)
+        if req.request_id is not None:
+            store.claim_request(owner, req.request_id, task_id)
     return await launch(task, services)
 
 
@@ -343,12 +337,6 @@ async def delegate_many(
             for request, checked in zip(requests, prepared, strict=True)
         )
     return tuple(await asyncio.gather(*(launch(task, services) for task in tasks)))
-
-
-def discard(store: Store, thread_id: ThreadId, task_id: TaskId) -> None:
-    shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
-    remove_group_scratch(store, task_id)
-    shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
 
 
 def validate_output_schema(schema: object) -> str | None:

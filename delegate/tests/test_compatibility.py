@@ -50,8 +50,12 @@ def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -
 def test_ls_includes_old_bare_task_ids(world: World) -> None:
     from test_store import fresh_task, thread
 
+    from delegate.waiting import outstanding
+
     store = world.store
-    worker = thread(store)
+    owner = world.orchestrator()
+    first = owner.delegate("@say done")
+    worker = thread(store, store.thread(world.settled(first).thread_id).owner)
     task = fresh_task(TaskId("a1b2"), worker.id)
     (store.tasks_dir / task.id).mkdir()
     store.create(worker, task, "old", "old")
@@ -61,7 +65,12 @@ def test_ls_includes_old_bare_task_ids(world: World) -> None:
     path.write_text(json.dumps(record))
 
     listing = world.shell().dg("ls").json
-    assert [row["task_id"] for row in listing["tasks"]] == ["a1b2"]
+    assert "a1b2" in [row["task_id"] for row in listing["tasks"]]
+
+    assert task.id not in outstanding(store, worker.owner)
+    with store.lock(worker.owner):
+        store.join_group(worker.owner, "old", task.id)
+    assert owner.dg("cancel", "--group", "old").json["tasks"] == []
 
 
 @pytest.mark.parametrize("record", ["task", "thread"])

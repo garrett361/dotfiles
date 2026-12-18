@@ -8,7 +8,7 @@ It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT
 
 ## Usage
 
-`TARGET` names a `target`, an entry in your config: a harness, a model and their settings. `dg start` and `dg queue` return a `TASK_ID` such as `a1b2.1`. Its `WORKER_ID` is `a1b2`, and its next `task` is `a1b2.2`.
+`TARGET` names a `target`, an entry in your config: a harness, a model and their settings. `dg start` and `dg queue` return a `TASK_ID` such as `a1b2.1`. Its `WORKER_ID` is `a1b2`, and its next `task` is `a1b2.2`. Old flat IDs remain visible in listings but are skipped by bare waits and `group` actions.
 
 ```sh
 dg start TARGET          # start a worker with a self-contained brief
@@ -83,7 +83,7 @@ effort = "high"
 note = "reviews and second opinions"
 ```
 
-By default a `target` reaches its model through the harness's own login. A `route` sends it somewhere else, and a `target` names one with `route = "NAME"`. A `direct` `route` points codex or claude at another endpoint that speaks their API (Responses or Messages), with its own key and headers. A `proxy` `route` translates agy's Gemini requests to OpenAI chat completions. dg starts it on demand and stops it when the last `worker` closes.
+By default a `target` reaches its model through the harness's own login. A `route` sends it somewhere else, and a `target` names one with `route = "NAME"`. A `direct` `route` points codex or claude at another endpoint that speaks their API (Responses or Messages), with its own key and headers. A `proxy` `route` translates agy's Gemini requests to OpenAI chat completions. dg shares it only across matching configurations and credentials, starts it on demand and stops it when the last `worker` closes.
 
 Use `$NAME` or `key_env` instead of raw secrets. Validate with `dg config check` and verify binaries, logins, `route`s, and sandboxes with `dg doctor`.
 
