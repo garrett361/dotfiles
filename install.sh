@@ -63,6 +63,11 @@ link_skills() {
 	# The harness dir itself must be real, or the per-entry links below land inside the repo.
 	[ -L "$dest_dir" ] && rm -f "$dest_dir"
 	mkdir -p "$dest_dir"
+	# Drop our own links left dangling by a renamed or removed skill; other installers' links stay.
+	for entry in "$dest_dir"/*; do
+		[ -L "$entry" ] && [ ! -e "$entry" ] || continue
+		case "$(readlink "$entry")" in "$src_dir"/*) rm -f "$entry" ;; esac
+	done
 	for skilldir in "$src_dir"/*/; do
 		[ -d "$skilldir" ] || continue
 		name=$(basename "$skilldir")
