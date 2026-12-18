@@ -160,9 +160,7 @@ def test_running_limit_for_an_orchestrator_that_pulls_points_to_wait() -> None:
     from delegate.types import Refusal
 
     fields = {"running": "5", "requested": "3", "limit": "6", "free": "1"}
-    text = render_error(
-        Refusal(kind="running_limit", fields=fields), audience_harness=None, prompts_dir=None
-    )
+    text = render_error(Refusal(kind="running_limit", fields=fields), audience_harness=None)
     assert text.next.strip() == "dg wait"
     assert "1 free" in text.message
 
@@ -202,14 +200,13 @@ def test_push_status_and_capabilities_do_not_advise_wait(world: World) -> None:
 
 
 def test_claude_delivery_uses_pull_delivery_facts(tmp_path: Path) -> None:
-    from delegate.config import Config
     from delegate.harnesses.claude import ClaudeHarness
     from delegate.model import Owner
     from delegate.owner import proc_ref
     from delegate.targets import delivery
 
     owner = Owner(proc=proc_ref(), harness="claude", session="s", parent_thread=None)
-    line = delivery(owner, {"claude": ClaudeHarness(tmp_path)}, ["abcd"], Config())
+    line = delivery(owner, {"claude": ClaudeHarness(tmp_path)}, ["abcd"])
     assert "delivery=pull" in line
     assert "wait=dg wait" in line
     assert "task_ids=abcd" in line
@@ -295,7 +292,5 @@ def test_unpriced_result_labels_are_explicit() -> None:
     task = replace(
         TURN.task, status="completed", result="done", usage=UsageTotals(unpriced_turns=1)
     )
-    text = render_delivery(
-        [task], budget_bytes=1000, audience_harness=None, prompts_dir=None, verbose=True
-    )
+    text = render_delivery([task], budget_bytes=1000, audience_harness=None, verbose=True)
     assert "unpriced" in text and "$0.0000" not in text

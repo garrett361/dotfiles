@@ -6,7 +6,6 @@ import os
 import shutil
 import signal
 import threading
-import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
@@ -17,7 +16,6 @@ from delegate.config import Config, Limits, Target
 from delegate.control import (
     CancelRequest,
     CloseRequest,
-    NoteRequest,
     ReownRequest,
     ReplyRequest,
     Request,
@@ -32,7 +30,7 @@ from delegate.control import (
 from delegate.harnesses.base import Harnesses
 from delegate.machine import Sent, lost, replay_answer
 from delegate.model import TERMINAL, Owner, Task, Thread
-from delegate.modes import permission_bound, resolve_permissions, resolve_plan, runtime_rank
+from delegate.modes import permission_bound, resolve_permissions, runtime_rank
 from delegate.owner import parent_modes
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
@@ -68,8 +66,6 @@ RESUMES = 3
 SEPARATOR = "\n\n"
 CLOSE_TIMEOUT_S = 85.0
 TEARDOWN_TIMEOUT_S = 1.0
-NOTE_TIMEOUT_S = 3.0
-NOTE_GRACE_S = 0.25
 Spawner = Callable[[ThreadId], bool]
 Upgrader = Callable[[], Spawner | None]
 Verdict = Literal["allow_once", "deny"]
@@ -123,7 +119,6 @@ def append_schema(
     output_schema: Mapping[str, object] | None,
     *,
     audience: str | None,
-    prompts_dir: Path | None,
     harnesses: Harnesses | None = None,
 ) -> str:
     if output_schema is None:
@@ -138,7 +133,6 @@ def append_schema(
     schema = render(
         PromptKey.OUTPUT_SCHEMA,
         audience_harness=audience,
-        prompts_dir=prompts_dir,
         schema=json.dumps(output_schema, indent=2),
     )
     return text + SEPARATOR + schema
@@ -410,7 +404,7 @@ def adopt_locked(
             running = sum(task.status not in TERMINAL for task in tree(store, root))
             if running >= inherited.max_running:
                 return running_refusal(running, 1, inherited.max_running)
-            runtime, interaction = parent_modes(owner, parent, harnesses or {})
+            runtime = parent_modes(owner, parent, harnesses or {})
             ceiling, bound = permission_bound(
                 runtime,
                 inherited.unknown_parent_permissions,
@@ -418,16 +412,12 @@ def adopt_locked(
                 None,
             )
             mode = min(current.runtime_mode, ceiling, key=runtime_rank)
-            plan = current.interaction_mode == "plan" or interaction == "plan"
             if harnesses is not None:
                 harness = harnesses[current.target.harness]
                 caps = harness.worker.capabilities(harness.version())
                 permissions = resolve_permissions(mode, ceiling, bound, caps.modes)
                 if isinstance(permissions, Refusal):
                     return permissions
-                supported = resolve_plan(plan, False, caps.can_plan, current.target.name)
-                if isinstance(supported, Refusal):
-                    return supported
             adopted = replace(
                 current,
                 owner=owner,
@@ -435,17 +425,13 @@ def adopt_locked(
                 max_depth=max_depth,
                 limits=inherited,
                 runtime_mode=mode,
-                interaction_mode="plan" if plan else "default",
                 config_dir=parent.config_dir if parent is not None else current.config_dir,
             )
             latest = store.latest(thread.id)
             supervisor = published(store, latest)
             if isinstance(supervisor, Refusal):
                 return supervisor
-            if is_running(supervisor) and (mode, adopted.interaction_mode) == (
-                current.runtime_mode,
-                current.interaction_mode,
-            ):
+            if is_running(supervisor) and mode == current.runtime_mode:
                 asyncio.run(call_once(store, thread.id, ReownRequest(thread=adopted)))
                 saved = store.thread(thread.id)
                 if owner_key(saved.owner) == owner_key(owner):
@@ -460,24 +446,6 @@ def adopt_locked(
             adopted = replace(adopted, native_id=saved.native_id, next_task=saved.next_task)
             store.save(adopted)
             return adopted
-
-
-async def note(
-    store: Store, thread: Thread, text: str, *, environ: Mapping[str, str]
-) -> Task | Refusal:
-    """Record a worker's progress note on its thread's active task, best effort."""
-    path = socket_path(store.root, thread.id, environ)
-    expires_at = time.monotonic() + NOTE_TIMEOUT_S
-    try:
-        async with asyncio.timeout_at(expires_at + NOTE_GRACE_S):
-            reply = await call(path, NoteRequest(text=text, expires_at=expires_at))
-    except (Unreachable, TimeoutError):
-        return Refusal(kind="note_unrecorded", fields={})
-    if reply.refusal is not None:
-        return reply.refusal
-    if reply.task is None:
-        return Refusal(kind="note_unrecorded", fields={})
-    return reply.task
 
 
 def start_route(services: Services, target: Target) -> Refusal | None:
@@ -518,7 +486,7 @@ async def send(
     request_id: RequestId | None = None,
 ) -> Sent | Task | Refusal:
     """Message a task's thread; resume if it can."""
-    store, config = services.store, services.config
+    store = services.store
     task = find_task(store, task_id)
     if isinstance(task, Refusal):
         return task
@@ -552,7 +520,6 @@ async def send(
         text,
         output_schema,
         audience=thread.target.harness,
-        prompts_dir=config.prompts_dir,
         harnesses=services.harnesses,
     )
     reply = await ask(

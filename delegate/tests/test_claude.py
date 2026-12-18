@@ -15,8 +15,7 @@ from typing import Any, cast
 
 import pytest
 
-from delegate.config import Config, Target
-from delegate.delegate import first_prompt
+from delegate.config import Target
 from delegate.env import worker_env
 from delegate.harnesses.base import ProcInfo, Session, SessionSpec, WorkerCapabilities
 from delegate.harnesses.claude import (
@@ -31,17 +30,13 @@ from delegate.harnesses.claude import (
     Spawned,
     cli_version,
     command,
-    permission_mode,
     recorded,
     route_env,
     workspace_paths,
 )
 from delegate.model import Owner, Thread
-from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render
 from delegate.routes.base import RouteEnv
 from delegate.store import proc_ref
-from delegate.targets import DelegateRequest
 from delegate.types import (
     RUNTIME_MODES,
     Answer,
@@ -50,7 +45,6 @@ from delegate.types import (
     Event,
     HarnessError,
     HarnessFailed,
-    InteractionMode,
     Message,
     NativeSessionId,
     Question,
@@ -166,8 +160,6 @@ def base_spec(cwd: Path, env: Mapping[str, str]) -> SessionSpec:
         env=env,
         route=RouteEnv(),
         runtime_mode="full-access",
-        interaction_mode="default",
-        plan_captured=render(PromptKey.PLAN_CAPTURED, audience_harness="claude", prompts_dir=None),
     )
 
 
@@ -338,24 +330,6 @@ async def usage_limit(run: Drive, spec: SessionSpec) -> None:
     assert events[-1] == HarnessFailed(kind="usage_limit", reset_at=2000000000.0)
 
 
-async def plan(run: Drive, spec: SessionSpec) -> None:
-    async with run.open(replace(spec, interaction_mode="plan")) as session:
-
-        async def react(event: Event) -> None:
-            if isinstance(event, Question):
-                await session.respond(Answer(request_id=event.request_id, choice=event.choices[0]))
-
-        await session.prompt(
-            "Plan how to add a file named NOTES.md whose one line reads hello to this folder. "
-            "Keep the plan to two lines, ask nothing, and present it for approval when ready.",
-            None,
-        )
-        events = await drive(session, run.wait_s, react)
-    assert ended(events).outcome == "completed"
-    assert "NOTES.md" in last_text(events)
-    assert not (spec.cwd / "NOTES.md").exists()
-
-
 async def wake(run: Drive, spec: SessionSpec) -> None:
     async with run.open(spec) as session:
         await session.prompt(
@@ -380,7 +354,6 @@ SCENARIOS: Mapping[str, Callable[[Drive, SessionSpec], Coroutine[Any, Any, None]
     "resume": resume,
     "crash": crash,
     "usage_limit": usage_limit,
-    "plan": plan,
     "wake": wake,
 }
 LIVE_ONLY_BY_HAND = frozenset({"usage_limit"})
@@ -480,20 +453,19 @@ def test_a_missing_claude_binary_fails_as_not_installed(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("runtime", "interaction", "expected"),
+    ("runtime", "expected"),
     [
-        ("approval-required", "default", "default"),
-        ("auto-accept-edits", "default", "acceptEdits"),
-        ("auto", "default", "auto"),
-        ("full-access", "default", "bypassPermissions"),
-        *[(mode, "plan", "plan") for mode in RUNTIME_MODES],
+        ("approval-required", "default"),
+        ("auto-accept-edits", "acceptEdits"),
+        ("auto", "auto"),
+        ("full-access", "bypassPermissions"),
     ],
 )
 def test_modes_map_to_permission_modes_as_t3_does(
-    runtime: RuntimeMode, interaction: InteractionMode, expected: str, tmp_path: Path
+    runtime: RuntimeMode, expected: str, tmp_path: Path
 ) -> None:
-    spec = replace(base_spec(tmp_path, {}), runtime_mode=runtime, interaction_mode=interaction)
-    assert permission_mode(spec) == expected
+    spec = replace(base_spec(tmp_path, {}), runtime_mode=runtime)
+    assert f"--permission-mode={expected}" in command(spec, NativeSessionId("s"))
 
 
 def test_capabilities_match_the_probes(tmp_path: Path) -> None:
@@ -503,7 +475,6 @@ def test_capabilities_match_the_probes(tmp_path: Path) -> None:
         can_request_approval=True,
         can_resume=True,
         modes=RUNTIME_MODES,
-        can_plan=True,
         can_steer="yes",
     )
     caps = harness.orchestrator.capabilities("2.1.347")
@@ -531,25 +502,27 @@ def test_the_orchestrator_is_a_process_whose_argv0_is_claude_or_claude_pid(
     assert role.is_me(proc(12, "node", "cli.js"))
 
 
-def test_the_hook_records_live_modes_by_session_and_plan_keeps_the_last_runtime(
+def test_the_hook_records_live_modes_by_session_and_keeps_the_last_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     role = ClaudeOrchestrator(tmp_path / "claude")
     session = "e1683299-0000-4000-8000-000000000000"
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "e1683299-0000-4000-8000-00000000ffff")
     me = proc(1, "claude")
-    assert role.modes(me, session) == (None, None)
+    assert role.modes(me, session) is None
     hook = "pre-tool-use"
     role.on_hook(hook, {"session_id": session, "permission_mode": "acceptEdits"})
-    assert role.modes(me, session) == ("auto-accept-edits", "default")
-    assert role.modes(me, None) == (None, None)
+    assert role.modes(me, session) == "auto-accept-edits"
+    assert role.modes(me, None) is None
     role.on_hook(hook, {"session_id": session, "permission_mode": "plan"})
-    assert role.modes(me, session) == ("auto-accept-edits", "plan")
+    assert role.modes(me, session) == "auto-accept-edits"
     role.on_hook(hook, {"session_id": session, "permission_mode": "bypassPermissions"})
-    assert role.modes(me, session) == ("full-access", "default")
+    assert role.modes(me, session) == "full-access"
     role.on_hook(hook, {"session_id": "../escape", "permission_mode": "default"})
     role.on_hook("post-tool-use", {"session_id": session, "permission_mode": "default"})
-    assert role.modes(me, session) == ("full-access", "default")
+    assert role.modes(me, session) == "full-access"
+    role.on_hook(hook, {"session_id": session, "permission_mode": "unknown"})
+    assert role.modes(me, session) is None
     assert sorted(path.name for path in (tmp_path / "claude").iterdir()) == [f"{session}.json"]
     assert role.session_env == "CLAUDE_CODE_SESSION_ID"
 
@@ -631,7 +604,6 @@ def test_the_native_route_keeps_the_users_login_not_an_api_key_from_the_shell(
         cwd=tmp_path,
         owner=Owner(proc=proc_ref(), harness="claude", parent_thread=None),
         runtime_mode="auto",
-        interaction_mode="default",
         depth=1,
         max_depth=1,
         created=0.0,
@@ -845,44 +817,6 @@ def test_a_malformed_question_fails_the_session_as_drift_and_is_denied(tmp_path:
     ask, events = asyncio.run(run())
     assert isinstance(ask, PermissionResultDeny)
     assert isinstance(events[-1], HarnessFailed) and events[-1].kind == "protocol_drift"
-
-
-@pytest.mark.parametrize("interaction", ["plan", "default"])
-def test_exit_plan_mode_is_denied_with_dgs_stop_message_and_the_plan_is_the_result(
-    interaction: str, tmp_path: Path
-) -> None:
-    from claude_agent_sdk import PermissionResultDeny, ToolPermissionContext
-
-    session, client = fed(tmp_path, interaction_mode=interaction, plan_captured="STOP HERE")
-
-    async def run() -> tuple[object, list[Event]]:
-        turn_id = await fed_turn(session, client)
-        context = ToolPermissionContext(tool_use_id="t")
-        ask = await session.can_use_tool("ExitPlanMode", {"plan": "1. do it"}, context)
-        text = {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}
-        await session.observe(text)
-        await session.observe(result(turn_id))
-        return ask, await drained(session)
-
-    ask, events = asyncio.run(run())
-    assert ask == PermissionResultDeny(message="STOP HERE", interrupt=False)
-    assert last_text(events) == "1. do it"
-    assert ended(events).outcome == "completed"
-
-
-def test_a_claude_brief_opens_a_text_block_with_its_first_skill_as_a_command(
-    tmp_path: Path,
-) -> None:
-    req = DelegateRequest(brief="Look at x.", title="t", cwd=tmp_path, skills=("review", "report"))
-    target = Target(name="haiku", harness="claude", model=MODEL)
-    session, client = fed(tmp_path)
-    asyncio.run(session.prompt(first_prompt(req, target, Config()), None))
-    sent = client.sent[0]["message"]["content"]
-    blocks = [sent] if isinstance(sent, str) else [block["text"] for block in sent]
-    assert blocks[-1].startswith("/review\n")
-    assert "Use the report skill for this task." in blocks[-1]
-    assert blocks[-1].endswith("Look at x.")
-    assert "[dg:" not in blocks[0]
 
 
 def test_recorded_rate_limits_keep_only_whether_they_block_and_a_fixed_reset() -> None:

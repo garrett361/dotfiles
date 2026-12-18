@@ -81,9 +81,9 @@ def test_a_target_on_an_unknown_harness_is_reported_everywhere(world: World) -> 
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(config.read_text() + '[targets.ghost]\nharness = "bogus"\nmodel = "m"\n')
     orchestrator = world.orchestrator()
-    checked = orchestrator.dg("config", "check")
+    checked = orchestrator.dg("doctor")
     assert ("unknown_harness", "targets.ghost") in {
-        (issue["kind"], issue["where"]) for issue in checked.json["issues"]
+        (issue["kind"], issue["where"]) for issue in checked.json["failures"][0]["config"]
     }
     capabilities = orchestrator.dg("capabilities")
     assert "bogus" in capabilities.json["unavailable"]["targets.ghost"]
@@ -248,11 +248,11 @@ def test_pinned_permissions_predict_launch(world: World) -> None:
     assert world.store.thread(world.settled(task_id).thread_id).runtime_mode == policy["effective"]
 
 
-def test_a_failed_config_check_does_not_point_at_itself(world: World) -> None:
+def test_an_invalid_config_points_to_doctor(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text("[limits]\nmax_running = 'many'\n")
-    ran = world.orchestrator().dg("config", "check")
-    assert ran.json["error"]["next"] != "dg config check"
+    ran = world.orchestrator().dg("capabilities")
+    assert ran.json["error"]["next"] == "dg doctor"
 
 
 def parses(command: str) -> None:
@@ -281,13 +281,13 @@ def sample(names: frozenset[str]) -> dict[str, str]:
 @pytest.mark.parametrize("kind", sorted(ERROR_FIELDS))
 def test_every_error_next_command_parses(kind: str) -> None:
     fields = sample(ERROR_FIELDS[kind])
-    parses(fill(next_template(kind), fields, audience_harness=None, prompts_dir=None))
+    parses(fill(next_template(kind), fields, audience_harness=None))
 
 
 @pytest.mark.parametrize("key", NEXT_KEYS, ids=[key.value for key in NEXT_KEYS])
 def test_every_next_command_parses(key: PromptKey) -> None:
     fields = sample(template_fields()[key])
-    command = fill(key, fields, audience_harness=None, prompts_dir=None)
+    command = fill(key, fields, audience_harness=None)
     parses(command)
     if key == PromptKey.NEXT_EARLIER:
         from delegate.listing import messages
@@ -474,21 +474,9 @@ def test_usage_sums_each_harness_and_model_and_flags_unpriced_turns(world: World
 def test_delegate_help_documents_only_the_task_deadline() -> None:
     from delegate.prompts.render import render_help
 
-    text = render_help("start", audience_harness=None, prompts_dir=None)
+    text = render_help("start", audience_harness=None)
     assert "bounds that wait" not in text
     assert "--deadline" in text and "--timeout" not in text
-
-
-def test_models_names_the_harnesses_that_have_no_list(world: World) -> None:
-    world.env["DG_FAKE"] = "claude"
-    shell = world.shell()
-    listed = shell.dg("models")
-    assert listed.json["models"]
-    assert listed.json["unlisted"] == ["claude"]
-    only = shell.dg("models", "--harness", "claude", json_output=False)
-    assert "claude: no model list is available" in only.stdout
-    assert "dg passes --model through" in only.stdout
-    assert shell.dg("models", "--harness", "fake").json["unlisted"] == []
 
 
 def test_scratch_is_a_workspace_root(tmp_path: Path) -> None:
@@ -1030,8 +1018,8 @@ def test_option_validation_is_shared(world: World) -> None:
         + '\n[targets.bad]\nharness = "fake"\nmodel = "scripted"\noptions = { typo = "x" }\n'
     )
     owner = world.orchestrator()
-    checked = owner.dg("config", "check")
-    assert checked.code == 5
+    checked = owner.dg("doctor")
+    assert checked.code == 1
     assert "targets.bad.options.typo" in str(checked.json)
     caps = owner.dg("capabilities")
     assert "targets.bad.options.typo" in str(caps.json)
@@ -1119,7 +1107,7 @@ def test_codex_defers_completion_until_idle(
     assert role.push_ready(owner("t-1"))
 
 
-@pytest.mark.parametrize("check", ["fields", "pairs", "config", "input", "host"])
+@pytest.mark.parametrize("check", ["fields", "pairs", "input", "host"])
 @pytest.mark.slow
 def test_small_cli_fixes(world: World, check: str) -> None:
     from delegate.store import hostname
@@ -1135,8 +1123,6 @@ def test_small_cli_fixes(world: World, check: str) -> None:
             {"target": target, "task_id": task, "depth": 1, "max_depth": 1}
             for target, task in zip(("fake", "rigid"), result.json["task_ids"], strict=True)
         ]
-    elif check == "config":
-        assert owner.dg("config").json["error"]["next"] == "dg config check"
     elif check == "input":
         result = owner.dg("queue", "ffff", input="")
         assert "with dg start" not in result.json["error"]["message"]

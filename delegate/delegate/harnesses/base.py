@@ -22,7 +22,6 @@ from delegate.types import (
     Effort,
     Event,
     HarnessError,
-    InteractionMode,
     LoginState,
     NativeSessionId,
     PlanWindow,
@@ -55,7 +54,6 @@ class WorkerCapabilities:
     can_request_approval: bool
     can_resume: bool
     modes: tuple[RuntimeMode, ...]
-    can_plan: bool
     can_steer: SteeringAvailability = "no"
     approval_modes: tuple[RuntimeMode, ...] = ("approval-required", "auto-accept-edits", "auto")
 
@@ -81,7 +79,6 @@ class EffortDiscoveryError(RuntimeError):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ModelInfo:
     id: str
-    endpoint: str | None = None
     price: Price | None = None
 
 
@@ -92,10 +89,8 @@ class SessionSpec:
     env: Mapping[str, str] = field(repr=False)
     route: RouteEnv
     runtime_mode: RuntimeMode
-    interaction_mode: InteractionMode
     private_socket: Path | None = None
     resume: NativeSessionId | None = None
-    plan_captured: str = ""
     background_completed: str = ""
     background_output: str = ""
     scratch_group: Path | None = None
@@ -155,9 +150,6 @@ class WorkerRole(ABC):
     @abstractmethod
     def list_models(self, route: RouteEnv) -> list[ModelInfo]: ...
 
-    @abstractmethod
-    def visible_skills(self) -> frozenset[str]: ...
-
     def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
         """Accepted effort values for target on route, or None when not advertised."""
         return None
@@ -189,7 +181,6 @@ class SetupHook:
 class OrchestratorRole(ABC):
     skill_directories: tuple[str, ...] = ()
     setup_hooks: tuple[SetupHook, ...] = ()
-    setup_advice: bool = False
     session_env: str | None = None
     batch_completions: bool = False
 
@@ -207,9 +198,7 @@ class OrchestratorRole(ABC):
         return False
 
     @abstractmethod
-    def modes(
-        self, proc: ProcInfo, session: str | None
-    ) -> tuple[RuntimeMode | None, InteractionMode | None]: ...
+    def modes(self, proc: ProcInfo, session: str | None) -> RuntimeMode | None: ...
 
     @abstractmethod
     async def push(self, owner: Owner, text: str) -> None: ...

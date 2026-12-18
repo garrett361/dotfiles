@@ -17,7 +17,7 @@ from delegate.harnesses.acp import (
     option_for,
     reset_at,
 )
-from delegate.harnesses.agy import AgyHarness, AgyWorker, session_mode
+from delegate.harnesses.agy import NATIVE_MODES, AgyHarness, AgyWorker
 from delegate.harnesses.base import ProcInfo
 from delegate.harnesses.prime_agent import PrimeAgentHarness
 from delegate.model import Owner
@@ -45,7 +45,6 @@ def test_agy_capabilities_match_its_probe() -> None:
         True,
     )
     assert worker.modes == ("approval-required", "auto-accept-edits", "auto", "full-access")
-    assert worker.can_plan
     orchestrator = AGY.orchestrator.capabilities("1.5.31")
     assert orchestrator.can_receive_push and not orchestrator.sandboxed_shell
 
@@ -57,7 +56,7 @@ def test_prime_agent_capabilities_match_its_probe() -> None:
         False,
         False,
     )
-    assert worker.modes == ("full-access",) and not worker.can_plan
+    assert worker.modes == ("full-access",)
     orchestrator = PRIME_AGENT.orchestrator.capabilities("0.10.8")
     assert orchestrator.can_receive_push and not orchestrator.sandboxed_shell
 
@@ -70,19 +69,16 @@ def test_agy_steers_by_prompt_only_from_1_5_0() -> None:
 
 
 @pytest.mark.parametrize(
-    ("runtime", "interaction", "expected"),
+    ("runtime", "expected"),
     [
-        ("full-access", "default", "yolo"),
-        ("auto-accept-edits", "default", "auto_edit"),
-        ("auto", "default", "auto"),
-        ("approval-required", "default", "default"),
-        ("full-access", "plan", "plan"),
+        ("full-access", "yolo"),
+        ("auto-accept-edits", "auto_edit"),
+        ("auto", "auto"),
+        ("approval-required", "default"),
     ],
 )
-def test_agy_session_mode_names_the_native_mode(
-    runtime: str, interaction: str, expected: str
-) -> None:
-    assert session_mode(runtime, interaction) == expected
+def test_agy_session_mode_names_the_native_mode(runtime: str, expected: str) -> None:
+    assert NATIVE_MODES[runtime] == expected
 
 
 def test_orchestrators_know_their_own_processes() -> None:
@@ -105,15 +101,14 @@ def test_prime_agent_names_the_shared_daemon() -> None:
 
 
 def test_agy_orchestrator_mode_comes_from_its_startup_flags() -> None:
-    def modes(found: ProcInfo) -> tuple[str | None, str | None]:
+    def modes(found: ProcInfo) -> str | None:
         return AGY.orchestrator.modes(found, "conversation")
 
-    assert modes(proc("agy")) == ("approval-required", "default")
-    assert modes(proc("agy", "--mode", "accept-edits")) == ("auto-accept-edits", "default")
-    assert modes(proc("agy", "--mode", "plan")) == ("approval-required", "plan")
-    assert modes(proc("agy", "--dangerously-skip-permissions")) == ("full-access", "default")
+    assert modes(proc("agy")) == "approval-required"
+    assert modes(proc("agy", "--mode", "accept-edits")) == "auto-accept-edits"
+    assert modes(proc("agy", "--dangerously-skip-permissions")) == "full-access"
     worker = proc("prime-agent", "worker")
-    assert PRIME_AGENT.orchestrator.modes(worker, "session") == ("full-access", None)
+    assert PRIME_AGENT.orchestrator.modes(worker, "session") == "full-access"
 
 
 def fake_binary(folder: Path, name: str, record: Path) -> None:
@@ -207,10 +202,7 @@ def test_prime_agent_authentication_errors_fail_as_auth() -> None:
 
 
 def test_orchestrator_modes_accept_equals_flags() -> None:
-    assert AGY.orchestrator.modes(proc("agy", "--mode=accept-edits"), None) == (
-        "auto-accept-edits",
-        "default",
-    )
+    assert AGY.orchestrator.modes(proc("agy", "--mode=accept-edits"), None) == "auto-accept-edits"
     assert not PRIME_AGENT.orchestrator.is_me(proc("prime-agent", "--mode=daemon"))
 
 
@@ -239,30 +231,30 @@ def test_agy_requires_the_advertised_config_option_model_path() -> None:
     asyncio.run(run())
 
 
-def test_agy_under_full_access_does_not_step_down_from_the_auto_ceiling(tmp_path: Path) -> None:
+def test_agy_under_full_access_does_not_step_down_from_the_auto_ceiling() -> None:
     from delegate.config import Limits, Target
-    from delegate.targets import DelegateRequest, resolve_modes
+    from delegate.targets import resolve_modes
 
-    request = DelegateRequest(brief="b", title="t", cwd=tmp_path)
     target = Target(name="a", harness="agy", model="m")
-    assert resolve_modes(
-        request, target, ("full-access", "default"), Limits(), AGY.worker.capabilities("1.5.31")
-    ) == ("auto", "default")
+    assert (
+        resolve_modes(None, target, "full-access", Limits(), AGY.worker.capabilities("1.5.31"))
+        == "auto"
+    )
 
 
 @pytest.mark.parametrize("mode", ["approval-required", "auto-accept-edits", "auto", "full-access"])
-def test_agy_inherits_every_runtime_mode_when_the_ceiling_allows_it(
-    tmp_path: Path, mode: str
-) -> None:
+def test_agy_inherits_every_runtime_mode_when_the_ceiling_allows_it(mode: str) -> None:
     from delegate.config import Limits, Target
-    from delegate.targets import DelegateRequest, resolve_modes
+    from delegate.targets import resolve_modes
 
-    request = DelegateRequest(brief="b", title="t", cwd=tmp_path)
     target = Target(name="a", harness="agy", model="m")
-    assert resolve_modes(
-        request,
-        target,
-        (mode, "default"),
-        Limits(max_permissions="full-access"),
-        AGY.worker.capabilities("1.5.31"),
-    ) == (mode, "default")
+    assert (
+        resolve_modes(
+            None,
+            target,
+            mode,
+            Limits(max_permissions="full-access"),
+            AGY.worker.capabilities("1.5.31"),
+        )
+        == mode
+    )

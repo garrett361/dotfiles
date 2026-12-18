@@ -13,7 +13,6 @@ class PromptKey(StrEnum):
     BACKGROUND_OUTPUT = "background_output"
     BACKGROUND_COMPLETED = "background_completed"
     SKILLS = "skills"
-    SETUP = "setup"
     STALL = "stall"
     STALL_WAITING = "stall_waiting"
     STALL_WAITING_TASK = "stall_waiting_task"
@@ -29,13 +28,11 @@ class PromptKey(StrEnum):
     WATCH_FOLLOWUP = "watch_followup"
     WATCH_QUESTION = "watch_question"
     WATCH_APPROVAL = "watch_approval"
-    WATCH_NOTE = "watch_note"
     WATCH_FAILED = "watch_failed"
     WATCH_FINAL = "watch_final"
     WATCH_LOST = "watch_lost"
     WATCH_UNKNOWN = "watch_unknown"
     WATCH_ELLIPSIS = "watch_ellipsis"
-    WATCH_HOLD = "watch_hold"
     RESULT = "result"
     RESULT_POINTER = "result_pointer"
     RESULT_HEADER = "result_header"
@@ -45,11 +42,10 @@ class PromptKey(StrEnum):
     APPROVAL = "approval"
     NESTED_APPROVAL = "nested_approval"
     NESTED_STALL = "nested_stall"
-    SKILL_REFERENCE = "skill_reference"
     OUTPUT_SCHEMA = "output_schema"
     ERROR = "error"
-    NEXT_CONFIG_HELP = "next_config_help"
-    NEXT_CONFIG_CHECK = "next_config_check"
+    DOCTOR = "doctor"
+    DOCTOR_HELP = "doctor_help"
     NEXT_WAIT = "next_wait"
     NEXT_WAIT_TIMEOUT = "next_wait_timeout"
     NEXT_STATUS = "next_status"
@@ -61,9 +57,6 @@ class PromptKey(StrEnum):
     USAGE_ROW = "usage_row"
     USAGE_FLAGS = "usage_flags"
     TASK_USAGE = "task_usage"
-    PLAN_CAPTURED = "plan_captured"
-    TARGET_REQUIRED = "target_required"
-    MODELS_UNLISTED = "models_unlisted"
     DOCTOR_ROW = "doctor_row"
     DOCTOR_HARNESS = "doctor_harness"
     DOCTOR_NEXT = "doctor_next"
@@ -71,13 +64,10 @@ class PromptKey(StrEnum):
     NEXT_DOCTOR = "next_doctor"
     NEXT_DOCTOR_TARGET = "next_doctor_target"
     NEXT_EARLIER = "next_earlier"
-    NOTE_RECORDED = "note_recorded"
-    STATUS_NOTE = "status_note"
 
 
 Command = Literal[
     "capabilities",
-    "models",
     "start",
     "status",
     "messages",
@@ -90,14 +80,11 @@ Command = Literal[
     "deny",
     "cancel",
     "close",
-    "note",
     "ls",
     "group",
     "gc",
     "usage",
-    "stats",
     "skills",
-    "config",
     "doctor",
     "hook",
 ]
@@ -126,7 +113,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.BACKGROUND_OUTPUT: frozenset({"output"}),
     PromptKey.BACKGROUND_COMPLETED: frozenset({"exit", "command", "output"}),
     PromptKey.SKILLS: frozenset({"source", "destinations", "settings", "action"}),
-    PromptKey.SETUP: frozenset(),
     PromptKey.STALL: frozenset({"task_id", "duration", "waiting"}),
     PromptKey.STALL_WAITING: frozenset({"tasks"}),
     PromptKey.STALL_WAITING_TASK: frozenset({"task_id", "age"}),
@@ -142,13 +128,11 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.WATCH_FOLLOWUP: frozenset({"time", "text"}),
     PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
     PromptKey.WATCH_APPROVAL: frozenset({"time", "action", "detail"}),
-    PromptKey.WATCH_NOTE: frozenset({"time", "text"}),
     PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
     PromptKey.WATCH_FINAL: frozenset({"status", "next"}),
     PromptKey.WATCH_LOST: frozenset({"next"}),
     PromptKey.WATCH_UNKNOWN: frozenset(),
     PromptKey.WATCH_ELLIPSIS: frozenset(),
-    PromptKey.WATCH_HOLD: frozenset(),
     PromptKey.RESULT: RESULT_FIELDS | {"result"},
     PromptKey.RESULT_POINTER: RESULT_FIELDS,
     PromptKey.RESULT_HEADER: RESULT_FIELDS,
@@ -156,15 +140,12 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.RESULT_ACCOUNTING: frozenset({"tokens", "cost_usd", "wall_s"}),
     PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
     PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
-    PromptKey.NESTED_APPROVAL: frozenset(
-        {"task_id", "parent_thread", "target", "request_id", "note"}
-    ),
-    PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration", "note"}),
-    PromptKey.SKILL_REFERENCE: frozenset({"skill"}),
+    PromptKey.NESTED_APPROVAL: frozenset({"task_id", "parent_thread", "target", "request_id"}),
+    PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration"}),
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
     PromptKey.ERROR: frozenset({"kind", "message", "next"}),
-    PromptKey.NEXT_CONFIG_HELP: frozenset(),
-    PromptKey.NEXT_CONFIG_CHECK: frozenset(),
+    PromptKey.DOCTOR: frozenset(),
+    PromptKey.DOCTOR_HELP: frozenset(),
     PromptKey.NEXT_WAIT: frozenset({"task_ids"}),
     PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
     PromptKey.NEXT_STATUS: frozenset({"task_id"}),
@@ -176,9 +157,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.USAGE_ROW: USAGE_FIELDS,
     PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
     PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
-    PromptKey.PLAN_CAPTURED: frozenset(),
-    PromptKey.TARGET_REQUIRED: frozenset(),
-    PromptKey.MODELS_UNLISTED: frozenset({"harness"}),
     PromptKey.DOCTOR_ROW: frozenset(
         {
             "target",
@@ -198,8 +176,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.NEXT_DOCTOR: frozenset({"target"}),
     PromptKey.NEXT_DOCTOR_TARGET: frozenset({"target"}),
     PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
-    PromptKey.NOTE_RECORDED: frozenset({"task_id"}),
-    PromptKey.STATUS_NOTE: frozenset({"text"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})

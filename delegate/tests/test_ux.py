@@ -163,11 +163,11 @@ def test_live_adoption_reopens_with_narrower_modes(world: World) -> None:
     dead = replace(thread.owner.proc, pid=99999999)
     world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
     before = world.store.procs(thread.id)
-    owner = world.orchestrator("--plan", "--mode", "approval-required")
+    owner = world.orchestrator("--mode", "approval-required")
     sent = owner.dg("queue", task.partition(".")[0], "--adopt", input="@say new")
     assert world.settled(sent.json["task_id"]).result == "new"
     adopted = world.store.thread(thread.id)
-    assert (adopted.runtime_mode, adopted.interaction_mode) == ("approval-required", "plan")
+    assert adopted.runtime_mode == "approval-required"
     assert world.store.procs(thread.id) != before
 
 
@@ -204,9 +204,9 @@ def test_unknown_route_kind_is_a_config_issue(world: World) -> None:
     path = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     with path.open("a") as config:
         config.write('\n[routes.invalid]\nkind = "unknown"\n')
-    result = world.orchestrator().dg("config", "check")
+    result = world.orchestrator().dg("doctor")
     assert result.code != 0, result
-    assert "invalid_value" in result.stdout
+    assert "routes.invalid.kind" in result.json["error"]["message"]
 
 
 def test_reply_rendering_is_shared() -> None:
@@ -770,7 +770,6 @@ def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> No
         parent,
         limits=replace(parent.limits, max_cost_usd=0.1),
         runtime_mode="approval-required",
-        interaction_mode="plan",
     )
     store.save(parent)
     thread = store.thread(world.task(old).thread_id)
@@ -781,12 +780,11 @@ def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> No
     assert adopted.depth == parent.depth + 1
     assert adopted.max_depth == parent.max_depth
     assert adopted.runtime_mode == "approval-required"
-    assert adopted.interaction_mode == "plan"
     sent = second.dg("queue", old.partition(".")[0], input="again")
     assert world.settled(sent.json["task_id"]).result == "turns=2"
 
 
-@pytest.mark.parametrize("reason", ["thread_ended", "permissions_unsupported", "plan_unsupported"])
+@pytest.mark.parametrize("reason", ["thread_ended", "permissions_unsupported"])
 def test_unsupported_adoption_refuses_without_writes(
     world: World, monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
@@ -803,14 +801,12 @@ def test_unsupported_adoption_refuses_without_writes(
         thread,
         owner=replace(adopter, proc=replace(adopter.proc, pid=99999999)),
         native_id=NativeSessionId("old"),
-        interaction_mode="plan",
     )
     store.save(old)
     caps = FakeWorker().capabilities("")
     restricted = replace(
         caps,
         can_resume=reason != "thread_ended",
-        can_plan=reason != "plan_unsupported",
         modes=() if reason == "permissions_unsupported" else caps.modes,
     )
     monkeypatch.setattr(FakeWorker, "capabilities", lambda self, version: restricted)
@@ -885,16 +881,12 @@ def test_a_missing_group_and_an_unstructured_group_say_what_is_wrong(world: Worl
     assert error["next"] == "dg group notes"
 
 
-def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> None:
-    from delegate.cli import SKILLS
+def test_the_guide_names_the_brief_locations(world: World) -> None:
     from delegate.prompts.render import render_guide
 
     guide = render_guide()
     assert "orchestrator_scratch" in guide
     assert "dg stores each brief with its task." in guide
-    notes = (SKILLS / "codex" / "NOTES.md").read_text()
-    assert "only a command that starts with `dg` and has no pipe, redirect or heredoc" in notes
-    assert "pass text with `--brief-file`, not stdin." in notes
 
     owner = world.orchestrator()
     assert owner.dg("capabilities", "--verbose").json["orchestrator_scratch"]
@@ -954,17 +946,15 @@ def test_an_empty_result_names_only_the_last_message_or_tool_call(world: World) 
 
 
 def test_wait_command_strips_trailing_and_duplicate_spaces() -> None:
-    from delegate.config import Config
     from delegate.harnesses.base import OrchestratorCapabilities
     from delegate.targets import wait_command
 
-    config = Config()
-    assert wait_command([], None, config) == "dg wait"
+    assert wait_command([], None) == "dg wait"
     capped = OrchestratorCapabilities(
         can_receive_push=False,
         runs_background_commands=False,
         sandboxed_shell=False,
         shell_timeout_s=120,
     )
-    assert wait_command([], capped, config) == "dg wait --timeout 110"
-    assert wait_command(["a1"], capped, config) == "dg wait a1 --timeout 110"
+    assert wait_command([], capped) == "dg wait --timeout 110"
+    assert wait_command(["a1"], capped) == "dg wait a1 --timeout 110"

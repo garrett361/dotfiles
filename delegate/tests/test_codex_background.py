@@ -51,7 +51,6 @@ def background_session(tmp_path: Path) -> CodexSession:
     template = render(
         PromptKey.BACKGROUND_COMPLETED,
         audience_harness=None,
-        prompts_dir=None,
         exit="{exit}",
         command="{command}",
         output="{output}",
@@ -60,7 +59,7 @@ def background_session(tmp_path: Path) -> CodexSession:
         spec(SCENARIOS["start"], tmp_path, {}),
         background_completed=template,
         background_output=render(
-            PromptKey.BACKGROUND_OUTPUT, audience_harness=None, prompts_dir=None, output="{output}"
+            PromptKey.BACKGROUND_OUTPUT, audience_harness=None, output="{output}"
         ),
     )
     return CodexSession(SimpleNamespace(pid=123), settings)

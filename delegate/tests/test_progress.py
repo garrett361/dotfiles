@@ -160,7 +160,7 @@ def test_stall_text_uses_seconds_below_a_minute(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr("delegate.prompts.render.time.time", lambda: 46)
     task = replace(TURN.task, status="running", last_event_at=1, stall_at=46)
-    text = render_delivery([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    text = render_delivery([task], budget_bytes=1000, audience_harness=None)
     assert "silent 45s" in text
 
 

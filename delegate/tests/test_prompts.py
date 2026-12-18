@@ -62,9 +62,9 @@ def test_every_error_kind_and_prompt_key_has_declared_fields() -> None:
 @pytest.mark.parametrize("name", sorted(TEMPLATES))
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_every_template_renders_for_every_harness(name: str, audience: str | None) -> None:
-    used = placeholders(render_module.find(name, audience, None))
+    used = placeholders(render_module.find(name, audience))
     samples = {field: f"<{field}>" for field in TEMPLATES[name]}
-    text = render_module.fill(name, samples, audience_harness=audience, prompts_dir=None)
+    text = render_module.fill(name, samples, audience_harness=audience)
     if "task_id" in samples:
         samples["worker_id"] = samples["task_id"]
     assert used <= samples.keys()
@@ -82,7 +82,7 @@ def test_a_refusal_accepts_exactly_its_kinds_fields(kind: ErrorKind) -> None:
 
 def test_a_refusal_renders_into_a_message_and_a_next_command() -> None:
     refusal = Refusal(kind="unknown_target", fields={"target": "astra2", "targets": "astra"})
-    assert render_error(refusal, audience_harness=None, prompts_dir=None) == ErrorText(
+    assert render_error(refusal, audience_harness=None) == ErrorText(
         message="No target named astra2. Use one of: astra.", next="dg capabilities"
     )
 
@@ -90,12 +90,12 @@ def test_a_refusal_renders_into_a_message_and_a_next_command() -> None:
 @pytest.mark.parametrize("kind", CONFIG_ISSUE_KINDS)
 def test_a_config_issue_names_its_place(kind: ConfigIssueKind) -> None:
     issue = ConfigIssue(kind=kind, where="routes.example.headers", detail="EXAMPLE_TEAM_ID")
-    assert "routes.example.headers" in render_issue(issue, audience_harness=None, prompts_dir=None)
+    assert "routes.example.headers" in render_issue(issue, audience_harness=None)
 
 
 @pytest.mark.parametrize("command", COMMANDS)
 def test_every_command_has_a_one_paragraph_description(command: Command) -> None:
-    text = render_help(command, audience_harness=None, prompts_dir=None)
+    text = render_help(command, audience_harness=None)
     assert text.endswith(".")
 
 
@@ -108,7 +108,7 @@ FIELD_MISMATCHES = {
 @pytest.mark.parametrize("fields", FIELD_MISMATCHES.values(), ids=FIELD_MISMATCHES.keys())
 def test_render_refuses_fields_that_differ_from_the_declared_ones(fields: dict[str, str]) -> None:
     with pytest.raises(TemplateError):
-        render(PromptKey.OUTPUT_SCHEMA, audience_harness=None, prompts_dir=None, **fields)
+        render(PromptKey.OUTPUT_SCHEMA, audience_harness=None, **fields)
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -118,20 +118,12 @@ def write(root: Path, rel: str, text: str) -> None:
 
 
 OVERRIDES = {
-    "personal harness override wins": (
-        ["mine/claude", "mine/base", "package/claude", "package/base"],
-        "mine/claude",
-    ),
-    "personal base beats the package's harness override": (
-        ["mine/base", "package/claude", "package/base"],
-        "mine/base",
-    ),
     "package harness override beats package base": (
         ["package/claude", "package/base"],
         "package/claude",
     ),
     "package base is the fallback": (["package/base"], "package/base"),
-    "another harness's override is ignored": (["mine/codex", "package/base"], "package/base"),
+    "another harness's override is ignored": (["package/codex", "package/base"], "package/base"),
 }
 
 
@@ -145,7 +137,6 @@ def test_overrides_win_in_order(
     text = render(
         PromptKey.OUTPUT_SCHEMA,
         audience_harness="claude",
-        prompts_dir=tmp_path / "mine",
         schema="{}",
     )
     assert text == f"{winner} {{}}"
@@ -197,7 +188,7 @@ def test_results_are_whole_until_the_shared_budget_runs_out(
         whole(task.id, task.result) if keep and task.result is not None else pointer(task.id)
         for task, keep in zip(tasks, inline, strict=True)
     ]
-    text = render_results(tasks, budget_bytes=budget, audience_harness=None, prompts_dir=None)
+    text = render_results(tasks, budget_bytes=budget, audience_harness=None)
     assert text == "\n\n".join(expected)
 
 
@@ -208,19 +199,15 @@ def test_result_wall_uses_now_for_a_lost_task(monkeypatch: pytest.MonkeyPatch) -
     task = replace(
         finished("a41c", None), status="failed", failure="supervisor_lost", finished_at=None
     )
-    text = render_results(
-        [task], budget_bytes=1000, audience_harness=None, prompts_dir=None, verbose=True
-    )
+    text = render_results([task], budget_bytes=1000, audience_harness=None, verbose=True)
     assert "wall=60.0s" in text
 
 
 def test_status_never_points_at_itself_for_a_task_with_no_result() -> None:
     task = replace(finished("9cf6", None), status="failed", failure="protocol")
-    text = render_results(
-        [task], budget_bytes=1000, audience_harness=None, prompts_dir=None, refer=False
-    )
+    text = render_results([task], budget_bytes=1000, audience_harness=None, refer=False)
     assert "[failed]" in text and "dg status" not in text
-    pointed = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    pointed = render_results([task], budget_bytes=1000, audience_harness=None)
     assert "(use dg status 9cf6)" in pointed
 
 
@@ -230,14 +217,13 @@ def test_a_settled_task_without_a_final_message_says_so_with_its_last_activity()
         [task],
         budget_bytes=1000,
         audience_harness=None,
-        prompts_dir=None,
         empty={"a41c": "search: scanning (4m ago)"},
     )
     assert text == (
         "a41c [completed] t (no final message; last activity: search: scanning (4m ago); "
         "dg messages a41c -3:)"
     )
-    bare = render_results([task], budget_bytes=1000, audience_harness=None, prompts_dir=None)
+    bare = render_results([task], budget_bytes=1000, audience_harness=None)
     assert "no final message" not in bare
 
 
@@ -247,7 +233,6 @@ def test_an_empty_result_without_recorded_activity_names_none() -> None:
         [task],
         budget_bytes=1000,
         audience_harness=None,
-        prompts_dir=None,
         empty={"a41c": "none recorded"},
     )
     assert "last activity: none recorded;" in text
@@ -259,7 +244,6 @@ def test_an_empty_result_waited_with_fields_keeps_the_pointer() -> None:
         [task],
         budget_bytes=1000,
         audience_harness=None,
-        prompts_dir=None,
         fields=("verdict",),
         empty={"a41c": "none recorded"},
     )
@@ -284,7 +268,6 @@ def test_a_stall_notice_names_the_delegated_tasks_the_worker_waits_on(
         [task],
         budget_bytes=1000,
         audience_harness=None,
-        prompts_dir=None,
         waiting=lambda blocked: (child,) if blocked is task else (),
     )
     assert "has been silent 1m, waiting on c31d, active 4s ago." in text
@@ -301,7 +284,6 @@ def test_a_stalled_task_without_delegated_work_keeps_the_plain_notice(
         [stalled("9ab5")],
         budget_bytes=1000,
         audience_harness=None,
-        prompts_dir=None,
         waiting=lambda task: (),
     )
     assert text == "Task 9ab5 has been silent 1m. The worker is still running."

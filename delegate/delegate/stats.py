@@ -1,145 +1,14 @@
-"""Standard-library aggregates over the local task metrics files."""
+"""Standard-library aggregates over the local output metrics files."""
 
 import json
-import math
-from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, datetime
+from collections.abc import Iterable, Mapping
+from datetime import datetime
 from pathlib import Path
-from statistics import median
 from typing import Any, TypedDict
-
-GROUP_KEYS = ("harness", "model", "effort", "target", "outcome", "day")
-COUNTERS = (
-    "turns",
-    "tool_calls",
-    "input_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-    "output_tokens",
-    "reasoning_tokens",
-    "reasoning_cost_usd",
-)
 
 
 class InvalidMetrics(ValueError):
     pass
-
-
-def validate(row: object) -> dict[str, Any]:
-    if not isinstance(row, dict):
-        raise ValueError("record")
-    for key in GROUP_KEYS:
-        if key == "day":
-            continue
-        value = row.get(key)
-        allowed = (str, int) if key == "effort" else (str,)
-        if value is not None and type(value) not in allowed:
-            raise ValueError(key)
-    if row.get("outcome") not in ("completed", "failed", "cancelled", "interrupted"):
-        raise ValueError("outcome")
-    if row.get("billing") not in ("api", "metered", "subscription", "unknown"):
-        raise ValueError("billing")
-    for key in (*COUNTERS, "wall_s", "cost_usd"):
-        value = row.get(key)
-        if value is None and key not in ("wall_s", "turns", "tool_calls"):
-            continue
-        allowed = (int, float) if key in ("wall_s", "cost_usd", "reasoning_cost_usd") else (int,)
-        if (
-            not isinstance(value, (int, float))
-            or type(value) not in allowed
-            or not math.isfinite(value)
-            or value < 0
-        ):
-            raise ValueError(key)
-    ended = row.get("ended_at")
-    if not isinstance(ended, str) or datetime.fromisoformat(ended).tzinfo is None:
-        raise ValueError("ended_at")
-    return row
-
-
-def read_jsonl(
-    folder: Path, validator: Callable[[object], dict[str, Any]]
-) -> Iterable[dict[str, Any]]:
-    for path in sorted(folder.glob("*.jsonl")):
-        with path.open() as file:
-            for number, line in enumerate(file, 1):
-                try:
-                    yield validator(json.loads(line))
-                except (ValueError, TypeError, OverflowError) as error:
-                    raise InvalidMetrics(f"{path}:{number}; invalid_record") from error
-
-
-def read(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
-    seen: set[str] = set()
-    for row in read_jsonl(root / "tasks", validate):
-        task_id = row.get("task_id")
-        if isinstance(task_id, str):
-            if task_id in seen:
-                continue
-            seen.add(task_id)
-        ended = datetime.fromisoformat(row["ended_at"])
-        if since is None or ended.astimezone(UTC) >= since:
-            yield row
-
-
-def total(rows: list[Mapping[str, Any]], key: str) -> int | float | None:
-    """The sum over the rows that report key, or None when none of them do."""
-    values = [value for row in rows if (value := row.get(key)) is not None]
-    return sum(values) if values else None
-
-
-def unknown(rows: list[Mapping[str, Any]], key: str) -> int:
-    return sum(row.get(key) is None for row in rows)
-
-
-def _group_value(record: Mapping[str, Any], key: str) -> object:
-    if key == "day":
-        return datetime.fromisoformat(record["ended_at"]).astimezone(UTC).date().isoformat()
-    return record.get(key)
-
-
-def aggregate(
-    records: Iterable[Mapping[str, Any]], by: tuple[str, ...]
-) -> tuple[dict[str, Any], ...]:
-    groups: dict[tuple[object, ...], list[Mapping[str, Any]]] = {}
-    for record in records:
-        groups.setdefault(tuple(_group_value(record, key) for key in by), []).append(record)
-    if not groups and not by:
-        groups[()] = []
-    output = []
-    for values, rows in sorted(groups.items(), key=lambda item: repr(item[0])):
-        walls = sorted(row["wall_s"] for row in rows)
-        counts = {key: total(rows, key) for key in COUNTERS}
-        paired = [
-            row
-            for row in rows
-            if row.get("reasoning_tokens") is not None and row.get("output_tokens") is not None
-        ]
-        reasoning, tokens = total(paired, "reasoning_tokens"), total(paired, "output_tokens")
-        gaps = {key: unknown(rows, key) for key in COUNTERS}
-        output.append(
-            dict(zip(by, values, strict=True))
-            | counts
-            | {
-                "count": len(rows),
-                "success_rate": sum(row["outcome"] == "completed" for row in rows) / len(rows)
-                if rows
-                else None,
-                "median_wall_s": median(walls) if walls else None,
-                "p90_wall_s": walls[math.ceil(0.9 * len(walls)) - 1] if walls else None,
-                "cost_usd": total(
-                    [row for row in rows if row["billing"] != "subscription"], "cost_usd"
-                ),
-                "notional_usd": total(
-                    [row for row in rows if row["billing"] == "subscription"], "cost_usd"
-                ),
-                "reasoning_output_share": reasoning / tokens
-                if reasoning is not None and tokens
-                else None,
-                "unknown_tasks": {key: count for key, count in gaps.items() if count},
-            }
-        )
-    return tuple(output)
 
 
 OUTPUT_SURFACES = ("cli", "mcp", "internal")
@@ -206,13 +75,16 @@ def validate_output(row: object) -> dict[str, Any]:
     return row
 
 
-def read_output(root: Path, since: datetime | None = None) -> Iterable[dict[str, Any]]:
-    for row in read_jsonl(root / "output", validate_output):
-        if row["command"] == "hook" and row["chars"] == 0:
-            continue
-        at = datetime.fromisoformat(row["at"])
-        if since is None or at.astimezone(UTC) >= since:
-            yield row
+def read_output(root: Path) -> Iterable[dict[str, Any]]:
+    for path in sorted((root / "output").glob("*.jsonl")):
+        with path.open() as file:
+            for number, line in enumerate(file, 1):
+                try:
+                    row = validate_output(json.loads(line))
+                except (ValueError, TypeError, OverflowError) as error:
+                    raise InvalidMetrics(f"{path}:{number}; invalid_record") from error
+                if row["command"] != "hook" or row["chars"]:
+                    yield row
 
 
 def _bucket(totals: list[int]) -> OutputBucket:

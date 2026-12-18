@@ -1,7 +1,5 @@
 import json
 import shutil
-import subprocess
-import sys
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -29,8 +27,6 @@ from delegate.supervisor import LOCK_FILE, exclusive
 from delegate.tasks import is_outstanding, remove_group_scratch, root_owner, settle_lost
 from delegate.types import Approval, Question, Refusal, TaskId, ThreadId
 from delegate.usage import UsageTotals
-
-PANE_TIMEOUT_S = 5.0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -116,8 +112,6 @@ def watch_item(record: Mapping) -> WatchItem | None:
         )
     if kind == "Message":
         return WatchItem(at=at, kind="message", text=str(record.get("text") or ""))
-    if kind == "Note":
-        return WatchItem(at=at, kind="note", text=str(record.get("text") or ""))
     if kind == "Send":
         delivery = record.get("delivery")
         return WatchItem(
@@ -136,44 +130,6 @@ def watch_item(record: Mapping) -> WatchItem | None:
         )
     if kind == "HarnessFailed":
         return WatchItem(at=at, kind="failed", text=str(record.get("kind") or ""))
-    return None
-
-
-def watch_pane(
-    task_id: TaskId,
-    *,
-    environ: Mapping[str, str],
-    config_dir: Path | None,
-    json_output: bool,
-) -> Refusal | None:
-    """Open the same view in a tmux pane split beside this one, or refuse outside tmux."""
-    refused = Refusal(kind="pane_unavailable", fields={"task_id": task_id})
-    if not environ.get("TMUX"):
-        return refused
-    argv = [sys.executable, "-m", "delegate"]
-    if config_dir is not None:
-        argv += ["--config-dir", str(config_dir.expanduser().resolve())]
-    argv += ["watch", task_id.partition(".")[0], "--pane-child"]
-    if json_output:
-        argv.append("--json")
-    command = ["tmux", "split-window", "-h"]
-    pane = environ.get("TMUX_PANE")
-    if pane:
-        command += ["-t", pane]
-    for name in ("DG_STATE_DIR", "DG_CONFIG_DIR"):
-        value = environ.get(name)
-        if value:
-            command += ["-e", f"{name}={Path(value).expanduser().resolve()}"]
-    try:
-        subprocess.run(
-            [*command, *argv],
-            check=True,
-            timeout=PANE_TIMEOUT_S,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        return refused
     return None
 
 
@@ -428,7 +384,7 @@ def spill_payload(
     )
 
 
-LS_COMPACT = ("task_id", "target", "status", "age_s", "title", "asks", "note")
+LS_COMPACT = ("task_id", "target", "status", "age_s", "title", "asks")
 LS_FIELDS = {
     *LS_COMPACT,
     "thread_id",
@@ -438,7 +394,6 @@ LS_FIELDS = {
     "harness",
     "model",
     "permissions",
-    "plan",
     "pinned_permissions",
     "silent",
     "activity",
@@ -456,7 +411,7 @@ def request_text(request: Question | Approval) -> str:
     return request.text if isinstance(request, Question) else request.action
 
 
-def silence(config: Config, task: Task) -> str:
+def silence(task: Task) -> str:
     if task.status != "running" or task.stall_at is None or task.last_event_at is None:
         return ""
     from delegate.prompts.render import duration_text
@@ -464,17 +419,15 @@ def silence(config: Config, task: Task) -> str:
     return render(
         PromptKey.SILENT,
         audience_harness=None,
-        prompts_dir=config.prompts_dir,
         duration=duration_text(time.time() - task.last_event_at),
     )
 
 
 def listing_row(
-    store: Store, config: Config, task: Task, thread: Thread, owner_dead: bool, now: float
+    store: Store, task: Task, thread: Thread, owner_dead: bool, now: float
 ) -> dict[str, object]:
     active = task.status not in TERMINAL
     latest = activity(store.task_events(task, tail_bytes=65536), task) if active else None
-    note = store.latest_note(task) if active else None
     return {
         "task_id": task.id,
         "thread_id": task.thread_id,
@@ -486,12 +439,10 @@ def listing_row(
         "harness": thread.target.harness,
         "model": thread.target.model,
         "permissions": thread.runtime_mode,
-        "plan": thread.interaction_mode == "plan",
         "pinned_permissions": thread.target.permissions,
         "status": task.status,
-        "silent": silence(config, task),
+        "silent": silence(task),
         "activity": asdict(latest) if latest is not None else None,
-        "note": note,
         "age_s": round(now - task.created),
         "started_at": started_at(task.created),
         "usage": asdict(task.usage),

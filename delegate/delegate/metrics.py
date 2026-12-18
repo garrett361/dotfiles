@@ -108,15 +108,11 @@ def record_output(
         "task_id": task_id,
         "chars": chars,
         "approx_tokens": math.ceil(chars / 4),
+        "outcome": outcome,
+        "items": items,
+        "spilled": spilled,
+        "format": fmt,
     }
-    if outcome is not None:
-        row["outcome"] = outcome
-    if items is not None:
-        row["items"] = items
-    if spilled is not None:
-        row["spilled"] = spilled
-    if fmt is not None:
-        row["format"] = fmt
     try:
         append(root, "output", row)
     except OSError:

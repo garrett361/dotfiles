@@ -40,7 +40,6 @@ def thread(depth: int = 2, max_depth: int = 3) -> Thread:
         cwd=Path("/work"),
         owner=Owner(proc=proc_ref(), harness="fake", parent_thread=None),
         runtime_mode="auto",
-        interaction_mode="default",
         depth=depth,
         max_depth=max_depth,
         created=0.0,

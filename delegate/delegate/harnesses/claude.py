@@ -60,7 +60,6 @@ from delegate.types import (
     FailureKind,
     HarnessError,
     HarnessFailed,
-    InteractionMode,
     LoginState,
     Message,
     NativeSessionId,
@@ -95,7 +94,6 @@ PERMISSION_MODES: Mapping[RuntimeMode, str] = {
     "auto": "auto",
     "full-access": "bypassPermissions",
 }
-PLAN = "plan"
 BYPASS = "bypassPermissions"
 LIVE_MODES: Mapping[str, RuntimeMode] = {
     "default": "approval-required",
@@ -114,7 +112,6 @@ HUMAN_ORIGINS = (None, "human")
 UNKNOWN_LIMIT = "unknown"
 RATE_LIMITED = 429
 ASK = "AskUserQuestion"
-EXIT_PLAN = "ExitPlanMode"
 SUMMARY_KEYS = ("command", "file_path", "pattern", "url", "query", "description")
 SUBSCRIPTION_KEY_SOURCE = "none"
 ENTRYPOINT = "sdk-py"
@@ -125,9 +122,6 @@ BASE_URL_ENV = "ANTHROPIC_BASE_URL"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 CREDENTIAL_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", CONFIG_ENV)
 CREDENTIAL_NAMES = (API_KEY_ENV, CREDENTIAL_ENV[0])
-DOT_DIR = ".claude"
-SKILLS_DIR = "skills"
-SKILL_FILE = "SKILL.md"
 PRE_TOOL_USE = "pre-tool-use"
 SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
 SHELL_TIMEOUT_S = 600
@@ -164,7 +158,6 @@ KEPT: Mapping[str, Mapping[str, Any]] = {
             "session_id",
             "model",
             "apiKeySource",
-            "permissionMode",
             "user_message_uuids",
         )
     ),
@@ -268,7 +261,6 @@ class SystemFrame:
     session_id: str = ""
     model: str = ""
     apiKeySource: str = ""
-    permissionMode: str | None = None
     user_message_uuids: tuple[str, ...] = ()
 
 
@@ -645,20 +637,12 @@ class Turn:
         self.background: set[str] = set()
         self.held: ResultFrame | None = None
         self.stop: Stop | None = None
-        self.plan: str | None = None
         self.blocked: dict[str, float | None] = {}
         self.assistant_limit: tuple[str | None, float | None] | None = None
 
 
 def new_id() -> str:
     return str(uuid.uuid4())
-
-
-def permission_mode(spec: SessionSpec) -> str:
-    """T3's mapping (ClaudeAdapterV2.ts permissionModeForClaudeRuntimePolicy)."""
-    if spec.interaction_mode == PLAN:
-        return PLAN
-    return PERMISSION_MODES[spec.runtime_mode]
 
 
 def usage_of(ledgers: Iterable[Ledger], model: str, billing: Billing) -> Usage:
@@ -786,8 +770,6 @@ class ClaudeSession(Session):
         self.replies: dict[RequestId, asyncio.Future[Reply]] = {}
         self.model = spec.target.model
         self.billing: Billing = "unknown"
-        self.opened: str | None = None
-        self.mode: str | None = None
         self.spent: Usage | None = None
         self.totals: Usage | None = None
 
@@ -852,10 +834,6 @@ class ClaudeSession(Session):
     @override
     async def prompt(self, text: str, output_schema: Mapping[str, object] | None) -> None:
         """Start a turn; a schema is asked for by the brief and checked by dg, as T3 does."""
-        opened = self.opened
-        if self.mode == PLAN and opened is not None and opened != PLAN:
-            await self.control(lambda client: client.set_permission_mode(cast("Any", opened)))
-            self.mode = opened
         turn = Turn(new_id())
         self.turns[turn.id] = turn
         await self.emit(TurnStarted(turn_id=turn.id))
@@ -928,10 +906,6 @@ class ClaudeSession(Session):
         request_id = context.tool_use_id or new_id()
         if tool == ASK:
             return PermissionResultAllow(updated_input=await self.questions(turn, request_id, data))
-        if tool == EXIT_PLAN:
-            plan = data.get(PLAN)
-            turn.plan = plan if isinstance(plan, str) else turn.plan
-            return PermissionResultDeny(message=self.spec.plan_captured)
         detail = summary(data) or context.title or context.description or json.dumps(data)
         approval = Approval(
             request_id=RequestId(request_id), turn_id=turn.id, action=tool, detail=detail
@@ -1000,9 +974,6 @@ class ClaudeSession(Session):
                     turn.background.remove(frame.task_id)
                     if not turn.background and not turn.owed and turn.held is not None:
                         await self.finish(turn, turn.held)
-        if frame.permissionMode is not None:
-            self.mode = frame.permissionMode
-            self.opened = self.opened or frame.permissionMode
         if frame.subtype != "init":
             return
         if frame.session_id:
@@ -1110,14 +1081,12 @@ class ClaudeSession(Session):
             await self.emit(HarnessFailed(kind="usage_limit", reset_at=reset_at(turn)))
             return
         outcome = turn_outcome(turn, result)
-        if outcome == "completed" and turn.plan is not None:
-            await self.emit(Message(turn_id=turn.id, text=turn.plan))
         await self.emit(TurnEnded(turn_id=turn.id, outcome=outcome, usage=usage))
 
 
 def command(spec: SessionSpec, native_id: NativeSessionId) -> list[str]:
     """claude's argv: stream-json both ways, permission asks to the SDK, the user's settings."""
-    mode = permission_mode(spec)
+    mode = PERMISSION_MODES[spec.runtime_mode]
     session = f"--resume={spec.resume}" if spec.resume else f"--session-id={native_id}"
     argv = [BINARY, "--output-format", PROTOCOL, "--verbose", f"--model={spec.target.model}"]
     if spec.target.effort is not None:
@@ -1230,7 +1199,6 @@ class ClaudeWorker(WorkerRole):
             can_request_approval=True,
             can_resume=True,
             modes=RUNTIME_MODES,
-            can_plan=True,
             can_steer="yes",
         )
 
@@ -1245,13 +1213,6 @@ class ClaudeWorker(WorkerRole):
     @override
     def effort_values(self, target: Target, route: RouteEnv) -> tuple[Effort, ...] | None:
         return sdk_efforts() or None
-
-    @override
-    def visible_skills(self) -> frozenset[str]:
-        folder = Path(os.environ.get(CONFIG_ENV) or Path.home() / DOT_DIR) / SKILLS_DIR
-        if not folder.is_dir():
-            return frozenset()
-        return frozenset(entry.name for entry in folder.iterdir() if (entry / SKILL_FILE).is_file())
 
 
 def write_record(path: Path, record: Mapping[str, object]) -> None:
@@ -1306,16 +1267,11 @@ class ClaudeOrchestrator(OrchestratorRole):
         return self.records / f"{session}.json" if SESSION_ID.fullmatch(session) else None
 
     @override
-    def modes(
-        self, proc: ProcInfo, session: str | None
-    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(self, proc: ProcInfo, session: str | None) -> RuntimeMode | None:
         path = self.record(session or "")
         found = read_record(path) if path is not None else {}
         value = found.get("runtime")
-        runtime = cast("RuntimeMode", value) if value in RUNTIME_MODES else None
-        if "interaction" not in found:
-            return runtime, None
-        return runtime, PLAN if found["interaction"] == PLAN else "default"
+        return cast("RuntimeMode", value) if value in RUNTIME_MODES else None
 
     @override
     async def push(self, owner: Owner, text: str) -> None:
@@ -1323,14 +1279,13 @@ class ClaudeOrchestrator(OrchestratorRole):
 
     @override
     def on_hook(self, event: str, payload: Mapping[str, object]) -> None:
-        """Record the session's permission mode before each tool call; plan keeps the last one."""
+        """Record session permissions before each tool call."""
         session, mode = payload.get("session_id"), payload.get("permission_mode")
         path = self.record(session) if isinstance(session, str) else None
         if event != PRE_TOOL_USE or path is None or not isinstance(mode, str):
             return
-        runtime = read_record(path).get("runtime") if mode == PLAN else LIVE_MODES.get(mode)
-        interaction = PLAN if mode == PLAN else "default"
-        write_record(path, {"runtime": runtime, "interaction": interaction})
+        if mode != "plan":
+            write_record(path, {"runtime": LIVE_MODES.get(mode)})
 
 
 def parse_auth_status(text: str) -> LoginState:

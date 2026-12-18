@@ -101,18 +101,11 @@ def install(
             path.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(path, data)
             path.chmod(mode)
-    result = render(
+    return render(
         PromptKey.SKILLS,
         audience_harness=None,
-        prompts_dir=None,
         source=source,
         destinations="\n".join(str(folder / source.name) for folder in folders),
         settings="\n".join(str(path) for path in requests),
         action="installed" if write else "preview",
     )
-    advice = [
-        render(PromptKey.SETUP, audience_harness=harness.name, prompts_dir=None)
-        for harness in harnesses.values()
-        if harness.orchestrator.setup_advice
-    ]
-    return "\n\n".join((result, *advice))

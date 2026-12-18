@@ -1,1 +1,0 @@
-Record one line of worker progress (up to 200 characters) without waking a wait. The latest note appears in ls, status, watch and notices. If dg reports note_unrecorded, the write may still have succeeded. Keep working.

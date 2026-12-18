@@ -23,6 +23,12 @@ dg close WORKER_ID       # stop the worker and cancel running and queued tasks
 
 ## Examples
 
+Watch a `worker` in a new tmux pane:
+
+```sh
+tmux split-window -h "dg watch WORKER_ID; read"
+```
+
 Start a task, steer it while it runs, and answer its question:
 
 ```sh
@@ -53,7 +59,7 @@ dg wait --group pr-review --all --fields verdict,risk_count
 uv tool install --editable /path/to/dotfiles/delegate
 ```
 
-Install the bundled Agent Skill ([skills/delegate/SKILL.md](skills/delegate/SKILL.md)) and orchestrator hooks once:
+Preview with `dg skills`, then install the bundled Agent Skill ([skills/delegate/SKILL.md](skills/delegate/SKILL.md)) and orchestrator hooks once:
 
 ```sh
 dg skills --install
@@ -61,7 +67,7 @@ dg skills --install
 
 ## Configure
 
-`target`s, `route`s, harness defaults, and limits live in `~/.config/delegate/config.toml` (override with `DG_CONFIG_DIR`, `--config-dir`, or a per-host `config.local.toml`).
+`target`s, `route`s, and limits live in `~/.config/delegate/config.toml` (override with `DG_CONFIG_DIR`, `--config-dir`, or a per-host `config.local.toml`).
 
 Start from [examples/config.toml](examples/config.toml):
 
@@ -85,7 +91,7 @@ note = "reviews and second opinions"
 
 By default a `target` reaches its model through the harness's own login. A `route` sends it somewhere else, and a `target` names one with `route = "NAME"`. A `direct` `route` points codex or claude at another endpoint that speaks their API (Responses or Messages), with its own key and headers. A `proxy` `route` translates agy's Gemini requests to OpenAI chat completions. dg shares it only across matching configurations and credentials, starts it on demand and stops it when the last `worker` closes.
 
-Use `$NAME` or `key_env` instead of raw secrets. Validate with `dg config check` and verify binaries, logins, `route`s, and sandboxes with `dg doctor`.
+Use `$NAME` or `key_env` instead of raw secrets. Check config, binaries, logins, `route`s, and sandboxes with `dg doctor`.
 
 ## Links
 

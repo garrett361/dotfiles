@@ -8,9 +8,8 @@ from delegate.cli import BadArguments, build_parser, main
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 MAX_WORDS = 500
-HARNESSES = ("claude", "codex", "agy", "prime-agent")
 GUIDE = SKILL.parents[1] / "delegate" / "prompts" / "help" / "guide.md"
-DOCUMENTS = [GUIDE, SKILL / "SKILL.md", *(SKILL / harness / "NOTES.md" for harness in HARNESSES)]
+DOCUMENTS = [GUIDE, SKILL / "SKILL.md"]
 INLINE = re.compile(r"`dg ([^`\n]+)`")
 
 
@@ -78,4 +77,4 @@ def test_every_documented_command_parses(path: Path) -> None:
 
 def test_the_skill_documents_the_commands_an_orchestrator_needs() -> None:
     used = {argv[0] for argv in invocations(GUIDE)}
-    assert {"capabilities", "models", "start", "queue", "answer", "status"} <= used
+    assert {"capabilities", "start", "queue", "answer", "status"} <= used

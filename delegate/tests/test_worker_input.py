@@ -3,16 +3,13 @@
 import asyncio
 import json
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import TypeVar, cast
 
-from delegate.config import Config, Target
-from delegate.delegate import first_prompt
+from delegate.config import Target
 from delegate.harnesses.codex import CodexSession
 from delegate.registry import harnesses
 from delegate.routes.base import RouteEnv
-from delegate.targets import DelegateRequest
 from delegate.tasks import append_schema
 from delegate.types import NativeSessionId
 from tests.conftest import World
@@ -78,36 +75,14 @@ def test_worker_input_preserves_whitespace_and_sender_like_text_and_records_prov
 
 def test_schema_eligibility_selects_native_enforcement_or_neutral_fallback() -> None:
     all_harnesses = harnesses({})
-    target = Target(name="codex", harness="codex", model="gpt-5.4")
-    req_strict = DelegateRequest(
-        target="codex",
-        title="t",
-        brief="Analyze the diff.",
-        cwd=Path("."),
-        output_schema=STRICT_SCHEMA,
-    )
-    assert (
-        first_prompt(req_strict, target, Config(), harnesses=all_harnesses) == "Analyze the diff."
-    )
-
-    req_fallback = replace(req_strict, output_schema=NON_STRICT_SCHEMA)
-    expected = (
-        "Analyze the diff.\n\n"
-        "End with one final message that is only JSON matching this JSON Schema:\n"
-        f"{json.dumps(NON_STRICT_SCHEMA, indent=2)}"
-    )
-    assert first_prompt(req_fallback, target, Config(), harnesses=all_harnesses) == expected
-    assert (
-        first_prompt(
-            req_strict,
-            Target(name="claude", harness="claude", model="sonnet"),
-            Config(),
-            harnesses=all_harnesses,
+    brief = "Analyze the diff."
+    assert append_schema(brief, STRICT_SCHEMA, audience="codex", harnesses=all_harnesses) == brief
+    for audience, schema in (("codex", NON_STRICT_SCHEMA), ("claude", STRICT_SCHEMA)):
+        assert append_schema(brief, schema, audience=audience, harnesses=all_harnesses) == (
+            "Analyze the diff.\n\n"
+            "End with one final message that is only JSON matching this JSON Schema:\n"
+            f"{json.dumps(schema, indent=2)}"
         )
-        == "Analyze the diff.\n\n"
-        "End with one final message that is only JSON matching this JSON Schema:\n"
-        f"{json.dumps(STRICT_SCHEMA, indent=2)}"
-    )
 
 
 def test_codex_prompt_sends_output_schema_once_outside_text_when_eligible(tmp_path: Path) -> None:
@@ -121,7 +96,6 @@ def test_codex_prompt_sends_output_schema_once_outside_text_when_eligible(tmp_pa
         env={},
         route=RouteEnv(env={}, base_url=None),
         runtime_mode="full-access",
-        interaction_mode="default",
     )
     calls: list[tuple[str, wire.TurnStartParams]] = []
 
@@ -141,7 +115,6 @@ def test_codex_prompt_sends_output_schema_once_outside_text_when_eligible(tmp_pa
         "Check it.",
         STRICT_SCHEMA,
         audience="codex",
-        prompts_dir=None,
         harnesses=all_harnesses,
     )
     asyncio.run(session.prompt(strict_text, STRICT_SCHEMA))
@@ -154,7 +127,6 @@ def test_codex_prompt_sends_output_schema_once_outside_text_when_eligible(tmp_pa
         "Check it.",
         NON_STRICT_SCHEMA,
         audience="codex",
-        prompts_dir=None,
         harnesses=all_harnesses,
     )
     asyncio.run(session.prompt(fallback_text, NON_STRICT_SCHEMA))

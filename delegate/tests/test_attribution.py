@@ -39,7 +39,6 @@ def test_harness_worker_receives_its_own_attribution(tmp_path: Path, harness: st
         env=env,
         route=route,
         runtime_mode="full-access",
-        interaction_mode="default",
     )
     program = (
         "import json,os; print(json.dumps({k:os.environ.get(k) "

@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import json
 import re
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -13,7 +12,6 @@ from typing_extensions import override
 
 from delegate.config import Target
 from delegate.harnesses.acp import (
-    QUERY_TIMEOUT_S,
     AcpSession,
     AcpWorker,
     Json,
@@ -45,7 +43,6 @@ from delegate.types import (
     Effort,
     HarnessError,
     HarnessFailed,
-    InteractionMode,
     RuntimeMode,
 )
 
@@ -62,7 +59,6 @@ STEERING = "_session/steering"
 INJECTED = "injected"
 STEERING_META = "steering"
 DAEMON_MODE = "daemon"
-ACTIVE_STATES = frozenset({"active", "hidden"})
 SHELL_HEARTBEAT = re.compile(
     r"(?m)^bash: still running after [0-9.]+s \(pid [0-9]+, snapshot at [^)]*\)\.[^\n]*$"
 )
@@ -220,30 +216,8 @@ class PrimeAgentWorker(AcpWorker):
             can_request_approval=False,
             can_resume=False,
             modes=("full-access",),
-            can_plan=False,
             can_steer="session",
         )
-
-    @override
-    def visible_skills(self) -> frozenset[str]:
-        try:
-            listed = subprocess.run(
-                [self.binary, "skills", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=QUERY_TIMEOUT_S,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return frozenset()
-        with contextlib.suppress(json.JSONDecodeError):
-            skills = as_list(as_dict(json.loads(listed.stdout)).get("skills"))
-            return frozenset(
-                text_of(skill.get("name"))
-                for skill in map(as_dict, skills)
-                if skill.get("state") in ACTIVE_STATES
-            )
-        return frozenset()
 
     @override
     async def configure(self, session: AcpSession) -> None:
@@ -305,10 +279,8 @@ class PrimeAgentOrchestrator(OrchestratorRole):
         return is_daemon(argv)
 
     @override
-    def modes(
-        self, proc: ProcInfo, session: str | None
-    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
-        return "full-access", None
+    def modes(self, proc: ProcInfo, session: str | None) -> RuntimeMode | None:
+        return "full-access"
 
     @override
     async def push(self, owner: Owner, text: str) -> None:

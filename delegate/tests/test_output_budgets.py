@@ -35,7 +35,6 @@ def make_thread(thread_id: str, *, proc: ProcRef) -> Thread:
         depth=1,
         max_depth=3,
         runtime_mode="auto",
-        interaction_mode="default",
         created=100.0,
     )
 
@@ -251,10 +250,9 @@ def test_captured_cli_budgets_and_spill(world: World) -> None:
         (("usage",), 100),
         (("ls",), 250),
         (("status", "missing-id"), 80),
-        (("note", "step"), 80),
     ):
         result = owner.dg(*args, json_output=False)
-        assert (result.code != 0) == (args[0] in ("status", "note"))
+        assert (result.code != 0) == (args[0] == "status")
         size = len(result.stdout) + len(result.stderr)
         assert 0 < size <= budget * 4, args
         row = list(read_output(world.store.root / "metrics"))[-1]
@@ -428,24 +426,22 @@ def test_verbose_target_keeps_context(world: World) -> None:
     assert "alpha" in text and "beta" not in text
 
 
-def test_ls_and_status_expose_permissions_plan_and_pinned_permissions(world: World) -> None:
+def test_ls_and_status_expose_permissions_and_pinned_permissions(world: World) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@say ok")
     world.settled(task_id)
 
     row = owner.dg("ls", "--verbose").json["tasks"][0]
-    assert (row["permissions"], row["plan"], row["pinned_permissions"]) == (
+    assert (row["permissions"], row["pinned_permissions"]) == (
         "full-access",
-        False,
         None,
     )
     assert not ({"runtime_mode", "interaction_mode", "pinned_mode"} & set(row))
 
-    narrowed = owner.dg("ls", "--fields", "permissions,plan,pinned_permissions")
+    narrowed = owner.dg("ls", "--fields", "permissions,pinned_permissions")
     assert narrowed.code == 0
     assert narrowed.json["tasks"][0] == {
         "permissions": "full-access",
-        "plan": False,
         "pinned_permissions": None,
     }
     retired = owner.dg("ls", "--fields", "runtime_mode")
@@ -477,31 +473,27 @@ def test_early_return_metrics_use_configured_dir_and_session(
     with pytest.raises(SystemExit):
         main(["--help"])
     assert main(["start", "--unknown"]) == 2
-    assert main(["config", "check"]) == 0
 
     rows = list(read_output(metrics_root))
-    assert [row["command"] for row in rows] == ["help", "start", "config"]
+    assert [row["command"] for row in rows] == ["help", "start"]
     assert all(row["session"] == "sess-early" for row in rows)
     assert not (fresh_state / "tasks").exists()
     assert not (fresh_state / "threads").exists()
 
 
-def test_tree_budget_includes_hidden_usage_and_latest_note(world: World) -> None:
+def test_tree_budget_includes_hidden_usage(world: World) -> None:
     from test_ls_tree import NOW, add, owner, thread
-
-    from delegate.types import Note
 
     store = world.store
     by = owner(40009)
     root = thread(store, by, NOW - 500)
     child = thread(store, replace(by, parent_thread=root.id), NOW - 400, depth=2)
-    active = add(store, root, NOW - 450, "running")
-    store.append_event(root.id, Note(text="working"), active.id)
+    add(store, root, NOW - 450, "running")
     for index in range(40):
         add(store, child, NOW - 100 + index, "completed", tokens=(2, 1), delivery="read")
     shell = world.shell()
     text = shell.dg("ls", json_output=False).stdout
-    assert "note: working" in text and "totals: 120 tokens, 1 unsettled" in text
+    assert "totals: 120 tokens, 1 unsettled" in text
     assert "+37 omitted (--limit N / --status / --target)" in text and est_tokens(text) <= 250
     verbose = shell.dg("ls", "--verbose").json
     assert len(json.loads(Path(verbose["result_path"]).read_text())["tasks"]) == 41

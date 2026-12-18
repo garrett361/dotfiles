@@ -10,12 +10,6 @@ key_env = "EXAMPLE_API_KEY"
 headers = { "X-Example-Team" = "$EXAMPLE_TEAM_ID" }
 prices = "upstream"
 
-[harnesses.agy]
-route = "example"
-
-[harnesses.prime-agent]
-options = { provider = "example-provider" }
-
 [targets.opus]
 harness = "claude"
 model = "opus"

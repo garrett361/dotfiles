@@ -10,7 +10,6 @@ from delegate.types import (
     FORBID,
     Approval,
     FailureKind,
-    InteractionMode,
     NativeSessionId,
     ProcRef,
     Question,
@@ -35,7 +34,6 @@ WatchKind = Literal[
     "followup",
     "question",
     "approval",
-    "note",
     "failed",
 ]
 
@@ -70,7 +68,6 @@ class Thread:
     cwd: Path
     owner: Owner
     runtime_mode: RuntimeMode
-    interaction_mode: InteractionMode
     depth: int
     max_depth: int
     created: float

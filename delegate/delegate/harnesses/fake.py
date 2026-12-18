@@ -48,7 +48,6 @@ from delegate.types import (
     Event,
     HarnessError,
     HarnessFailed,
-    InteractionMode,
     Message,
     NativeSessionId,
     Question,
@@ -83,7 +82,6 @@ NONE = "none"
 MODELS = ("scripted", "scripted-large")
 EFFORTS: tuple[Effort, ...] = ("low", "medium", "high")
 PRICE = Price(input=1.0, output=1.0)
-SKILLS = frozenset({"review"})
 DIRECTIVE = "@"
 SEPARATOR = "|"
 STEERED = "steered"
@@ -217,7 +215,6 @@ class FakeWorker(WorkerRole):
             can_request_approval=True,
             can_resume=True,
             modes=RUNTIME_MODES,
-            can_plan=True,
             can_steer="yes",
         )
 
@@ -243,10 +240,6 @@ class FakeWorker(WorkerRole):
             for part in raw.split(",")
             if (item := part.strip())
         )
-
-    @override
-    def visible_skills(self) -> frozenset[str]:
-        return SKILLS
 
 
 def flag_value(argv: tuple[str, ...], flag: str) -> str | None:
@@ -277,12 +270,10 @@ class FakeOrchestrator(OrchestratorRole):
         return MODULE in proc.argv and ORCHESTRATOR in proc.argv
 
     @override
-    def modes(
-        self, proc: ProcInfo, session: str | None
-    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(self, proc: ProcInfo, session: str | None) -> RuntimeMode | None:
         mode = flag_value(proc.argv, "--mode")
         runtime = next((known for known in RUNTIME_MODES if known == mode), None)
-        return runtime, "plan" if "--plan" in proc.argv else "default"
+        return runtime
 
     @override
     async def push(self, owner: Owner, text: str) -> None:
@@ -586,7 +577,6 @@ def main(argv: list[str]) -> int:
     orchestrator = roles.add_parser(ORCHESTRATOR)
     orchestrator.add_argument("--inbox", required=True)
     orchestrator.add_argument("--mode")
-    orchestrator.add_argument("--plan", action="store_true")
     args = parser.parse_args(argv)
     if args.role == WORKER:
         return start_worker(args)

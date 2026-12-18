@@ -283,7 +283,7 @@ def claim_notices(
                 if pointer:
                     path, preview = pointer
                     notice = replace(notice, action=preview, result_path=path)
-                active.append(replace(notice, note=store.latest_note(task)))
+                active.append(notice)
         if not active:
             return ()
         folder = store.orchestrator_folder(observer)

@@ -35,6 +35,8 @@ def test_delegate_without_an_agent_owner_is_refused(world: World) -> None:
     assert code == 5
     assert envelope["ok"] is False
     assert envelope["error"]["kind"] == "owner_not_found"
+    message = envelope["error"]["message"]
+    assert all(word in message for word in ("sandbox", "Codex", "--brief-file", "heredoc"))
     assert envelope["error"]["next"] == "dg capabilities"
 
 
@@ -85,10 +87,11 @@ def test_an_invalid_config_is_refused_with_its_issues(
 ) -> None:
     config = Path(plain_shell.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text("[limits]\nmax_running = 'many'\n")
-    code, envelope = run_main(["config", "check"], capsys, monkeypatch)
+    code, envelope = run_main(["doctor"], capsys, monkeypatch)
     assert code == 5
     assert envelope["error"]["kind"] == "config_invalid"
     assert [issue["where"] for issue in envelope["issues"]] == ["limits.max_running"]
+    assert envelope["error"]["next"] == "dg doctor --help"
 
 
 EXITS = {

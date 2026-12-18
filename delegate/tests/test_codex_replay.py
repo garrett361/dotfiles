@@ -29,7 +29,6 @@ from delegate.types import (
     Event,
     HarnessError,
     HarnessFailed,
-    InteractionMode,
     Message,
     NativeSessionId,
     Question,
@@ -92,7 +91,6 @@ class Act:
 class Scenario:
     acts: tuple[Act, ...]
     runtime_mode: RuntimeMode = "full-access"
-    interaction_mode: InteractionMode = "default"
     setup: str | None = None
 
 
@@ -150,7 +148,6 @@ SCENARIOS: Mapping[str, Scenario] = {
         ),
     ),
     "question": Scenario(
-        interaction_mode="plan",
         acts=(
             Act(
                 text="Before anything else, use the request_user_input tool to ask me which "
@@ -180,7 +177,6 @@ def spec(
         env=env,
         route=RouteEnv(),
         runtime_mode=scenario.runtime_mode,
-        interaction_mode=scenario.interaction_mode,
         resume=resume,
     )
 

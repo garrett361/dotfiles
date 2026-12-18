@@ -46,7 +46,6 @@ from delegate.types import (
     Effort,
     HarnessError,
     HarnessFailed,
-    InteractionMode,
     RuntimeMode,
 )
 
@@ -67,7 +66,6 @@ KEY_PROVIDER = {"modelProvider": "gemini"}
 API_KEY_AUTH = "gemini-api-key"
 QUESTION_PREFIX = "interaction_"
 DEFAULT_MODE = "default"
-PLAN_MODE = "plan"
 NATIVE_MODES: Mapping[RuntimeMode, str] = {
     "approval-required": "default",
     "auto-accept-edits": "auto_edit",
@@ -77,13 +75,10 @@ NATIVE_MODES: Mapping[RuntimeMode, str] = {
 MODEL_CONFIG = "model"
 STEERING_RELEASE = (1, 5, 0)
 VERSION = re.compile(r"(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)")
-SKILL_FOLDERS = ("skills", "config/skills", "antigravity-cli/skills")
-SKILL_FILE = "SKILL.md"
 SKIP_PERMISSIONS = "--dangerously-skip-permissions"
 STARTUP_MODES: Mapping[str, RuntimeMode] = {
     "accept-edits": "auto-accept-edits",
     "auto": "auto",
-    "plan": "approval-required",
 }
 
 
@@ -92,10 +87,6 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
     if found is None:
         return None
     return int(found.group(1)), int(found.group(2)), int(found.group(3))
-
-
-def session_mode(runtime: RuntimeMode, interaction: InteractionMode) -> str:
-    return PLAN_MODE if interaction == PLAN_MODE else NATIVE_MODES[runtime]
 
 
 def data_dir(spec: SessionSpec) -> Path | None:
@@ -208,17 +199,7 @@ class AgyWorker(AcpWorker):
             can_request_approval=True,
             can_resume=True,
             modes=RUNTIME_MODES,
-            can_plan=True,
             can_steer="session",
-        )
-
-    @override
-    def visible_skills(self) -> frozenset[str]:
-        home = Path("~/.gemini").expanduser()
-        return frozenset(
-            found.parent.name
-            for folder in SKILL_FOLDERS
-            for found in (home / folder).glob(f"*/{SKILL_FILE}")
         )
 
     @override
@@ -227,8 +208,8 @@ class AgyWorker(AcpWorker):
         spec = session.spec
         modes = as_dict(session.started.get("modes"))
         available = [text_of(as_dict(m).get("id")) for m in as_list(modes.get("availableModes"))]
-        wanted = session_mode(spec.runtime_mode, spec.interaction_mode)
-        if spec.interaction_mode != PLAN_MODE and wanted not in available:
+        wanted = NATIVE_MODES[spec.runtime_mode]
+        if wanted not in available:
             wanted = DEFAULT_MODE
             session.permission_policy = lambda tool: self.missing_native_mode_permission(
                 session.spec, tool
@@ -308,15 +289,12 @@ class AgyOrchestrator(OrchestratorRole):
         return bool(proc.argv) and Path(proc.argv[0]).name == BINARY
 
     @override
-    def modes(
-        self, proc: ProcInfo, session: str | None
-    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(self, proc: ProcInfo, session: str | None) -> RuntimeMode | None:
         """Only startup flags show agy's mode; default mode asks before acting, as T3 maps it."""
         if SKIP_PERMISSIONS in proc.argv:
-            return "full-access", "default"
+            return "full-access"
         mode = option_value(proc.argv, "--mode")
-        interaction: InteractionMode = "plan" if mode == PLAN_MODE else "default"
-        return STARTUP_MODES.get(mode or "", "approval-required"), interaction
+        return STARTUP_MODES.get(mode or "", "approval-required")
 
     @override
     async def push(self, owner: Owner, text: str) -> None:

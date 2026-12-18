@@ -33,6 +33,16 @@ class DoctorCredential:
     via: str | None
 
 
+def describe(issue: ConfigIssue) -> dict[str, str]:
+    from delegate.prompts.render import render_issue
+
+    return {
+        "kind": issue.kind,
+        "where": issue.where,
+        "message": render_issue(issue, audience_harness=None),
+    }
+
+
 def diagnose(
     args: argparse.Namespace,
     ctx: Context,
@@ -45,19 +55,25 @@ def diagnose(
 
     from delegate.config import NATIVE_ROUTE
     from delegate.env import probe_env
-    from delegate.prompts.render import render, render_issue
+    from delegate.prompts.render import render
     from delegate.routes.base import RouteDown, RouteEnv
     from delegate.targets import (
         DOCTOR_PROBE_TIMEOUT_S,
         config_issues,
+        discover_target_efforts,
         effective_mode,
         probe_route,
         probe_sandbox,
     )
 
     parent = ctx.store.thread(owner.parent_thread) if owner and owner.parent_thread else None
-    prompts_dir = ctx.config.prompts_dir
     issues = config_issues(ctx.config, ctx.harnesses)
+
+    general = [
+        describe(issue)
+        for issue in ctx.issues
+        if issue.kind == "credential" or not issue.where.startswith("targets.")
+    ]
     unavailable = {
         where.removeprefix("targets."): detail
         for where, detail in ctx.config.unavailable.items()
@@ -75,9 +91,7 @@ def diagnose(
     else:
         selected = known
     routes = build_routes(ctx.config, ctx.environ)
-    next_config = render(
-        PromptKey.NEXT_CONFIG_CHECK, audience_harness=None, prompts_dir=prompts_dir
-    )
+    next_config = render(PromptKey.DOCTOR, audience_harness=None)
 
     def target_issues(name: str) -> tuple[ConfigIssue, ...]:
         prefix = f"targets.{name}"
@@ -188,14 +202,11 @@ def diagnose(
         credentials_text: str,
     ) -> tuple[dict[str, object], dict[str, object]]:
         found = target_issues(name)
-        rendered = [
-            {
-                "kind": issue.kind,
-                "where": issue.where,
-                "message": render_issue(issue, audience_harness=None, prompts_dir=prompts_dir),
-            }
-            for issue in found
-        ]
+        if target is not None and harness is not None and target.effort is not None:
+            _, issue = discover_target_efforts(target, ctx.harnesses, routes)
+            if issue:
+                found = (*found, issue)
+        rendered = [describe(issue) for issue in found]
         problems: list[str] = []
         if found:
             problems.append("config")
@@ -216,7 +227,6 @@ def diagnose(
             next_hint = render(
                 PromptKey.DOCTOR_SANDBOX_REMEDY,
                 audience_harness=None,
-                prompts_dir=prompts_dir,
                 target=name,
             )
         else:
@@ -294,7 +304,6 @@ def diagnose(
             route,
             configured,
             ctx.environ,
-            prompts_dir=prompts_dir,
         )
         sandbox = sandbox_task.result()
         credentials, credentials_text = credential_rows(worker, target, configured, route_env)
@@ -344,19 +353,18 @@ def diagnose(
     displayed = rows if verbose else [(row, fields) for row, fields in rows if not row["ready"]]
     ready = [str(row["name"]) for row in targets if row["ready"]]
     ok = len(ready) == len(targets)
-    lines = (
+    lines = [issue["message"] for issue in general]
+    lines += (
         [] if verbose else [f"doctor: passed={len(ready)}/{len(targets)} failed={len(displayed)}"]
     )
     lines += [
-        render(PromptKey.DOCTOR_ROW, audience_harness=None, prompts_dir=prompts_dir, **fields)
-        for _, fields in displayed
+        render(PromptKey.DOCTOR_ROW, audience_harness=None, **fields) for _, fields in displayed
     ]
     if verbose:
         lines += [
             render(
                 PromptKey.DOCTOR_HARNESS,
                 audience_harness=None,
-                prompts_dir=prompts_dir,
                 harness=row["harness"],
                 path=row["binary"],
                 version=row["version"],
@@ -379,17 +387,12 @@ def diagnose(
         after = render(
             PromptKey.NEXT_DOCTOR,
             audience_harness=None,
-            prompts_dir=prompts_dir,
             target=ready[0],
         )
     else:
         after = next_config
     if after:
-        lines.append(
-            render(
-                PromptKey.DOCTOR_NEXT, audience_harness=None, prompts_dir=prompts_dir, next=after
-            )
-        )
+        lines.append(render(PromptKey.DOCTOR_NEXT, audience_harness=None, next=after))
     code = EXIT_OK if ok else EXIT_FAILED
     if verbose:
         envelope: dict[str, object] = {
@@ -409,4 +412,6 @@ def diagnose(
         }
         if failures:
             envelope["failures"] = failures
+    if general:
+        envelope = {"issues": general, **envelope}
     return Outcome(envelope=envelope, text="\n".join(lines), code=code)

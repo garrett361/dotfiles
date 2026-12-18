@@ -27,9 +27,7 @@ ROUTE_KINDS = {
     "direct": ("delegate.routes.native", "DirectRoute"),
     "proxy": ("delegate.routes.gemini_translator", "GeminiTranslatorRoute"),
 }
-ENTRY_SECTIONS = ("targets", "routes", "harnesses")
 NAMED_SECTIONS = ("targets", "routes")
-ROUTED_SECTIONS = ("targets", "harnesses")
 UNAVAILABLE = "unavailable"
 ENV_SUFFIX = "_env"
 RESERVED = "reserved"
@@ -67,17 +65,6 @@ class Target:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class HarnessDefaults:
-    """[harnesses.NAME]: fills in ad hoc --harness and --model delegations."""
-
-    __pydantic_config__ = FORBID
-
-    route: str = NATIVE_ROUTE
-    model: str | None = None
-    options: Mapping[str, str] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
 class Limits:
     __pydantic_config__ = FORBID
 
@@ -112,10 +99,8 @@ class Config:
 
     limits: Limits = field(default_factory=Limits)
     targets: Mapping[str, Target] = field(default_factory=dict)
-    harnesses: Mapping[str, HarnessDefaults] = field(default_factory=dict)
     routes: Mapping[str, RouteConfig] = field(default_factory=dict)
     metrics_dir: Path | None = None
-    prompts_dir: Path | None = None
     unavailable: Mapping[str, str] = field(default_factory=dict)
     variables: tuple[str, ...] = ()
 
@@ -198,7 +183,7 @@ def merge_tables(base: Mapping[str, object], overlay: Mapping[str, object]) -> d
 def check_config(
     path: Path | None = None, environ: Mapping[str, str] | None = None
 ) -> tuple[Config | None, tuple[ConfigIssue, ...]]:
-    """The config, or None if refused, with every issue found; what `dg config check` reports."""
+    """The config, or None if refused, with every issue found."""
     env = os.environ if environ is None else environ
     resolved = path or config_path(env)
     folder = resolved.parent
@@ -237,12 +222,9 @@ def check_config(
             variables=tuple(sorted(referenced_variables(raw, env))),
         )
         issues += unknown_routes(config)
-        for section, entries in (("targets", config.targets), ("harnesses", config.harnesses)):
-            for name, entry in entries.items():
-                if entry.model is not None and not entry.model.strip():
-                    issues.append(
-                        ConfigIssue(kind="invalid_value", where=f"{section}.{name}.model")
-                    )
+        for name, target in config.targets.items():
+            if not target.model.strip():
+                issues.append(ConfigIssue(kind="invalid_value", where=f"targets.{name}.model"))
         for name, route in config.routes.items():
             if (
                 name == NATIVE_ROUTE
@@ -324,7 +306,7 @@ def expand_config(
     for section, value in raw.items():
         if section == UNAVAILABLE:
             issues.append(ConfigIssue(kind="invalid_value", where=section, detail=RESERVED))
-        if section not in ENTRY_SECTIONS or not isinstance(value, dict):
+        if section not in NAMED_SECTIONS or not isinstance(value, dict):
             shaped[section] = expand_tree(value, (section,), env, issues)
             continue
         entries: dict[str, object] = {}
@@ -338,15 +320,13 @@ def expand_config(
             elif isinstance(expanded, dict):
                 entries |= expanded
         shaped[section] = entries
-    for section in ROUTED_SECTIONS:
-        routed = shaped.get(section)
-        if not isinstance(routed, dict):
-            continue
-        for name, table in list(routed.items()):
+    targets = shaped.get("targets")
+    if isinstance(targets, dict):
+        for name, table in list(targets.items()):
             route = table.get("route") if isinstance(table, dict) else None
             if f"routes.{route}" in unavailable:
-                unavailable[f"{section}.{name}"] = unavailable[f"routes.{route}"]
-                del routed[name]
+                unavailable[f"targets.{name}"] = unavailable[f"routes.{route}"]
+                del targets[name]
     return shaped, unavailable
 
 
@@ -486,8 +466,6 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
                         detail="invalid effort",
                     )
                 )
-    if isinstance(shaped.get("prompts_dir"), str):
-        shaped["prompts_dir"] = str(Path(shaped["prompts_dir"]).expanduser())
     try:
         return adapter().validate_python(shaped)
     except ValidationError as error:
@@ -503,14 +481,10 @@ def build(raw: object, issues: list[ConfigIssue]) -> Config | None:
 
 
 def unknown_routes(config: Config) -> list[ConfigIssue]:
-    uses = [(f"targets.{name}.route", target.route) for name, target in config.targets.items()]
-    uses += [
-        (f"harnesses.{name}.route", defaults.route) for name, defaults in config.harnesses.items()
-    ]
     return [
-        ConfigIssue(kind="unknown_route", where=where, detail=route)
-        for where, route in uses
-        if route != NATIVE_ROUTE and route not in config.routes
+        ConfigIssue(kind="unknown_route", where=f"targets.{name}.route", detail=target.route)
+        for name, target in config.targets.items()
+        if target.route != NATIVE_ROUTE and target.route not in config.routes
     ]
 
 

@@ -1,4 +1,4 @@
-"""Permission and plan resolution."""
+"""Permission resolution."""
 
 from delegate.types import (
     RUNTIME_MODES,
@@ -44,10 +44,3 @@ def resolve_permissions(
             fields={"permissions": permissions, "supported": ", ".join(supported)},
         )
     return permissions
-
-
-def resolve_plan(requested: bool, parent_plan: bool, can_plan: bool, target: str) -> bool | Refusal:
-    plan = requested or parent_plan
-    if plan and not can_plan:
-        return Refusal(kind="plan_unsupported", fields={"target": target})
-    return plan
