@@ -2,7 +2,7 @@
 
 Read this before your first delegation. Target names refer to `config.toml`.
 
-When editing this file or any of these personal delegation notes, describe intent and practice, not dg flags, commands or config keys: dg's help (`dg --help`) is the source of truth for how, and it stays current as the API changes.
+When editing this file or any of these personal delegation notes, describe intent and practice, and avoid naming dg flags, commands or config keys where you can: dg's help (`dg --help`) is the source of truth for how, and it stays current as the API changes.
 
 ## Which target for what
 
