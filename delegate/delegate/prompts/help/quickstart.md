@@ -7,5 +7,3 @@ Delegate work to other coding agents.
 5. `dg ls` / `dg status TASK_ID` / `dg cancel TASK_ID` - inspect or stop tasks.
 
 Use `dg --help --verbose` for the guide or `dg CMD --help --verbose` for full command help.
-
-Use --json for JSON Lines instead of TSV. Read payloads at path.

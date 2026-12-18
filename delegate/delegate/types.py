@@ -123,7 +123,7 @@ ErrorKind = Literal[
 
 ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "control_version": frozenset(),
-    "unknown_target": frozenset({"target", "targets"}),
+    "unknown_target": frozenset({"target"}),
     "owner_not_found": frozenset(),
     "adopt_required": frozenset({"task_id"}),
     "request_conflict": frozenset({"request_id"}),

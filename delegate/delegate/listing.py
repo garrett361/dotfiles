@@ -181,7 +181,7 @@ def collect(
                 daemon_stopped = store.stop_daemon(thread_id)
                 survivors = stop(store.procs(thread_id))
                 if not daemon_stopped or survivors:
-                    continue
+                    raise OSError(thread_id)
                 for path in folder.glob("*"):
                     if path.is_dir() and not path.is_symlink():
                         shutil.rmtree(path)

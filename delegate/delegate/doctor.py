@@ -82,7 +82,7 @@ def diagnose(
         if missing:
             return Refusal(
                 kind="unknown_target",
-                fields={"target": missing[0], "targets": ", ".join(known)},
+                fields={"target": missing[0]},
             )
         selected = list(dict.fromkeys(args.targets))
     else:

@@ -435,7 +435,7 @@ def test_settled_task_records(world: World, as_json: bool) -> None:
         "request_id": None,
         "path": path,
     }
-    assert settled.finished_at is not None
+    assert settled.finished_at is not None and settled.finished_at >= settled.created
     group = {
         "task_id": task,
         "status": "completed",
@@ -451,3 +451,28 @@ def test_settled_task_records(world: World, as_json: bool) -> None:
     ):
         ran = owner.dg(*args, json_output=as_json)
         assert (ran.code, ran.stdout, ran.stderr) == (0, wire(record, as_json), "")
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_gc_records(world: World, as_json: bool) -> None:
+    from test_store import created
+
+    from delegate.metrics import append
+
+    store = world.store
+    task = created(store)
+    report = Path(store.report("ls", {}))
+    root = store.root / "metrics"
+    append(root, "tasks", {}, now=1)
+    [metric] = (root / "tasks").glob("*.jsonl")
+    shell = world.shell()
+    for target, subject in (
+        ("metrics", {"path": str(metric)}),
+        ("threads", {"worker_id": task.thread_id}),
+    ):
+        for apply in (False, True):
+            flags = ["--apply"] if apply else []
+            ran = shell.dg("gc", target, "--older-than", "0s", *flags, json_output=as_json)
+            assert (ran.code, ran.stderr) == (0, "")
+            assert ran.stdout == wire({**subject, "dry_run": not apply}, as_json)
+    assert not metric.exists() and not report.exists() and not store.exists(task.id)

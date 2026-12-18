@@ -589,3 +589,32 @@ def test_unpublished_proxy_client_prevents_restart(world: World) -> None:
         route.client.close()
         with route.locked():
             route.stop_locked()
+
+
+def test_upgrade_from_proxy_without_credential_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    import psutil
+
+    from delegate.routes import gemini_translator as gt
+
+    config = RouteConfig(name="r", kind=KIND, key_env="TOKEN", upstream="https://example.com")
+    shape = {
+        "source": "bacc875aae4eba99e94757db086bf44f1121d43cd158259a03b5b8ef4e2cbb06",
+        "upstream": config.upstream,
+        "key_env": "TOKEN",
+        "headers": {},
+        "models": {},
+    }
+    old = hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+    route = GeminiTranslatorRoute(config, tmp_path, environ={"TOKEN": "same"})
+    current = gt.Record(pid=psutil.Process().pid, port=1234, fingerprint=old)
+    monkeypatch.setattr(route, "running", lambda: current)
+    monkeypatch.setattr(route, "active_threads", lambda: ("neon.b",))
+    monkeypatch.setattr(psutil.Process, "environ", lambda self: {"TOKEN": "same"})
+    route.start_locked()
+    route.environ["TOKEN"] = "changed"
+    with pytest.raises(gt.RouteBusy):
+        route.start_locked()

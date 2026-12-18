@@ -186,7 +186,7 @@ def resolve_target(
     if target is None:
         return Refusal(
             kind="unknown_target",
-            fields={"target": req.target, "targets": ", ".join(config.targets)},
+            fields={"target": req.target},
         )
     if target.harness not in harnesses:
         issue = ConfigIssue(kind="unknown_harness", where=entry, detail=target.harness)

@@ -47,10 +47,6 @@ def record(world: World, task_id: TaskId, event: Event | Send) -> None:
     world.store.append_event(task.thread_id, event, task.id)
 
 
-def shown(record: dict) -> bool:
-    return watch_item(record) is not None
-
-
 def dead_ref() -> ProcRef:
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
@@ -86,6 +82,10 @@ def usage_update(turn: str = "t1") -> UsageUpdated:
             reported_cost_usd=None,
         ),
     )
+
+
+def shown(record: dict) -> bool:
+    return watch_item(record) is not None
 
 
 def read_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
@@ -258,14 +258,6 @@ def test_a_dead_supervisor_is_reported_lost_without_writing_state(world: World) 
     assert state_snapshot(world) == before
 
 
-def test_a_starting_task_without_a_recorded_supervisor_is_not_lost(world: World) -> None:
-    task = created(world.store)
-    assert task.status == "starting" and task.supervisor is None
-    from delegate.listing import watch_lost
-
-    assert not watch_lost(world.store, task)
-
-
 def test_an_unknown_worker_is_refused_on_stderr(world: World) -> None:
     ran = world.shell().dg("watch", "ffff", json_output=False)
     assert (ran.code, ran.stdout) == (5, "")
@@ -371,6 +363,14 @@ def test_events_without_a_task_id_are_ignored(world: World) -> None:
     path.write_text(json.dumps({"type": "Message", "at": task.created, "text": "other"}) + "\n")
     assert world.store.task_events(task) == []
     assert EventTail(world.store, task).recent() == ()
+
+
+def test_a_starting_task_without_a_recorded_supervisor_is_not_lost(world: World) -> None:
+    from delegate.listing import watch_lost
+
+    task = created(world.store)
+    assert task.status == "starting" and task.supervisor is None
+    assert not watch_lost(world.store, task)
 
 
 def test_a_foreign_supervisor_is_not_lost(world: World) -> None:

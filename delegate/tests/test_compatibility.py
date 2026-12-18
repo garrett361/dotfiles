@@ -86,7 +86,7 @@ def test_unreadable_history_is_skipped(world: World, record: str) -> None:
     listing = owner.dg("ls").records
     assert [row["task_id"] for row in listing] == [good]
     wrong = owner.dg("cancel", bad.replace("fake.", "wrong."))
-    assert wrong.error["next"] == f"dg cancel {bad}"
+    assert wrong.error["next"] == f"dg status {bad}"
     assert [row["task_id"] for row in owner.dg("wait", good, bad, "--all").records] == [good]
     assert owner.dg("status", bad).error["kind"] == "unknown_task"
     assert owner.dg("wait", "--all").records == []

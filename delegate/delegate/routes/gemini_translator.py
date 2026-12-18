@@ -37,7 +37,11 @@ if TYPE_CHECKING:
 Json = dict[str, Any]
 
 KIND = "proxy"
-LEGACY_SOURCE = "ae4aa457e16ec67fdf828ec9e00749d869d2406f24b2cbbc4ccb6fab7d683d9d"
+CREDENTIAL_SOURCE = "ae4aa457e16ec67fdf828ec9e00749d869d2406f24b2cbbc4ccb6fab7d683d9d"
+PRE_CREDENTIAL_SOURCES = (
+    "bacc875aae4eba99e94757db086bf44f1121d43cd158259a03b5b8ef4e2cbb06",
+    "ff9ec6c229b3c107550decfe6361762231382830237120950a700f47f836ad13",
+)
 MODULE = "delegate.routes.gemini_translator"
 HOST = "127.0.0.1"
 ORIGIN = "http://127.0.0.1"
@@ -120,16 +124,19 @@ def any_free_port() -> int:
         return probe.getsockname()[1]
 
 
-def fingerprint(config: RouteConfig, environ: Mapping[str, str]) -> str:
+def fingerprint(
+    config: RouteConfig, environ: Mapping[str, str], source: str = CREDENTIAL_SOURCE
+) -> str:
     """A digest of the configuration served by the translator."""
     shape = {
-        "source": LEGACY_SOURCE,
+        "source": source,
         "upstream": config.upstream,
         "key_env": config.key_env,
-        "credential": environ.get(config.key_env) if config.key_env else None,
         "headers": dict(sorted(config.headers.items())),
         "models": dict(sorted(config.models.items())),
     }
+    if source == CREDENTIAL_SOURCE:
+        shape["credential"] = environ.get(config.key_env) if config.key_env else None
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
 
 
@@ -786,11 +793,27 @@ class GeminiTranslatorRoute(Route):
             self.client = self.key_path.open()
             fcntl.flock(self.client, fcntl.LOCK_SH)
 
+    def matches_legacy(self, current: Record) -> bool:
+        import psutil
+
+        key = self.config.key_env
+        if not key or not any(
+            current.fingerprint == fingerprint(self.config, self.environ, source)
+            for source in PRE_CREDENTIAL_SOURCES
+        ):
+            return False
+        try:
+            return psutil.Process(current.pid).environ()[key] == self.environ[key]
+        except (psutil.Error, OSError, KeyError):
+            return False
+
     def start_locked(self, retries: int = 3) -> None:
         """Start the translator unless one serving this config already runs; record it."""
         current = self.running()
         identity = fingerprint(self.config, self.environ)
-        if current is not None and current.fingerprint == identity:
+        if current is not None and (
+            current.fingerprint == identity or self.matches_legacy(current)
+        ):
             return
         previous = self.record()
         if current is not None:

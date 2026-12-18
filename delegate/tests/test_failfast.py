@@ -417,23 +417,14 @@ def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     assert snapshot(world) == before
 
 
-@pytest.mark.parametrize(
-    "args,accepted",
-    [
-        (("start", "missing"), ("fake", "rigid")),
-    ],
-)
-def test_unknown_names_list_choices(
-    world: World, args: tuple[str, ...], accepted: tuple[str, ...]
-) -> None:
+def test_unknown_target_points_to_discovery(world: World) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg(*args, input="unused")
-    assert result.code in (2, 5)
-    assert "missing" in result.error["message"]
-    assert all(value in result.error["message"] for value in accepted)
+    result = owner.dg("start", "missing", input="unused")
+    assert result.code == 5
+    assert result.error["subject"] == "missing"
+    assert result.error["next"] == "dg capabilities"
     assert snapshot(world) == before
-    parses(result.error["next"])
 
 
 @pytest.mark.parametrize(
@@ -527,7 +518,7 @@ def test_wrong_id_kind(
     code, result = local_cli(world, (command, "abcd" if task else "abcd.1"), monkeypatch, capsys)
     assert code == 2
     assert ("TASK_ID" if task else "WORKER_ID") in str(result)
-    assert result["next"] == (f"dg {command} abcd.1" if task else f"dg {command} abcd")
+    assert result["next"] == "dg status abcd.1"
     assert snapshot(world) == before
 
 
@@ -554,7 +545,7 @@ def test_target_prefix_and_short_paths(world: World) -> None:
     ):
         ran = owner.dg(command, wrong)
         assert ran.code == 5
-        assert shlex.split(ran.error["next"]) == ["dg", command, right]
+        assert shlex.split(ran.error["next"]) == ["dg", "status", task]
         assert ran.error["kind"] == "target_mismatch"
         assert wrong in ran.error["message"] and right in ran.error["message"]
     assert store.task(task) == before

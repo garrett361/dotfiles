@@ -482,7 +482,9 @@ def test_gc_keeps_records_after_failed_cleanup(
     store.stop_daemon = lambda _: daemon_stopped
     stop = Mock(return_value=[proc_ref()] if daemon_stopped else [])
     monkeypatch.setattr("delegate.listing.stop", stop)
-    assert collect(store, 0, apply=True) == []
+    errors = []
+    assert collect(store, 0, apply=True, errors=errors) == []
+    assert [error.fields["subject"] for error in errors] == [task.thread_id]
     stop.assert_called_once_with(store.procs(task.thread_id))
     assert store.task(task.id) == task
     assert store.thread(task.thread_id).owner == owner()

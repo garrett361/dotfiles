@@ -729,4 +729,5 @@ def is_outstanding(task: Task) -> bool:
 def remove_group_scratch(store: Store, task_id: TaskId) -> None:
     path = store.scratch(task_id)
     if path.is_relative_to((store.root / "groups").resolve()):
-        shutil.rmtree(path, ignore_errors=True)
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(path)

@@ -21,10 +21,6 @@ dg cancel TASK_ID        # cancel one task, keeping queued follow-ups
 dg close WORKER_ID       # stop the worker and cancel running and queued tasks
 ```
 
-`dg gc threads` protects incomplete `task` folders for 60 seconds. Proxy startup contention returns `route_starting`.
-
-Drain running `worker`s before upgrading from control protocol 9. Protocol 10 sends `dg wait` field selections to the supervisor so it can publish projections before marking results read.
-
 Commands write headerless TSV or JSON Lines. Read each command's ordered fields in its help. Receipts and observations go to stdout, refusals to stderr. Pushes use the same TSV as `dg wait`. Read results and reports at the returned paths. Only `dg messages` prints message text inline.
 
 ## Examples

@@ -1,4 +1,4 @@
-"""Commands; output is rendered through prompts/."""
+"""Commands."""
 
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ def help_text(command: Command) -> str:
 
 def add_output_options(parser: argparse.ArgumentParser, command: Command) -> None:
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--verbose", action="store_true", help=argparse.SUPPRESS)
     if command == "capabilities":
         parser.add_argument("--target")
         parser.add_argument("--fields")
@@ -117,7 +117,7 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     parser = Parser(prog=PROG, allow_abbrev=False)
     parser.verbose_help = verbose_help
     parser.add_argument("--config-dir", type=Path)
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--verbose", action="store_true", help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
     def add(command: Command) -> argparse.ArgumentParser:
@@ -254,6 +254,7 @@ def context(environ: dict[str, str], *, doctor: bool = False) -> Context | Outco
 
     config, issues = check_config(environ=environ)
     if config is None:
+        remedy = render(PromptKey.DOCTOR_HELP, audience_harness=None) if doctor else None
         errors = tuple(
             error_outcome(
                 Refusal(
@@ -263,7 +264,7 @@ def context(environ: dict[str, str], *, doctor: bool = False) -> Context | Outco
                         "problem": f"{issue.kind}: {render_issue(issue, audience_harness=None)}",
                     },
                 ),
-                render(PromptKey.DOCTOR_HELP, audience_harness=None) if doctor else None,
+                remedy,
             ).refusals[0]
             for issue in issues
             if issue.refuses
@@ -503,7 +504,7 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         for record in records:
             row = {
                 "kind": watch_item(record),
-                "task_id": args.task_id,
+                "task_id": task.id,
                 "status": None,
                 "at": record["at"],
                 "path": str(tail.path.absolute()),
@@ -713,22 +714,24 @@ def group_action(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.listing import LS_FIELDS, listed, listing_row
+    from delegate.store import owner_key
     from delegate.tasks import is_outstanding, settle_lost
 
     keys = output_fields(args)
     if keys and set(keys) - LS_FIELDS:
         raise BadArguments(f"--fields={args.fields}")
-    owner = None if args.all else agent_owner(ctx)
-    if args.pending and owner is None:
+    caller = agent_owner(ctx)
+    if args.pending and caller is None:
         return Refusal(kind="owner_not_found", fields={})
-    entries, _ = listed(ctx.store, owner)
+    pending = owner_key(caller) if args.pending and caller else None
+    entries, _ = listed(ctx.store, None if args.all else caller)
     now = time.time()
     records = []
     projection = {}
     groups = ctx.store.group_names() if keys and "group" in keys else {}
     for task, thread in entries:
         task = settle_lost(ctx.store, task)
-        if args.pending and (thread.owner != owner or not (is_outstanding(task) or task.pending)):
+        if pending and (owner_key(thread.owner) != pending or not is_outstanding(task)):
             continue
         if (args.target is not None and thread.target.name != args.target) or (
             args.status is not None and task.status != args.status
@@ -893,7 +896,7 @@ def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     if harness is None:
         return Refusal(
             kind="unknown_target",
-            fields={"target": args.harness, "targets": ", ".join(ctx.harnesses)},
+            fields={"target": args.harness},
         )
     raw = "" if sys.stdin.isatty() else sys.stdin.read()
     try:
@@ -1083,8 +1086,8 @@ def early_owner_session(
     return None, None
 
 
-def json_requested(args: list[str]) -> bool:
-    return "--json" in args[: args.index("--") if "--" in args else None]
+def before_terminator(args: list[str]) -> list[str]:
+    return args[: args.index("--") if "--" in args else None]
 
 
 def cli_outcome(code: int) -> Literal["ok", "error", "timeout", "refused"]:
@@ -1139,13 +1142,13 @@ def main(argv: list[str] | None = None) -> int:
                 task_id=os.environ.get("DG_TASK_ID") or None,
                 outcome=cli_outcome(code),
                 items=cast("int | None", meta.get("items")),
-                fmt="json" if json_requested(args_list) else "text",
+                fmt="json" if "--json" in before_terminator(args_list) else "text",
             )
 
 
 def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = None) -> int:
     config_dir = config_dir_flag(args_list)
-    options = args_list[: args_list.index("--") if "--" in args_list else None]
+    options = before_terminator(args_list)
     as_json = "--json" in options
     try:
         if args_list[:1] == [SUPERVISE]:
@@ -1192,8 +1195,7 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             remedy = render(
                 PromptKey.NEXT_ID,
                 audience_harness=None,
-                command=args.command,
-                id=corrected,
+                id=f"{recorded}.{number}",
             )
             return emit(error_outcome(refusal, remedy), as_json, config_dir)
         if args.command == "start" and args.deadline is not None and args.deadline <= 0:

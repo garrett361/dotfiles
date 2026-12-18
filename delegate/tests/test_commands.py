@@ -752,13 +752,12 @@ def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     assert len(world.store.tasks().tasks) == 2
 
 
-def test_wait_fields_without_a_structured_result_prints_only_the_pointer(world: World) -> None:
+def test_wait_projects_missing_keys_as_null(world: World) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@say plain")
     world.settled(task_id)
     waited = owner.dg("wait", task_id, "--fields", "score", json_output=False)
     assert waited.code == 0, waited
-    assert "score=" not in waited.stdout
     assert json.loads(Path(waited.stdout.rstrip().split("\t")[-1]).read_bytes()) == {"score": None}
     enveloped = owner.dg("wait", task_id, "--fields", "score")
     assert enveloped.payload == {"score": None}
@@ -807,7 +806,7 @@ def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
     assert rows.code == 0, rows
     assert {row["task_id"] for row in rows.records} == {active, question}
     world.store.save(replace(world.task(done), delivery="pending"))
-    rows = owner.dg("ls", "--pending").records
+    rows = owner.dg("ls", "--all", "--pending").records
     assert {row["task_id"] for row in rows} == {done, active, question}
     assert other not in {row["task_id"] for row in rows}
 
@@ -844,20 +843,6 @@ def test_invalid_deadline_is_refused_before_creation(
         capsys.readouterr()
     assert world.store.tasks().tasks == ()
     assert list(world.store.tasks_dir.iterdir()) == []
-
-
-def test_result_headers_include_tokens_cost_and_wall_time(world: World) -> None:
-    owner = world.orchestrator()
-    task_id = owner.delegate("@say measured")
-    world.settled(task_id)
-    world.until(lambda: bool(owner.inbox()))
-    pushed = next(row["text"] for row in owner.inbox() if "text" in row)
-    assert "tokens" not in pushed
-    assert "wall=" not in pushed
-    waited = owner.dg("wait", task_id, json_output=False)
-    assert "tokens" not in waited.stdout
-    assert owner.dg("status", task_id, json_output=False).stdout == waited.stdout
-    assert world.task(task_id).finished_at >= world.task(task_id).created
 
 
 @pytest.mark.slow

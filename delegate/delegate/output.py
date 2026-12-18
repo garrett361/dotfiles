@@ -71,10 +71,11 @@ def error_outcome(refusal: Refusal, next_command: str | None = None) -> Outcome:
         "path",
         "group",
         "runtime_dir",
+        "request_id",
     )
     subject = next((refusal.fields[k] for k in keys if k in refusal.fields), None)
     if refusal.kind == "bad_arguments" and str(refusal.fields["detail"]).startswith("--"):
-        subject = str(refusal.fields["detail"]).partition("=")[0]
+        subject = refusal.fields["detail"].partition("=")[0].split()[0]
     error = {
         "kind": refusal.kind,
         "subject": subject,
@@ -99,7 +100,7 @@ def batch(
 def output_fields(args: argparse.Namespace) -> list[str] | None:
     keys = None if args.fields is None else args.fields.split(",")
     if keys is not None and (not all(keys) or len(set(keys)) != len(keys)):
-        raise BadArguments(args.fields)
+        raise BadArguments(f"--fields={args.fields}")
     return keys
 
 

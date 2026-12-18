@@ -45,10 +45,6 @@ class WaitResult:
     notices: tuple[NestedNotice, ...] | None = None
 
 
-def ready(task: Task) -> bool:
-    return task.status in TERMINAL or task.status == "waiting"
-
-
 def claim_dead(store: Store, task_id: TaskId, fields: tuple[str, ...] = ()) -> Task | None:
     with store.lock_thread_owner(store.task(task_id).thread_id):
         task = store.task(task_id)

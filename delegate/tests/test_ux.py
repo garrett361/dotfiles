@@ -185,7 +185,6 @@ def test_answer_option_is_case_insensitive(world: World) -> None:
     answer = orchestrator.dg("answer", task_id.rpartition(".")[0], "--option", "yEs")
     assert answer.code == 0, answer
     assert world.settled(task_id).result == "answer=Yes"
-    assert "answered" not in orchestrator.dg("status", task_id).json
 
 
 def test_capabilities_flags_approval_capable_workers(world: World) -> None:

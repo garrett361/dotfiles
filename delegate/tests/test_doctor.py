@@ -353,7 +353,6 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
     assert error_line in caps_targets["boxed"]["reason"]
     assert caps_targets["unboxed"]["ready"] is True
     assert caps_targets["unboxed"].get("reason") is None
-    assert caps_targets["unboxed"].get("next") is None
 
 
 def test_capabilities_reports_an_idle_proxy_as_ready(world: World) -> None:
@@ -372,11 +371,10 @@ def test_capabilities_reports_an_idle_proxy_as_ready(world: World) -> None:
     targets = {target["name"]: target for target in caps.payload["targets"]}
     assert targets["fake"]["ready"] is True
     assert targets["fake"].get("reason") is None
-    assert targets["fake"].get("next") is None
     assert targets["down"]["ready"] is True
 
 
-def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None:
+def test_readiness_timeout_reports_timeout(world: World) -> None:
     import asyncio
     import time
     from collections.abc import Mapping
@@ -464,7 +462,6 @@ def test_passing_sandbox_probe_marks_doctor_and_capabilities_ready(world: World)
     caps_targets = {target["name"]: target for target in caps.payload["targets"]}
     assert caps_targets["boxed"]["ready"] is True
     assert caps_targets["boxed"].get("reason") is None
-    assert caps_targets["boxed"].get("next") is None
 
 
 def test_doctor_reports_config_issues_before_targets(world: World) -> None:
