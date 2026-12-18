@@ -84,6 +84,8 @@ effort = "high"
 note = "reviews and second opinions"
 ```
 
+By default a target reaches its model through the harness's own login. A route sends it somewhere else, and a target names one with `route = "NAME"`. A `direct` route points codex or claude at another endpoint that speaks their API (Responses or Messages), with its own key and headers. A `gemini-translator` route runs a local proxy so agy can use an OpenAI-compatible endpoint; `dg route start NAME` starts it.
+
 Use `$NAME` or `key_env` instead of raw secrets. Validate with `dg config check` and verify binaries, logins, routes, and sandboxes with `dg doctor`.
 
 ## Links
