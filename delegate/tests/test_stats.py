@@ -84,7 +84,7 @@ def test_output_counts_and_pushes(tmp_path: Path) -> None:
     cmd = summary["commands"][0]
     assert cmd["mean_chars"] == 150
     assert summary["discovery"]["approx_tokens"] == 200
-    assert correction["schema_version"] == 1
+    assert correction["schema_version"] == 2
     assert "spilled" not in correction
 
 

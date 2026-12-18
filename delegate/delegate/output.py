@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import shlex
 import sys
-import time
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, TypeVar
 
@@ -58,7 +57,9 @@ class Context:
     issues: tuple[ConfigIssue, ...] = ()
 
 
-def error_outcome(refusal: Refusal, next_command: str | None = None) -> Outcome:
+def error_outcome(
+    refusal: Refusal, next_command: str | None = None, *, subject: str | None = None
+) -> Outcome:
     text = render_error(refusal, audience_harness=None)
     keys = (
         "subject",
@@ -73,7 +74,8 @@ def error_outcome(refusal: Refusal, next_command: str | None = None) -> Outcome:
         "runtime_dir",
         "request_id",
     )
-    subject = next((refusal.fields[k] for k in keys if k in refusal.fields), None)
+    if subject is None:
+        subject = next((refusal.fields[k] for k in keys if k in refusal.fields), None)
     if refusal.kind == "bad_arguments" and str(refusal.fields["detail"]).startswith("--"):
         subject = refusal.fields["detail"].partition("=")[0].split()[0]
     error = {
@@ -180,11 +182,8 @@ def request_path(store: Store, task: Task, request: Approval | Question) -> str:
 
     data = asdict(request)
     data.pop("request_id")
-    if isinstance(request, Approval):
-        for action in ("approve", "deny"):
-            data[action] = shlex.join(
-                ["dg", action, task.thread_id, f"--request={request.request_id}"]
-            )
+    for action in ("approve", "deny") if isinstance(request, Approval) else ("answer",):
+        data[action] = shlex.join(["dg", action, task.thread_id, f"--request={request.request_id}"])
     return store.view(task, data)
 
 
@@ -195,11 +194,11 @@ def silence(task: Task, now: float) -> int:
 
 
 def stall_path(store: Store, task: Task) -> str:
-    now = time.time()
-
+    now = task.stall_at
+    assert now is not None
     dependencies = [
         {"task_id": child.id, "age_s": silence(child, now)}
-        for child in store.delegated_running(task.thread_id)
+        for child in sorted(store.delegated_running(task.thread_id), key=lambda child: child.id)
     ]
     return store.view(task, {"silent_s": silence(task, now), "waiting_on": dependencies})
 
@@ -252,7 +251,7 @@ def activity(events: Sequence[Mapping]) -> dict[str, object] | None:
                 if kind == "tool"
                 else event.get("text", event.get("action", kind))
             )
-            return {"kind": kind, "text": text, "age_s": max(0, int(time.time() - event["at"]))}
+            return {"kind": kind, "text": text, "at": event["at"]}
     return None
 
 

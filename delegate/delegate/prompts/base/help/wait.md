@@ -1,3 +1,13 @@
-Collect ready observations. kind task_id? status? parent_worker_id? request_id? path? (JSON views or text/JSON results). Exit 3 for input, 1 for failure. Parent only for nested notices. Timeout adds a final record with five nulls and exits 4 unless input is open.
+Return at the first ready event. kind task_id? status? parent_worker_id? request_id? path? Exit 3 when a `task` awaits an answer or approval, 1 when a selected `task` ended failed, cancelled or interrupted.
 
-Without ids, select outstanding tasks. --all includes remaining snapshots on input, stall or timeout. --timeout takes seconds or s/m/h/d and never cancels. --tree also wakes on nested approvals and stalls. --fields a,b projects structured results to a JSON file.
+Without ids or a `group`, select outstanding `task`s at invocation. If none, print nothing and exit 0. --all waits for every selected `task` but returns early on a question, approval, stall or timeout, adding state records for the remaining unfinished `task`s.
+
+--timeout takes seconds or s/m/h/d and never cancels. --tree also wakes on nested approvals and stalls, the only records with parent_worker_id. Claude orchestrators wake when a background shell command finishes.
+
+kind determines path contents:
+result: result.txt or result.json on success (--fields a,b projects JSON), otherwise failure.json with failure, detail, partial and rejected.
+question: turn_id, text, choices and an answer command.
+approval: turn_id, action, detail and approve/deny commands to relay to the user.
+stall: silent_s and waiting_on (task_id, age_s) relative to stall detection.
+state: target, title, created_at and activity (null or kind, text, at).
+timeout: final record with five nulls, exit 4 unless input is pending.

@@ -1,1 +1,1 @@
-Stop each distinct selected worker including all queued work. worker_id outcome (closed).
+Stop each distinct selected `worker` including all queued work. worker_id outcome (closed). Results, request receipts and the session ID survive. After the owner exits, another orchestrator can take over with `dg queue --adopt`.

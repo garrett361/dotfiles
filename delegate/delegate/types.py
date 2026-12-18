@@ -152,7 +152,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "route_starting": frozenset({"route"}),
     "supervisor_lost": frozenset({"task_id"}),
     "close_incomplete": frozenset({"task_id", "reason"}),
-    "config_invalid": frozenset({"path", "problem"}),
+    "config_invalid": frozenset({"subject", "path", "problem"}),
     "unknown_task": frozenset({"task_id"}),
     "unknown_worker": frozenset({"worker_id"}),
     "target_mismatch": frozenset({"given", "recorded"}),

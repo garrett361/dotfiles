@@ -80,7 +80,7 @@ def test_status_shows_recent_activity_while_running(world: World) -> None:
     world.until(lambda: "inspecting files" in world.thread_file(task_id, "events.jsonl"))
     result = orchestrator.dg("status", task_id)
     assert result.payload["activity"]["text"] == "inspecting files"
-    assert 0 <= result.payload["activity"]["age_s"] < 5
+    assert result.payload["activity"]["at"] >= world.task(task_id).created
     text = orchestrator.dg("status", task_id, json_output=False)
     assert text.stdout.startswith(f"state\t{task_id}\t")
 
@@ -108,8 +108,6 @@ def test_send_adopts_only_after_owner_exits(world: World, close: bool) -> None:
     first.kill()
     assert world.all_gone()
     before = world.store.thread(worker)
-    listing = second.dg("ls", "--all", "--fields", "owner_gone").payload
-    assert listing[task_id]["owner_gone"]
     refused = second.dg("queue", worker, input="continue")
     assert refused.error["next"] == f"dg status {task_id}"
     assert world.store.thread(before.id) == before and world.all_gone()
@@ -117,8 +115,6 @@ def test_send_adopts_only_after_owner_exits(world: World, close: bool) -> None:
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "turns=2"
     assert world.store.thread(worker).owner.proc.pid == second.proc.pid
-    rows = second.dg("ls", "--all", "--fields", "owner_gone").records
-    assert not json.loads(Path(rows[0]["path"]).read_bytes())[task_id]["owner_gone"]
 
 
 @pytest.mark.slow

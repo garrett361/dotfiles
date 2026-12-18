@@ -243,30 +243,6 @@ def usage(
     return total, buckets
 
 
-LS_FIELDS = {
-    "task_id",
-    "parent_worker_id",
-    "target",
-    "status",
-    "age_s",
-    "title",
-    "group",
-    "worker_id",
-    "owner_gone",
-    "depth",
-    "harness",
-    "model",
-    "permissions",
-    "pinned_permissions",
-    "created_at",
-    "host",
-    "activity",
-    "silent_s",
-    "requests",
-    "usage",
-}
-
-
 def usage_json(usage: UsageTotals) -> dict[str, object]:
     from delegate.usage import reasoning_details
 
@@ -283,35 +259,6 @@ def bucket_json(bucket: Bucket) -> dict[str, object]:
         "model": bucket.model or None,
         "tasks": bucket.tasks,
         **usage_json(bucket.usage),
-    }
-
-
-def listing_row(
-    store: Store, task: Task, thread: Thread, now: float, keys: Sequence[str]
-) -> dict[str, object]:
-    from delegate.output import activity, silence
-
-    return {
-        "worker_id": thread.id,
-        "owner_gone": "owner_gone" in keys and provably_dead(thread.owner.proc),
-        "depth": thread.depth,
-        "harness": thread.target.harness,
-        "model": thread.target.model,
-        "permissions": thread.runtime_mode,
-        "pinned_permissions": thread.target.permissions,
-        "created_at": task.created,
-        "host": task.supervisor.host if task.supervisor else None,
-        "activity": activity(store.task_events(task))
-        if "activity" in keys and task.status not in TERMINAL
-        else None,
-        "silent_s": silence(task, now)
-        if task.status == "running" and task.stall_at is not None
-        else None,
-        "requests": [
-            {"kind": type(req).__name__.lower(), "request_id": req.request_id}
-            for req in task.pending
-        ],
-        "usage": usage_json(task.usage),
     }
 
 

@@ -356,7 +356,7 @@ def test_invalid_fields_do_not_change_task(world: World) -> None:
     store.save(replace(task, supervisor=replace(task.supervisor, pid=99999999)))
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("ls", "--all", "--fields", "score")
+    result = owner.dg("ls", "--all", "--fields", "status")
     assert result.code == 2
     assert snapshot(world) == before
 
@@ -518,7 +518,7 @@ def test_wrong_id_kind(
     code, result = local_cli(world, (command, "abcd" if task else "abcd.1"), monkeypatch, capsys)
     assert code == 2
     assert ("TASK_ID" if task else "WORKER_ID") in str(result)
-    assert result["next"] == "dg status abcd.1"
+    assert result["next"] == f"dg {command} --help"
     assert snapshot(world) == before
 
 

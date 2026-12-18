@@ -189,7 +189,6 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
         )
         command.add_argument("--group")
     ls = add("ls")
-    ls.add_argument("--fields")
     ls.add_argument("--pending", action="store_true")
     ls.add_argument("--all", action="store_true")
     group = add("group")
@@ -246,26 +245,16 @@ def environment(flag: Path | None) -> dict[str, str]:
     return environ
 
 
-def context(environ: dict[str, str], *, doctor: bool = False) -> Context | Outcome:
+def context(environ: dict[str, str]) -> Context | Outcome:
     from delegate import registry
     from delegate.config import check_config
     from delegate.control import runtime_refusal
-    from delegate.prompts.render import render_issue
+    from delegate.targets import invalid_config
 
     config, issues = check_config(environ=environ)
     if config is None:
-        remedy = render(PromptKey.DOCTOR_HELP, audience_harness=None) if doctor else None
         errors = tuple(
-            error_outcome(
-                Refusal(
-                    kind="config_invalid",
-                    fields={
-                        "path": issue.where,
-                        "problem": f"{issue.kind}: {render_issue(issue, audience_harness=None)}",
-                    },
-                ),
-                remedy,
-            ).refusals[0]
+            error_outcome(invalid_config(issue, environ)).refusals[0]
             for issue in issues
             if issue.refuses
         )
@@ -283,7 +272,7 @@ def context(environ: dict[str, str], *, doctor: bool = False) -> Context | Outco
     )
 
 
-def rooted(ctx: Context, owner: Owner | None, *, doctor: bool = False) -> Context | Outcome:
+def rooted(ctx: Context, owner: Owner | None) -> Context | Outcome:
     """Inside a worker, the context with the config its tree started with, whatever the env says."""
     from delegate.config import CONFIG_DIR_ENV
 
@@ -293,7 +282,7 @@ def rooted(ctx: Context, owner: Owner | None, *, doctor: bool = False) -> Contex
     environ = {key: value for key, value in ctx.environ.items() if key != CONFIG_DIR_ENV}
     if recorded is not None:
         environ[CONFIG_DIR_ENV] = str(recorded)
-    found = context(environ, doctor=doctor)
+    found = context(environ)
     return found if isinstance(found, Outcome) else replace(found, harnesses=ctx.harnesses)
 
 
@@ -375,7 +364,7 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "max_running": snap.max_running,
         "depth": snap.depth if owner else None,
         "max_depth": snap.max_depth,
-        "targets": len(targets),
+        "target_count": len(targets),
         "path": ctx.store.report("capabilities", report),
     }
     return Outcome(records=(record,))
@@ -713,13 +702,11 @@ def group_action(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.listing import LS_FIELDS, listed, listing_row
+    from delegate.listing import listed
+    from delegate.model import TERMINAL
     from delegate.store import owner_key
     from delegate.tasks import is_outstanding, settle_lost
 
-    keys = output_fields(args)
-    if keys and set(keys) - LS_FIELDS:
-        raise BadArguments(f"--fields={args.fields}")
     caller = agent_owner(ctx)
     if args.pending and caller is None:
         return Refusal(kind="owner_not_found", fields={})
@@ -727,8 +714,6 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     entries, _ = listed(ctx.store, None if args.all else caller)
     now = time.time()
     records = []
-    projection = {}
-    groups = ctx.store.group_names() if keys and "group" in keys else {}
     for task, thread in entries:
         task = settle_lost(ctx.store, task)
         if pending and (owner_key(thread.owner) != pending or not is_outstanding(task)):
@@ -744,19 +729,12 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "status": task.status,
             "age_s": max(0, int(now - task.created)),
             "title": task.title,
+            "path": ctx.store.result_path(task) if task.status in TERMINAL else None,
         }
-        if keys:
-            metadata = {
-                **row,
-                **listing_row(ctx.store, task, thread, now, keys),
-                "group": groups.get(task.id),
-            }
-            projection[task.id] = {key: metadata[key] for key in keys}
         records.append(row)
         if len(records) == args.limit:
             break
-    path = ctx.store.report("ls", projection) if projection else None
-    return Outcome(records=tuple({**row, "path": path} for row in records))
+    return Outcome(records=tuple(records))
 
 
 def group_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -885,7 +863,7 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.doctor import diagnose
 
     owner = agent_owner(ctx)
-    found = rooted(ctx, owner, doctor=True)
+    found = rooted(ctx, owner)
     if isinstance(found, Outcome):
         return found
     return diagnose(args, found, owner, registry.routes)
@@ -1150,6 +1128,17 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
     config_dir = config_dir_flag(args_list)
     options = before_terminator(args_list)
     as_json = "--json" in options
+
+    def bad_arguments(detail: str, subject: str | None = None) -> int:
+        command = canonical_cli_command(args_list)
+        remedy = (
+            render(PromptKey.COMMAND_HELP, audience_harness=None, command=command)
+            if command in COMMANDS or command == "skills"
+            else None
+        )
+        refusal = Refusal(kind="bad_arguments", fields={"detail": detail})
+        return emit(error_outcome(refusal, remedy, subject=subject), as_json, config_dir)
+
     try:
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
@@ -1179,19 +1168,18 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             elif WORKER_ID.fullmatch(value) or WORKER_KEY.fullmatch(value):
                 name, number = value, "1"
             else:
-                raise BadArguments(expected)
+                return bad_arguments(expected, value)
             recorded = Store(state_dir(), initialize=False).worker_id(name, number)
             if not WORKER_ID.fullmatch(recorded):
-                raise BadArguments(expected)
+                return bad_arguments(expected, value)
             corrected = recorded if worker else f"{recorded}.{number}"
             if value == corrected:
                 continue
-            if name != recorded:
-                refusal = Refusal(
-                    kind="target_mismatch", fields={"given": value, "recorded": corrected}
-                )
-            else:
-                refusal = Refusal(kind="bad_arguments", fields={"detail": expected})
+            if name == recorded:
+                return bad_arguments(expected, value)
+            refusal = Refusal(
+                kind="target_mismatch", fields={"given": value, "recorded": corrected}
+            )
             remedy = render(
                 PromptKey.NEXT_ID,
                 audience_harness=None,
@@ -1217,7 +1205,7 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             except (ValueError, RuntimeError) as error:
                 raise BadArguments(str(error)) from error
             return emit(batch(records, errors), as_json, config_dir)
-        ctx = context(environment(args.config_dir), doctor=args.command == "doctor")
+        ctx = context(environment(args.config_dir))
         if isinstance(ctx, Outcome):
             return emit(ctx, as_json, config_dir)
         if metrics_meta is not None:
@@ -1236,12 +1224,13 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
                 return emit(error_outcome(refusal), as_json, config_dir)
         result = COMMANDS[args.command](args, ctx)
     except BadArguments as error:
-        refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
-        return emit(error_outcome(refusal), as_json, config_dir)
+        return bad_arguments(error.detail)
     except Exception as error:
         refusal = Refusal(kind="internal", fields={"error": type(error).__name__})
         return emit(error_outcome(refusal), as_json, config_dir)
     if isinstance(result, Refusal):
+        if result.kind == "bad_arguments":
+            return bad_arguments(result.fields["detail"])
         result = error_outcome(result)
     if metrics_meta is not None:
         metrics_meta["items"] = len(result.records)

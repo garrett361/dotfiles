@@ -13,7 +13,7 @@ from delegate.config import (
     RouteConfig,
     Target,
     config_dir,
-    config_label,
+    failed_config_path,
 )
 from delegate.harnesses.base import (
     EffortDiscoveryError,
@@ -161,15 +161,24 @@ def discover_target_efforts(
     )
 
 
+def invalid_config(issue: ConfigIssue, environ: Mapping[str, str]) -> Refusal:
+    return Refusal(
+        kind="config_invalid",
+        fields={
+            "subject": issue.where,
+            "path": failed_config_path((issue,), environ=environ),
+            "problem": f"{issue.kind}: {render_issue(issue, audience_harness=None)}",
+        },
+    )
+
+
 def unavailable(config: Config, entry: str, environ: Mapping[str, str]) -> Refusal | None:
     """config_invalid when entry uses an environment variable that is not set here."""
     variable = config.unavailable.get(entry)
     if variable is None:
         return None
     issue = ConfigIssue(kind="unavailable", where=entry, detail=variable)
-    problem = render_issue(issue, audience_harness=None)
-    fields = {"path": config_label(environ=environ), "problem": problem}
-    return Refusal(kind="config_invalid", fields=fields)
+    return invalid_config(issue, environ)
 
 
 def resolve_target(
@@ -190,9 +199,7 @@ def resolve_target(
         )
     if target.harness not in harnesses:
         issue = ConfigIssue(kind="unknown_harness", where=entry, detail=target.harness)
-        problem = render_issue(issue, audience_harness=None)
-        fields = {"path": config_label(environ=environ), "problem": problem}
-        return Refusal(kind="config_invalid", fields=fields)
+        return invalid_config(issue, environ)
     return target
 
 

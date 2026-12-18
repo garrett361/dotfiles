@@ -186,7 +186,8 @@ def check_output(schema: Mapping[str, object], text: str | None) -> tuple[dict |
 
     try:
         value = json.loads(unfenced(text or ""))
-    except json.JSONDecodeError as error:
+        json.dumps(value, allow_nan=False, ensure_ascii=False).encode()
+    except ValueError as error:
         return None, str(error)
     problems = [
         *Draft202012Validator(OBJECT).iter_errors(value),
@@ -391,7 +392,7 @@ class Supervisor:
                     task = effect.task
                     try:
                         self.publish(task, effects)
-                    except OSError as error:
+                    except (OSError, ValueError) as error:
                         unpublished[task.id] = Refusal(
                             kind="storage_failed",
                             fields={"subject": task.id, "error": type(error).__name__},

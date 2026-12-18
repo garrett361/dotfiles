@@ -627,7 +627,7 @@ def test_tree_without_an_owner_is_refused_before_side_effects(world: World) -> N
     ran = world.shell().dg("wait", direct, "--tree", "--timeout", "1")
     assert ran.code == EXIT_REFUSED
     assert ran.error["kind"] == "tree_owner_required"
-    assert ran.error["next"] == "dg wait"
+    assert ran.error["next"] == "dg wait --help"
     assert not (world.store.root / "orchestrators").exists()
 
 

@@ -1088,29 +1088,6 @@ def test_usage_skips_unreadable_threads(
             assert broken.id not in [row["task_id"] for row in result.records]
 
 
-def test_ls_skips_terminal_event_history(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dataclasses import replace
-
-    from delegate.cli import build_parser, context, ls_command
-    from delegate.output import Context, Outcome
-    from delegate.store import Store
-
-    store, _, task = in_process(world, "done", lambda: 1.0)
-    store.save(replace(task, status="completed"))
-
-    def unexpected(*args: object, **kwargs: object) -> list:
-        pytest.fail("terminal history was read")
-
-    monkeypatch.setattr(Store, "task_events", unexpected)
-    ctx = context(world.env)
-    assert isinstance(ctx, Context)
-    result = ls_command(build_parser().parse_args(["ls", "--all", "--fields", "activity"]), ctx)
-    assert isinstance(result, Outcome)
-    assert list(json.loads(Path(result.records[0]["path"]).read_bytes()).values()) == [
-        {"activity": None}
-    ]
-
-
 def test_active_event_history_reads_only_tail(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1483,3 +1460,23 @@ def test_close_waits_for_open_prompt_and_interrupt(
             assert reply.task.status == "cancelled" and reply.task == store.task(task.id)
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_nonfinite_results_fail_validation(number: str) -> None:
+    value, problem = supervisor_module.check_output({}, '{"x":' + number + "}")
+    assert value is None and problem
+
+
+def test_unencodable_payload_keeps_delivery_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.configure("idle_close_s = 1")
+    _, deps, task = in_process(world, "@say done", time.time)
+
+    def fail(self: Store, task: Task) -> str:
+        raise ValueError
+
+    monkeypatch.setattr(Store, "result_path", fail)
+    final = asyncio.run(supervise(task.thread_id, deps))
+    assert (final.status, final.delivery, final.result) == ("completed", "pending", "done")

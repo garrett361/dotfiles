@@ -13,7 +13,7 @@ class PromptKey(StrEnum):
     BACKGROUND_OUTPUT = "background_output"
     BACKGROUND_COMPLETED = "background_completed"
     OUTPUT_SCHEMA = "output_schema"
-    DOCTOR_HELP = "doctor_help"
+    COMMAND_HELP = "command_help"
     NEXT_ID = "next_id"
 
 
@@ -45,7 +45,7 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.BACKGROUND_OUTPUT: frozenset({"output"}),
     PromptKey.BACKGROUND_COMPLETED: frozenset({"exit", "command", "output"}),
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
-    PromptKey.DOCTOR_HELP: frozenset(),
+    PromptKey.COMMAND_HELP: frozenset({"command"}),
     PromptKey.NEXT_ID: frozenset({"id"}),
 }
 

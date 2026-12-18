@@ -98,6 +98,7 @@ def test_a_target_on_an_unknown_harness_is_reported_everywhere(world: World) -> 
     assert "bogus" in str(capabilities.payload["unavailable"])
     refused = orchestrator.dg("start", "ghost", input="@say hi")
     assert refused.error["kind"] == "config_invalid"
+    assert refused.error["subject"] == "targets.ghost"
     assert "bogus" in refused.error["message"]
 
 
@@ -258,7 +259,7 @@ def test_an_invalid_config_points_to_doctor(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text("[limits]\nmax_running = 'many'\n")
     ran = world.orchestrator().dg("capabilities")
-    assert ran.error["next"] == "dg doctor"
+    assert ran.error["next"] == "dg doctor --help"
 
 
 def parses(command: str) -> None:

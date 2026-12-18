@@ -65,7 +65,9 @@ def test_bad_arguments_exit_two_on_stderr(
     code, envelope = run_main(["queue", "a41c", "--delivery", "sideways"], capsys, monkeypatch)
     assert code == 2
     assert envelope["kind"] == "bad_arguments"
-    assert envelope["next"] == "dg --help"
+    assert envelope["next"] == "dg queue --help"
+    code, envelope = run_main(["status", "bad/id"], capsys, monkeypatch)
+    assert (code, envelope["subject"], envelope["next"]) == (2, "bad/id", "dg status --help")
 
 
 def test_text_from_a_terminal_is_refused_rather_than_awaited(
@@ -86,7 +88,8 @@ def test_an_invalid_config_is_refused_with_its_issues(
 ) -> None:
     config = Path(plain_shell.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text("[limits]\nmax_running = 'many'\n")
-    code, envelope = run_main(["doctor"], capsys, monkeypatch)
+    code, envelope = run_main(["ls"], capsys, monkeypatch)
+    assert str(config) in envelope["message"]
     assert code == 5
     assert envelope["kind"] == "config_invalid"
     assert envelope["subject"] == "limits.max_running"
@@ -108,6 +111,9 @@ def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, stat
     assert ran.code == code
     assert ran.json["task_id"] == task_id
     assert ran.json["status"] == status
+    if status == "waiting":
+        worker = task_id.rpartition(".")[0]
+        assert ran.payload["answer"] == f"dg answer {worker} --request={ran.json['request_id']}"
 
 
 @pytest.mark.slow
@@ -306,7 +312,7 @@ def test_report_records(world: World, as_json: bool) -> None:
     for argv, expected in (
         (
             ("capabilities",),
-            {"delivery": None, "max_running": 8, "depth": None, "max_depth": 1, "targets": 2},
+            {"delivery": None, "max_running": 8, "depth": None, "max_depth": 1, "target_count": 2},
         ),
         (("doctor", "fake"), {"target": "fake", "harness": "fake", "status": "ready"}),
         (
@@ -399,24 +405,24 @@ def test_fanout_keeps_created_tasks_after_storage_failure(
 ) -> None:
     from test_store import created
 
-    from delegate.model import Thread
     from delegate.store import Store
 
     store = plain_shell.store
     owner = store.thread(created(store).thread_id).owner
     monkeypatch.setattr("delegate.cli.find_owner", lambda ctx: owner)
     monkeypatch.setattr(sys, "stdin", io.StringIO("@say ok"))
-    create = Store.create
+    join = Store.join_group
 
-    def selective(self: Store, thread: Thread, *args: object) -> None:
-        if thread.target.name == "rigid":
+    def selective(self: Store, owner: object, name: str, task_id: str) -> None:
+        if task_id.startswith("rigid."):
             raise PermissionError
-        create(self, thread, *args)
+        join(self, owner, name, task_id)
 
-    monkeypatch.setattr(Store, "create", selective)
+    monkeypatch.setattr(Store, "join_group", selective)
     assert main(["start", "fake", "rigid", "--json"]) == 5
     output = capsys.readouterr()
     assert json.loads(output.err)["subject"] == "rigid"
+    assert not any(task.id.startswith("rigid.") for task in store.tasks().tasks)
     assert store.task(json.loads(output.out)["task_id"]).title == "@say ok"
 
 

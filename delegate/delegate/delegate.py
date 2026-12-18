@@ -11,16 +11,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
-from delegate.config import Limits, Target, config_label
+from delegate.config import Limits, Target
 from delegate.harnesses.base import EffortDiscoveryError
 from delegate.machine import lost, new_task
 from delegate.model import TERMINAL, Owner, Task, Thread
 from delegate.owner import SUPERVISE, parent_modes
 from delegate.procs import stop
-from delegate.prompts.render import render_issue
 from delegate.store import REQUEST, Store, proc_ref, storage_errors
 from delegate.targets import (
     DelegateRequest,
+    invalid_config,
     mapped_model,
     resolve_effort,
     resolve_modes,
@@ -130,11 +130,7 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     harness = harnesses[target.harness]
     option_issues = target_option_issues(target, harnesses)
     if option_issues:
-        problem = render_issue(option_issues[0], audience_harness=None)
-        return Refusal(
-            kind="config_invalid",
-            fields={"path": config_label(environ=environ), "problem": problem},
-        )
+        return invalid_config(option_issues[0], environ)
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
     limits = config.limits if parent is None else parent.limits
@@ -225,9 +221,7 @@ def create_prepared(
     task_id = store.new_task_id(thread_id)
     created = new_task(task_id=task_id, thread_id=thread_id, title=req.title, created=now)
     task = replace(created, supervisor=supervisor, timeout_s=req.deadline_s)
-    store.create(thread, task, req.brief, prompt, req.output_schema)
-    if req.group is not None:
-        store.join_group(owner, req.group, task.id)
+    store.create(thread, task, req.brief, prompt, req.output_schema, req.group)
     return task
 
 

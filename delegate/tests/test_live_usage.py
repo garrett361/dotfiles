@@ -83,7 +83,6 @@ def test_running_usage_visible_in_cli(world: World) -> None:
             event["type"] == "Message" for event in world.store.task_events(world.task(task_id))
         )
     )
-    assert owner.dg("ls", "--fields", "usage").payload[task_id]["usage"]["input_tokens"] == 20
     assert owner.dg("usage", "--group", "workers").json["input_tokens"] == 20
     world.gate(task_id)
     world.settled(task_id)

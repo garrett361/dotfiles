@@ -1,4 +1,3 @@
-import json
 import os
 import time
 from collections.abc import Iterator
@@ -104,6 +103,7 @@ def test_one_fixed_record_per_task_newest_first_with_its_owner_link(
     assert [record["task_id"] for record in found] == [child_task.id, follow.id, first.id]
     assert [record["parent_worker_id"] for record in found] == [parent.id, None, None]
     assert all(tuple(record) == LS_KEYS for record in found)
+    assert found[1]["path"] is None
     assert result.code == 0
 
 
@@ -186,50 +186,6 @@ def test_a_failed_task_still_lists_with_exit_zero(
     assert result.records[0]["task_id"] == failed.id
 
 
-def test_fields_project_into_one_shared_report_keyed_by_task(
-    world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = world.store
-    by = owner(40007)
-    record = thread(store, by, NOW - 500)
-    first = add(store, record, NOW - 300, "completed", finished_at=NOW - 200)
-    second = add(store, record, NOW - 100, "running")
-
-    store.save(replace(second, stall_at=NOW - 5))
-    result = listing(world, monkeypatch, "--fields", "task_id,status,usage,silent_s", by=by)
-    found = result.records
-    assert len(found) == 2
-    assert all(tuple(record) == LS_KEYS for record in found)
-    paths = {record["path"] for record in found}
-    assert len(paths) == 1
-    report = Path(paths.pop())
-    assert report.name == "ls.json"
-    assert report.parent.parent == store.root / "reports"
-    assert report.is_absolute()
-
-    projected = json.loads(report.read_text())
-    assert list(projected) == [second.id, first.id]
-    for task_id, value in projected.items():
-        assert list(value) == ["task_id", "status", "usage", "silent_s"]
-        assert value["task_id"] == task_id
-    assert projected[second.id]["silent_s"] == 100
-    assert projected[second.id]["usage"]["turns"] == 0
-    assert projected[first.id]["usage"]["input_tokens"] == 1
-
-
-def test_an_empty_selection_writes_no_report(
-    world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = world.store
-    by = owner(40008)
-    record = thread(store, by, NOW - 300)
-    add(store, record, NOW - 100, "running")
-
-    result = listing(world, monkeypatch, "--status", "failed", "--fields", "task_id", by=by)
-    assert result.records == () and result.code == 0
-    assert not list((store.root / "reports").rglob("ls.json"))
-
-
 def test_group_records_repeat_their_folder_in_membership_order(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -298,7 +254,8 @@ def test_ls_writes_exact_tsv_and_json_lines(world: World) -> None:
     assert (plain.code, plain.stderr) == (0, "")
     cells = plain.stdout.rstrip("\n").split("\t")
     assert cells[:4] == [task.id, "\\N", "fake", "completed"]
-    assert cells[5:] == ["task", "\\N"]
+    path = str(store.task_dir(task.id) / "result.txt")
+    assert cells[5:] == ["task", path]
 
     structured = world.shell().dg("ls")
     assert (structured.code, structured.stderr) == (0, "")
@@ -310,7 +267,7 @@ def test_ls_writes_exact_tsv_and_json_lines(world: World) -> None:
         "status": "completed",
         "age_s": int(found["age_s"]),
         "title": "task",
-        "path": None,
+        "path": path,
     }
     assert cells[4] == str(found["age_s"])
 
@@ -332,14 +289,3 @@ def test_titles_escape_and_decode_once_in_both_encodings(world: World) -> None:
     assert structured.code == 0
     [found] = structured.records
     assert found["title"] == title
-
-
-def test_duplicate_and_empty_fields_are_usage_errors(world: World) -> None:
-    shell = world.shell()
-    for value in ("status,status", ""):
-        ran = shell.dg("ls", "--fields", value, json_output=False)
-        assert ran.code == 2, ran
-        assert ran.stdout == ""
-        cells = ran.stderr.rstrip("\n").split("\t")
-        assert cells[0] == "bad_arguments"
-        assert len(cells) == 4

@@ -45,7 +45,8 @@ def append(
     folder = root / kind
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     day = datetime.fromtimestamp(time.time() if now is None else now, UTC).strftime("%Y-%m-%d")
-    data = (json.dumps({"schema_version": 1, **record}, allow_nan=False) + "\n").encode()
+    version = 2 if kind == "output" else 1
+    data = (json.dumps({"schema_version": version, **record}, allow_nan=False) + "\n").encode()
     fd = os.open(folder / f"{_host()}-{day}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         if os.write(fd, data) != len(data):

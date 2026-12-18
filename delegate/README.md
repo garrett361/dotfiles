@@ -79,6 +79,8 @@ To allow simple `dg` commands outside the Codex sandbox, add `prefix_rule(patter
 
 `target`s, `route`s, and limits live in `~/.config/delegate/config.toml` (override with `DG_CONFIG_DIR`, `--config-dir`, or a per-host `config.local.toml`).
 
+Remove the retired `limits.result_budget_bytes` setting before upgrading.
+
 Start from [examples/config.toml](examples/config.toml):
 
 ```toml

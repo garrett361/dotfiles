@@ -1,3 +1,3 @@
-Read one task without consuming delivery. kind task_id status parent_worker_id? request_id? path. JSON views or text/JSON results. Exit 3 for input, 1 for failure. Parent always null.
+Read one `task` without consuming delivery. kind task_id status parent_worker_id? request_id? path. Exit 3 when a `task` awaits an answer or approval, 1 when a selected `task` ended failed, cancelled or interrupted.
 
---fields a,b projects structured results to a JSON file.
+Parent is always null. See dg wait --help --verbose for kinds, paths and --fields. No timeout record.

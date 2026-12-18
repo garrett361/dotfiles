@@ -363,14 +363,6 @@ class Store:
             group_adapter().dump_json(replace(group, members=(*group.members, task_id))).decode(),
         )
 
-    def group_names(self) -> dict[TaskId, str]:
-        names = {}
-        for path in (self.root / "groups").glob("*.json"):
-            with contextlib.suppress(OSError, ValueError):
-                group = group_adapter().validate_json(path.read_bytes(), extra="ignore")
-                names.update(dict.fromkeys(group.members, group.name))
-        return names
-
     def prune_groups(self) -> None:
         for path in (self.root / "groups").glob("*.json"):
             try:
@@ -467,6 +459,7 @@ class Store:
         brief: str,
         prompt: str,
         schema: Mapping[str, object] | None = None,
+        group: str | None = None,
     ) -> None:
         """Write a delegated task's files: thread, brief, first prompt, schema, then the task."""
         with self.creating_task(task.id) as folder:
@@ -476,6 +469,8 @@ class Store:
             if schema is not None:
                 write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
             self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
+            if group is not None:
+                self.join_group(thread.owner, group, task.id)
             self.save(task)
 
     def follow_up(
