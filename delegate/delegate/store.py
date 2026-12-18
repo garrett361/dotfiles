@@ -383,7 +383,7 @@ class Store:
         return task_id
 
     def worker_id(self, worker: str, number: str) -> str:
-        with contextlib.suppress(NotFound, Corrupt):
+        with contextlib.suppress(NotFound, Corrupt, OSError):
             return self.thread(ThreadId(worker)).id
         with contextlib.suppress(NotFound, Corrupt):
             return self.task(TaskId(f"{worker}.{number}")).thread_id
