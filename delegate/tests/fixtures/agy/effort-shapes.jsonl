@@ -1,6 +1,0 @@
-{"model": "gemini-3.1-pro-preview", "effort": "low", "generationConfig": {"maxOutputTokens": 65535, "thinkingConfig": {"includeThoughts": true, "thinkingBudget": 1024}}}
-{"model": "gemini-3.1-pro-preview", "effort": "high", "generationConfig": {"maxOutputTokens": 65535, "thinkingConfig": {"includeThoughts": true, "thinkingBudget": -1}}}
-{"model": "gemini-4-carbon", "effort": "low", "generationConfig": {"maxOutputTokens": 65536, "thinkingConfig": {"includeThoughts": true, "thinkingLevel": "LOW"}}}
-{"model": "gemini-4-carbon", "effort": "medium", "generationConfig": {"maxOutputTokens": 65536, "thinkingConfig": {"includeThoughts": true, "thinkingLevel": "MEDIUM"}}}
-{"model": "gemini-4-carbon", "effort": "high", "generationConfig": {"maxOutputTokens": 65536, "thinkingConfig": {"includeThoughts": true, "thinkingLevel": "HIGH"}}}
-{"model": "gemini-4-neon", "effort": "xhigh", "generationConfig": {"maxOutputTokens": 65536, "thinkingConfig": {"includeThoughts": true, "thinkingLevel": "XHIGH"}}}

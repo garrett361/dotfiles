@@ -1,2 +1,0 @@
-{"type": "transcript_start", "provider": "prime-agent", "protocol": "acp", "version": "0.10.8", "scenario": "idle-info"}
-{"type": "emit_inbound", "frame": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "id-1", "update": {"sessionUpdate": "session_info_update", "_meta": {"ai.primeintellect.prime-agent": {"promptTurnId": 0, "eventSequence": 12, "phase": "event", "heartbeatsChanged": true}}}}}}
