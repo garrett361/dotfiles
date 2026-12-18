@@ -999,7 +999,7 @@ def test_mtok_upstream_prices_and_translator_mapping(
     path = tmp_path / "config.toml"
     path.write_text(
         "[routes.tr]\n"
-        'kind = "gemini-translator"\n'
+        'kind = "proxy"\n'
         'upstream = "https://example.com"\n'
         'prices = "upstream"\n'
         'models = { "model-a" = "provider/model-a" }\n'

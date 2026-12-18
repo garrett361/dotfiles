@@ -10,7 +10,7 @@ import pytest
 from conftest import World
 
 from delegate.routes.gemini_translator import ORIGIN, openai_request
-from tests.test_routes import CANARY, Upstream, add_config, dg
+from tests.test_routes import Upstream, add_config, proxy
 
 SHAPES = [
     json.loads(line)
@@ -43,22 +43,20 @@ def test_every_effort_agy_sends_reaches_the_upstream_as_its_reasoning_effort(wor
     add_config(
         world,
         "[routes.gt]\n"
-        'kind = "gemini-translator"\n'
+        'kind = "proxy"\n'
         f'upstream = "{ORIGIN}:{server.server_address[1]}/v1"\n'
         'key_env = "EXAMPLE_API_KEY"\n'
         f"models = {{ {models} }}\n",
     )
-    env = {**world.env, "EXAMPLE_API_KEY": CANARY}
     try:
-        started = dg(env, "route", "start", "gt")
+        port = proxy(world)
         key = (Path(world.env["DG_STATE_DIR"]) / "routes" / "gt.key").read_text().strip()
         received = {}
         for shape in SHAPES:
-            send(started["port"], key, shape)
+            send(port, key, shape)
             body = Upstream.seen[-1]["body"]
             received[(shape["model"], shape["effort"])] = body.get("reasoning_effort")
     finally:
-        dg(env, "route", "stop", "gt")
         server.shutdown()
     assert received == {(shape["model"], shape["effort"]): shape["effort"] for shape in SHAPES}
 

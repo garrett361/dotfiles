@@ -25,7 +25,7 @@ LOCAL_CONFIG_FILE = "config.local.toml"
 NATIVE_ROUTE = "native"
 ROUTE_KINDS = {
     "direct": ("delegate.routes.native", "DirectRoute"),
-    "gemini-translator": ("delegate.routes.gemini_translator", "GeminiTranslatorRoute"),
+    "proxy": ("delegate.routes.gemini_translator", "GeminiTranslatorRoute"),
 }
 ENTRY_SECTIONS = ("targets", "routes", "harnesses")
 NAMED_SECTIONS = ("targets", "routes")
@@ -252,9 +252,9 @@ def check_config(
                 issues.append(
                     ConfigIssue(kind="invalid_value", where=f"routes.{name}", detail=name)
                 )
-            if (
-                route.upstream is not None or route.kind == "gemini-translator"
-            ) and not valid_endpoint(route.upstream):
+            if (route.upstream is not None or route.kind == "proxy") and not valid_endpoint(
+                route.upstream
+            ):
                 issues.append(ConfigIssue(kind="invalid_value", where=f"routes.{name}.upstream"))
 
         intervals = {"limits.stall_s": config.limits.stall_s} | {

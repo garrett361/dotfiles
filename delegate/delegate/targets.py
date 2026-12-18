@@ -254,7 +254,7 @@ def resolve_target(
     target = Target(name=name, harness=name, route=route_name, model=model, options=options)
     route = routes.get(route_name)
     if route is None:
-        return Refusal(kind="route_down", fields={"route": route_name})
+        return Refusal(kind="bad_arguments", fields={"detail": route_name})
     known = [found.id for found in harnesses[name].worker.list_models(route.env(target))]
     resolved = match_model(model, known, name)
     if isinstance(resolved, Refusal):
@@ -326,17 +326,6 @@ def resolve_modes(
 def mapped_model(target: Target, config: Config) -> str:
     route = config.routes.get(target.route)
     return route.models.get(target.model, target.model) if route is not None else target.model
-
-
-async def route_up(route: Route | None) -> bool:
-    """Whether the target's route can serve a worker now: its translator, if any, answers."""
-    if route is None:
-        return False
-    try:
-        await route.health()
-    except RouteDown:
-        return False
-    return True
 
 
 def orchestrator_caps(owner: Owner | None, harnesses: Harnesses) -> OrchestratorCapabilities | None:
@@ -454,20 +443,12 @@ async def probe_route(
         PromptKey.NEXT_CONFIG_CHECK, audience_harness=None, prompts_dir=prompts_dir
     )
     key_env = configured.key_env if configured is not None else None
-    if configured is not None and configured.kind == "gemini-translator" and key_env is None:
+    if configured is not None and configured.kind == "proxy" and key_env is None:
         return DoctorRoute(name=name, state="missing", detail="key_env", next=next_config)
     if key_env is not None and not environ.get(key_env):
         return DoctorRoute(name=name, state="missing", detail=key_env, next=next_config)
     try:
         await asyncio.wait_for(route.health(), timeout_s)
-    except RouteDown:
-        started = render(
-            PromptKey.NEXT_DOCTOR_ROUTE,
-            audience_harness=None,
-            prompts_dir=prompts_dir,
-            route=name,
-        )
-        return DoctorRoute(name=name, state="down", detail="", next=started)
     except TimeoutError:
         return DoctorRoute(name=name, state="error", detail="timeout", next=next_config)
     except Exception as error:

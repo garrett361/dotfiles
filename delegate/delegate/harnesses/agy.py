@@ -329,6 +329,7 @@ class AgyOrchestrator(OrchestratorRole):
 
 
 class AgyHarness(Harness):
+    supports_proxy = True
     name = NAME
     worker = AgyWorker()
     orchestrator = AgyOrchestrator()

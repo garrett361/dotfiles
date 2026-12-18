@@ -259,9 +259,6 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
         command = add(verb)
         command.add_argument("task_id", nargs="?")
         command.add_argument("--group")
-    route = add("route")
-    route.add_argument("action", choices=("start", "stop"))
-    route.add_argument("name")
     ls = add("ls")
     ls.add_argument("--fields")
     ls.add_argument("--pending", action="store_true")
@@ -1622,50 +1619,6 @@ def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     return diagnose(args, found, owner, registry.routes)
 
 
-def route_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    """Start or stop a configured route's translator, which records its pid and port."""
-    from delegate import registry
-    from delegate.routes.base import RouteBusy, RouteDown
-
-    configured = ctx.config.routes.get(args.name)
-    if (
-        args.action == "start"
-        and configured is not None
-        and configured.key_env is not None
-        and not ctx.environ.get(configured.key_env)
-    ):
-        return Refusal(kind="bad_arguments", fields={"detail": configured.key_env})
-    route = registry.routes(ctx.config, ctx.environ).get(args.name)
-    if route is None:
-        return Refusal(
-            kind="bad_arguments",
-            fields={
-                "detail": f"{args.name}: {', '.join(registry.routes(ctx.config, ctx.environ))}"
-            },
-        )
-    if args.action == "stop":
-        stopped = route.stop()
-        return Outcome(envelope={"ok": True, "route": args.name, "stopped": stopped}, text="")
-    try:
-        started = route.start()
-    except RouteBusy as error:
-        return Refusal(
-            kind="route_busy", fields={"route": args.name, "threads": ", ".join(error.threads)}
-        )
-    except RouteDown:
-        return Refusal(kind="route_down", fields={"route": args.name})
-    if started is None:
-        return Refusal(
-            kind="bad_arguments",
-            fields={
-                "detail": f"{args.name}: {', '.join(registry.routes(ctx.config, ctx.environ))}"
-            },
-        )
-    pid, port = started.pid, started.port
-    envelope = {"ok": True, "route": args.name, "pid": pid, "port": port}
-    return Outcome(envelope=envelope, text=f"{args.name}\t{pid or ''}\t{port or ''}")
-
-
 def hook_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     harness = ctx.harnesses.get(args.harness)
     if harness is None:
@@ -1721,7 +1674,6 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "usage": usage_command,
     "stats": stats_command,
     "gc": gc_command,
-    "route": route_command,
     "doctor": doctor_command,
     "hook": hook_command,
 }

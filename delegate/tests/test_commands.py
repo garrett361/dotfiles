@@ -1232,7 +1232,7 @@ def test_translator_restart_preserves_clients(
     from delegate.routes import gemini_translator as gt
     from delegate.routes.base import RouteDown
 
-    route = gt.GeminiTranslatorRoute(RouteConfig(name="r", kind="gemini-translator"), tmp_path)
+    route = gt.GeminiTranslatorRoute(RouteConfig(name="r", kind="proxy"), tmp_path)
     previous = gt.Record(pid=123, port=32123, fingerprint="old")
     monkeypatch.setattr(route, "record", lambda: previous)
     monkeypatch.setattr(route, "running", lambda: previous)

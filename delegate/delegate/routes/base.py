@@ -23,18 +23,14 @@ class RouteEnv:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class RouteProcess:
-    """A route's running translator, as dg route start reports it."""
+    """A running proxy."""
 
     pid: int
     port: int
 
 
 class RouteDown(Exception):
-    """The route's translator is not running."""
-
-    def __init__(self, route: str) -> None:
-        super().__init__(route)
-        self.route = route
+    pass
 
 
 class RouteBusy(RouteDown):
@@ -62,10 +58,6 @@ class Route(ABC):
     def start(self) -> RouteProcess | None:
         """Start what the route runs, if anything; None when it runs nothing."""
         return None
-
-    def stop(self) -> bool:
-        """Stop what the route runs; False when nothing was running."""
-        return False
 
 
 def write_atomic(path: Path, text: str) -> None:

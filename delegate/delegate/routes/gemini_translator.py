@@ -1,7 +1,6 @@
 """Route kind serving Gemini's API in front of any OpenAI-compatible chat endpoint."""
 
 import argparse
-import asyncio
 import base64
 import binascii
 import contextlib
@@ -37,7 +36,7 @@ if TYPE_CHECKING:
 
 Json = dict[str, Any]
 
-KIND = "gemini-translator"
+KIND = "proxy"
 MODULE = "delegate.routes.gemini_translator"
 HOST = "127.0.0.1"
 ORIGIN = "http://127.0.0.1"
@@ -552,12 +551,26 @@ class TranslatorServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(
-        self, address: tuple[str, int], config: RouteConfig, upstream: Upstream, local_key: str
+        self, address: tuple[str, int], route: "GeminiTranslatorRoute", upstream: Upstream
     ) -> None:
-        self.config = config
+        self.route = route
+        self.config = route.config
         self.upstream = upstream
-        self.local_key = local_key
+        self.local_key = route.local_key() or ""
         super().__init__(address, Handler)
+
+    @override
+    def service_actions(self) -> None:
+        with (
+            contextlib.suppress(BlockingIOError),
+            self.route.locked(fcntl.LOCK_EX | fcntl.LOCK_NB),
+            self.route.key_path.open() as key,
+        ):
+            fcntl.flock(key, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            record = self.route.record()
+            if record is not None and record.pid == os.getpid():
+                self.route.record_path.unlink()
+            sys.exit(0)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -756,14 +769,13 @@ class GeminiTranslatorRoute(Route):
 
     @override
     async def health(self) -> None:
-        if await asyncio.to_thread(self.running) is None:
-            raise RouteDown(self.name)
+        return None
 
     @contextlib.contextmanager
-    def locked(self) -> Generator[None]:
+    def locked(self, flags: int = fcntl.LOCK_EX) -> Generator[None]:
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (self.folder / f"{self.name}.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            fcntl.flock(lock, flags)
             try:
                 yield
             finally:
@@ -772,7 +784,10 @@ class GeminiTranslatorRoute(Route):
     @override
     def start(self) -> RouteProcess:
         with self.locked():
-            return self.start_locked()
+            started = self.start_locked()
+            self.client = self.key_path.open()
+            fcntl.flock(self.client, fcntl.LOCK_SH)
+            return started
 
     def start_locked(self, retries: int = 3) -> RouteProcess:
         """Start the translator unless one serving this config already runs; record it."""
@@ -783,8 +798,7 @@ class GeminiTranslatorRoute(Route):
         if current is not None and (threads := self.active_threads()):
             raise RouteBusy(self.name, threads)
         if current is not None and not self.stop_locked():
-            raise RouteDown(self.name)
-        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            raise RouteDown("stop_failed")
         if self.local_key() is None:
             write_atomic(self.key_path, secrets.token_hex(32))
         preferred = previous.port if previous is not None else default_port(self.uid, self.name)
@@ -812,14 +826,15 @@ class GeminiTranslatorRoute(Route):
                 write_atomic(self.record_path, json.dumps(asdict(record)))
                 return RouteProcess(pid=process.pid, port=port)
             time.sleep(POLL_S)
-        if process.poll() is None:
+        timed_out = process.poll() is None
+        if timed_out:
             process.kill()
         process.wait()
         if retries and not free(port):
             return self.start_locked(retries - 1)
-        raise RouteDown(self.name)
+        cause = "timeout" if timed_out else f"exit={process.returncode}"
+        raise RouteDown(f"{cause} log={self.log_path}")
 
-    @override
     def stop(self) -> bool:
         with self.locked():
             return self.stop_locked()
@@ -858,7 +873,7 @@ def serve(name: str, port: int, state: Path) -> int:
     route = GeminiTranslatorRoute(config, state)
     api_key = resolve_secret(config.key_env).get_secret_value()
     upstream = Upstream(config.upstream, api_key, config.headers)
-    with TranslatorServer((HOST, port), config, upstream, route.local_key() or "") as server:
+    with TranslatorServer((HOST, port), route, upstream) as server:
         log("listening", route=name, port=port)
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
         server.serve_forever()

@@ -113,8 +113,6 @@ CLI_GREEN = [
     ("gc", "threads", "--older-than", "-1d"),
     ("gc", "threads", "--older-than", "nan"),
     ("gc", "scratch", "--older-than", "0s"),
-    ("route", "start", "missing"),
-    ("route", "bad", "native"),
     ("config", "bad"),
     ("doctor", "missing"),
     ("hook", "missing", "event"),
@@ -304,7 +302,7 @@ def test_invalid_reply_does_not_change_task(
         '[routes.bad]\nkind = "direct"\nupstream = "invalid"',
         '[routes.bad]\nkind = "direct"\nupstream = "https://example.com:invalid"',
         '[routes.native]\nkind = "direct"',
-        '[routes.bad]\nkind = "gemini-translator"',
+        '[routes.bad]\nkind = "proxy"',
     ],
 )
 def test_invalid_route_configuration_is_refused(world: World, entry: str) -> None:
@@ -383,11 +381,12 @@ def test_invalid_config_encoding_is_refused(world: World) -> None:
     assert snapshot(world) == before
 
 
-def test_missing_route_credential_is_refused(world: World) -> None:
+@pytest.mark.parametrize("kind", ["direct", "proxy"])
+def test_missing_route_credential_is_refused(world: World, kind: str) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
         config.read_text().replace('model = "scripted"', 'model = "scripted"\nroute = "keyed"')
-        + '\n[routes.keyed]\nkind = "direct"\nupstream = "https://example.com"\n'
+        + f'\n[routes.keyed]\nkind = "{kind}"\nupstream = "https://example.com"\n'
         'key_env = "EXAMPLE_ABSENT_CREDENTIAL"\n'
     )
     world.env.pop("EXAMPLE_ABSENT_CREDENTIAL", None)
@@ -435,7 +434,6 @@ def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     [
         (("start", "missing"), ("fake", "rigid")),
         (("start", "--harness", "missing", "--model", "scripted"), ("fake",)),
-        (("route", "start", "missing"), ("native",)),
     ],
 )
 def test_unknown_names_list_choices(
@@ -475,21 +473,6 @@ def test_boolean_flags_and_missing_values_are_read_only(
     assert result.code == 2, result
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
-
-
-def test_route_start_missing_credential_is_read_only(world: World) -> None:
-    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    config.write_text(
-        config.read_text() + '\n[routes.keyed]\nkind = "gemini-translator"\n'
-        'upstream = "https://example.com"\nkey_env = "EXAMPLE_ABSENT_CREDENTIAL"\n'
-    )
-    world.env.pop("EXAMPLE_ABSENT_CREDENTIAL", None)
-    owner = world.orchestrator()
-    before = snapshot(world)
-    result = owner.dg("route", "start", "keyed")
-    assert result.code in (2, 5)
-    assert "EXAMPLE_ABSENT_CREDENTIAL" in result.json["error"]["message"]
-    assert snapshot(world) == before
 
 
 @pytest.mark.parametrize("change", ["model", "option"])
@@ -551,7 +534,7 @@ def test_invalid_route_kind_lists_choices(world: World) -> None:
     result = owner.dg("config", "check")
     assert result.code == 5
     message = result.json["error"]["message"]
-    assert all(value in message for value in ("unknown", "direct", "gemini-translator"))
+    assert all(value in message for value in ("unknown", "direct", "proxy"))
     assert snapshot(world) == before
     parses(result.json["error"]["next"])
 

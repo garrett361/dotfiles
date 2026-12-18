@@ -25,7 +25,7 @@ flowchart TB
   class O,W agent
 ```
 
-One surface, the CLI. No central daemon: each thread's supervisor is its own background process. The supervisor feeds inputs to the pure state machine and runs the effects it returns.
+One surface, the CLI. No central daemon: each thread's supervisor is its own background process. The supervisor feeds inputs to the pure state machine and runs the effects it returns. Supervisors on the same `proxy` `route` share a local process that exits when its last user disconnects.
 
 ## 2. Concepts
 

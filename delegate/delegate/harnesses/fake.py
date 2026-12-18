@@ -294,6 +294,7 @@ class FakeOrchestrator(OrchestratorRole):
 
 
 class FakeHarness(Harness):
+    supports_proxy = True
     name = NAME
     worker = FakeWorker()
     orchestrator = FakeOrchestrator()
