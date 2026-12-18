@@ -1,4 +1,5 @@
 import asyncio
+import json
 import statistics
 import subprocess
 import sys
@@ -143,3 +144,43 @@ def test_delegate_returns_within_one_second_at_p80(world: World) -> None:
         assert orchestrator.dg("close", task_id.partition(".")[0]).code == 0
     report("start", **quantiles(samples))
     assert statistics.quantiles(samples, n=10)[7] < 1.0
+
+
+def test_ls_with_many_running_tasks_and_long_logs(world: World) -> None:
+    from dataclasses import replace
+
+    from test_store import created
+
+    from delegate.store import proc_ref
+    from delegate.types import ToolCall
+
+    store = world.store
+    ids = []
+    for _ in range(8):
+        task = created(store, supervisor=proc_ref())
+        store.save(replace(task, status="running", last_event_at=time.time()))
+        for _ in range(3000):
+            store.append_event(
+                task.thread_id, ToolCall(turn_id="t1", name="Read", summary="x" * 100), task.id
+            )
+        ids.append(task.id)
+    sizes = [
+        (store.thread_dir(store.task(task_id).thread_id) / "events.jsonl").stat().st_size
+        for task_id in ids
+    ]
+    start = time.perf_counter()
+    ran = subprocess.run(
+        [sys.executable, "-m", "delegate", "ls", "--all", "--json"],
+        env=world.env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    elapsed = time.perf_counter() - start
+    assert {row["task_id"] for row in json.loads(ran.stdout)["tasks"]} == set(ids)
+    report(
+        "ls_long_logs",
+        tasks=len(ids),
+        log_kb=sum(sizes) // 1024,
+        wall_ms=f"{elapsed * 1000:.0f}",
+    )

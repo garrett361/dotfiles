@@ -265,36 +265,6 @@ class ApprovalResponse:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class UserInputOption:
-    label: str
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class UserInputQuestion:
-    id: str
-    question: str
-    options: tuple[UserInputOption, ...] | None = None
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class UserInputParams:
-    threadId: str
-    turnId: str
-    itemId: str
-    questions: tuple[UserInputQuestion, ...]
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class UserInputAnswer:
-    answers: tuple[str, ...]
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class UserInputResponse:
-    answers: Mapping[str, UserInputAnswer]
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
 class AgentMessageItem:
     type: Literal["agentMessage"]
     id: str
@@ -397,9 +367,6 @@ METHODS: Mapping[str, Method] = {
     ),
     "item/fileChange/requestApproval": Method(
         kind="ServerRequest", params=FileApprovalParams, result=ApprovalResponse
-    ),
-    "item/tool/requestUserInput": Method(
-        kind="ServerRequest", params=UserInputParams, result=UserInputResponse
     ),
 }
 

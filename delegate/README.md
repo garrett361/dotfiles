@@ -29,7 +29,7 @@ Watch a `worker` in a new tmux pane:
 tmux split-window -h "dg watch WORKER_ID; read"
 ```
 
-Start a task, steer it while it runs, and answer its question (Codex `worker`s cannot ask structured questions by default):
+Start a task, steer it while it runs, and answer its question (Codex `worker`s cannot ask structured questions):
 
 ```sh
 dg start coder --title "fix retry backoff" <<'EOF'

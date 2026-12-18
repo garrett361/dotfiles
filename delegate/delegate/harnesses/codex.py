@@ -40,7 +40,6 @@ from delegate.model import Owner
 from delegate.routes.base import RouteEnv
 from delegate.types import (
     RUNTIME_MODES,
-    Answer,
     Approval,
     Billing,
     Decision,
@@ -52,7 +51,6 @@ from delegate.types import (
     Message,
     NativeSessionId,
     PlanWindow,
-    Question,
     Reply,
     RequestId,
     RuntimeMode,
@@ -140,19 +138,8 @@ class PendingApproval:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class PendingQuestion:
-    rpc_id: wire.RpcId
-    turn_id: str
-    question_id: str
-
-
-Pending = PendingApproval | PendingQuestion
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
 class CodexTurn:
-    requests: Mapping[RequestId, Pending] = field(default_factory=dict)
-    answers: Mapping[wire.RpcId, Mapping[str, str | None]] = field(default_factory=dict)
+    requests: Mapping[RequestId, PendingApproval] = field(default_factory=dict)
     counts: tuple[wire.TokenBreakdown, wire.TokenBreakdown] | None = None
     error: wire.TurnError | None = None
     files: Mapping[str, str] = field(default_factory=dict)
@@ -609,31 +596,10 @@ class CodexSession(Session):
         state = self.turn_state(pending.turn_id)
         requests = dict(state.requests)
         requests.pop(reply.request_id)
-        state = replace(state, requests=requests)
-        self.turns[pending.turn_id] = state
-        result: wire.ApprovalResponse | wire.UserInputResponse
-        match pending, reply:
-            case PendingApproval(), Decision(verdict=verdict):
-                result = wire.ApprovalResponse(decision=DECISIONS[verdict])
-            case PendingQuestion(), Answer():
-                group = dict(state.answers.get(pending.rpc_id, {}))
-                group[pending.question_id] = reply.choice or reply.text or ""
-                answers_by_request = dict(state.answers)
-                answers_by_request[pending.rpc_id] = group
-                if any(value is None for value in group.values()):
-                    self.turns[pending.turn_id] = replace(state, answers=answers_by_request)
-                    return
-                answers_by_request.pop(pending.rpc_id, None)
-                self.turns[pending.turn_id] = replace(state, answers=answers_by_request)
-                answers = {
-                    key: wire.UserInputAnswer(answers=(value or "",))
-                    for key, value in group.items()
-                }
-                result = wire.UserInputResponse(answers=answers)
-            case (PendingApproval(), Answer()) | (PendingQuestion(), Decision()):
-                raise HarnessError("protocol")
-            case _:
-                assert_never((pending, reply))
+        self.turns[pending.turn_id] = replace(state, requests=requests)
+        if not isinstance(reply, Decision):
+            raise HarnessError("protocol")
+        result = wire.ApprovalResponse(decision=DECISIONS[reply.verdict])
         await self.send({"id": pending.rpc_id, "result": wire.encode(result)})
 
     @override
@@ -861,27 +827,22 @@ class CodexSession(Session):
         )
 
     async def serve(self, rpc_id: wire.RpcId, method: str, params: object) -> None:
-        """Turn a server request into Questions or an Approval; refuse kinds dg does not answer."""
-        events: list[Question | Approval] = []
+        event = None
         if method == "item/commandExecution/requestApproval":
             command = wire.parse(wire.CommandApprovalParams, params)
             if self.ours(command.threadId):
                 detail = command.command or command.reason or ""
-                events.append(self.approval(rpc_id, command.turnId, "command", detail))
+                event = self.approval(rpc_id, command.turnId, "command", detail)
         elif method == "item/fileChange/requestApproval":
             change = wire.parse(wire.FileApprovalParams, params)
             if self.ours(change.threadId):
                 detail = (
                     self.turn_state(change.turnId).files.get(change.itemId) or change.reason or ""
                 )
-                events.append(self.approval(rpc_id, change.turnId, "file_change", detail))
-        elif method == "item/tool/requestUserInput":
-            asked = wire.parse(wire.UserInputParams, params)
-            if self.ours(asked.threadId):
-                events += self.questions(rpc_id, asked)
-        if not events:
+                event = self.approval(rpc_id, change.turnId, "file_change", detail)
+        if event is None:
             await self.send({"id": rpc_id, "error": {"code": METHOD_NOT_FOUND, "message": method}})
-        for event in events:
+        else:
             self.put(event)
 
     def approval(self, rpc_id: wire.RpcId, turn_id: str, action: str, detail: str) -> Approval:
@@ -890,29 +851,6 @@ class CodexSession(Session):
         pending = PendingApproval(rpc_id=rpc_id, turn_id=turn_id)
         self.turns[turn_id] = replace(state, requests={**state.requests, request_id: pending})
         return Approval(request_id=request_id, turn_id=turn_id, action=action, detail=detail)
-
-    def questions(self, rpc_id: wire.RpcId, asked: wire.UserInputParams) -> list[Question]:
-        found = []
-        state = self.turn_state(asked.turnId)
-        answers = {**state.answers, rpc_id: {question.id: None for question in asked.questions}}
-        requests = dict(state.requests)
-        single = len(asked.questions) == 1
-        for index, question in enumerate(asked.questions, 1):
-            request_id = RequestId(f"q{rpc_id}" if single else f"q{rpc_id}.{index}")
-            requests[request_id] = PendingQuestion(
-                rpc_id=rpc_id, turn_id=asked.turnId, question_id=question.id
-            )
-            choices = tuple(option.label for option in question.options or ())
-            found.append(
-                Question(
-                    request_id=request_id,
-                    turn_id=asked.turnId,
-                    text=question.question,
-                    choices=choices,
-                )
-            )
-        self.turns[asked.turnId] = replace(state, requests=requests, answers=answers)
-        return found
 
 
 async def check_protocol(user_agent: str, command: Sequence[str]) -> None:
@@ -1067,12 +1005,18 @@ class SandboxSetting:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class ModeSetting:
+    mode: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TurnContext:
     """The settings Codex logs at the start of each turn."""
 
     approval_policy: object = None
     approvals_reviewer: str | None = None
     sandbox_policy: SandboxSetting | None = None
+    collaboration_mode: ModeSetting | None = None
 
 
 def runtime_mode(context: TurnContext) -> RuntimeMode | None:
@@ -1160,6 +1104,8 @@ class CodexOrchestrator(OrchestratorRole):
         context = latest_context(path) if path is not None else None
         if context is None:
             return None
+        if context.collaboration_mode and context.collaboration_mode.mode == "plan":
+            return "approval-required"
         return runtime_mode(context)
 
     @override

@@ -142,8 +142,9 @@ def thread_log(home: Path, thread_id: str, contexts: list[dict]) -> Path:
     return path
 
 
+@pytest.mark.parametrize(("mode", "expected"), [("default", "auto"), ("plan", "approval-required")])
 def test_modes_come_from_the_latest_turn_context_of_this_thread(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, expected: str
 ) -> None:
     thread_id = "01a277fd-2f38-74d1-b256-2996656ad1e7"
     earlier = {
@@ -154,12 +155,13 @@ def test_modes_come_from_the_latest_turn_context_of_this_thread(
         "approval_policy": "on-request",
         "approvals_reviewer": "auto_review",
         "sandbox_policy": {"type": "workspace-write", "network_access": False},
+        "collaboration_mode": {"mode": mode},
         "cwd": "/work",
     }
     thread_log(tmp_path, thread_id, [earlier, latest])
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_THREAD_ID", "unrelated")
-    assert CodexHarness().orchestrator.modes(proc("codex"), thread_id) == "auto"
+    assert CodexHarness().orchestrator.modes(proc("codex"), thread_id) == expected
 
 
 def test_modes_are_unknown_without_a_thread_or_its_log(
@@ -622,25 +624,19 @@ def test_caller_timeout_is_not_an_open_failure(
         asyncio.run(check())
 
 
-def test_completed_turn_discards_unanswered_questions(tmp_path: Path) -> None:
-    from delegate.harnesses import codex_protocol as wire
-
+def test_codex_refuses_structured_questions(tmp_path: Path) -> None:
     session = CodexSession(Mock(), session_spec(RouteEnv(), tmp_path))
     session.native_id = NativeSessionId("thread")
-    session.questions(
-        1,
-        wire.parse(
-            wire.UserInputParams,
-            {
-                "threadId": "thread",
-                "turnId": "old",
-                "itemId": "item",
-                "questions": [{"id": "q", "header": "h", "question": "q"}],
-            },
-        ),
-    )
-    session.turn_completed({"threadId": "thread", "turn": {"id": "old", "status": "completed"}})
-    assert not session.turns
+    session.send = AsyncMock()
+    method = "item/tool/requestUserInput"
+    params = {
+        "threadId": "thread",
+        "turnId": "turn",
+        "itemId": "item",
+        "questions": [{"id": "q", "question": "Which?"}],
+    }
+    asyncio.run(session.serve(1, method, params))
+    session.send.assert_awaited_once_with({"id": 1, "error": {"code": -32601, "message": method}})
 
 
 def test_old_completion_keeps_next_turn_file_approval_details(tmp_path: Path) -> None:
