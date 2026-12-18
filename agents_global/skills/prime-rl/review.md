@@ -18,6 +18,10 @@ before weighing in on the user's points, and do not fold their views into it.
   to another branch, so read pinned dependencies at the PR's pins (see Submodules under Running code).
   If the user says uncommitted local changes are part of the review, the working tree is the source. Say
   which source the review used.
+- **A pane for the user's own read:** when the review has its own worktree and the session runs inside tmux
+  (`$TMUX` is set), offer to open a horizontal split there with Neovim, with the new pane below:
+  `tmux split-window -v -t "$TMUX_PANE" -c <worktree> "nvim; exec \$SHELL"`. Give the worktree's full path
+  either way.
 - **PR description before the diff:** `gh pr view N --json number,title,body,url,author,headRefOid`. It often
   holds the only evidence (measurements, logs, the failing run), and its claims are review targets too.
 - **Scope:** `git diff <base> <head>`, or `gh pr diff N` when it matches. Ignore submodule pointer noise
