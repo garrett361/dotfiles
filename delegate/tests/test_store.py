@@ -88,7 +88,7 @@ def fresh_task(task_id: TaskId, thread_id: ThreadId) -> Task:
 
 def created(store: Store, supervisor: ProcRef | None = None, by: Owner | None = None) -> Task:
     record = thread(store, by)
-    task = replace(fresh_task(store.new_task_id(), record.id), supervisor=supervisor)
+    task = replace(fresh_task(store.new_task_id(record.id), record.id), supervisor=supervisor)
     store.create(record, task, "Review the diff.", "Review the diff.")
     return task
 
@@ -100,7 +100,7 @@ def mode(path: Path) -> int:
 def test_records_round_trip_through_owner_only_files(store: Store) -> None:
     record = thread(store)
     task = replace(
-        fresh_task(store.new_task_id(), record.id),
+        fresh_task(store.new_task_id(record.id), record.id),
         status="waiting",
         supervisor=ProcRef(pid=1, start_key="boot:7", host="login1", started=2.5),
         pending=(
@@ -222,17 +222,38 @@ def test_a_task_holds_a_failure_only_when_failed_and_a_reset_time_only_on_a_usag
 
 def test_concurrent_id_creation_never_collides(store: Store) -> None:
     with ThreadPoolExecutor(max_workers=16) as pool:
-        ids = list(pool.map(lambda _: store.new_task_id(), range(400)))
+        ids = list(pool.map(lambda _: store.new_thread_id(), range(400)))
     assert len(set(ids)) == 400
-    assert {path.name for path in store.tasks_dir.iterdir()} == set(ids)
+    assert {path.name for path in store.threads_dir.iterdir()} == set(ids)
 
 
-def test_an_id_collision_retries_with_a_fresh_id(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_worker_selects_the_first_unfinished_then_last_task(store: Store) -> None:
+    first = created(store)
+    worker = first.thread_id
+    (store.task_dir(first.id) / "task.json").write_text("{")
+    first = replace(first, id=store.new_task_id(worker, 2))
+    store.save(first)
+    later = replace(first, id=store.new_task_id(worker, 10))
+    store.save(later)
+    stray = store.tasks_dir / f"{worker}.bak"
+    stray.mkdir()
+    (stray / "task.json").write_text("{}")
+    assert store.current(worker) == first.id
+    store.save(replace(first, status="completed"))
+    assert store.current(worker) == later.id
+    store.save(replace(later, status="completed"))
+    assert store.current(worker) == later.id
+
+
+def test_gc_never_reissues_a_task_id(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.listing import collect
+
     drawn = iter(["aaaa", "aaaa", "aaaa", "bbbb"])
     monkeypatch.setattr(store_module.secrets, "token_hex", lambda _: next(drawn))
-    assert [store.new_task_id(), store.new_task_id()] == ["aaaa", "bbbb"]
+    first = created(store)
+    assert collect(store, 0, apply=True) == [first.thread_id]
+    assert not store.exists(first.id)
+    assert created(store).id == "bbbb.1"
 
 
 def claim(store: Store, by: Owner, request: str, task_id: TaskId) -> TaskId:
@@ -249,7 +270,7 @@ def test_a_repeated_request_id_yields_the_first_task(store: Store) -> None:
 
 def test_a_claim_whose_task_was_never_created_is_replaced(store: Store) -> None:
     task = created(store)
-    never_created = store.new_task_id()
+    never_created = store.new_task_id(task.thread_id, 2)
     assert claim(store, owner(), "fix-1", never_created) == never_created
     assert claim(store, owner(), "fix-1", task.id) == task.id
 

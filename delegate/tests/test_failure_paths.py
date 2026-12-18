@@ -137,7 +137,7 @@ def test_a_cancel_drains_the_interrupted_turn_before_the_next_prompt(world: Worl
         assert time.monotonic() < deadline
         time.sleep(0.02)
     world.until(lambda: "first" in world.thread_file(task_id, "events.jsonl"))
-    ran = orchestrator.dg("queue", task_id, input="@say second")
+    ran = orchestrator.dg("queue", task_id.partition(".")[0], input="@say second")
     assert orchestrator.dg("cancel", task_id).code == 0
     task = world.settled(ran.json["task_id"])
     assert (task.status, task.result) == ("completed", "second")
@@ -254,7 +254,7 @@ def test_a_rejected_steer_creates_no_task_or_send_event(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
-    ran = orchestrator.dg("steer", task_id, input="@say second")
+    ran = orchestrator.dg("steer", task_id.partition(".")[0], input="@say second")
     assert ran.json["error"]["kind"] == "steer_rejected"
     assert [task.id for task in world.store.tasks().tasks] == [task_id]
     assert not any(e["type"] == "Send" for e in world.store.task_events(world.task(task_id)))
@@ -301,7 +301,7 @@ def test_a_steer_is_acknowledged_during_an_event_burst(world: World) -> None:
         assert time.monotonic() < deadline
         time.sleep(0.01)
     start = time.monotonic()
-    ran = orchestrator.dg("steer", task_id, input="also this")
+    ran = orchestrator.dg("steer", task_id.partition(".")[0], input="also this")
     assert (ran.json["outcome"], time.monotonic() - start < 5) == ("steered", True)
 
 
@@ -341,7 +341,7 @@ def test_a_send_after_a_supervisor_died_settles_the_old_task_as_lost(world: Worl
     while is_running(supervisor):
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    ran = orchestrator.dg("queue", old, input="@say resumed")
+    ran = orchestrator.dg("queue", old.partition(".")[0], input="@say resumed")
     assert ran.json["outcome"] == "started", ran
     assert (world.task(old).status, world.task(old).failure) == ("failed", "supervisor_lost")
     assert world.settled(ran.json["task_id"]).result == "resumed"
@@ -350,12 +350,12 @@ def test_a_send_after_a_supervisor_died_settles_the_old_task_as_lost(world: Worl
 def test_a_follow_up_never_writes_over_another_threads_task(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from delegate.store import Store as StoreClass
+    from delegate import supervisor as supervisor_module
 
     store, deps, first = in_process(world, "@say one", time.time)
     _, _, other = in_process(world, "@say other", time.time)
     before = (store.task_dir(other.id) / "task.json").read_text()
-    monkeypatch.setattr(StoreClass, "unused_task_id", lambda self: other.id)
+    monkeypatch.setattr(supervisor_module, "TaskId", lambda _: other.id)
     thread_id = ThreadId(first.thread_id)
 
     async def scenario() -> None:
@@ -1063,7 +1063,7 @@ def test_usage_skips_unreadable_threads(
     owner = replace(thread.owner, session="session")
     store.save(replace(thread, owner=owner))
     store.save(replace(good, status="completed", usage=UsageTotals(input_tokens=100)))
-    broken = replace(good, id=store.new_task_id(), thread_id=store.new_thread_id())
+    broken = replace(good, id=store.new_task_id(worker := store.new_thread_id()), thread_id=worker)
     store.save(replace(thread, id=broken.thread_id, owner=owner))
     store.save(replace(broken, status="completed", usage=UsageTotals(input_tokens=200)))
     path = store.thread_dir(broken.thread_id) / "thread.json"
@@ -1255,7 +1255,7 @@ def test_shell_routes_late_usage_to_the_finished_task(world: World) -> None:
     state, _ = step(state, TurnEnded(turn_id="t2", outcome="completed", usage=None), CAPS)
     store.save(state.task)
     store.append_event(task.thread_id, TurnStarted(turn_id="t1"), task.id)
-    next_id = store.new_task_id()
+    next_id = store.new_task_id(task.thread_id, 2)
     state, _ = step(
         state,
         SendCmd(

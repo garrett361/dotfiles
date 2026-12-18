@@ -51,6 +51,8 @@ def override_issues(folder: Path | None) -> tuple[ConfigIssue, ...]:
         if fields is None:
             continue
         try:
+            if "task_id" in fields:
+                fields = fields | {"worker_id"}
             path.read_text().format_map({key: "" for key in fields})
         except (OSError, UnicodeError, ValueError, KeyError, IndexError, AttributeError):
             issues.append(ConfigIssue(kind="invalid_value", where=str(path)))
@@ -88,7 +90,10 @@ def fill(
     if declared is None or set(fields) != declared:
         raise TemplateError(name, sorted(fields), sorted(declared or ()))
     text = find(name, audience_harness, prompts_dir)
-    return text.format_map({key: str(value) for key, value in fields.items()})
+    values = {key: str(value) for key, value in fields.items()}
+    if "task_id" in values:
+        values["worker_id"] = values["task_id"].partition(".")[0]
+    return text.format_map(values)
 
 
 def render(

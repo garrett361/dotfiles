@@ -101,6 +101,7 @@ CLI_GREEN = [
         for command in ("status", "wait", "queue", "answer", "approve", "deny", "cancel", "close")
     ),
     *((command, "--group", "missing") for command in ("wait", "cancel", "close", "ls", "usage")),
+    ("close", "abcd", "--group", "g"),
     ("ls", "--fields", "score"),
     ("ls", "--status", "unknown"),
     ("ls", "--group", "g"),
@@ -288,7 +289,7 @@ def test_invalid_reply_does_not_change_task(
     )
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg(command, task.id, *args, input="unused")
+    result = owner.dg(command, task.thread_id, *args, input="unused")
     assert result.code in (2, 5)
     assert snapshot(world) == before
     assert args[-1] in result.json["error"]["message"]
@@ -422,7 +423,7 @@ def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     )
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg(command, task.id, "--request", "q", input="red")
+    result = owner.dg(command, task.thread_id, "--request", "q", input="red")
     assert result.json["error"]["kind"] == (
         "cannot_approve" if command == "answer" else "request_unknown"
     )
@@ -543,3 +544,20 @@ def test_send_help_explains_busy_thread_queueing(world: World) -> None:
     ran = world.orchestrator().dg("queue", "--help", json_output=False)
     assert ran.code == 0
     assert "after the current task" in ran.stdout
+
+
+WORKER_COMMANDS = ("queue", "steer", "answer", "approve", "deny", "close", "watch")
+TASK_COMMANDS = ("status", "messages", "cancel", "wait")
+
+
+@pytest.mark.parametrize("command", (*WORKER_COMMANDS, *TASK_COMMANDS))
+def test_wrong_id_kind(
+    world: World, command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    task = command in TASK_COMMANDS
+    before = snapshot(world)
+    code, result = local_cli(world, (command, "abcd" if task else "abcd.1"), monkeypatch, capsys)
+    assert code == 2
+    assert ("TASK_ID" if task else "WORKER_ID") in str(result["error"])
+    assert result["error"]["next"] == (f"dg {command} abcd.1" if task else f"dg {command} abcd")
+    assert snapshot(world) == before

@@ -1,4 +1,4 @@
-Show token usage and cost: one total and one row per harness and model, over your delegation tree, or every thread with --all. The dg output breakdown reports estimated emitted tokens by command (an upper bound on what the caller kept), pushed deliveries and worker prompt sends; when --group is set, it shows its broader scope. Use --verbose for all commands, models, mean characters and spill frequency.
+Show token usage and cost: one total and one row per harness and model, over your delegation tree, or every worker with --all. The dg output breakdown reports estimated emitted tokens by command (an upper bound on what the caller kept), pushed deliveries and worker prompt sends; when --group is set, it shows its broader scope. Use --verbose for all commands, models, mean characters and spill frequency.
 Real cost counts api and metered billing; notional cost, for subscription billing, is kept apart. Turns with no price or incomplete counts are flagged.
 
 Use --group NAME to select the members of your named group.

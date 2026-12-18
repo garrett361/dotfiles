@@ -14,7 +14,7 @@ def test_wait_drains_results_despite_different_socket_latencies(
 ) -> None:
     store, _, first = in_process(world, "done", lambda: 1.0)
     first = replace(first, status="completed", delivery="pending")
-    second = replace(first, id=store.new_task_id())
+    second = replace(first, id=store.new_task_id(first.thread_id, 2))
     store.save(first)
     store.save(second)
 
@@ -36,7 +36,7 @@ def test_wait_drains_terminal_task_already_marked_read_by_supervisor(
 ) -> None:
     store, _, first = in_process(world, "done", lambda: 1.0)
     first = replace(first, status="completed", delivery="pending", result="first")
-    second = replace(first, id=store.new_task_id(), result="second")
+    second = replace(first, id=store.new_task_id(first.thread_id, 2), result="second")
     store.save(first)
     store.save(second)
 
@@ -81,7 +81,7 @@ def test_wait_drains_ready_results_even_when_a_refusal_arrives(
     refused = replace(first, status="completed", delivery="pending")
     ready = replace(
         first,
-        id=store.new_task_id(),
+        id=store.new_task_id(first.thread_id, 2),
         status="waiting",
         pending=(Question(turn_id="t", request_id=RequestId("q"), text="choose", choices=()),),
     )
@@ -115,7 +115,7 @@ def test_drain_does_not_wait_again_for_a_seen_question(
     first = replace(first, status="completed", delivery="pending")
     second = replace(
         first,
-        id=store.new_task_id(),
+        id=store.new_task_id(first.thread_id, 2),
         status="waiting",
         pending=(Question(turn_id="t", request_id=RequestId("q"), text="choose", choices=()),),
         seen_requests=(("owner", "t:q"),),

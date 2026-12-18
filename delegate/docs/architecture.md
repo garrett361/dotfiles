@@ -9,7 +9,7 @@ flowchart TB
   your agent"]
   O -->|dg commands| OPS["dg CLI"]
   OPS <-->|Unix socket| SUP
-  subgraph thread["one per worker thread"]
+  subgraph thread["one per worker"]
     SUP["Supervisor
     dg background process"]
     SM["State machine
@@ -25,32 +25,32 @@ flowchart TB
   class O,W agent
 ```
 
-One surface, the CLI. No central daemon: each thread's supervisor is its own background process. The supervisor feeds inputs to the pure state machine and runs the effects it returns. Supervisors on the same `proxy` `route` share a local process that exits when its last user disconnects.
+One surface, the CLI. No central daemon: each worker's supervisor is its own background process. The supervisor feeds inputs to the pure state machine and runs the effects it returns. Supervisors on the same `proxy` `route` share a local process that exits when its last user disconnects.
 
 ## 2. Concepts
 
 ```mermaid
 %%{init: {"fontFamily": "system-ui, -apple-system, sans-serif", "flowchart": {"htmlLabels": false, "wrappingWidth": 160, "padding": 12}}}%%
 flowchart TB
-  O["ORCHESTRATOR"] --> T1["Thread A"]
-  O --> T2["Thread B"]
-  T1 --> K1["Task 1: start"]
-  T1 --> K2["Task 2: queue"]
-  T2 --> K3["Task 3: start"]
-  K3 --> N["Thread B's worker
+  O["ORCHESTRATOR"] --> T1["Worker a1b2"]
+  O --> T2["Worker b2c3"]
+  T1 --> K1["Task a1b2.1: start"]
+  T1 --> K2["Task a1b2.2: queue"]
+  T2 --> K3["Task b2c3.1: start"]
+  K3 --> N["Worker b2c3
   acts as orchestrator"]
-  N --> T3["Thread C"]
-  N --> T4["Thread D"]
-  T3 --> K4["Task 4: start"]
-  T4 --> K5["Task 5: start"]
+  N --> T3["Worker c3d4"]
+  N --> T4["Worker d4e5"]
+  T3 --> K4["Task c3d4.1: start"]
+  T4 --> K5["Task d4e5.1: start"]
   classDef agent fill:#2f5fb3,color:#ffffff,stroke:#2f5fb3
   class O,N agent
 ```
 
-- **Thread**: one worker conversation. After an idle timeout (default 1 hour) or `dg close`, its worker stops; the next `dg queue` resumes it when the harness supports resume and saved a session ID.
+- **Worker**: one conversation. After an idle timeout (default 1 hour) or `dg close`, the worker stops; the next `dg queue` resumes it when the harness supports resume and saved a session ID.
 - **Task**: one request to a worker and its answer. `dg start` creates the first; each `dg queue` adds one. `dg steer` redirects the running task instead. Status, deadline, schema and result are per task.
 - **Group**: a label over several tasks, to wait on together or view with `dg group NAME`.
-- **Nested orchestrator**: a worker allowed to delegate; its threads belong to it and stop with it.
+- **Nested orchestrator**: a worker allowed to delegate; its workers belong to it and stop with it.
 
 ## 3. Task lifecycle
 
@@ -58,7 +58,7 @@ flowchart TB
 %%{init: {"fontFamily": "system-ui, -apple-system, sans-serif"}}%%
 stateDiagram-v2
   [*] --> starting: start or queue
-  starting --> active: thread free
+  starting --> active: worker free
   state active {
     [*] --> running
     running --> waiting: question, approval
@@ -72,20 +72,22 @@ stateDiagram-v2
   class completed, failed, cancelled, interrupted final
 ```
 
-A `dg queue` waits in `starting` until the thread is free. `dg steer` redirects a running task without creating one. A task stays in `waiting` until all pending questions and approvals are resolved. A deadline also cancels, and a task can be cancelled or fail before it starts. The four end states (heavy border) are final: to continue, queue a follow-up task in the same thread.
+A `dg queue` waits in `starting` until the worker is free. `dg steer` redirects a running task without creating one. A task stays in `waiting` until all pending questions and approvals are resolved. A deadline also cancels, and a task can be cancelled or fail before it starts. The four end states (heavy border) are final: to continue, queue a follow-up task in the same worker.
 
 ## 4. Commands
 
 | Command | Role |
 | --- | --- |
-| `dg start TARGET` | start a worker with a brief (new thread, first task) |
-| `dg queue ID` | queue a follow-up (new task in the same thread) |
-| `dg steer ID` | redirect the running task |
-| `dg answer ID` | reply to a worker's question |
-| `dg wait` | collect the next result or event |
-| `dg status ID` / `dg messages ID` | read one task / its worker's messages |
+| `dg start TARGET` | start a worker with a brief (first task) |
+| `dg queue WORKER_ID` | queue a follow-up (new task for the same worker) |
+| `dg steer WORKER_ID` | redirect the running task |
+| `dg answer WORKER_ID` | reply to a worker's question |
+| `dg approve WORKER_ID` / `dg deny WORKER_ID` | decide a permission request |
+| `dg watch WORKER_ID` | follow the active or last task |
+| `dg wait [TASK_ID ...]` | collect the next result or event |
+| `dg status TASK_ID` / `dg messages TASK_ID` | read one task / its worker's messages |
 | `dg ls` / `dg group NAME` | list tasks / view one group |
-| `dg cancel ID` / `dg close ID` | stop one task / stop the worker and its queue |
+| `dg cancel TASK_ID` / `dg close WORKER_ID` | stop one task / stop the worker and its queue |
 | `dg gc threads\|scratch\|metrics` | prune old records, scratch, or metrics (dry run without `--apply`) |
 
 ## 5. Code structure
@@ -218,13 +220,13 @@ sequenceDiagram
   participant M as machine
   participant W as Session
   participant D as Store
-  O->>C: dg queue ID
+  O->>C: dg queue a1b2
   C->>S: SendRequest
   S->>M: SendCmd
   M-->>S: new state, effects
   S->>D: Record (new task)
-  S-->>C: Sent (task id)
-  C-->>O: task id
+  S-->>C: Sent (a1b2.2)
+  C-->>O: a1b2.2
   S->>W: Prompt
   W-->>S: events
   S->>M: each event

@@ -53,10 +53,7 @@ def test_cancel_acts_on_the_named_task_not_the_threads_newer_one(world: World) -
     orchestrator = world.orchestrator()
     old = orchestrator.delegate("@say first")
     world.settled(old)
-    newer = orchestrator.dg("queue", old, input="@sleep 30").json["task_id"]
-    refused = orchestrator.dg("steer", old, input="wrong task")
-    assert refused.json["error"]["kind"] == "no_running_turn"
-    assert refused.json["error"]["next"] == f"dg queue {old}"
+    newer = orchestrator.dg("queue", old.partition(".")[0], input="@sleep 30").json["task_id"]
     ran = orchestrator.dg("cancel", old)
     assert (ran.code, ran.json["task"]["id"], ran.json["task"]["status"]) == (0, old, "completed")
     assert world.task(newer).status == "running"
@@ -66,7 +63,7 @@ def test_an_answer_must_be_one_of_the_questions_choices(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(QUESTION)
     waiting(world, task_id)
-    ran = orchestrator.dg("answer", task_id, "--option", "feature")
+    ran = orchestrator.dg("answer", task_id.partition(".")[0], "--option", "feature")
     assert (ran.code, ran.json["error"]["kind"]) == (2, "invalid_choice")
     assert world.task(task_id).status == "waiting"
 
@@ -75,7 +72,7 @@ def test_answering_a_task_with_nothing_open_is_refused_plainly(world: World) -> 
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say done")
     world.settled(task_id)
-    ran = orchestrator.dg("answer", task_id, "--option", "x")
+    ran = orchestrator.dg("answer", task_id.partition(".")[0], "--option", "x")
     assert ran.json["error"]["kind"] == "no_request"
     assert "  " not in ran.json["error"]["message"]
 
@@ -120,7 +117,7 @@ def test_a_result_that_fails_its_schema_shows_the_output_and_the_problem(world: 
         "Last output:\n{\"x\": \"three\"}\nWhat did not fit:\n'three' is not of type 'integer'"
         in ran.stdout
     )
-    assert f"next: dg queue {task_id}" in ran.stdout
+    assert f"next: dg queue {task_id.partition('.')[0]}" in ran.stdout
 
 
 def test_a_malformed_schema_is_bad_arguments_naming_the_file(world: World) -> None:
@@ -136,7 +133,11 @@ def test_a_follow_up_can_require_a_structured_result(world: World) -> None:
     first = orchestrator.delegate("@say first")
     world.settled(first)
     followed = orchestrator.dg(
-        "queue", first, "--output-schema", str(schema_file(world)), input='@json {"x": 3}'
+        "queue",
+        first.partition(".")[0],
+        "--output-schema",
+        str(schema_file(world)),
+        input='@json {"x": 3}',
     )
     assert followed.code == 0, followed
     assert (followed.json["delivery"], followed.json["outcome"]) == ("queue", "started")
@@ -151,7 +152,7 @@ def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None
     orchestrator = world.orchestrator()
     first = orchestrator.delegate('@json {"x": 3}', "--output-schema", str(schema_file(world)))
     world.settled(first)
-    followed = orchestrator.dg("queue", first, input='@json {"x": "three"}')
+    followed = orchestrator.dg("queue", first.partition(".")[0], input='@json {"x": "three"}')
     assert followed.code == 0, followed
     second = world.settled(followed.json["task_id"])
     assert (second.status, second.result, second.result_json) == (
@@ -167,7 +168,7 @@ def test_a_queued_schema_is_isolated_from_the_running_task(world: World) -> None
     world.started(task_id)
     sent = orchestrator.dg(
         "queue",
-        task_id,
+        task_id.partition(".")[0],
         "--output-schema",
         str(schema_file(world)),
         input='@json {"x": 3}',
@@ -189,7 +190,7 @@ def test_steer_refuses_output_schema_at_parser(world: World) -> None:
     world.started(task_id)
     sent = orchestrator.dg(
         "steer",
-        task_id,
+        task_id.partition(".")[0],
         "--output-schema",
         "missing",
     )
@@ -206,7 +207,9 @@ def test_a_malformed_schema_on_send_is_refused_before_anything_starts(world: Wor
     bad = world.root / "bad-schema.json"
     bad.write_text("{not json")
     before = world.store.tasks().tasks
-    ran = orchestrator.dg("queue", first, "--output-schema", str(bad), input="@say again")
+    ran = orchestrator.dg(
+        "queue", first.partition(".")[0], "--output-schema", str(bad), input="@say again"
+    )
     assert (ran.code, ran.json["error"]["kind"]) == (2, "bad_arguments")
     assert str(bad) in ran.json["error"]["message"]
     assert world.store.tasks().tasks == before
@@ -564,7 +567,11 @@ def test_group_follow_up_writes_to_its_own_scratch(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@say first", "--group", "batch")
     world.settled(first)
-    sent = owner.dg("queue", first, input='@shell printf done > "$DG_SCRATCH/follow-up"\n@say done')
+    sent = owner.dg(
+        "queue",
+        first.partition(".")[0],
+        input='@shell printf done > "$DG_SCRATCH/follow-up"\n@say done',
+    )
     second = sent.json["task_id"]
     world.settled(second)
     assert (world.store.scratch(second) / "follow-up").read_text() == "done"
@@ -627,7 +634,7 @@ def test_startup_sandbox_roots_refresh_on_follow_up(
 
     monkeypatch.setattr(worker, "open", opened)
     monkeypatch.setattr(worker, "scratch_roots_at_open", True)
-    following = replace(task, id=store.unused_task_id())
+    following = replace(task, id=f"{task.thread_id}.2")
     store.follow_up(following, "next")
 
     async def scenario() -> None:
@@ -742,7 +749,9 @@ def test_repeatable_brief_files_are_joined_in_order(world: World) -> None:
     task_id = result.json["task_id"]
     world.settled(task_id)
     assert world.store.prompt(task_id).endswith("@say first\n\n@say second")
-    follow = owner.dg("queue", task_id, "--brief-file", str(second), "--brief-file", str(first))
+    follow = owner.dg(
+        "queue", task_id.partition(".")[0], "--brief-file", str(second), "--brief-file", str(first)
+    )
     assert follow.code == 0, follow
     assert world.settled(follow.json["task_id"]).result == "first"
     bad = owner.dg(
@@ -800,7 +809,7 @@ def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
     owner = world.orchestrator()
     done = owner.delegate("@say done")
     world.settled(done)
-    owner.dg("close", done)
+    owner.dg("close", done.partition(".")[0])
     active = owner.delegate("@gate")
     question = owner.delegate("@ask ready?")
     world.until(lambda: world.task(question).status == "waiting")
@@ -868,9 +877,9 @@ def test_followup_worker_uses_its_current_task_scratch(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate('@shell printf first > "$DG_SCRATCH/note"')
     world.settled(first)
-    second = owner.dg("queue", first, input='@shell printf second > "$DG_SCRATCH/note"').json[
-        "task_id"
-    ]
+    second = owner.dg(
+        "queue", first.partition(".")[0], input='@shell printf second > "$DG_SCRATCH/note"'
+    ).json["task_id"]
     world.settled(second)
     assert (world.store.scratch(first) / "note").read_text() == "first"
     assert (world.store.scratch(second) / "note").read_text() == "second"
@@ -959,7 +968,7 @@ def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
     active = owner.delegate("@gate", "--group", "mixed")
     for task_id in (empty, removed):
         world.settled(task_id)
-        owner.dg("close", task_id)
+        owner.dg("close", task_id.partition(".")[0])
         world.until(lambda task_id=task_id: not is_running(world.task(task_id).supervisor))
     group_owner = world.store.thread(world.task(active).thread_id).owner
     path = world.store.group_path(group_owner, "empty")
@@ -1042,8 +1051,8 @@ def test_answer_without_request_points_to_send(world: World) -> None:
     owner = world.orchestrator()
     task = owner.delegate("@say done")
     world.settled(task)
-    result = owner.dg("answer", task, "--option", "x")
-    assert result.json["error"]["next"] == f"dg queue {task}"
+    result = owner.dg("answer", task.partition(".")[0], "--option", "x")
+    assert result.json["error"]["next"] == f"dg queue {task.partition('.')[0]}"
 
 
 def test_capabilities_waits_for_next_event(world: World) -> None:
@@ -1178,7 +1187,9 @@ def test_send_reads_dev_stdin(world: World) -> None:
     owner = world.orchestrator()
     task = owner.delegate("@say first")
     world.settled(task)
-    result = owner.dg("queue", task, "--brief-file", "/dev/stdin", input="@say followup")
+    result = owner.dg(
+        "queue", task.partition(".")[0], "--brief-file", "/dev/stdin", input="@say followup"
+    )
     assert result.code == 0, result
     assert world.settled(result.json["task_id"]).result == "followup"
 

@@ -83,6 +83,7 @@ def test_recorder_emits_counts_without_content(tmp_path: Path) -> None:
         assert rows[kind]["model_reported"] == "reported"
         assert rows[kind]["tool_calls"] == 1
         assert rows[kind]["parent_task_id"] == "parent"
+        assert rows[kind]["task_id"] == f"{rows[kind]['thread_id']}.1"
     assert rows["tasks"]["wall_s"] == 5
     assert rows["turns"]["wall_s"] == 3
     assert rows["tasks"]["started_at"] == "1970-01-01T00:00:02.000Z"

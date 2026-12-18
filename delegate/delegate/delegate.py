@@ -230,7 +230,8 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
     limits, store = checked.limits, services.store
     root = root_owner(store, owner)
     with store.lock(root, admission=True), tree_locks(store, root, owner):
-        thread_id, task_id = store.new_thread_id(), store.new_task_id()
+        thread_id = store.new_thread_id()
+        task_id = store.new_task_id(thread_id)
         if req.request_id is not None:
             earlier = store.claim_request(owner, req.request_id, task_id)
             if earlier != task_id:
@@ -332,7 +333,12 @@ async def delegate_many(
                 return failure
         tasks = tuple(
             create_prepared(
-                request, checked, owner, services, store.new_thread_id(), store.new_task_id()
+                request,
+                checked,
+                owner,
+                services,
+                (worker := store.new_thread_id()),
+                store.new_task_id(worker),
             )
             for request, checked in zip(requests, prepared, strict=True)
         )

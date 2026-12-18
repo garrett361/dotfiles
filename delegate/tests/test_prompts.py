@@ -63,9 +63,11 @@ def test_every_error_kind_and_prompt_key_has_declared_fields() -> None:
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_every_template_renders_for_every_harness(name: str, audience: str | None) -> None:
     used = placeholders(render_module.find(name, audience, None))
-    assert used <= TEMPLATES[name]
     samples = {field: f"<{field}>" for field in TEMPLATES[name]}
     text = render_module.fill(name, samples, audience_harness=audience, prompts_dir=None)
+    if "task_id" in samples:
+        samples["worker_id"] = samples["task_id"]
+    assert used <= samples.keys()
     assert all(samples[field] in text for field in used)
     assert text.strip()
 

@@ -457,7 +457,7 @@ def adopt_locked(
             saved = store.thread(thread.id)
             if owner_key(saved.owner) == owner_key(owner):
                 return saved
-            adopted = replace(adopted, native_id=saved.native_id)
+            adopted = replace(adopted, native_id=saved.native_id, next_task=saved.next_task)
             store.save(adopted)
             return adopted
 
@@ -527,7 +527,7 @@ async def send(
     if request_id is not None:
         if not REQUEST.fullmatch(request_id):
             return Refusal(kind="bad_arguments", fields={"detail": request_id})
-        payload = json.dumps((task.id, delivery, text, output_schema), sort_keys=True)
+        payload = json.dumps((thread.id, delivery, text, output_schema), sort_keys=True)
         receipt = (request_id, hashlib.sha256(payload.encode()).hexdigest())
         if prior := replay_send(store, thread.id, receipt):
             return prior

@@ -372,7 +372,9 @@ class Supervisor:
             if isinstance(item, SendCmd) and item.delivery == "queue":
                 if state.phase == "closed" or self.grouped or self.worker.scratch_roots_at_open:
                     await self.resuming
-                item = replace(item, new_task_id=self.store.unused_task_id())
+                item = replace(
+                    item, new_task_id=TaskId(f"{self.thread.id}.{self.thread.next_task}")
+                )
             previous = state
             state, effects = step(state, item, self.caps())
             self.note(
@@ -465,7 +467,9 @@ class Supervisor:
     async def carry_out(self, effect: Effect, state: ThreadState, item: Input) -> None:
         match effect:
             case Reown(thread=thread):
-                self.thread = replace(thread, native_id=self.thread.native_id)
+                self.thread = replace(
+                    thread, native_id=self.thread.native_id, next_task=self.thread.next_task
+                )
                 self.metrics.thread = self.thread
                 self.store.save(self.thread)
                 self.can_push = self.owner_can_push()
@@ -678,6 +682,9 @@ class Supervisor:
                 reserved = SendReserved(
                     receipt=item.receipt, delivery="started" if active else "queued"
                 )
+            thread = replace(self.thread, next_task=self.thread.next_task + 1)
+            self.store.save(thread)
+            self.thread = thread
             self.store.follow_up(task, item.text, item.schema, reserved)
         elif self.store.task(task.id).thread_id == task.thread_id:
             self.store.save(task)

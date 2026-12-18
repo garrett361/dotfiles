@@ -152,7 +152,7 @@ def watch_pane(
     argv = [sys.executable, "-m", "delegate"]
     if config_dir is not None:
         argv += ["--config-dir", str(config_dir.expanduser().resolve())]
-    argv += ["watch", task_id, "--pane-child"]
+    argv += ["watch", task_id.partition(".")[0], "--pane-child"]
     if json_output:
         argv.append("--json")
     command = ["tmux", "split-window", "-h"]
@@ -285,6 +285,8 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
         removed = set()
         for thread_id in threads:
             folder = store.thread_dir(thread_id)
+            if folder.is_symlink():
+                continue
             with (
                 suppress(FileNotFoundError, NotFound, Corrupt),
                 exclusive(folder / LOCK_FILE) as held,
@@ -297,7 +299,11 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
                         continue
                 store.stop_daemon(thread_id)
                 stop(store.procs(thread_id))
-                shutil.rmtree(folder, ignore_errors=True)
+                for path in folder.glob("*"):
+                    if path.is_dir() and not path.is_symlink():
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        path.unlink(missing_ok=True)
                 removed.add(thread_id)
         for task_id, thread in task_ids.items():
             if thread in threads and thread not in removed:

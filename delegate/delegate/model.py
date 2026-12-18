@@ -74,6 +74,7 @@ class Thread:
     depth: int
     max_depth: int
     created: float
+    next_task: int = 2
     native_id: NativeSessionId | None = None
     usage_model: str | None = None
     limits: Limits = field(default_factory=Limits)

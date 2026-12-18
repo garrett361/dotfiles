@@ -56,16 +56,17 @@ def test_workers_share_a_proxy_until_the_last_close_and_resume_it(world: World) 
         tasks = list(pool.map(lambda owner: owner.delegate("@say hi", target="translated"), owners))
     state = Path(world.env["DG_STATE_DIR"]) / "routes"
     record = state / "gt.json"
-    assert all(world.settled(task).result == "hi" for task in tasks)
+    settled = [world.settled(task) for task in tasks]
+    assert all(task.result == "hi" for task in settled)
     assert (state / "gt.log").read_text().count("listening") == 1
     running = json.loads(record.read_text())
     process = proc_ref(running["pid"])
-    assert owners[0].dg("close", tasks[0]).code == 0
+    assert owners[0].dg("close", settled[0].thread_id).code == 0
     assert gemini_call(running["port"], "gemini-x", "wrong")[0] == 401
-    assert owners[1].dg("close", tasks[1]).code == 0
+    assert owners[1].dg("close", settled[1].thread_id).code == 0
     world.until(lambda: not is_running(process))
     assert not record.exists()
-    resumed = owners[1].dg("queue", tasks[1], input="@say again")
+    resumed = owners[1].dg("queue", settled[1].thread_id, input="@say again")
     assert world.settled(resumed.json["task_id"]).result == "again"
     assert (state / "gt.log").read_text().count("listening") == 2
 
