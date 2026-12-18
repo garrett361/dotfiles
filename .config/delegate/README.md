@@ -39,4 +39,5 @@ dg has no built-in roles: a persona is a way of briefing and launching a worker,
 - Have a large or fast implementation batch reviewed independently before building on it, and ask for tests built from recorded output of the real program whenever the code matches on another tool's messages: tests built on invented messages have passed while the fix never ran.
 - If the user will be away, use targets with full access; a worker waiting for an approval only the user can give just stalls.
 - Keep exactly one background wait for results running at a time: its exit wakes you on the next event, and a second one only duplicates results.
+- To watch a `worker` live, open a tmux pane with `tmux split-window -h "dg watch WORKER_ID; read"`.
 - Read-only work (reviews, audits): dg enforces no read-only level, so give the worker full access and say in the brief that it must not edit anything; a level that asks for approval stalls it at its first shell command.
