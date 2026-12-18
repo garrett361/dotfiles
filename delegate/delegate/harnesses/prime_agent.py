@@ -28,6 +28,7 @@ from delegate.harnesses.acp import (
     text_of,
 )
 from delegate.harnesses.base import (
+    SESSION_ENVS,
     EffortDiscoveryError,
     Harness,
     OrchestratorCapabilities,
@@ -48,7 +49,6 @@ from delegate.types import (
 
 NAME = "prime-agent"
 BINARY = "prime-agent"
-SESSION_ENV = "PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID"
 SOCKET_ENV = "PRIME_AGENT_DAEMON_SOCKET"
 SESSION_DIR_ENV = "PRIME_AGENT_SESSION_DIR"
 SESSION_DIR_OPTION = "session_dir"
@@ -258,7 +258,7 @@ def is_daemon(argv: Sequence[str]) -> bool:
 
 class PrimeAgentOrchestrator(OrchestratorRole):
     skill_directories = (".agents/skills",)
-    session_env = SESSION_ENV
+    session_env = SESSION_ENVS[NAME]
 
     @override
     def capabilities(self, version: str) -> OrchestratorCapabilities:

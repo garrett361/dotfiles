@@ -22,6 +22,7 @@ from typing_extensions import override
 
 from delegate.config import Target
 from delegate.harnesses.base import (
+    SESSION_ENVS,
     STREAM_LIMIT,
     Harness,
     ModelInfo,
@@ -68,7 +69,6 @@ NAME = "fake"
 MODULE = "delegate.harnesses.fake"
 WORKER = "worker"
 ORCHESTRATOR = "orchestrator"
-SESSION_ENV = "DG_FAKE_SESSION"
 INBOX_ENV = "DG_FAKE_INBOX"
 NO_PUSH_ENV = "DG_FAKE_NO_PUSH"
 KEY_ENV = "DG_FAKE_API_KEY"
@@ -254,7 +254,7 @@ def append(path: Path, line: str) -> None:
 
 
 class FakeOrchestrator(OrchestratorRole):
-    session_env = SESSION_ENV
+    session_env = SESSION_ENVS[NAME]
 
     @override
     def capabilities(self, version: str) -> OrchestratorCapabilities:
@@ -539,7 +539,7 @@ def report_background(process: "subprocess.Popen[str]", text: str | None, inbox:
 
 def serve_orchestrator(args: argparse.Namespace) -> int:
     """Run each JSON line on stdin as its shell tool would."""
-    os.environ[SESSION_ENV] = uuid.uuid4().hex[:12]
+    os.environ[SESSION_ENVS[NAME]] = uuid.uuid4().hex[:12]
     os.environ[INBOX_ENV] = args.inbox
     for line in sys.stdin:
         request = json.loads(line)

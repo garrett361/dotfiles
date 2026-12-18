@@ -30,6 +30,7 @@ from typing_extensions import override
 
 from delegate.config import Target
 from delegate.harnesses.base import (
+    SESSION_ENVS,
     Harness,
     ModelInfo,
     OrchestratorCapabilities,
@@ -117,7 +118,6 @@ SUMMARY_KEYS = ("command", "file_path", "pattern", "url", "query", "description"
 SUBSCRIPTION_KEY_SOURCE = "none"
 ENTRYPOINT = "sdk-py"
 PID_ENV = "CLAUDE_PID"
-SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 BASE_URL_ENV = "ANTHROPIC_BASE_URL"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
@@ -1245,7 +1245,7 @@ class ClaudeOrchestrator(OrchestratorRole):
     )
     skill_directories = (".claude/skills",)
 
-    session_env = SESSION_ENV
+    session_env = SESSION_ENVS[NAME]
 
     def __init__(self, records: Path) -> None:
         self.records = records

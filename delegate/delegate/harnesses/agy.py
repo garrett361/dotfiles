@@ -29,6 +29,7 @@ from delegate.harnesses.acp import (
     text_of,
 )
 from delegate.harnesses.base import (
+    SESSION_ENVS,
     EffortDiscoveryError,
     Harness,
     OrchestratorCapabilities,
@@ -51,7 +52,6 @@ from delegate.types import (
 
 NAME = "agy"
 BINARY = "agy"
-CONVERSATION_ENV = "ANTIGRAVITY_CONVERSATION_ID"
 LANGUAGE_SERVER_ENV = "ANTIGRAVITY_LS_ADDRESS"
 BASE_URL_ENV = "GOOGLE_GEMINI_BASE_URL"
 KEY_ENV = "GEMINI_API_KEY"
@@ -272,7 +272,7 @@ class AgyWorker(AcpWorker):
 
 class AgyOrchestrator(OrchestratorRole):
     skill_directories = (".agents/skills",)
-    session_env = CONVERSATION_ENV
+    session_env = SESSION_ENVS[NAME]
 
     @override
     def capabilities(self, version: str) -> OrchestratorCapabilities:

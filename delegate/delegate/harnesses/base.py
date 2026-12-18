@@ -1,6 +1,7 @@
 """Harness, OrchestratorRole, WorkerRole, capabilities, Session and Steering."""
 
-import asyncio
+from __future__ import annotations
+
 import contextlib
 import ctypes
 import os
@@ -13,11 +14,8 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import Literal, TypeGuard
+from typing import TYPE_CHECKING, Literal, TypeGuard
 
-from delegate.config import Target
-from delegate.model import Owner
-from delegate.routes.base import RouteEnv
 from delegate.types import (
     Effort,
     Event,
@@ -29,8 +27,22 @@ from delegate.types import (
     RuntimeMode,
     SteeringAvailability,
 )
-from delegate.usage import Price
 
+if TYPE_CHECKING:
+    import asyncio
+
+    from delegate.config import Target
+    from delegate.model import Owner
+    from delegate.routes.base import RouteEnv
+    from delegate.usage import Price
+
+SESSION_ENVS = {
+    "fake": "DG_FAKE_SESSION",
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "codex": "CODEX_THREAD_ID",
+    "agy": "ANTIGRAVITY_CONVERSATION_ID",
+    "prime-agent": "PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID",
+}
 PR_SET_PDEATHSIG = 1
 STREAM_LIMIT = 16 * 1024 * 1024
 END_TIMEOUT_S = 2.0
@@ -232,6 +244,8 @@ async def spawn(
     argv: Sequence[str], *, env: Mapping[str, str], cwd: Path
 ) -> asyncio.subprocess.Process:
     """Start a worker in its own process group, piped on stdio; on Linux it dies with its parent."""
+    import asyncio
+
     return await asyncio.create_subprocess_exec(
         *argv,
         stdin=asyncio.subprocess.PIPE,
@@ -247,6 +261,8 @@ async def spawn(
 
 async def end(process: asyncio.subprocess.Process, timeout_s: float = END_TIMEOUT_S) -> None:
     """Close a worker's stdin, give it timeout_s to exit, then kill what is left of its group."""
+    import asyncio
+
     if process.stdin is not None:
         process.stdin.close()
     with contextlib.suppress(TimeoutError):

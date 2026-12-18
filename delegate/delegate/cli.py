@@ -1047,22 +1047,26 @@ def early_metrics_root(args_list: list[str], environ: Mapping[str, str]) -> Path
 def early_owner_session(
     environ: Mapping[str, str], *, is_help: bool
 ) -> tuple[str | None, str | None]:
-    from delegate import registry
+    from delegate.harnesses.base import SESSION_ENVS
 
-    harnesses = registry.harnesses(environ)
     if not is_help:
+        from delegate import registry
         from delegate.owner import find_owner as find
         from delegate.store import Store, state_dir
 
+        harnesses = registry.harnesses(environ)
         try:
             found = find(harnesses, Store(state_dir(environ), initialize=False), environ)
         except OSError:
             found = None
         if found is not None and not isinstance(found, Refusal):
             return found.harness, found.session
-    for name, harness in harnesses.items():
-        variable = harness.orchestrator.session_env
-        if variable and (session := environ.get(variable)):
+    fake = environ.get("DG_FAKE")
+    enabled = {"fake", *fake.split(",")} if fake else SESSION_ENVS.keys() - {"fake"}
+    for name, variable in SESSION_ENVS.items():
+        if name not in enabled:
+            continue
+        if session := environ.get(variable):
             return name, session
     return None, None
 

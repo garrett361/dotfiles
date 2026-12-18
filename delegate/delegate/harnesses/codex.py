@@ -19,6 +19,7 @@ from typing_extensions import override
 from delegate.config import Target
 from delegate.harnesses import codex_protocol as wire
 from delegate.harnesses.base import (
+    SESSION_ENVS,
     Harness,
     ModelInfo,
     OrchestratorCapabilities,
@@ -68,7 +69,6 @@ COMMAND = ("codex",)
 APP_SERVER = ("app-server",)
 CLIENT = wire.ClientInfo(name="dg", version="1")
 HOME_ENV = "CODEX_HOME"
-THREAD_ENV = "CODEX_THREAD_ID"
 RECORD_ENV = "DG_RECORD_DIR"
 ROUTE_KEY_ENV = "CODEX_ROUTE_API_KEY"
 KEY_ENV = "OPENAI_API_KEY"
@@ -1055,7 +1055,7 @@ def latest_context(path: Path) -> TurnContext | None:
 
 class CodexOrchestrator(OrchestratorRole):
     skill_directories = (".agents/skills",)
-    session_env = THREAD_ENV
+    session_env = SESSION_ENVS[NAME]
     batch_completions = True
 
     @override

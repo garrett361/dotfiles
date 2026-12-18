@@ -75,7 +75,7 @@ STATUS_FIELDS = frozenset({"status", "phase"})
 UNSCOPED_TASKS = frozenset({"create_task", "ensure_future"})
 MUTABLE = frozenset({"list", "dict", "set", "List", "Dict", "Set"})
 NOT_EXHAUSTIVE = "match does not end in case _: assert_never(subject)"
-HEAVY = frozenset({"acp", "claude_agent_sdk", "jsonschema", "psutil", "pydantic"})
+HEAVY = frozenset({"acp", "asyncio", "claude_agent_sdk", "jsonschema", "psutil", "pydantic"})
 GIT_TIMEOUT_S = 30.0
 
 HARNESS_NAME = re.compile(
