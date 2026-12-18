@@ -1,9 +1,9 @@
 ---
-name: update-dotfiles
-description: Sync this machine with the dotfiles repo and its sibling repos git_tree and delegate, by pulling remote changes and reinstalling, pushing local commits, or both. Use when the user says "/update-dotfiles", "update dotfiles", "sync dotfiles", or asks to pull or push dotfiles changes.
+name: dotfiles
+description: Sync this machine with the dotfiles repo and its sibling repos git_tree and delegate, by pulling remote changes and reinstalling, pushing local commits, or both. Use when the user says "/dotfiles", "update dotfiles", "sync dotfiles", or asks to pull or push dotfiles changes.
 ---
 
-# Update dotfiles
+# Dotfiles
 
 Three public repos sit side by side in `~/github/garrett361/`: `dotfiles`, `git_tree` and `delegate`. `dotfiles/install.sh` installs the last two as editable uv tools (`git tree`, `dg`), and `dotfiles/.config/delegate` must match dg's config format. Do only what the user asked for, a pull, a push, or both (pull first); if the request doesn't say, ask.
 
