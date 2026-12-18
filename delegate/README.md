@@ -1,100 +1,96 @@
 # dg
 
-`dg` lets a terminal coding agent hand work to other agents and models in parallel, steer them mid-run, answer their questions, and collect their results while it keeps working.
+`dg` is a small Unix-style tool for delegation between coding agents: keep your own harness, hand work to any model running in its native harness, talk with it in both directions, and let workers delegate in turn.
 
-`dg` has no web UI and no central daemon. Each `worker` (one agent session) runs in its own harness (Claude Code, Codex, agy) with a self-contained brief and none of the caller's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT-licensed) for terminal agents.
+## Example Workflow
 
-## Examples
+### Configuration
 
-### Minimal config
-
-Name each `target` after its model; roles live in briefs, not `target`s:
+By default, `dg` does not know about your models: you list the ones you want in `~/.config/delegate/config.toml`. A `target` is a short name for a model plus the harness that runs it, like `opus` for Opus in Claude Code.
 
 ```toml
-[routes.example]
-kind = "proxy"
-upstream = "https://llm.example.com/v1"
-key_env = "EXAMPLE_API_KEY"
-models = { "gemini-4-neon" = "example-org/gemini-4-neon", "gemini-4-flash" = "example-org/deepseek-v4.1" }
-
 [targets.opus]
 harness = "claude"
 model = "opus"
 
-[targets.neon]
-harness = "agy"
-route = "example"
-model = "gemini-4-neon"
-
-[targets.deepseek]
-harness = "agy"
-route = "example"
-model = "gemini-4-flash"
+[targets.astra]
+harness = "codex"
+model = "gpt-6.3-astra"
 ```
 
-Because agy only accepts its own Gemini model names, the `proxy` `route`'s `models` table maps each name to the upstream model ID.
+A `route` changes where a harness sends its requests, for example to your own API gateway instead of the provider's default. Here Claude Code runs DeepSeek through your gateway:
+
+```toml
+[routes.claude-gateway]
+upstream = "https://llm.example.com"
+api_key_env = "EXAMPLE_API_KEY"  # the environment variable holding your gateway's key
+
+[targets.deepseek]
+harness = "claude"
+route = "claude-gateway"
+model = "deepseek-v4.1-flash"
+```
+
+Check your setup with `dg doctor`. A `config.local.toml` next to `config.toml` overrides it on one machine, and [examples/config.toml](examples/config.toml) is a fuller starting point.
 
 ### Using `/delegate` in an interactive agent
 
-With the bundled `/delegate` skill installed, you ask your coding agent in plain English and it runs `dg` (which prints headerless TSV records, with `\N` marking an empty field) for you.
+With the bundled `delegate` skill installed, you ask your coding agent in plain English and it runs `dg` for you. For example, in Claude Code:
 
-Parallel review fan-out to two `target`s:
-
-> You: `/delegate` have `opus` and `neon` review my staged diff in parallel.
-
-The agent pipes a review brief to `dg start opus neon --group pr-review`:
+**Parallel review.**
 
 ```text
-opus.b.1	opus	starting	pull	1	1
-neon.c.1	neon	starting	pull	1	1
+❯ /delegate have opus and astra review my staged diff in parallel.
 ```
 
-Then it collects both results with `dg wait --group pr-review --all`:
+Claude Code writes a review brief and starts two `worker`s: `opus` in its own Claude Code session and `astra` in Codex. Each sees only the brief, not your conversation. Claude keeps working while they review. As each `worker` finishes, `dg` delivers its result (the `worker`'s final answer) to Claude, which summarizes both for you.
+
+**Delegation in turn.**
 
 ```text
-result	opus.b.1	completed	\N	\N	/home/user/.local/state/delegate/tasks/b.1/result.txt
-result	neon.c.1	completed	\N	\N	/home/user/.local/state/delegate/tasks/c.1/result.txt
+❯ /delegate have opus audit src/ and hand the per-module checks to deepseek.
 ```
 
-An overseer allowed one level of recursion that delegates to a cheaper `target`:
+Claude starts `opus` with permission to delegate one level further. `opus` splits the audit and starts its own `deepseek` `worker`s, which cannot delegate again, then combines their findings into one result for Claude.
 
-> You: `/delegate` have `opus` audit `src/` and fan out per-module checks to `deepseek`.
-
-The agent pipes the brief to `dg start opus --max-depth 2`, starting `opus.d` at depth 1 of 2. Inside `opus.d`, the overseer delegates module checks to `deepseek` (depth 2 of 2, so `deepseek.e` cannot delegate further) and writes the combined report to `result.txt`.
-
-A long-running implementer steered mid-task:
-
-> You: `/delegate` have `opus` refactor retry backoff in `src/client.py` and add tests.
-
-The agent starts `opus.f.1`. While it runs, you redirect it:
-
-> You: tell `opus.f` to inject the RNG so jitter stays deterministic in tests.
-
-The agent pipes the update to `dg steer opus.f`:
+**Steering a running `task`.**
 
 ```text
-opus.f.1	steered
+❯ /delegate have opus refactor the retry backoff in src/client.py and add tests.
 ```
 
-A `worker`'s question answered:
-
-When `opus.f` asks a structured question, `dg wait` delivers a `question` record:
+Midway through, you change your mind:
 
 ```text
-question	opus.f.1	waiting	\N	req-1	/home/user/.local/state/delegate/tasks/f.1/views/4f8c…9f0a.json
+❯ tell opus to inject the random number generator so the tests stay deterministic.
 ```
 
-> You: tell it to use exponential base 2.
+Claude steers the running `task`, and `opus` picks up the instruction mid-work rather than starting over.
 
-The agent replies with `dg answer opus.f --request req-1 --option "Use exponential base 2"`:
+**A `worker`'s question.** If `opus` needs a decision, for example which backoff base to use, its question comes back to Claude, which asks you. Your answer goes straight back to `opus`, which continues.
+
+**How it fits together.**
 
 ```text
-opus.f.1	running
+you ──> Claude Code (orchestrator) ──dg──> opus (Claude Code session)
+                                    └─dg──> astra (Codex session)
+briefs, steering and answers go down; results and questions come back up
 ```
 
-### Manual commands
+## Install
 
-A `worker` (`WORKER_ID` like `neon.b`) runs numbered `task`s (`TASK_ID` like `neon.b.1`, `neon.b.2`).
+```sh
+uv tool install "git+https://github.com/garrett361/dotfiles#subdirectory=delegate"
+dg skills --install
+```
+
+`dg skills --install` links the bundled skill ([skills/delegate/SKILL.md](skills/delegate/SKILL.md)) where Claude Code, Codex and agy look for skills. For Claude Code it also adds one hook to your settings, which tells `dg` the session's permission mode so `worker`s never get more permissions than you. It only adds its own link and hook, refuses rather than overwrite anything else, and plain `dg skills` previews what it would do.
+
+To allow simple `dg` commands outside the Codex sandbox, add `prefix_rule(pattern=["dg"], decision="allow")` under `~/.codex/rules/`.
+
+## Commands
+
+A `worker` (`WORKER_ID` like `astra.b`) runs numbered `task`s (`TASK_ID` like `astra.b.1`, `astra.b.2`).
 
 ```sh
 dg start TARGET          # launch one worker per target
@@ -107,34 +103,9 @@ dg cancel TASK_ID        # cancel one task
 dg close WORKER_ID       # stop the worker
 ```
 
-Follow a `worker` live in a tmux pane:
-
-```sh
-tmux split-window -h "dg watch WORKER_ID; read"
-```
-
-## Install
-
-```sh
-uv tool install --editable /path/to/dotfiles/delegate
-```
-
-Install the bundled Agent Skill ([skills/delegate/SKILL.md](skills/delegate/SKILL.md)) and orchestrator hooks once:
-
-```sh
-dg skills --install
-```
-
-To allow simple `dg` commands outside the Codex sandbox, add `prefix_rule(pattern=["dg"], decision="allow")` under `~/.codex/rules/`.
-
-## Configure
-
-`target`s, `route`s, and limits live in `~/.config/delegate/config.toml` (plus an optional per-host `config.local.toml`). Start from [examples/config.toml](examples/config.toml).
-
-By default a `target` uses its harness's own login. A `route` sends it to another endpoint: a `direct` `route` points Claude or Codex at an endpoint speaking its native API, and a `proxy` `route` translates agy requests to OpenAI chat completions. Verify setup with `dg doctor`.
-
 ## Links
 
+- [docs/configuration.md](docs/configuration.md): every setting and its default.
 - [docs/architecture.md](docs/architecture.md): components, concepts, `task` lifecycle, commands, and code structure.
 - [docs/north-star.md](docs/north-star.md): design principles and invariants.
 - [AGENTS.md](AGENTS.md): contributor guide, architecture layers, harness quirks, and test gate.

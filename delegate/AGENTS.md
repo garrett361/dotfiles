@@ -20,7 +20,7 @@ One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, confi
 
 ## Principles and invariants
 
-- T3 Code is the reference where its behavior and wording fit agent callers, citing file and line (`tests/test_modes.py`, `tests/test_prompts.py`, `tests/test_machine.py`).
+- Harness protocol handling draws on [T3 Code](https://github.com/pingdotgg/t3code) (MIT-licensed); docstrings cite the T3 source where a quirk came from.
 - Push when the orchestrator's harness can be woken and no `dg wait` is attached; otherwise `dg wait` pulls. Codex batches results per idle period (`tests/test_machine.py`, `tests/test_delivery.py`).
 - Parallelism is a core goal: `dg start` returns at once, and `dg wait` with no ids returns the next event among the caller's tasks (`tests/test_concurrency.py`, `tests/test_perf.py`).
 - Fail fast at the boundary: every invalid CLI input is refused before any side effect (no task, folder or process), naming the accepted values and a `next` (`tests/test_failfast.py`).
@@ -37,7 +37,7 @@ One-way layers, ranked in `tests/test_structure.py`. At the bottom, types, confi
 - Depth and limits come from process ancestry plus `dg`'s records: a `dg` supervisor in the caller's ancestry with no matching record gets `lineage_mismatch`, a detached caller `owner_not_found`, and nested delegations read the root thread's recorded config. A road bump against accidental recursion, not a barrier against a same-user agent (`tests/test_lineage.py`).
 - While dg iterates, it makes no compatibility promises. A commit that breaks on-disk state or the control protocol names the break and gives the one-time cleanup command in its message.
 - Help is authoritative. `dg --help` opens with a quickstart. Add `--verbose` for the workflow guide (`prompts/help/guide.md`) or full command help. `SKILL.md` points to the guide (`tests/test_skills.py`).
-- `README.md` is the overview for people: a change that adds or changes something a user sees (a command, a config key, a harness, a metrics file) updates the README's high-level description in the same change. The README summarizes and points to `--help`; it never copies flags.
+- Documentation has one home per kind of fact: command semantics in help, every config setting in `docs/configuration.md` (`tests/test_structure.py` fails when a setting is missing or stale), and the core workflow and install in `README.md`, which changes only when those do and never copies flags.
 
 ## Structure
 
@@ -62,7 +62,7 @@ Model-facing text lives under `delegate/prompts/` in `base/catalog.toml` for sho
 
 ## Generic only, no secrets
 
-The repo is public: no endpoint hosts, key variable names, team headers, internal model ids or prices; those come from the environment (`tests/test_structure.py`, `tests/test_secrets.py`). The config folder is `${XDG_CONFIG_HOME:-~/.config}/delegate/`, or `DG_CONFIG_DIR`, or `--config-dir` (the flag wins). It holds `config.toml` (and optional `config.local.toml`) and may hold other files, especially a `README.md` orchestrators read before their first delegation; `dg` never parses them. The folder may be public, so every string value and table key in `config.toml` may be a `$NAME` reference, expanded only in memory, and `key_env` values must expand to a variable name. An unset variable disables only the entry that uses it (and entries on that route); anywhere else it refuses the config (`tests/test_config.py`). Examples use `example.com` and `EXAMPLE_` names; public upstream URLs require an explicit scan allowlist entry. Never print, log, record or pass on a command line a key or token.
+The repo is public: no endpoint hosts, key variable names, team headers, internal model ids or prices; those come from the environment (`tests/test_structure.py`, `tests/test_secrets.py`). The config folder is `${XDG_CONFIG_HOME:-~/.config}/delegate/`, or `DG_CONFIG_DIR`, or `--config-dir` (the flag wins). It holds `config.toml` (and optional `config.local.toml`) and may hold other files, especially a `README.md` orchestrators read before their first delegation; `dg` never parses them. The folder may be public, so every string value and table key in `config.toml` may be a `$NAME` reference, expanded only in memory, and `api_key_env` values must expand to a variable name. An unset variable disables only the entry that uses it (and entries on that route); anywhere else it refuses the config (`tests/test_config.py`). Examples use `example.com` and `EXAMPLE_` names; public upstream URLs require an explicit scan allowlist entry. Never print, log, record or pass on a command line a key or token.
 
 Metrics belong in the private state folder, or a private `metrics_dir` / `DG_METRICS_DIR`, never the config folder. They contain identifiers and measurements (counts, timestamps, outcomes and costs), not prompts, results or tool arguments. Renaming, retyping or removing a field requires bumping `schema_version`. Readers tolerate missing and unknown fields.
 
@@ -77,6 +77,7 @@ Metrics belong in the private state folder, or a private `metrics_dir` / `DG_MET
 
 - Each `prime-agent` worker thread runs its own daemon with the worker's allowlisted environment; sessions stay in prime-agent's normal store.
 - Codex and ACP workers keep a task running while their background commands finish, then report in a continuation turn. An ACP silence timeout fails the task with `silence_expired`.
+- agy accepts only model names from its own Gemini list, so a `proxy` route's `models` table maps each agy name to the upstream model it calls.
 - Codex and Claude forward `direct` route headers on model requests. A `proxy` `route` translates agy requests to OpenAI chat completions and forwards Gemini's thinking level or budget as upstream `reasoning_effort`.
 - To allow simple `dg` commands outside the Codex sandbox, add `prefix_rule(pattern=["dg"], decision="allow")` to a file under `~/.codex/rules/`. Managed policy can still restrict them.
 - On Linux, Codex's sandbox requires `bwrap` (bubblewrap); on Ubuntu 24.04, install `apparmor-profiles`, copy `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`, and load it with `apparmor_parser -r` so unprivileged user namespaces are allowed. Inside containers without user namespaces, pin the target to `permissions = "full-access"` in `config.local.toml` (with `limits.max_permissions = "full-access"`).
