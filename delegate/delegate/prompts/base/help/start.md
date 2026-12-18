@@ -11,8 +11,6 @@ Name several targets to validate them all before starting a task per target. One
 
 Repeat --brief-file to join files in argument order, separated by a blank line.
 
-Orchestrators chain tasks with dg wait --group G --all and a brief naming the result files.
-
 Set a task deadline with --deadline DURATION (seconds, or s/m/h/d suffix). It cancels the task when its lifetime reaches the limit.
 
 orchestrator_scratch from dg capabilities lives under the state directory and dg gc threads --apply removes it after the orchestrator exits and the age cutoff passes.

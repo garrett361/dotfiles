@@ -768,10 +768,6 @@ class GeminiTranslatorRoute(Route):
     def env(self, target: Target) -> RouteEnv:
         return RouteEnv(base_url=f"{ORIGIN}:{self.port()}", api_key=self.local_key())
 
-    @override
-    async def health(self) -> None:
-        return None
-
     @contextlib.contextmanager
     def locked(self, flags: int = fcntl.LOCK_EX) -> Generator[None]:
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -835,10 +831,6 @@ class GeminiTranslatorRoute(Route):
             return self.start_locked(retries - 1)
         cause = "timeout" if timed_out else f"exit={process.returncode}"
         raise RouteDown(f"{cause} log={self.log_path}")
-
-    def stop(self) -> bool:
-        with self.locked():
-            return self.stop_locked()
 
     def stop_locked(self) -> bool:
         import psutil
