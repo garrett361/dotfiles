@@ -45,7 +45,7 @@ def test_every_effort_agy_sends_reaches_the_upstream_as_its_reasoning_effort(wor
         "[routes.gt]\n"
         'kind = "proxy"\n'
         f'upstream = "{ORIGIN}:{server.server_address[1]}/v1"\n'
-        'key_env = "EXAMPLE_API_KEY"\n'
+        'api_key_env = "EXAMPLE_API_KEY"\n'
         f"models = {{ {models} }}\n",
     )
     try:

@@ -48,9 +48,9 @@ class DirectRoute(Route):
 
     @override
     def env(self, target: Target) -> RouteEnv:
-        key_env = self.config.key_env
+        api_key_env = self.config.api_key_env
         return RouteEnv(
             base_url=self.config.upstream,
-            api_key=self.environ.get(key_env) if key_env else None,
+            api_key=self.environ.get(api_key_env) if api_key_env else None,
             headers=dict(self.config.headers),
         )

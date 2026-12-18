@@ -131,12 +131,12 @@ def fingerprint(
     shape = {
         "source": source,
         "upstream": config.upstream,
-        "key_env": config.key_env,
+        "key_env": config.api_key_env,
         "headers": dict(sorted(config.headers.items())),
         "models": dict(sorted(config.models.items())),
     }
     if source == CREDENTIAL_SOURCE:
-        shape["credential"] = environ.get(config.key_env) if config.key_env else None
+        shape["credential"] = environ.get(config.api_key_env) if config.api_key_env else None
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
 
 
@@ -796,7 +796,7 @@ class GeminiTranslatorRoute(Route):
     def matches_legacy(self, current: Record) -> bool:
         import psutil
 
-        key = self.config.key_env
+        key = self.config.api_key_env
         if not key or not any(
             current.fingerprint == fingerprint(self.config, self.environ, source)
             for source in PRE_CREDENTIAL_SOURCES
@@ -890,11 +890,11 @@ class GeminiTranslatorRoute(Route):
 def serve(name: str, port: int, state: Path) -> int:
     """Serve one configured route until killed; the config and key come from the environment."""
     config = load_config().routes.get(name)
-    if config is None or config.upstream is None or config.key_env is None:
+    if config is None or config.upstream is None or config.api_key_env is None:
         log("unconfigured", route=name)
         return 2
     route = GeminiTranslatorRoute(config, state)
-    api_key = resolve_secret(config.key_env).get_secret_value()
+    api_key = resolve_secret(config.api_key_env).get_secret_value()
     upstream = Upstream(config.upstream, api_key, config.headers)
     with TranslatorServer((HOST, port), route, upstream) as server:
         log("listening", route=name, port=port)

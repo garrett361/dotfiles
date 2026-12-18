@@ -86,7 +86,7 @@ class RouteConfig:
     name: str
     kind: str = "direct"
     upstream: str | None = None
-    key_env: str | None = None
+    api_key_env: str | None = None
     headers: Mapping[str, str] = field(default_factory=dict)
     models: Mapping[str, str] = field(default_factory=dict)
     prices: str | None = None

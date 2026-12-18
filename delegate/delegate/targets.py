@@ -330,11 +330,11 @@ def probe_route(
 ) -> DoctorRoute:
     if route is None:
         return DoctorRoute(name=name, state="unknown", detail="")
-    key_env = configured.key_env if configured is not None else None
-    if configured is not None and configured.kind == "proxy" and key_env is None:
-        return DoctorRoute(name=name, state="missing", detail="key_env")
-    if key_env is not None and not environ.get(key_env):
-        return DoctorRoute(name=name, state="missing", detail=key_env)
+    api_key_env = configured.api_key_env if configured is not None else None
+    if configured is not None and configured.kind == "proxy" and api_key_env is None:
+        return DoctorRoute(name=name, state="missing", detail="api_key_env")
+    if api_key_env is not None and not environ.get(api_key_env):
+        return DoctorRoute(name=name, state="missing", detail=api_key_env)
     return DoctorRoute(name=name, state="ok", detail="")
 
 

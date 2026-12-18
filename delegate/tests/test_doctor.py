@@ -148,9 +148,9 @@ def test_doctor_reports_every_target_without_printing_values(world: World) -> No
         '[targets.unset]\nharness = "fake"\nmodel = "$DG_MISSING_MODEL"\n'
         f'options = {{ sessions = "{sessions}" }}\n'
         '[routes.gt]\nkind = "proxy"\nupstream = "http://127.0.0.1:9"\n'
-        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        'api_key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
         '[routes.dr]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
-        'key_env = "OPENAI_API_KEY"\n',
+        'api_key_env = "OPENAI_API_KEY"\n',
     )
     orchestrator = world.orchestrator()
     ran = orchestrator.dg("doctor")
@@ -293,7 +293,7 @@ def test_doctor_reports_a_route_whose_key_variable_is_unset(world: World) -> Non
     add_config(
         world,
         '[routes.gt]\nkind = "proxy"\nupstream = "http://127.0.0.1:9"\n'
-        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        'api_key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
         '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
         f'options = {{ sessions = "{sessions}" }}\n',
     )
@@ -361,7 +361,7 @@ def test_capabilities_reports_an_idle_proxy_as_ready(world: World) -> None:
     add_config(
         world,
         '[routes.gt]\nkind = "proxy"\nupstream = "http://127.0.0.1:9"\n'
-        'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
+        'api_key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
         '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
         f'options = {{ sessions = "{sessions}" }}\n',
     )

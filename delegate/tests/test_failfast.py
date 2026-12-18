@@ -370,7 +370,7 @@ def test_missing_route_credential_is_refused(world: World, kind: str) -> None:
     config.write_text(
         config.read_text().replace('model = "scripted"', 'model = "scripted"\nroute = "keyed"')
         + f'\n[routes.keyed]\nkind = "{kind}"\nupstream = "https://example.com"\n'
-        'key_env = "EXAMPLE_ABSENT_CREDENTIAL"\n'
+        'api_key_env = "EXAMPLE_ABSENT_CREDENTIAL"\n'
     )
     world.env.pop("EXAMPLE_ABSENT_CREDENTIAL", None)
     owner = world.orchestrator()

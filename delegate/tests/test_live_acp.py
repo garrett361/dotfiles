@@ -136,7 +136,7 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         config.read_text() + "[routes.live]\n"
         'kind = "proxy"\n'
         f'upstream = "${UPSTREAM}"\n'
-        f'key_env = "${KEY_ENV}"\n'
+        f'api_key_env = "${KEY_ENV}"\n'
         f"{headers}"
         f"models = {{ {models} }}\n"
         "[targets.neon]\n"
@@ -153,7 +153,10 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         env={
             **live,
             **passed_env(
-                {"key_env": os.environ.get(KEY_ENV, ""), "team_env": os.environ.get(TEAM_ENV, "")}
+                {
+                    "api_key_env": os.environ.get(KEY_ENV, ""),
+                    "team_env": os.environ.get(TEAM_ENV, ""),
+                }
             ),
         },
     )

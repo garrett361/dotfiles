@@ -36,7 +36,7 @@ TRANSLATED = (
     "[routes.gt]\n"
     'kind = "proxy"\n'
     'upstream = "http://127.0.0.1:9"\n'
-    'key_env = "EXAMPLE_API_KEY"\n'
+    'api_key_env = "EXAMPLE_API_KEY"\n'
     'models = { "gemini-x" = "upstream-x" }\n'
 )
 TRANSLATED_TARGET = '[targets.translated]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
@@ -116,7 +116,7 @@ def test_each_user_gets_a_stable_port_of_their_own() -> None:
 def test_a_record_naming_a_foreign_process_is_dropped_without_signalling_it(
     tmp_path: Path,
 ) -> None:
-    config = RouteConfig(name="gt", kind=KIND, upstream="http://127.0.0.1:9", key_env="K")
+    config = RouteConfig(name="gt", kind=KIND, upstream="http://127.0.0.1:9", api_key_env="K")
     route = GeminiTranslatorRoute(config, tmp_path)
     stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
@@ -192,7 +192,7 @@ def test_proxy_maps_names_and_forwards_headers(world: World, explicit_config: bo
         "[routes.gt]\n"
         'kind = "proxy"\n'
         f'upstream = "{upstream}"\n'
-        'key_env = "EXAMPLE_API_KEY"\n'
+        'api_key_env = "EXAMPLE_API_KEY"\n'
         'headers = { "X-Team" = "$EXAMPLE_TEAM" }\n'
         'models = { "gemini-x" = "upstream-x" }\n',
     )
@@ -495,7 +495,7 @@ def test_server_instances_keep_their_own_config(
 
     configs = {
         name: RouteConfig(
-            name=name, kind=KIND, upstream="http://127.0.0.1:9", key_env="EXAMPLE_API_KEY"
+            name=name, kind=KIND, upstream="http://127.0.0.1:9", api_key_env="EXAMPLE_API_KEY"
         )
         for name in ("one", "two")
     }
@@ -614,7 +614,7 @@ def test_upgrade_from_proxy_without_credential_digest(
 
     from delegate.routes import gemini_translator as gt
 
-    config = RouteConfig(name="r", kind=KIND, key_env="TOKEN", upstream="https://example.com")
+    config = RouteConfig(name="r", kind=KIND, api_key_env="TOKEN", upstream="https://example.com")
     shape = {
         "source": "bacc875aae4eba99e94757db086bf44f1121d43cd158259a03b5b8ef4e2cbb06",
         "upstream": config.upstream,

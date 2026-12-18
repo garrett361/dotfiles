@@ -885,7 +885,7 @@ def test_generic_scan_reports_planted_leaks_without_their_values(tmp_path: Path)
     fixed = {
         "examples/config.toml": 'upstream = "https://llm.example.com/v1"\n',
         "tests/fixtures/x/run.jsonl": '{"base_url": "http://localhost:8080", "model": "opus"}\n',
-        "delegate/routes/x.py": 'key_env = "EXAMPLE_API_KEY"\napi_key = "$EXAMPLE_API_KEY"\n',
+        "delegate/routes/x.py": 'api_key_env = "EXAMPLE_API_KEY"\napi_key = "$EXAMPLE_API_KEY"\n',
         "README.md": 'token: "EXAMPLE_TOKEN"\n',
         "tests/test_x.py": 'CWD = "~/work"\nURL = "wss://relay.example.com"\n',
         "uv.lock": 'source = { registry = "https://pypi.org/simple" }\n',
