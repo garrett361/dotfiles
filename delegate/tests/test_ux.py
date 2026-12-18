@@ -270,7 +270,10 @@ def test_gc_skips_a_thread_resumed_after_selection(
     assert any(is_running(worker) for worker in workers)
 
 
-def test_gc_skips_a_thread_already_collected(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("age", [0, 1])
+def test_gc_skips_a_thread_already_collected(
+    world: World, monkeypatch: pytest.MonkeyPatch, age: int
+) -> None:
     from dataclasses import replace
 
     from test_store import created
@@ -280,10 +283,11 @@ def test_gc_skips_a_thread_already_collected(world: World, monkeypatch: pytest.M
     store = world.store
     task = created(store)
     store.save(replace(task, status="completed"))
-    selected = store.tasks()
-    assert collect(store, 1, apply=True) == [task.thread_id]
-    monkeypatch.setattr(store, "tasks", lambda: selected)
-    assert collect(store, 1, apply=True) == []
+    scan = store.inactive_folders if age == 0 else store.tasks
+    selected = scan()
+    assert collect(store, age, apply=True) == [task.thread_id]
+    monkeypatch.setattr(store, scan.__name__, lambda: selected)
+    assert collect(store, age, apply=True) == []
 
 
 @pytest.mark.slow

@@ -12,7 +12,7 @@ from delegate.control import WaitRequest
 from delegate.listing import readable_tasks, spill_payload
 from delegate.machine import lost, unseen
 from delegate.model import TERMINAL, Owner, Task, Thread
-from delegate.store import Corrupt, NotFound, Store, owner_key, write_atomic
+from delegate.store import TASK_ID, Corrupt, NotFound, Store, owner_key, write_atomic
 from delegate.tasks import (
     RETRY_S,
     Services,
@@ -310,7 +310,9 @@ def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
     return tuple(
         task.id
         for task, thread in readable_tasks(store)[0]
-        if owner_key(thread.owner) == owner_key(owner) and is_outstanding(task)
+        if TASK_ID.fullmatch(task.id)
+        and owner_key(thread.owner) == owner_key(owner)
+        and is_outstanding(task)
     )
 
 

@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -258,7 +259,10 @@ def test_gc_never_reissues_a_task_id(store: Store, monkeypatch: pytest.MonkeyPat
 
 def claim(store: Store, by: Owner, request: str, task_id: TaskId) -> TaskId:
     with store.lock(by):
-        return store.claim_request(by, RequestId(request), task_id)
+        if existing := store.request_claim(by, RequestId(request)):
+            return existing
+        store.claim_request(by, RequestId(request), task_id)
+        return task_id
 
 
 def test_a_repeated_request_id_yields_the_first_task(store: Store) -> None:
@@ -497,3 +501,55 @@ def test_a_task_without_notes_has_none(store: Store) -> None:
     task = created(store)
     store.append_event(task.thread_id, Note(text="theirs"), TaskId("c9d0"))
     assert store.latest_note(task) is None
+
+
+@pytest.mark.parametrize("daemon_stopped", [False, True])
+def test_gc_keeps_records_after_failed_cleanup(
+    store: Store, monkeypatch: pytest.MonkeyPatch, daemon_stopped: bool
+) -> None:
+    from delegate.listing import collect
+
+    task = created(store)
+    store.stop_daemon = lambda _: daemon_stopped
+    stop = Mock(return_value=[proc_ref()] if daemon_stopped else [])
+    monkeypatch.setattr("delegate.listing.stop", stop)
+    assert collect(store, 0, apply=True) == []
+    stop.assert_called_once_with(store.procs(task.thread_id))
+    assert store.task(task.id) == task
+    assert store.thread(task.thread_id).owner == owner()
+
+
+def test_gc_skips_creation(store: Store) -> None:
+    from delegate.listing import collect
+
+    worker = thread(store)
+    task = fresh_task(store.new_task_id(worker.id), worker.id)
+    store.save(worker)
+    assert collect(store, 0, apply=True) == []
+    store.save(task)
+    assert store.task(task.id) == task
+
+
+def test_gc_skips_changed_membership(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.listing import collect
+
+    task = created(store)
+    selected = store.inactive_folders()
+    later = replace(task, id=store.new_task_id(task.thread_id, 2), status="completed")
+    store.save(later)
+    monkeypatch.setattr(store, "inactive_folders", lambda: selected)
+    assert collect(store, 0, apply=True) == []
+    assert store.task(later.id) == later
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_failed_creation_releases_task_folder(store: Store, follow_up: bool) -> None:
+    worker = thread(store)
+    task = fresh_task(TaskId(f"{worker.id}.1"), worker.id)
+    with pytest.raises(TypeError):
+        if follow_up:
+            store.follow_up(task, "brief", {"bad": object()})
+        else:
+            store.new_task_id(worker.id)
+            store.create(worker, task, "brief", "prompt", {"bad": object()})
+    assert store.new_task_id(worker.id) == task.id

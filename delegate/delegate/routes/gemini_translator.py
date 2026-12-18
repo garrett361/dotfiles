@@ -119,12 +119,13 @@ def any_free_port() -> int:
         return probe.getsockname()[1]
 
 
-def fingerprint(config: RouteConfig) -> str:
+def fingerprint(config: RouteConfig, environ: Mapping[str, str]) -> str:
     """A digest of the configuration served by the translator."""
     shape = {
         "source": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "upstream": config.upstream,
         "key_env": config.key_env,
+        "credential": environ.get(config.key_env) if config.key_env else None,
         "headers": dict(sorted(config.headers.items())),
         "models": dict(sorted(config.models.items())),
     }
@@ -767,10 +768,6 @@ class GeminiTranslatorRoute(Route):
     def env(self, target: Target) -> RouteEnv:
         return RouteEnv(base_url=f"{ORIGIN}:{self.port()}", api_key=self.local_key())
 
-    @override
-    async def health(self) -> None:
-        return None
-
     @contextlib.contextmanager
     def locked(self, flags: int = fcntl.LOCK_EX) -> Generator[None]:
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -791,13 +788,20 @@ class GeminiTranslatorRoute(Route):
     def start_locked(self, retries: int = 3) -> None:
         """Start the translator unless one serving this config already runs; record it."""
         current = self.running()
-        if current is not None and current.fingerprint == fingerprint(self.config):
+        identity = fingerprint(self.config, self.environ)
+        if current is not None and current.fingerprint == identity:
             return
         previous = self.record()
-        if current is not None and (threads := self.active_threads()):
-            raise RouteBusy(self.name, threads)
-        if current is not None and not self.stop_locked():
-            raise RouteDown("stop_failed")
+        if current is not None:
+            if threads := self.active_threads():
+                raise RouteBusy(self.name, threads)
+            try:
+                with self.key_path.open("a") as key:
+                    fcntl.flock(key, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RouteBusy(self.name, threads) from error
+            if not self.stop_locked():
+                raise RouteDown("stop_failed")
         if self.local_key() is None:
             write_atomic(self.key_path, secrets.token_hex(32))
         preferred = previous.port if previous is not None else default_port(self.uid, self.name)
@@ -821,7 +825,7 @@ class GeminiTranslatorRoute(Route):
                 and health.get("pid") == process.pid
                 and health.get("route") == self.name
             ):
-                record = Record(pid=process.pid, port=port, fingerprint=fingerprint(self.config))
+                record = Record(pid=process.pid, port=port, fingerprint=identity)
                 write_atomic(self.record_path, json.dumps(asdict(record)))
                 return
             time.sleep(POLL_S)
@@ -833,10 +837,6 @@ class GeminiTranslatorRoute(Route):
             return self.start_locked(retries - 1)
         cause = "timeout" if timed_out else f"exit={process.returncode}"
         raise RouteDown(f"{cause} log={self.log_path}")
-
-    def stop(self) -> bool:
-        with self.locked():
-            return self.stop_locked()
 
     def stop_locked(self) -> bool:
         import psutil

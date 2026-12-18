@@ -16,6 +16,7 @@ from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import SPILL_CHARS, render
 from delegate.stats import OutputSummary
 from delegate.store import (
+    TASK_ID,
     Corrupt,
     NotFound,
     Store,
@@ -293,12 +294,26 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
             ):
                 if not held:
                     continue
+                if not any(path.name != LOCK_FILE for path in folder.iterdir()):
+                    (folder / LOCK_FILE).unlink()
+                    continue
                 if thread_id in latest:
                     newest = latest[thread_id]
                     if store.task(newest.id).supervisor != newest.supervisor:
                         continue
-                store.stop_daemon(thread_id)
-                stop(store.procs(thread_id))
+                else:
+                    prefix = f"{thread_id}."
+                    current = {
+                        path.name
+                        for path in store.tasks_dir.glob(f"{prefix}*/")
+                        if TASK_ID.fullmatch(path.name) and not path.is_symlink()
+                    }
+                    if current != {task for task in task_ids if task.startswith(prefix)}:
+                        continue
+                daemon_stopped = store.stop_daemon(thread_id)
+                survivors = stop(store.procs(thread_id))
+                if not daemon_stopped or survivors:
+                    continue
                 for path in folder.glob("*"):
                     if path.is_dir() and not path.is_symlink():
                         shutil.rmtree(path, ignore_errors=True)

@@ -22,10 +22,6 @@ class NativeRoute(Route):
     def env(self, target: Target) -> RouteEnv:
         return RouteEnv()
 
-    @override
-    async def health(self) -> None:
-        return None
-
 
 class DirectRoute(Route):
     """An endpoint the harness speaks itself (Codex to Responses, Claude to Messages)."""
@@ -58,7 +54,3 @@ class DirectRoute(Route):
             api_key=self.environ.get(key_env) if key_env else None,
             headers=dict(self.config.headers),
         )
-
-    @override
-    async def health(self) -> None:
-        return None

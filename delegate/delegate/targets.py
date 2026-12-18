@@ -428,14 +428,13 @@ class TargetReadiness:
     next: str | None = None
 
 
-async def probe_route(
+def probe_route(
     name: str,
     route: Route | None,
     configured: RouteConfig | None,
     environ: Mapping[str, str],
     *,
     prompts_dir: Path | None = None,
-    timeout_s: float = DOCTOR_PROBE_TIMEOUT_S,
 ) -> DoctorRoute:
     if route is None:
         return DoctorRoute(name=name, state="unknown", detail="", next="")
@@ -447,12 +446,6 @@ async def probe_route(
         return DoctorRoute(name=name, state="missing", detail="key_env", next=next_config)
     if key_env is not None and not environ.get(key_env):
         return DoctorRoute(name=name, state="missing", detail=key_env, next=next_config)
-    try:
-        await asyncio.wait_for(route.health(), timeout_s)
-    except TimeoutError:
-        return DoctorRoute(name=name, state="error", detail="timeout", next=next_config)
-    except Exception as error:
-        return DoctorRoute(name=name, state="error", detail=type(error).__name__, next=next_config)
     return DoctorRoute(name=name, state="ok", detail="", next="")
 
 
@@ -499,20 +492,18 @@ async def probe_targets_readiness(
             and target.harness in harnesses
         )
     )
-    route_tasks: dict[str, asyncio.Task[DoctorRoute]] = {}
+    route_results = {
+        name: probe_route(
+            name,
+            routes.get(name),
+            config.routes.get(name),
+            environ,
+            prompts_dir=config.prompts_dir,
+        )
+        for name in route_names
+    }
     sandbox_tasks: dict[str, asyncio.Task[DoctorSandbox]] = {}
     async with asyncio.TaskGroup() as group:
-        for name in route_names:
-            route_tasks[name] = group.create_task(
-                probe_route(
-                    name,
-                    routes.get(name),
-                    config.routes.get(name),
-                    environ,
-                    prompts_dir=config.prompts_dir,
-                    timeout_s=timeout_s,
-                )
-            )
         for name in sandbox_harnesses:
             sandbox_tasks[name] = group.create_task(
                 probe_sandbox(
@@ -525,7 +516,7 @@ async def probe_targets_readiness(
     for target, item in targets:
         policy = item if isinstance(item, TargetPolicy) else None
         mode = policy.effective if policy is not None else item
-        route = route_tasks[target.route].result()
+        route = route_results[target.route]
         reasons: list[str] = []
         next_hint: str | None = None
         if policy is not None and policy.refusal is not None:
@@ -535,16 +526,11 @@ async def probe_targets_readiness(
             reasons.append(rendered.message)
             next_hint = rendered.next or None
         if route.state != "ok":
-            if route.state == "error" and route.detail == "timeout":
-                reasons.append("timeout")
-            else:
-                reasons.append(
-                    f"route:{route.state}:{route.detail}"
-                    if route.detail
-                    else f"route:{route.state}"
-                )
-                if next_hint is None:
-                    next_hint = route.next or None
+            reasons.append(
+                f"route:{route.state}:{route.detail}" if route.detail else f"route:{route.state}"
+            )
+            if next_hint is None:
+                next_hint = route.next or None
         elif mode != "full-access" and target.harness in sandbox_tasks:
             sandbox = sandbox_tasks[target.harness].result()
             if sandbox.state == "error":
@@ -555,7 +541,7 @@ async def probe_targets_readiness(
             results[target.name] = TargetReadiness(ready=True)
             continue
         reason = "; ".join(reasons)
-        if next_hint is None and (route.state == "ok" or "timeout" in reasons):
+        if next_hint is None and route.state == "ok":
             next_hint = render(
                 PromptKey.NEXT_DOCTOR_TARGET,
                 audience_harness=None,
