@@ -2,7 +2,7 @@
 
 `dg` lets a terminal coding agent hand work to other agents and models in parallel, steer them mid-run, answer their questions, and collect their results while it keeps working.
 
-`dg` has no web UI and no central daemon. Each `worker` runs in its own harness session (Claude Code, Codex, agy) with a self-contained brief and none of the caller's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT-licensed) for terminal agents.
+`dg` has no web UI and no central daemon. Each `worker` (one agent session) runs in its own harness (Claude Code, Codex, agy) with a self-contained brief and none of the caller's history. It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT-licensed) for terminal agents.
 
 ## Examples
 
@@ -11,14 +11,11 @@
 Name each `target` after its model; roles live in briefs, not `target`s:
 
 ```toml
-[limits]
-max_depth = 2
-
 [routes.example]
 kind = "proxy"
 upstream = "https://llm.example.com/v1"
 key_env = "EXAMPLE_API_KEY"
-models = { "gemini-2.5-pro" = "gemini-2.5-pro", "gemini-2.5-flash" = "example-org/open-model" }
+models = { "gemini-4-neon" = "example-org/gemini-4-neon", "gemini-4-flash" = "example-org/open-model" }
 
 [targets.opus]
 harness = "claude"
@@ -27,17 +24,19 @@ model = "opus"
 [targets.gemini]
 harness = "agy"
 route = "example"
-model = "gemini-2.5-pro"
+model = "gemini-4-neon"
 
 [targets.open]
 harness = "agy"
 route = "example"
-model = "gemini-2.5-flash"
+model = "gemini-4-flash"
 ```
+
+Because agy only accepts its own Gemini model names, the `proxy` `route`'s `models` table maps each name to the upstream model ID.
 
 ### Using `/delegate` in an interactive agent
 
-With the bundled `/delegate` skill installed, you ask your coding agent in plain English and it runs `dg` (which prints headerless TSV records) for you.
+With the bundled `/delegate` skill installed, you ask your coding agent in plain English and it runs `dg` (which prints headerless TSV records, with `\N` marking an empty field) for you.
 
 Parallel review fan-out to two `target`s:
 
@@ -46,8 +45,8 @@ Parallel review fan-out to two `target`s:
 The agent pipes a review brief to `dg start opus gemini --group pr-review`:
 
 ```text
-opus.b.1	opus	starting	push	1	2
-gemini.c.1	gemini	starting	push	1	2
+opus.b.1	opus	starting	pull	1	1
+gemini.c.1	gemini	starting	pull	1	1
 ```
 
 Then it collects both results with `dg wait --group pr-review --all`:
@@ -82,7 +81,7 @@ A `worker`'s question answered:
 When `opus.f` asks a structured question, `dg wait` delivers a `question` record:
 
 ```text
-question	opus.f.1	waiting	\N	req-1	/home/user/.local/state/delegate/tasks/f.1/views/4f8c2a9b1e7d0c3a5b6f8e9d1c2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a.json
+question	opus.f.1	waiting	\N	req-1	/home/user/.local/state/delegate/tasks/f.1/views/4f8c…9f0a.json
 ```
 
 > You: tell it to use exponential base 2.
@@ -95,7 +94,7 @@ opus.f.1	running
 
 ### Manual commands
 
-A `worker` (`WORKER_ID` like `neon.b`) runs numbered `task`s (`TASK_ID` like `neon.b.1`, `neon.b.2`). Run `dg <command> --help` for fields and options.
+A `worker` (`WORKER_ID` like `neon.b`) runs numbered `task`s (`TASK_ID` like `neon.b.1`, `neon.b.2`).
 
 ```sh
 dg start TARGET          # launch one worker per target
