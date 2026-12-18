@@ -87,7 +87,7 @@ def add(
 ) -> Task:
     task = replace(
         new_task(
-            task_id=store.new_task_id(),
+            task_id=store.new_task_id(record.id, len(store.tasks().tasks) + 1),
             thread_id=record.id,
             title="task",
             created=created,

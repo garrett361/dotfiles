@@ -76,7 +76,7 @@ def test_live_prime_agent_answers_steers_and_stops_its_daemon(world: World, tmp_
     assert task.usage.turns == 1 and task.usage.input_tokens > 0
 
     brief = "Run the shell command `sleep 15` with your bash tool, then reply with the word DONE."
-    sent = orchestrator.dg("queue", first, input=brief)
+    sent = orchestrator.dg("queue", first.partition(".")[0], input=brief)
     assert sent.code == 0, sent
     second = sent.json["task_id"]
     steered = steer_after_tool(world, orchestrator, second)
@@ -119,7 +119,7 @@ def steer_after_tool(world: World, orchestrator: Orchestrator, task_id: str) -> 
     deadline = time.monotonic() + TURN_S
     while time.monotonic() < deadline:
         if events.read_text().count('"ToolCall"') > seen:
-            return orchestrator.dg("steer", task_id, input="End with STEERED.")
+            return orchestrator.dg("steer", task_id.partition(".")[0], input="End with STEERED.")
         time.sleep(0.2)
     return None
 
@@ -177,20 +177,20 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
             "Use your ask_question tool to ask me which color I prefer, red or blue. "
             "After I answer, reply with only my answer."
         )
-        second = orchestrator.dg("queue", first, input=question).json["task_id"]
+        second = orchestrator.dg("queue", first.partition(".")[0], input=question).json["task_id"]
         settled_status(world, second, "waiting")
         asked = world.task(second).pending[0]
         assert isinstance(asked, Question), asked
         blue = next(choice for choice in asked.choices if choice.lower() == "blue")
         answered = orchestrator.dg(
-            "answer", second, "--request", asked.request_id, "--option", blue
+            "answer", second.partition(".")[0], "--request", asked.request_id, "--option", blue
         )
         assert answered.code == 0, answered
         done = world.settled(second, TURN_S)
         assert done.status == "completed" and "blue" in (done.result or "").lower(), done
 
         brief = "Run the shell command `sleep 10`, then reply with the word DONE."
-        third = orchestrator.dg("queue", second, input=brief).json["task_id"]
+        third = orchestrator.dg("queue", second.partition(".")[0], input=brief).json["task_id"]
         steered = steer_after_tool(world, orchestrator, third)
         assert steered is not None and steered.json["outcome"] == "steered", steered
         finished = world.settled(third, TURN_S)

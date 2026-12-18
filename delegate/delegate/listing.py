@@ -150,7 +150,7 @@ def watch_pane(
     argv = [sys.executable, "-m", "delegate"]
     if config_dir is not None:
         argv += ["--config-dir", str(config_dir.expanduser().resolve())]
-    argv += ["watch", task_id, "--pane-child"]
+    argv += ["watch", task_id.partition(".")[0], "--pane-child"]
     if json_output:
         argv.append("--json")
     command = ["tmux", "split-window", "-h"]
@@ -285,7 +285,14 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
             remove_group_scratch(store, task_id)
             shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
         for thread_id in threads:
-            shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+            folder = store.thread_dir(thread_id)
+            if folder.is_symlink():
+                continue
+            for path in folder.glob("*"):
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
         store.prune_groups()
         store.prune_orchestrator_scratch(cutoff)
     return sorted(threads)

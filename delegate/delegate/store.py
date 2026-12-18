@@ -36,7 +36,8 @@ if TYPE_CHECKING:
 
 STATE_ENV = "DG_STATE_DIR"
 DEFAULT_STATE = Path("~/.local/state/delegate")
-ID = re.compile(r"[0-9a-f]{4,16}")
+WORKER_ID = re.compile(r"[0-9a-f]{4,16}")
+TASK_ID = re.compile(rf"{WORKER_ID.pattern}\.[1-9][0-9]*")
 REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 BRIEF_FILE = "brief.md"
@@ -328,36 +329,45 @@ class Store:
         return self.folder(self.tasks_dir, task_id)
 
     def folder(self, parent: Path, record_id: str) -> Path:
-        if not ID.fullmatch(record_id):
+        if not WORKER_ID.fullmatch(record_id) and not (
+            parent == self.tasks_dir and TASK_ID.fullmatch(record_id)
+        ):
             raise NotFound(record_id)
         return parent / record_id
 
-    def reserve(self, parent: Path) -> str:
+    def new_thread_id(self) -> ThreadId:
         self.initialize()
         for attempt in range(ID_ATTEMPTS):
             record_id = secrets.token_hex(2 + attempt // 8)
             try:
-                (parent / record_id).mkdir(mode=0o700)
+                (self.threads_dir / record_id).mkdir(mode=0o700)
             except FileExistsError:
                 continue
-            return record_id
-        raise FileExistsError(parent)
+            return ThreadId(record_id)
+        raise FileExistsError(self.threads_dir)
 
-    def new_thread_id(self) -> ThreadId:
-        """Reserve a thread folder by exclusive mkdir, retrying on a collision."""
-        return ThreadId(self.reserve(self.threads_dir))
+    def new_task_id(self, worker: ThreadId, number: int = 1) -> TaskId:
+        task_id = TaskId(f"{worker}.{number}")
+        self.task_dir(task_id).mkdir(mode=0o700)
+        return task_id
 
-    def unused_task_id(self) -> TaskId:
-        """A task id with no folder yet, for a task that may start later and make it then."""
-        for attempt in range(ID_ATTEMPTS):
-            record_id = secrets.token_hex(2 + attempt // 8)
-            if not (self.tasks_dir / record_id).exists():
-                return TaskId(record_id)
-        raise FileExistsError(self.tasks_dir)
-
-    def new_task_id(self) -> TaskId:
-        """Reserve a task folder by exclusive mkdir, retrying on a collision."""
-        return TaskId(self.reserve(self.tasks_dir))
+    def current(self, worker: str) -> TaskId:
+        latest, active = 0, None
+        for path in self.tasks_dir.glob(f"{worker}.*/task.json"):
+            task_id = TaskId(path.parent.name)
+            if not TASK_ID.fullmatch(task_id):
+                continue
+            try:
+                task = self.task(task_id)
+            except (Corrupt, NotFound):
+                continue
+            number = int(task_id.partition(".")[2])
+            latest = max(latest, number)
+            if task.status not in TERMINAL and (active is None or number < active):
+                active = number
+        if not latest:
+            raise NotFound(worker)
+        return TaskId(f"{worker}.{active or latest}")
 
     def create(
         self,
@@ -494,19 +504,22 @@ class Store:
         threads = {
             ThreadId(p.name)
             for p in self.threads_dir.glob("*/")
-            if ID.fullmatch(p.name) and not p.is_symlink()
+            if WORKER_ID.fullmatch(p.name) and not p.is_symlink() and any(p.iterdir())
         }
         tasks: dict[TaskId, ThreadId | None] = {}
         active: set[ThreadId] = set()
         for folder in self.tasks_dir.glob("*/"):
-            if not ID.fullmatch(folder.name) or folder.is_symlink():
+            if (
+                not (TASK_ID.fullmatch(folder.name) or WORKER_ID.fullmatch(folder.name))
+                or folder.is_symlink()
+            ):
                 continue
             task_id = TaskId(folder.name)
             tasks[task_id] = None
             try:
                 record = parse_record((folder / TASK_FILE).read_bytes())
                 thread_id = record.get("thread_id")
-                if not isinstance(thread_id, str) or not ID.fullmatch(thread_id):
+                if not isinstance(thread_id, str) or not WORKER_ID.fullmatch(thread_id):
                     continue
                 tasks[task_id] = ThreadId(thread_id)
                 supervisor = record.get("supervisor")
@@ -693,7 +706,7 @@ class Store:
         path = folder / request_id
         with contextlib.suppress(FileNotFoundError):
             claimed = TaskId(path.read_text())
-            if ID.fullmatch(claimed) and (self.tasks_dir / claimed / TASK_FILE).exists():
+            if TASK_ID.fullmatch(claimed) and (self.tasks_dir / claimed / TASK_FILE).exists():
                 return claimed
         write_atomic(path, task_id)
         return task_id

@@ -28,7 +28,9 @@ def test_status_message_slice(world: World, selection: str, expected: list[str])
     text = orchestrator.dg("messages", task_id, selection, json_output=False)
     for message in expected:
         assert message in text.stdout
-    follow = orchestrator.dg("queue", task_id, input="@say fourth").json["task_id"]
+    follow = orchestrator.dg("queue", task_id.partition(".")[0], input="@say fourth").json[
+        "task_id"
+    ]
     world.settled(follow)
     assert orchestrator.dg("messages", follow, ":").json["messages"] == [
         "fourth",
@@ -100,22 +102,23 @@ def test_send_adopts_only_after_owner_exits(world: World, close: bool) -> None:
     second = world.orchestrator()
     task_id = first.delegate("@say original")
     world.settled(task_id)
+    worker = task_id.partition(".")[0]
     if close:
-        assert first.dg("close", task_id).code == 0
-    refused = second.dg("queue", task_id, input="@say stolen")
+        assert first.dg("close", worker).code == 0
+    refused = second.dg("queue", worker, input="@say stolen")
     assert refused.json["error"]["kind"] == "owner_alive"
     first.kill()
     assert world.all_gone()
     listing = second.dg("ls", "--all", "--verbose").json["tasks"]
     assert next(task for task in listing if task["task_id"] == task_id)["owner_gone"]
-    before = world.store.thread(world.task(task_id).thread_id)
-    refused = second.dg("queue", task_id, input="continue")
-    assert refused.json["error"]["next"] == f"dg queue {task_id} --adopt"
+    before = world.store.thread(worker)
+    refused = second.dg("queue", worker, input="continue")
+    assert refused.json["error"]["next"] == f"dg queue {worker} --adopt"
     assert world.store.thread(before.id) == before and world.all_gone()
-    sent = second.dg("queue", task_id, "--adopt", input="continue")
+    sent = second.dg("queue", worker, "--adopt", input="continue")
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "turns=2"
-    assert world.store.thread(world.task(task_id).thread_id).owner.proc.pid == second.proc.pid
+    assert world.store.thread(worker).owner.proc.pid == second.proc.pid
     assert not next(
         task
         for task in second.dg("ls", "--all", "--verbose").json["tasks"]
@@ -136,10 +139,10 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
     store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
 
     second = world.orchestrator()
-    refused = second.dg("steer", task_id, input="also check")
+    refused = second.dg("steer", task_id.partition(".")[0], input="also check")
     assert refused.json["error"]["kind"] == "no_running_turn"
     assert store.thread(thread.id).owner.proc.pid == dead.pid
-    sent = second.dg("queue", task_id, "--adopt", input="@say also check")
+    sent = second.dg("queue", task_id.partition(".")[0], "--adopt", input="@say also check")
     assert sent.code == 0, sent
     assert (sent.json["outcome"], sent.json["task_id"] != task_id) == ("queued", True)
 
@@ -161,7 +164,7 @@ def test_live_adoption_reopens_with_narrower_modes(world: World) -> None:
     world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
     before = world.store.procs(thread.id)
     owner = world.orchestrator("--plan", "--mode", "approval-required")
-    sent = owner.dg("queue", task, "--adopt", input="@say new")
+    sent = owner.dg("queue", task.partition(".")[0], "--adopt", input="@say new")
     assert world.settled(sent.json["task_id"]).result == "new"
     adopted = world.store.thread(thread.id)
     assert (adopted.runtime_mode, adopted.interaction_mode) == ("approval-required", "plan")
@@ -174,7 +177,7 @@ def test_send_reads_a_brief_file(world: World) -> None:
     world.settled(task_id)
     brief = world.root / "follow.md"
     brief.write_text("@say from file")
-    sent = orchestrator.dg("queue", task_id, "--brief-file", str(brief))
+    sent = orchestrator.dg("queue", task_id.partition(".")[0], "--brief-file", str(brief))
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "from file"
 
@@ -184,7 +187,7 @@ def test_answer_option_is_case_insensitive(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@ask choose|Yes|No")
     world.until(lambda: world.task(task_id).status == "waiting")
-    answer = orchestrator.dg("answer", task_id, "--option", "yEs")
+    answer = orchestrator.dg("answer", task_id.partition(".")[0], "--option", "yEs")
     assert answer.code == 0, answer
     assert world.settled(task_id).result == "answer=Yes"
     assert "answered" not in orchestrator.dg("status", task_id).json["task"]
@@ -225,7 +228,7 @@ def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
     world.settled(task_id)
     assert orchestrator.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert world.store.exists(task_id)
-    assert orchestrator.dg("close", task_id).code == 0
+    assert orchestrator.dg("close", task_id.partition(".")[0]).code == 0
     running = orchestrator.delegate("@gate")
     assert orchestrator.dg("gc", "threads", "--older-than", "14d", "--apply").code == 0
     assert world.store.exists(task_id)
@@ -269,11 +272,8 @@ def test_send_replays_once(world: World, delivery: str) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@gate")
     world.started(task_id)
-    args = (
-        ("steer", task_id, "--request-id", "retry")
-        if delivery == "steer"
-        else ("queue", task_id, "--request-id", "retry")
-    )
+    worker = task_id.partition(".")[0]
+    args = (delivery, worker, "--request-id", "retry")
     calls = {owner.background(*args, input="again") for _ in range(2)}
     world.until(lambda: sum(row.get("background") in calls for row in owner.inbox()) == 2)
     first, second = [
@@ -285,11 +285,11 @@ def test_send_replays_once(world: World, delivery: str) -> None:
     finished = world.settled(first["task_id"])
     if delivery == "steer":
         assert finished.result == "turns=1 steered=again"
-    assert owner.dg("close", task_id).code == 0
+    assert owner.dg("close", worker).code == 0
     retry = owner.dg(*args, input="again").json
     assert (retry["task_id"], retry["outcome"]) == (first["task_id"], first["outcome"])
     assert owner.dg(*args, input="changed").json["error"]["kind"] == "request_conflict"
-    events = world.store.thread_events(world.task(task_id).thread_id)
+    events = world.store.thread_events(worker)
     assert [event["text"] for event in events if event["type"] == "Send"] == ["again"]
 
 
@@ -298,7 +298,9 @@ def test_queued_wait_attaches_once(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    queued = owner.dg("queue", first, input="@say second").json["task_id"]
+    queued = owner.dg("queue", first.partition(".")[0], input="@say second").json["task_id"]
+    assert first == f"{world.task(first).thread_id}.1"
+    assert queued == f"{world.task(first).thread_id}.2"
     waiting = owner.background("wait", queued, "--timeout", "0.6")
     world.until(lambda: any(row.get("background") == waiting for row in owner.inbox()))
     assert world.thread_file(first, "supervisor.log").count("input=WaitCmd") <= 1
@@ -330,7 +332,7 @@ def test_cancel_queued_leaves_predecessor_running(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate\n@say first")
     world.started(first)
-    queued = owner.dg("queue", first, input="@say second").json["task_id"]
+    queued = owner.dg("queue", first.partition(".")[0], input="@say second").json["task_id"]
     assert owner.dg("cancel", queued).code == 0
     assert owner.dg("cancel", queued).code == 0
     assert world.task(queued).status == "cancelled"
@@ -391,7 +393,7 @@ def test_close_with_a_queue_resumes_without_replaying_it(world: World, case: str
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    queued = owner.dg("queue", first, input="@say second").json["task_id"]
+    queued = owner.dg("queue", first.partition(".")[0], input="@say second").json["task_id"]
     task = world.task(first)
     if case == "cancelled":
         assert owner.dg("cancel", queued).code == 0
@@ -400,14 +402,14 @@ def test_close_with_a_queue_resumes_without_replaying_it(world: World, case: str
         world.until(lambda: not is_running(task.supervisor))
     elif case == "unlinked":
         socket_path(world.store.root, task.thread_id, world.env).unlink()
-    assert owner.dg("close", queued).json["task"]["id"] == queued
+    assert owner.dg("close", task.thread_id).json["task"]["id"] == first
     if case in ("killed", "unlinked"):
         assert world.task(first).failure == world.task(queued).failure == "supervisor_lost"
     else:
         assert world.task(first).status == world.task(queued).status == "cancelled"
     assert world.all_gone()
-    assert owner.dg("close", queued).code == 0
-    result = owner.dg("queue", queued, input="again")
+    assert owner.dg("close", queued.partition(".")[0]).code == 0
+    result = owner.dg("queue", queued.partition(".")[0], input="again")
     assert world.settled(result.json["task_id"]).result == "turns=2"
 
 
@@ -424,22 +426,23 @@ def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    args = ("queue", first, "--request-id", "retry")
+    args = ("queue", first.partition(".")[0], "--request-id", "retry")
     owner.background(*args, input="@say queued")
     world.until(lambda: '"type": "Send"' in world.thread_file(first, "events.jsonl"))
     task = world.store.latest(world.task(first).thread_id)
     queued = task.id
     assert world.store.prompt(task.id).endswith("@say queued")
-    last = owner.dg("queue", first, input="@say skipped").json["task_id"]
+    last = owner.dg("queue", first.partition(".")[0], input="@say skipped").json["task_id"]
     assert owner.dg("cancel", last).code == 0
     os.kill(task.supervisor.pid, signal.SIGKILL)
     world.until(lambda: not is_running(task.supervisor))
     if manual:
         assert start_supervisor(task.thread_id, environ=world.env)
         assert world.settled(queued).supervisor == world.task(last).supervisor
-    sent = owner.dg("queue", last if manual else first, input="@say later")
+    sent = owner.dg("queue", task.thread_id, input="@say later")
     recovered = world.settled(queued)
     assert recovered.result == "queued"
+    assert sent.json["task_id"] == f"{task.thread_id}.4"
     assert world.settled(sent.json["task_id"]).supervisor == recovered.supervisor
     retry = owner.dg(*args, input="@say queued").json
     assert (retry["task_id"], retry["outcome"]) == (queued, "queued")
@@ -449,9 +452,9 @@ def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -
     dead = replace(thread.owner.proc, pid=99999999)
     world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
     adopter = world.orchestrator()
-    adopted = adopter.dg("queue", last, "--adopt", input="@say adopted")
+    adopted = adopter.dg("queue", last.partition(".")[0], "--adopt", input="@say adopted")
     assert world.settled(adopted.json["task_id"]).supervisor == recovered.supervisor
-    assert adopter.dg("close", last).json["task"]["status"] == "cancelled"
+    assert adopter.dg("close", task.thread_id).json["task"]["id"] == adopted.json["task_id"]
     assert world.all_gone()
 
 
@@ -570,7 +573,7 @@ def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
         parent, id=store.new_thread_id(), owner=replace(parent.owner, parent_thread=parent.id)
     )
     child = new_task(
-        task_id=store.new_task_id(),
+        task_id=store.new_task_id(child_thread.id),
         thread_id=child_thread.id,
         title="child",
         created=1001,
@@ -628,7 +631,9 @@ def test_late_events_keep_the_original_task_after_restart(world: World) -> None:
     store, deps, first = in_process(world, "@say first", lambda: 1.0)
     thread = store.thread(first.thread_id)
     store.append_event(thread.id, TurnStarted(turn_id="old"), first.id)
-    newer = replace(first, id=store.new_task_id(), status="completed", created=2.0)
+    newer = replace(
+        first, id=store.new_task_id(first.thread_id, 2), status="completed", created=2.0
+    )
     store.save(newer)
 
     async def scenario() -> None:
@@ -662,7 +667,7 @@ def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> No
         root = first.delegate(f"@shell {nested()}", "--max-depth", "3")
         old = json.loads(output(world, root))["task_id"]
         world.settled(old)
-        assert first.dg("close", old).code == 0
+        assert first.dg("close", old.partition(".")[0]).code == 0
     else:
         old = first.delegate("@say old")
         world.settled(old)
@@ -688,7 +693,7 @@ def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> No
     assert adopted.max_depth == parent.max_depth
     assert adopted.runtime_mode == "approval-required"
     assert adopted.interaction_mode == "plan"
-    sent = second.dg("queue", old, input="again")
+    sent = second.dg("queue", old.partition(".")[0], input="again")
     assert world.settled(sent.json["task_id"]).result == "turns=2"
 
 
@@ -751,7 +756,10 @@ def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
     first.kill()
     assert world.all_gone()
     second = world.orchestrator()
-    calls = {second.background("queue", task_id, "--adopt", input="@gate") for task_id in old}
+    calls = {
+        second.background("queue", task_id.partition(".")[0], "--adopt", input="@gate")
+        for task_id in old
+    }
     world.until(lambda: sum(row.get("background") in calls for row in second.inbox()) == 2)
     results = [
         json.loads(row["stdout"]) for row in second.inbox() if row.get("background") in calls

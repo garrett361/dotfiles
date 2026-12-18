@@ -48,7 +48,7 @@ def test_worker_input_preserves_whitespace_and_sender_like_text_and_records_prov
     assert thread.owner.session is not None
 
     queued_text = f"\n  {SENDER_LIKE}@say queued\n"
-    queued = first.dg("queue", task_id, input=queued_text)
+    queued = first.dg("queue", task_id.partition(".")[0], input=queued_text)
     assert queued.code == 0, queued
     queued_id = queued.json["task_id"]
     world.settled(queued_id)
@@ -57,7 +57,7 @@ def test_worker_input_preserves_whitespace_and_sender_like_text_and_records_prov
     gated_id = first.delegate("@gate")
     world.until(lambda: world.task(gated_id).status == "running")
     steered_text = f"  {SENDER_LIKE}  redirect  "
-    steered = first.dg("steer", gated_id, input=steered_text)
+    steered = first.dg("steer", gated_id.partition(".")[0], input=steered_text)
     assert steered.code == 0, steered
     assert any(
         event.get("type") == "Send" and event.get("text") == steered_text
@@ -67,7 +67,7 @@ def test_worker_input_preserves_whitespace_and_sender_like_text_and_records_prov
 
     second = world.orchestrator()
     adopted_text = f"  {SENDER_LIKE}@say adopted\n"
-    adopted = second.dg("queue", queued_id, "--adopt", input=adopted_text)
+    adopted = second.dg("queue", queued_id.partition(".")[0], "--adopt", input=adopted_text)
     assert adopted.code == 0, adopted
     adopted_id = adopted.json["task_id"]
     world.settled(adopted_id)
@@ -178,7 +178,9 @@ def test_invalid_output_settles_after_one_prompt_and_explicit_retry_starts_new_t
     rejected = world.store.rejected(task.id)
     assert rejected == {"output": '{"x": "bad"}', "problem": "'bad' is not of type 'integer'"}
 
-    retry = orch.dg("queue", task_id, "--output-schema", str(schema), input='@json {"x": 3}')
+    retry = orch.dg(
+        "queue", task_id.partition(".")[0], "--output-schema", str(schema), input='@json {"x": 3}'
+    )
     assert retry.code == 0, retry
     retry_task = world.settled(retry.json["task_id"])
     assert retry_task.status == "completed"

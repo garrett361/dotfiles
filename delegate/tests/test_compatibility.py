@@ -47,12 +47,29 @@ def test_every_request_round_trips_through_the_current_adapter(tmp_path: Path) -
         assert request_adapter().validate_python(raw) == request
 
 
+def test_ls_includes_old_bare_task_ids(world: World) -> None:
+    from test_store import fresh_task, thread
+
+    store = world.store
+    worker = thread(store)
+    task = fresh_task(TaskId("a1b2"), worker.id)
+    (store.tasks_dir / task.id).mkdir()
+    store.create(worker, task, "old", "old")
+    path = store.thread_dir(worker.id) / "thread.json"
+    record = json.loads(path.read_text())
+    del record["next_task"]
+    path.write_text(json.dumps(record))
+
+    listing = world.shell().dg("ls").json
+    assert [row["task_id"] for row in listing["tasks"]] == ["a1b2"]
+
+
 @pytest.mark.parametrize("record", ["task", "thread"])
 def test_unreadable_history_is_skipped(world: World, record: str) -> None:
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     good, bad = (owner.delegate("@say done") for _ in range(2))
     task = world.settled(bad)
-    assert owner.dg("close", bad).code == 0
+    assert owner.dg("close", bad.partition(".")[0]).code == 0
     folder = (
         world.store.task_dir(task.id)
         if record == "task"
@@ -85,7 +102,7 @@ def test_gc_removes_unreadable_tasks_and_their_threads(world: World) -> None:
     path.write_text(json.dumps({"thread_id": "abcd"}))
     assert owner.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert not task.exists()
-    assert not thread.exists()
+    assert not list(thread.iterdir())
 
 
 @pytest.mark.parametrize("eof", [True, False])

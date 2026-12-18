@@ -79,7 +79,9 @@ def test_a_follow_up_session_notes_the_follow_up_task(world: World) -> None:
     orchestrator = world.orchestrator()
     first = orchestrator.delegate(f"@shell {shell_note('first')}\n@say first")
     world.settled(first)
-    sent = orchestrator.dg("queue", first, input=f"@shell {shell_note('second')}\n@say second")
+    sent = orchestrator.dg(
+        "queue", first.partition(".")[0], input=f"@shell {shell_note('second')}\n@say second"
+    )
     assert sent.code == 0, sent
     second = sent.json["task_id"]
     world.settled(second)

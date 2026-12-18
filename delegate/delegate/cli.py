@@ -84,9 +84,9 @@ if not SKILLS.is_dir():
     SKILLS = Path(__file__).parent / "skills" / "delegate"
 NOTES = "NOTES.md"
 TOTAL = "total"
-COMPACT_COLUMNS = ("ID", "TARGET", "STATUS", "AGE", "TITLE")
+COMPACT_COLUMNS = ("TASK_ID", "TARGET", "STATUS", "AGE", "TITLE")
 COLUMNS = (
-    "ID",
+    "TASK_ID",
     "TITLE",
     "TARGET",
     "STATUS",
@@ -218,46 +218,48 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     delegate.add_argument("--brief-file", type=Path, action="append")
     delegate.add_argument("--deadline", type=task_duration)
     status = add("status")
-    status.add_argument("task_id")
+    status.add_argument("task_id", metavar="TASK_ID")
     status.add_argument("--fields")
     messages = add("messages")
     messages._negative_number_matcher = re.compile(r"^-\d+(?::(?:-?\d*)?(?::(?:-?\d*)?)?)?$")
-    messages.add_argument("task_id")
+    messages.add_argument("task_id", metavar="TASK_ID")
     messages.add_argument("slice", nargs="?", default=":")
     note = add("note")
     note.add_argument("text")
     watch = add("watch")
-    watch.add_argument("task_id")
+    watch.add_argument("task_id", metavar="WORKER_ID")
     watch.add_argument("--pane", action="store_true")
     watch.add_argument("--pane-child", action="store_true", help=argparse.SUPPRESS)
     wait = add("wait")
-    wait.add_argument("task_ids", nargs="*")
+    wait.add_argument("task_ids", nargs="*", metavar="TASK_ID")
     wait.add_argument("--all", action="store_true")
     wait.add_argument("--timeout", type=task_duration)
     wait.add_argument("--group")
     wait.add_argument("--fields")
     wait.add_argument("--tree", action="store_true")
     send = add("queue")
-    send.add_argument("task_id")
+    send.add_argument("task_id", metavar="WORKER_ID")
     send.add_argument("--adopt", action="store_true")
     send.add_argument("--request-id")
     send.add_argument("--brief-file", type=Path, action="append")
     send.add_argument("--output-schema", type=Path)
     steer = add("steer")
-    steer.add_argument("task_id")
+    steer.add_argument("task_id", metavar="WORKER_ID")
     steer.add_argument("--request-id")
     steer.add_argument("--brief-file", type=Path, action="append")
     answer = add("answer")
-    answer.add_argument("task_id")
+    answer.add_argument("task_id", metavar="WORKER_ID")
     answer.add_argument("--request")
     answer.add_argument("--option")
     answer.add_argument("--brief-file", type=Path, action="append")
     for decide in (add("approve"), add("deny")):
-        decide.add_argument("task_id")
+        decide.add_argument("task_id", metavar="WORKER_ID")
         decide.add_argument("--request")
     for verb in ("cancel", "close"):
         command = add(verb)
-        command.add_argument("task_id", nargs="?")
+        command.add_argument(
+            "task_id", nargs="?", metavar="WORKER_ID" if verb == "close" else "TASK_ID"
+        )
         command.add_argument("--group")
     route = add("route")
     route.add_argument("action", choices=("start", "stop"))
@@ -1731,7 +1733,7 @@ def supervise(argv: list[str]) -> int:
     import fcntl
 
     from delegate import registry
-    from delegate.store import ID, NotFound
+    from delegate.store import WORKER_ID, NotFound
     from delegate.supervisor import run
 
     parser = Parser(prog=SUPERVISE)
@@ -1739,7 +1741,7 @@ def supervise(argv: list[str]) -> int:
     parser.add_argument("--ready-fd", type=int)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if not ID.fullmatch(args.thread_id):
+    if not WORKER_ID.fullmatch(args.thread_id):
         raise BadArguments(args.thread_id)
     if args.ready_fd is not None:
         try:
@@ -1945,6 +1947,26 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
         args = build_parser(verbose_help="--verbose" in args_list).parse_args(args_list)
+        from delegate.store import TASK_ID, WORKER_ID, NotFound
+
+        worker = args.command in ("queue", "steer", "answer", "approve", "deny", "close", "watch")
+        ids = getattr(args, "task_ids", ()) or (getattr(args, "task_id", None),)
+        for value in ids:
+            if value is None or (WORKER_ID if worker else TASK_ID).fullmatch(value):
+                continue
+            expected = "WORKER_ID" if worker else "TASK_ID"
+            if not (TASK_ID if worker else WORKER_ID).fullmatch(value):
+                raise BadArguments(expected)
+            corrected = value.partition(".")[0] if worker else f"{value}.1"
+            refusal = Refusal(kind="bad_arguments", fields={"detail": expected})
+            remedy = render(
+                PromptKey.NEXT_ID,
+                audience_harness=None,
+                prompts_dir=None,
+                command=args.command,
+                id=corrected,
+            )
+            return emit(error_outcome(refusal, None, remedy), as_json)
         if args.command == "start" and args.deadline is not None and args.deadline <= 0:
             raise BadArguments(str(args.deadline))
         if args.command == "start" and (
@@ -1991,6 +2013,12 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             if caller is not None:
                 metrics_meta["owner"] = caller.harness
                 metrics_meta["session"] = caller.session
+        if worker and args.task_id is not None and getattr(args, "group", None) is None:
+            try:
+                args.task_id = ctx.store.current(args.task_id)
+            except NotFound:
+                refusal = Refusal(kind="unknown_worker", fields={"worker_id": args.task_id})
+                return emit(error_outcome(refusal, ctx.config.prompts_dir, None), as_json)
         result = COMMANDS[args.command](args, ctx)
     except BadArguments as error:
         refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})

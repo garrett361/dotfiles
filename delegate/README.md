@@ -8,17 +8,17 @@ It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT
 
 ## Usage
 
-The core loop. `TARGET` is a named entry in your config: a harness, a model and their settings.
+`dg start` and `dg queue` return a TASK_ID such as `a1b2.1`. Its WORKER_ID is `a1b2`, and its next task is `a1b2.2`. `TARGET` is a named entry in your config: a harness, a model and their settings.
 
 ```sh
-dg start TARGET          # start a worker with a self-contained brief; returns task ID immediately
-dg wait [ID ...]         # collect the next result, question, approval, or notice
-dg queue ID              # queue a follow-up task on the same thread
-dg steer ID              # redirect a running task
-dg answer ID             # reply to a worker's pending question
-dg status ID             # inspect task status, pending requests, and result
-dg cancel ID             # cancel one task, keeping queued follow-ups
-dg close ID              # stop the worker and cancel running and queued tasks
+dg start TARGET          # start a worker with a self-contained brief
+dg wait [TASK_ID ...]    # collect the next result, question, approval, or notice
+dg queue WORKER_ID       # queue a follow-up task on the same worker
+dg steer WORKER_ID       # redirect a running task
+dg answer WORKER_ID      # reply to a worker's pending question
+dg status TASK_ID        # inspect task status, pending requests, and result
+dg cancel TASK_ID        # cancel one task, keeping queued follow-ups
+dg close WORKER_ID       # stop the worker and cancel running and queued tasks
 ```
 
 ## Examples
@@ -26,7 +26,6 @@ dg close ID              # stop the worker and cancel running and queued tasks
 Start a task, steer it while it runs, and answer its question:
 
 ```sh
-# Prints the task ID, e.g. a1b2.
 dg start coder --title "fix retry backoff" <<'EOF'
 Update the retry backoff in src/client.py to cap at 30s and add a unit test.
 Report the files changed and test output.

@@ -46,13 +46,13 @@ def test_read_commands_work_from_a_plain_shell(
     code, listing = run_main(["ls"], capsys, monkeypatch)
     assert (code, [row["task_id"] for row in listing["tasks"]]) == (0, [task_id])
     code, status = run_main(["status", task_id], capsys, monkeypatch)
-    assert (code, status["task"]["result"]) == (0, "listed")
+    assert (code, status["task"]["id"], status["task"]["result"]) == (0, task_id, "listed")
 
 
 def test_an_unknown_task_is_refused_with_its_kind_and_next(
     plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    code, envelope = run_main(["status", "ffff"], capsys, monkeypatch)
+    code, envelope = run_main(["status", "ffff.1"], capsys, monkeypatch)
     assert code == 5
     assert envelope["error"]["kind"] == "unknown_task"
     assert envelope["error"]["next"] == "dg ls --all --verbose"
@@ -75,7 +75,7 @@ def test_text_from_a_terminal_is_refused_rather_than_awaited(
     terminal = io.StringIO("")
     monkeypatch.setattr(terminal, "isatty", lambda: True)
     monkeypatch.setattr(sys, "stdin", terminal)
-    code, envelope = run_main(["queue", task_id], capsys, monkeypatch)
+    code, envelope = run_main(["queue", task_id.partition(".")[0]], capsys, monkeypatch)
     assert code == 2
     assert envelope["error"]["kind"] == "input_required"
 
@@ -104,6 +104,7 @@ def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, stat
     task_id = orchestrator.delegate(brief)
     ran = orchestrator.dg("wait", task_id, "--timeout", "10")
     assert ran.code == code
+    assert ran.json["tasks"][0]["id"] == task_id
     assert ran.json["tasks"][0]["status"] == status
 
 
@@ -123,15 +124,16 @@ def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
 ) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(f"{QUESTION}\n@approve rm -r build")
+    worker = task_id.partition(".")[0]
     assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
-    assert orchestrator.dg("answer", task_id, "--option", "dev").json["ok"] is True
+    assert orchestrator.dg("answer", worker, "--option", "dev").json["ok"] is True
     world.until(lambda: any(r.request_id == "r2" for r in world.task(task_id).pending))
-    assert orchestrator.dg("answer", task_id, "--request", "r1", "--option", "dev").code == 0
-    refused = orchestrator.dg("answer", task_id, "--request", "r2", input="yes")
+    assert orchestrator.dg("answer", worker, "--request", "r1", "--option", "dev").code == 0
+    refused = orchestrator.dg("answer", worker, "--request", "r2", input="yes")
     assert refused.json["error"]["kind"] == "cannot_approve"
-    from_agent = orchestrator.dg("approve", task_id)
+    from_agent = orchestrator.dg("approve", worker)
     assert from_agent.json["error"]["kind"] == "cannot_approve"
-    code, output = in_terminal(world, ["approve", task_id, "--json"])
+    code, output = in_terminal(world, ["approve", worker, "--json"])
     assert code == 0, output
     assert world.settled(task_id).result == "verdict=allow_once"
 
@@ -151,7 +153,7 @@ def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
     assert (ran.code, ran.json["task"]["status"]) == (0, "cancelled")
     again = orchestrator.dg("cancel", task_id)
     assert (again.code, again.json["task"]["status"]) == (0, "cancelled")
-    assert orchestrator.dg("close", task_id).code == 0
+    assert orchestrator.dg("close", task_id.partition(".")[0]).code == 0
     assert world.all_gone()
 
 
@@ -181,9 +183,14 @@ def test_a_question_is_answered_from_a_file(world: World, tmp_path: Path) -> Non
     assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
     reply = tmp_path / "reply.txt"
     reply.write_text("the dev branch")
-    both = orchestrator.dg("answer", task_id, "--option", "dev", "--brief-file", str(reply))
+    both = orchestrator.dg(
+        "answer", task_id.partition(".")[0], "--option", "dev", "--brief-file", str(reply)
+    )
     assert both.code == 2
-    assert orchestrator.dg("answer", task_id, "--brief-file", str(reply)).json["ok"] is True
+    assert (
+        orchestrator.dg("answer", task_id.partition(".")[0], "--brief-file", str(reply)).json["ok"]
+        is True
+    )
     assert world.settled(task_id).result == "answer=the dev branch"
 
 

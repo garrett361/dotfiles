@@ -255,12 +255,15 @@ def test_restart_recovers_every_queued_task_in_order(world: World) -> None:
     owner = world.orchestrator()
     first = owner.delegate("@gate")
     world.started(first)
-    queued = [owner.dg("queue", first, input=f"@say queued-{i}").json["task_id"] for i in range(3)]
+    queued = [
+        owner.dg("queue", first.partition(".")[0], input=f"@say queued-{i}").json["task_id"]
+        for i in range(3)
+    ]
     supervisor = world.task(first).supervisor
     assert supervisor is not None
     os.kill(supervisor.pid, signal.SIGKILL)
     world.until(lambda: not is_running(supervisor))
-    later = owner.dg("queue", first, input="@say later")
+    later = owner.dg("queue", first.partition(".")[0], input="@say later")
     assert later.code == 0, later
     world.settled(later.json["task_id"])
     assert [world.task(task).result for task in queued] == [f"queued-{i}" for i in range(3)]
@@ -275,8 +278,8 @@ def test_top_level_help_starts_with_workflow_guide() -> None:
     help_text = build_parser().format_help()
     assert help_text.index("Delegate work") < help_text.index("usage:")
     verbose_help = build_parser(verbose_help=True).format_help()
-    assert verbose_help.index("Delegation guide.") < verbose_help.index("usage:")
-    assert "dg queue ID" in help_text
+    assert verbose_help.index("WORKER_ID") < verbose_help.index("usage:")
+    assert "dg queue WORKER_ID" in help_text
 
 
 def test_top_level_help_omits_subcommand_descriptions() -> None:
@@ -398,7 +401,7 @@ def test_usage_session_survives_owner_process_change(world: World) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@usage 100 50")
     world.settled(task_id)
-    owner.dg("close", task_id)
+    owner.dg("close", task_id.partition(".")[0])
     thread = world.store.thread(world.task(task_id).thread_id)
     world.store.save(
         replace(thread, owner=replace(thread.owner, proc=replace(thread.owner.proc, pid=99999999)))

@@ -349,8 +349,8 @@ def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
     assert notice["parent_thread"] == world.task(direct).thread_id
     assert (notice["kind"], notice["action"], notice["request_id"]) == ("approval", "deploy", "r1")
     assert notice["target"] == "fake"
-    assert f"dg approve {child} --request r1" in ran.json["text"]
-    assert f"under thread {world.task(direct).thread_id}" in ran.json["text"]
+    assert f"dg approve {child.partition('.')[0]} --request r1" in ran.json["text"]
+    assert f"under worker {world.task(direct).thread_id}" in ran.json["text"]
     assert ran.json["tasks"] == []
     assert ran.json["next"] == f"dg status {child}"
     assert (world.store.task_dir(TaskId(child)) / "task.json").read_bytes() == before
@@ -591,7 +591,9 @@ def test_an_approval_answered_before_the_wait_is_not_noticed(world: World) -> No
         f"@shell {delegate_line('@approve deploy')}\n@gate", "--max-depth", "2"
     )
     child = waiting_child(world, direct).id
-    code, output = in_terminal(world, ["approve", child, "--request", "r1", "--json"])
+    code, output = in_terminal(
+        world, ["approve", child.partition(".")[0], "--request", "r1", "--json"]
+    )
     assert code == 0, output
     world.settled(child)
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "0.5")
