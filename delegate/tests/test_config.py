@@ -95,7 +95,7 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
         name="example",
         kind="proxy",
         upstream="https://llm.example.com/v1",
-        key_env="EXAMPLE_API_KEY",
+        api_key_env="EXAMPLE_API_KEY",
         headers={"X-Example-Team": "team-7"},
         models={"gemini-4-neon": "example-org/gemini-4-neon"},
         prices="upstream",
@@ -179,9 +179,9 @@ def test_an_unset_variable_outside_an_entry_names_the_variable(tmp_path: Path) -
     )
 
 
-def test_keys_and_key_env_values_may_be_references(tmp_path: Path) -> None:
+def test_keys_and_api_key_env_values_may_be_references(tmp_path: Path) -> None:
     text = (
-        '[routes."$EXAMPLE_ROUTE"]\nkind = "direct"\nkey_env = "$EXAMPLE_KEY_NAME"\n'
+        '[routes."$EXAMPLE_ROUTE"]\napi_key_env = "$EXAMPLE_KEY_NAME"\n'
         'headers = { "$EXAMPLE_HEADER" = "$EXAMPLE_TEAM_ID" }\n'
     )
     environ = {
@@ -192,14 +192,14 @@ def test_keys_and_key_env_values_may_be_references(tmp_path: Path) -> None:
     }
     assert load_config(write(tmp_path, text), environ=environ).routes == {
         "r": RouteConfig(
-            name="r", kind="direct", key_env="EXAMPLE_API_KEY", headers={"X-Team": "7"}
+            name="r", kind="direct", api_key_env="EXAMPLE_API_KEY", headers={"X-Team": "7"}
         )
     }
 
 
 def test_the_config_records_every_variable_it_references(tmp_path: Path) -> None:
     text = (
-        '[routes."$EXAMPLE_ROUTE"]\nkind = "direct"\nkey_env = "$EXAMPLE_KEY_NAME"\n'
+        '[routes."$EXAMPLE_ROUTE"]\nkind = "direct"\napi_key_env = "$EXAMPLE_KEY_NAME"\n'
         'headers = { "${EXAMPLE_HEADER}" = "$EXAMPLE_TEAM_ID" }\n'
         '[targets.t]\nharness = "h"\nmodel = "$EXAMPLE_MODEL"\n'
         'options = { team_env = "EXAMPLE_TEAM_VAR" }\n'
@@ -237,7 +237,7 @@ def test_a_key_that_expands_to_an_env_field_records_the_variable_it_holds(
 
 
 def test_an_env_field_with_an_unset_reference_records_no_held_variable(tmp_path: Path) -> None:
-    text = '[routes.r]\nkind = "direct"\nkey_env = "${EXAMPLE_PREFIX}EXAMPLE_API_KEY"\n'
+    text = '[routes.r]\nkind = "direct"\napi_key_env = "${EXAMPLE_PREFIX}EXAMPLE_API_KEY"\n'
     environ = {"EXAMPLE_API_KEY": "set by chance"}
     assert check_config(write(tmp_path, text), environ)[0] is not None
     variables = load_config(write(tmp_path, text), environ=environ).variables
@@ -245,19 +245,29 @@ def test_an_env_field_with_an_unset_reference_records_no_held_variable(tmp_path:
 
 
 REFUSALS = {
-    "a credential in key_env": (
-        '[routes.r]\nkind = "direct"\nkey_env = "hf' + "_" + "a1B2" * 9 + '"\n',
-        ConfigIssue(kind="literal_key", where="routes.r.key_env"),
+    "obsolete route key_env": (
+        '[routes.r]\nkey_env = "EXAMPLE_API_KEY"\n',
+        ConfigIssue(
+            kind="invalid_value", where="routes.r.key_env", detail="Unexpected keyword argument"
+        ),
     ),
-    "a key value in key_env": (
-        '[routes.r]\nkind = "direct"\nkey_env = "q8Zr2-L.mP"\n',
-        ConfigIssue(kind="literal_key", where="routes.r.key_env"),
+    "invalid upstream on a default direct route": (
+        '[routes.r]\nupstream = "invalid"\n',
+        ConfigIssue(kind="invalid_value", where="routes.r.upstream"),
+    ),
+    "a credential in api_key_env": (
+        '[routes.r]\nkind = "direct"\napi_key_env = "hf' + "_" + "a1B2" * 9 + '"\n',
+        ConfigIssue(kind="literal_key", where="routes.r.api_key_env"),
+    ),
+    "a key value in api_key_env": (
+        '[routes.r]\nkind = "direct"\napi_key_env = "q8Zr2-L.mP"\n',
+        ConfigIssue(kind="literal_key", where="routes.r.api_key_env"),
     ),
     "a key in target options": (
         '[targets.t]\nharness = "h"\nmodel = "m"\noptions = { api_key = "abc" }\n',
         ConfigIssue(kind="literal_key", where="targets.t.options.api_key"),
     ),
-    "a key reference outside key_env": (
+    "a key reference outside api_key_env": (
         '[targets.h]\noptions = { token = "$EXAMPLE_TOKEN" }\n',
         ConfigIssue(kind="literal_key", where="targets.h.options.token"),
     ),
@@ -277,9 +287,9 @@ REFUSALS = {
         '[routes.r]\nkind = "direct"\nheaders = { Cookie = "x" }\n',
         ConfigIssue(kind="literal_key", where="routes.r.headers.Cookie"),
     ),
-    "a key_env reference that expands to a value": (
-        '[routes.r]\nkind = "direct"\nkey_env = "$T"\n',
-        ConfigIssue(kind="literal_key", where="routes.r.key_env"),
+    "an api_key_env reference that expands to a value": (
+        '[routes.r]\nkind = "direct"\napi_key_env = "$T"\n',
+        ConfigIssue(kind="literal_key", where="routes.r.api_key_env"),
     ),
     "the reserved unavailable table": (
         '[unavailable]\nx = "y"\n',
@@ -366,9 +376,9 @@ SECRET_PLACES = {
         '[routes."${SNEAKY}"]\nkind = "direct"\n',
         ConfigIssue(kind="secret_reference", where="routes.${SNEAKY}", detail="SNEAKY"),
     ),
-    "a key_env reference": (
-        '[routes.r]\nkind = "direct"\nkey_env = "$SNEAKY"\n',
-        ConfigIssue(kind="secret_reference", where="routes.r.key_env", detail="SNEAKY"),
+    "an api_key_env reference": (
+        '[routes.r]\nkind = "direct"\napi_key_env = "$SNEAKY"\n',
+        ConfigIssue(kind="secret_reference", where="routes.r.api_key_env", detail="SNEAKY"),
     ),
 }
 
@@ -406,7 +416,7 @@ def test_a_resolved_secret_never_appears_in_reprs_errors_or_dumps(tmp_path: Path
     canary = "canary-" + secrets.token_hex(16)
     environ = {"EXAMPLE_API_KEY": canary, "EXAMPLE_TEAM_ID": "team-7", "DEPTH": canary}
     config = load_config(EXAMPLE, environ=environ)
-    secret = resolve_secret(config.routes["example"].key_env or "", environ)
+    secret = resolve_secret(config.routes["example"].api_key_env or "", environ)
     assert secret.get_secret_value() == canary
     invalid = write(tmp_path, '[limits]\nmax_depth = "$DEPTH"\n')
     with pytest.raises(ConfigError) as refused:

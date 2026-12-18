@@ -75,7 +75,7 @@ def route_prices(config: RouteConfig, environ: Mapping[str, str], state: Path) -
     if not config.upstream:
         return {}
     headers = dict(config.headers)
-    key = environ.get(config.key_env) if config.key_env else None
+    key = environ.get(config.api_key_env) if config.api_key_env else None
     if key:
         headers["Authorization"] = f"Bearer {key}"
     url = config.upstream.rstrip("/") + "/models"

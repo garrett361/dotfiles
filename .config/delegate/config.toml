@@ -6,7 +6,7 @@ unknown_parent_permissions = "auto"
 kind = "proxy"
 prices = "upstream"
 upstream = "$DG_PI_URL"
-key_env = "PRIME_API_KEY"
+api_key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 
 [routes.pi.models]
@@ -16,16 +16,14 @@ headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 "gemini-3.1-flash-lite" = "$DG_FLASH_MODEL"
 
 [routes.pi-responses]
-kind = "direct"
 prices = "upstream"
 upstream = "$DG_PI_URL"
-key_env = "PRIME_API_KEY"
+api_key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 
 [routes.pi-messages]
-kind = "direct"
 upstream = "$DG_PI_URL/.."
-key_env = "PRIME_API_KEY"
+api_key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 prices = "upstream"
 

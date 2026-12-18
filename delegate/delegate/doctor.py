@@ -157,7 +157,7 @@ def diagnose(
                 via: str | None = "credential_env"
             elif variable in named:
                 via = "target_option"
-            elif (configured is not None and configured.key_env == variable) or (
+            elif (configured is not None and configured.api_key_env == variable) or (
                 variable in route_env.env
             ):
                 via = "route"
@@ -206,7 +206,7 @@ def diagnose(
                 login_probe(
                     worker,
                     route_env,
-                    configured.key_env if configured is not None else None,
+                    configured.api_key_env if configured is not None else None,
                 )
             )
             sandbox_task = group.create_task(

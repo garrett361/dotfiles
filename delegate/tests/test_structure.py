@@ -9,12 +9,13 @@ import subprocess
 import sys
 import tokenize
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
 from delegate.cli import main
-from delegate.config import CREDENTIAL
+from delegate.config import CREDENTIAL, Config, Limits, RouteConfig, Target
 
 PROJECT = Path(__file__).resolve().parents[1]
 PACKAGE = PROJECT / "delegate"
@@ -884,7 +885,7 @@ def test_generic_scan_reports_planted_leaks_without_their_values(tmp_path: Path)
     fixed = {
         "examples/config.toml": 'upstream = "https://llm.example.com/v1"\n',
         "tests/fixtures/x/run.jsonl": '{"base_url": "http://localhost:8080", "model": "opus"}\n',
-        "delegate/routes/x.py": 'key_env = "EXAMPLE_API_KEY"\napi_key = "$EXAMPLE_API_KEY"\n',
+        "delegate/routes/x.py": 'api_key_env = "EXAMPLE_API_KEY"\napi_key = "$EXAMPLE_API_KEY"\n',
         "README.md": 'token: "EXAMPLE_TOKEN"\n',
         "tests/test_x.py": 'CWD = "~/work"\nURL = "wss://relay.example.com"\n',
         "uv.lock": 'source = { registry = "https://pypi.org/simple" }\n',
@@ -972,3 +973,42 @@ def test_generic_url_allowlist_is_exact_and_preserves_other_scans(tmp_path: Path
         assert leaks(root, generic_patterns()) == ["README.md:1: URL to a non-example host"]
     (root / "README.md").write_text(f"{upstream} https://private.invalid\n")
     assert leaks(root, generic_patterns()) == ["README.md:1: URL to a non-example host"]
+
+
+def test_configuration_reference_matches_settings() -> None:
+    doc = PROJECT / "docs/configuration.md"
+    expected = {
+        (section, field.name): field.default
+        for section, record, excluded in (
+            ("Top level", Config, {"targets", "routes", "limits", "unavailable", "variables"}),
+            ("[targets.NAME]", Target, {"name"}),
+            ("[routes.NAME]", RouteConfig, {"name"}),
+            ("[limits]", Limits, set()),
+        )
+        for field in fields(record)
+        if field.name not in excluded
+    }
+    section = ""
+    documented = set()
+    fixes = []
+    for line in doc.read_text().splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip("`")
+        if line.startswith("| `"):
+            _, name, _, cell, _ = line.split("|", 4)
+            key = name.strip(" `")
+            documented.add((section, key))
+            default = expected.get((section, key))
+            if (
+                isinstance(default, (str, int, float))
+                and default != ""
+                and cell.strip(" `") != str(default)
+            ):
+                fixes.append(f"Set `{key}` under {section} to default `{default}` in {doc}")
+    for action, settings in (
+        ("Add", expected.keys() - documented),
+        ("Remove", documented - expected.keys()),
+    ):
+        for section, key in sorted(settings):
+            fixes.append(f"{action} the `{key}` row under {section} in {doc}")
+    assert not fixes, "\n".join(fixes)

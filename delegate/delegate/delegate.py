@@ -117,10 +117,10 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     route_config = config.routes.get(target.route)
     if (
         route_config is not None
-        and route_config.key_env is not None
-        and not environ.get(route_config.key_env)
+        and route_config.api_key_env is not None
+        and not environ.get(route_config.api_key_env)
     ):
-        return Refusal(kind="bad_arguments", fields={"detail": route_config.key_env})
+        return Refusal(kind="bad_arguments", fields={"detail": route_config.api_key_env})
     if route_config is not None and route_config.prices not in (None, "upstream"):
         price_path = Path(route_config.prices)
         try:

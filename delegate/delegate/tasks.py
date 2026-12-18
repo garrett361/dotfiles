@@ -453,9 +453,10 @@ def start_route(services: Services, target: Target) -> Refusal | None:
     if harness is None or not harness.supports_proxy:
         return Refusal(kind="bad_arguments", fields={"detail": f"{target.harness}: {route.kind}"})
     configured = services.config.routes[name]
-    if not configured.key_env or not services.environ.get(configured.key_env):
+    if not configured.api_key_env or not services.environ.get(configured.api_key_env):
         return Refusal(
-            kind="proxy_failed", fields={"route": name, "detail": configured.key_env or "key_env"}
+            kind="proxy_failed",
+            fields={"route": name, "detail": configured.api_key_env or "api_key_env"},
         )
     try:
         route.start()
