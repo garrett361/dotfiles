@@ -289,15 +289,13 @@ def may_request_approval(
     target: Target,
     harnesses: Harnesses,
     *,
-    mode: RuntimeMode | None = None,
     limits: Limits | None = None,
     owner: Owner | None = None,
     parent: Thread | None = None,
 ) -> bool:
     harness = harnesses[target.harness]
     caps = harness.worker.capabilities(harness.version())
-    if mode is None:
-        mode = effective_mode(target, harnesses, limits=limits, owner=owner, parent=parent)
+    mode = effective_mode(target, harnesses, limits=limits, owner=owner, parent=parent)
     return caps.can_request_approval and mode in caps.approval_modes
 
 

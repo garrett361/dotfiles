@@ -27,7 +27,7 @@ from delegate.control import (
     replay_send,
     socket_path,
 )
-from delegate.harnesses.base import Harnesses
+from delegate.harnesses.base import Harness, Harnesses, WorkerCapabilities
 from delegate.machine import Sent, lost, replay_answer
 from delegate.model import TERMINAL, Owner, Task, Thread
 from delegate.modes import permission_bound, resolve_permissions, runtime_rank
@@ -70,6 +70,10 @@ Upgrader = Callable[[], Spawner | None]
 Verdict = Literal["allow_once", "deny"]
 
 
+def worker_capabilities(harness: Harness) -> WorkerCapabilities:
+    return harness.worker.capabilities(harness.version())
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Services:
     """What the operations reach besides their arguments, built by the composition root."""
@@ -81,6 +85,9 @@ class Services:
     spawn: Spawner
     environ: Mapping[str, str] = field(repr=False)
     config_dir: Path | None = None
+    worker_caps: Callable[[Harness], WorkerCapabilities] = field(
+        default_factory=lambda: cache(worker_capabilities)
+    )
 
 
 def root_owner(store: Store, owner: Owner) -> Owner:
