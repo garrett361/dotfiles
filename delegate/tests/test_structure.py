@@ -9,12 +9,13 @@ import subprocess
 import sys
 import tokenize
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
 from delegate.cli import main
-from delegate.config import CREDENTIAL
+from delegate.config import CREDENTIAL, Config, Limits, RouteConfig, Target
 
 PROJECT = Path(__file__).resolve().parents[1]
 PACKAGE = PROJECT / "delegate"
@@ -972,3 +973,31 @@ def test_generic_url_allowlist_is_exact_and_preserves_other_scans(tmp_path: Path
         assert leaks(root, generic_patterns()) == ["README.md:1: URL to a non-example host"]
     (root / "README.md").write_text(f"{upstream} https://private.invalid\n")
     assert leaks(root, generic_patterns()) == ["README.md:1: URL to a non-example host"]
+
+
+def test_configuration_reference_matches_settings() -> None:
+    doc = PROJECT / "docs/configuration.md"
+    expected = {
+        (section, field.name)
+        for section, record, excluded in (
+            ("Top level", Config, {"targets", "routes", "limits", "unavailable", "variables"}),
+            ("[targets.NAME]", Target, {"name"}),
+            ("[routes.NAME]", RouteConfig, {"name"}),
+            ("[limits]", Limits, set()),
+        )
+        for field in fields(record)
+        if field.name not in excluded
+    }
+    section = ""
+    documented = set()
+    for line in doc.read_text().splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip("`")
+        if line.startswith("| `"):
+            documented.add((section, line.split("`")[1]))
+    fixes = [
+        f"{action} the `{key}` row under {section} in {doc}"
+        for action, settings in (("Add", expected - documented), ("Remove", documented - expected))
+        for section, key in sorted(settings)
+    ]
+    assert not fixes, "\n".join(fixes)
