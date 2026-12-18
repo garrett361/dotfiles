@@ -21,7 +21,7 @@ models = { "gemini-4-neon" = "example-org/gemini-4-neon", "gemini-4-flash" = "ex
 harness = "claude"
 model = "opus"
 
-[targets.gemini]
+[targets.neon]
 harness = "agy"
 route = "example"
 model = "gemini-4-neon"
@@ -40,20 +40,20 @@ With the bundled `/delegate` skill installed, you ask your coding agent in plain
 
 Parallel review fan-out to two `target`s:
 
-> You: `/delegate` have `opus` and `gemini` review my staged diff in parallel.
+> You: `/delegate` have `opus` and `neon` review my staged diff in parallel.
 
-The agent pipes a review brief to `dg start opus gemini --group pr-review`:
+The agent pipes a review brief to `dg start opus neon --group pr-review`:
 
 ```text
 opus.b.1	opus	starting	pull	1	1
-gemini.c.1	gemini	starting	pull	1	1
+neon.c.1	neon	starting	pull	1	1
 ```
 
 Then it collects both results with `dg wait --group pr-review --all`:
 
 ```text
 result	opus.b.1	completed	\N	\N	/home/user/.local/state/delegate/tasks/b.1/result.txt
-result	gemini.c.1	completed	\N	\N	/home/user/.local/state/delegate/tasks/c.1/result.txt
+result	neon.c.1	completed	\N	\N	/home/user/.local/state/delegate/tasks/c.1/result.txt
 ```
 
 An overseer allowed one level of recursion that delegates to a cheaper `target`:
