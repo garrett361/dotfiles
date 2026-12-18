@@ -8,7 +8,7 @@ String values and nested keys expand `$NAME` or `${NAME}` in memory after mergin
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `metrics_dir` | string | state directory's `metrics/` | Private metrics path. `DG_METRICS_DIR` takes precedence. |
+| `metrics_dir` | string | state directory's `metrics/` | Private metrics path. `DG_METRICS_DIR` takes precedence. Local JSONL files with timing, tokens and cost; no prompts, results or tool arguments. |
 
 ## `[targets.NAME]`
 

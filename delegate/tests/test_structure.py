@@ -978,7 +978,7 @@ def test_generic_url_allowlist_is_exact_and_preserves_other_scans(tmp_path: Path
 def test_configuration_reference_matches_settings() -> None:
     doc = PROJECT / "docs/configuration.md"
     expected = {
-        (section, field.name)
+        (section, field.name): field.default
         for section, record, excluded in (
             ("Top level", Config, {"targets", "routes", "limits", "unavailable", "variables"}),
             ("[targets.NAME]", Target, {"name"}),
@@ -990,14 +990,25 @@ def test_configuration_reference_matches_settings() -> None:
     }
     section = ""
     documented = set()
+    fixes = []
     for line in doc.read_text().splitlines():
         if line.startswith("## "):
             section = line[3:].strip("`")
         if line.startswith("| `"):
-            documented.add((section, line.split("`")[1]))
-    fixes = [
-        f"{action} the `{key}` row under {section} in {doc}"
-        for action, settings in (("Add", expected - documented), ("Remove", documented - expected))
-        for section, key in sorted(settings)
-    ]
+            _, name, _, cell, _ = line.split("|", 4)
+            key = name.strip(" `")
+            documented.add((section, key))
+            default = expected.get((section, key))
+            if (
+                isinstance(default, (str, int, float))
+                and default != ""
+                and cell.strip(" `") != str(default)
+            ):
+                fixes.append(f"Set `{key}` under {section} to default `{default}` in {doc}")
+    for action, settings in (
+        ("Add", expected.keys() - documented),
+        ("Remove", documented - expected.keys()),
+    ):
+        for section, key in sorted(settings):
+            fixes.append(f"{action} the `{key}` row under {section} in {doc}")
     assert not fixes, "\n".join(fixes)
