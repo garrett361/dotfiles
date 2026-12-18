@@ -386,7 +386,7 @@ def load_schema(path: Path) -> Mapping[str, object]:
 
 def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.delegate import delegate, delegate_many, title_of
-    from delegate.targets import DelegateRequest, orchestrator_caps
+    from delegate.targets import DelegateRequest, may_request_approval, orchestrator_caps
     from delegate.types import RequestId
 
     owner = find_owner(ctx)
@@ -441,6 +441,10 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
                 "delivery": delivery,
                 "depth": thread.depth,
                 "max_depth": thread.max_depth,
+                "permissions": thread.runtime_mode,
+                "may_request_approval": may_request_approval(
+                    thread.target, ctx.harnesses, mode=thread.runtime_mode
+                ),
             }
         )
     return batch(records, errors, exit_code(launched, False))

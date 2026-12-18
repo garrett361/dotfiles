@@ -6,7 +6,7 @@ A `worker` (WORKER_ID `neon.b`) has numbered `task`s (TASK_ID `neon.b.1`, `neon.
 
 `dg wait` collects ready events or waits for the next. `dg ls` lists tasks; `dg group NAME` shows a group digest. `dg status TASK_ID` reads one task; `dg messages TASK_ID` prints worker messages. `dg watch WORKER_ID` follows events without collecting the result.
 
-`dg answer WORKER_ID` replies to a question. Approvals require a user terminal. `dg queue WORKER_ID` queues a follow-up; `dg steer WORKER_ID` adds input to a running task. `dg cancel TASK_ID` stops one task. `dg close WORKER_ID` stops the worker and cancels running and queued tasks.
+`dg answer WORKER_ID` replies to a question. Approvals require a user's controlling terminal outside any agent session, and dg counts any command with an agent in its process ancestry (including a `!` prompt command) as the agent. `dg queue WORKER_ID` queues a follow-up; `dg steer WORKER_ID` adds input to a running task. `dg cancel TASK_ID` stops one task. `dg close WORKER_ID` stops the worker and cancels running and queued tasks.
 
 Workers receive DG_TARGET, DG_HARNESS, DG_MODEL, DG_THREAD_ID, DG_TASK_ID and DG_SCRATCH. Group scratch folders share a parent per orchestrator and group.
 
