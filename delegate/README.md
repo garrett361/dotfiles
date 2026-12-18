@@ -8,7 +8,7 @@ It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT
 
 ## Usage
 
-The core loop:
+The core loop. `TARGET` is a named entry in your config: a harness, a model and their settings.
 
 ```sh
 dg start TARGET          # start a worker with a self-contained brief; returns task ID immediately
@@ -20,8 +20,6 @@ dg status ID             # inspect task status, pending requests, and result
 dg cancel ID             # cancel one task, keeping queued follow-ups
 dg close ID              # stop the worker and cancel running and queued tasks
 ```
-
-Pass `--json` for structured output.
 
 ## Examples
 
