@@ -223,6 +223,8 @@ def check_config(
         )
         issues += unknown_routes(config)
         for name, target in config.targets.items():
+            if not name or name.startswith("-") or not name.isprintable() or " " in name:
+                issues.append(ConfigIssue(kind="invalid_target_name", where=f"targets.{name!r}"))
             if not target.model.strip():
                 issues.append(ConfigIssue(kind="invalid_value", where=f"targets.{name}.model"))
         for name, route in config.routes.items():

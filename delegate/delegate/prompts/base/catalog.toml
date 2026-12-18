@@ -49,6 +49,7 @@
 "watch_unknown" = "unknown"
 
 "config/credential" = "{where} looks like a credential. Keep secrets in environment variables and refer to them by name."
+"config/invalid_target_name" = "{where}: use a nonempty printable target name without whitespace or a leading hyphen."
 "config/invalid_value" = "{where}: {detail}"
 "config/literal_key" = "{where} holds a literal key. Put the key in an environment variable and name that variable in a key_env field."
 "config/missing_variable" = "{where} refers to the environment variable {detail}, which is not set, so the config cannot load."
@@ -142,6 +143,8 @@
 "errors/unknown_target.next" = "dg capabilities"
 "errors/unknown_task" = "No task with id {task_id} exists in this state folder."
 "errors/unknown_task.next" = "dg ls --all --verbose"
+"errors/target_mismatch" = "Target mismatch. Given {given}, recorded {recorded}."
+"errors/target_mismatch.next" = "dg ls --all --verbose"
 "errors/unknown_worker" = "No worker with id {worker_id} exists in this state folder."
 "errors/unknown_worker.next" = "dg ls --all --verbose"
 "errors/unresumable" = "Worker {thread_id} cannot take a follow-up to task {task_id}: continuing it needs a new worker session, because the worker predates the installed dg build or its session has ended, and this worker's harness cannot resume a session without losing the conversation. Nothing was started."

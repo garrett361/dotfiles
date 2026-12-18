@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_WAITING, EXIT_TIMEOUT, EXIT_REFUSED = range(6)
 USAGE_KINDS = (
     "bad_arguments",
+    "target_mismatch",
     "input_required",
     "invalid_choice",
     "group_unknown",

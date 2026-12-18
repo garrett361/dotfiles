@@ -532,7 +532,7 @@ def test_wrong_id_kind(
 def test_target_prefix_and_short_paths(world: World) -> None:
     from delegate.control import private_socket
 
-    target = "model-2.test /" + "x" * 120
+    target = "model-2.test&/" + "x" * 120
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(config.read_text().replace("targets.fake", f'targets."{target}"'))
     owner = world.orchestrator()
@@ -544,9 +544,28 @@ def test_target_prefix_and_short_paths(world: World) -> None:
     assert store.task_dir(task).name == "a.1"
     assert private_socket(store.root, worker, world.env).name.endswith("-a-pa.sock")
     before = store.task(task)
-    for command, wrong, right in (("close", "fake.a", worker), ("cancel", "fake.a.1", task)):
+    for command, wrong, right in (
+        ("close", "a", worker),
+        ("close", "fake.a", worker),
+        ("cancel", "fake.a.1", task),
+        ("cancel", "a.1", task),
+    ):
         ran = owner.dg(command, wrong)
         assert ran.code == 2
         assert shlex.split(ran.json["error"]["next"]) == ["dg", command, right]
+        assert ran.json["error"]["kind"] == "target_mismatch"
+        assert wrong in ran.json["error"]["message"] and right in ran.json["error"]["message"]
     assert store.task(task) == before
     assert owner.dg("queue", worker, input="more").json["task_id"] == f"{worker}.2"
+
+
+@pytest.mark.parametrize("name", ["", "-bad", "two words", r"line\nbreak", r"tab\there", r"\u007f"])
+def test_invalid_target_name_is_read_only(world: World, name: str) -> None:
+    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
+    config.write_text(config.read_text().replace("targets.fake", f'targets."{name}"'))
+    owner = world.orchestrator()
+    before = snapshot(world)
+    ran = owner.dg("start", "rigid", input="unused")
+    assert ran.json["error"]["kind"] == "config_invalid"
+    assert "printable" in ran.json["error"]["message"]
+    assert snapshot(world) == before

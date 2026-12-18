@@ -104,6 +104,7 @@ ErrorKind = Literal[
     "config_invalid",
     "unknown_task",
     "unknown_worker",
+    "target_mismatch",
     "input_required",
     "bad_arguments",
     "running_limit",
@@ -152,6 +153,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "config_invalid": frozenset({"path", "problem"}),
     "unknown_task": frozenset({"task_id"}),
     "unknown_worker": frozenset({"worker_id"}),
+    "target_mismatch": frozenset({"given", "recorded"}),
     "input_required": frozenset({"command"}),
     "bad_arguments": frozenset({"detail"}),
     "running_limit": frozenset({"running", "requested", "limit", "free"}),
@@ -169,6 +171,7 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
 ConfigIssueKind = Literal[
     "unreadable",
     "invalid_value",
+    "invalid_target_name",
     "missing_variable",
     "unavailable",
     "unknown_harness",

@@ -62,7 +62,7 @@ def storage_key(record_id: str) -> str:
 
 
 def legacy_hex_folder(folder: Path) -> bool:
-    if not re.fullmatch("[a-f]{4}", folder.name):
+    if not re.fullmatch("[a-f]{4,16}", folder.name):
         return False
     with contextlib.suppress(OSError, ValueError):
         worker = parse_record((folder / "thread.json").read_bytes()).get("id")
@@ -549,7 +549,7 @@ class Store:
     def inactive_folders(self) -> tuple[set[ThreadId], dict[TaskId, ThreadId | None]]:
         """Find folders without a live supervisor even when task schemas have changed."""
         threads = {
-            ThreadId(p.name): ThreadId(p.name)
+            ThreadId(p.name): ThreadId(self.worker_id(p.name, "1"))
             for p in self.threads_dir.glob("*/")
             if WORKER_KEY.fullmatch(p.name) and not p.is_symlink() and any(p.iterdir())
         }
@@ -572,7 +572,7 @@ class Store:
                 if not isinstance(thread_id, str) or not WORKER_ID.fullmatch(thread_id):
                     continue
                 key = ThreadId(storage_key(thread_id))
-                if key in threads:
+                if threads.get(key) == key:
                     threads[key] = ThreadId(thread_id)
                 tasks[task_id] = key
                 supervisor = record.get("supervisor")

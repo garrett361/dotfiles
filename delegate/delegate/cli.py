@@ -1655,7 +1655,15 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
         args = build_parser(verbose_help="--verbose" in args_list).parse_args(args_list)
-        from delegate.store import TASK_ID, WORKER_ID, NotFound, Store, state_dir
+        from delegate.store import (
+            TASK_ID,
+            TASK_KEY,
+            WORKER_ID,
+            WORKER_KEY,
+            NotFound,
+            Store,
+            state_dir,
+        )
 
         worker = args.command in ("queue", "steer", "answer", "approve", "deny", "close", "watch")
         ids = getattr(args, "task_ids", ()) or (getattr(args, "task_id", None),)
@@ -1663,17 +1671,24 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             if value is None:
                 continue
             expected = "WORKER_ID" if worker else "TASK_ID"
-            if TASK_ID.fullmatch(value):
+            if TASK_ID.fullmatch(value) or TASK_KEY.fullmatch(value):
                 name, _, number = value.rpartition(".")
-            elif WORKER_ID.fullmatch(value):
+            elif WORKER_ID.fullmatch(value) or WORKER_KEY.fullmatch(value):
                 name, number = value, "1"
             else:
                 raise BadArguments(expected)
-            name = Store(state_dir(), initialize=False).worker_id(name, number)
-            corrected = name if worker else f"{name}.{number}"
+            recorded = Store(state_dir(), initialize=False).worker_id(name, number)
+            if not WORKER_ID.fullmatch(recorded):
+                raise BadArguments(expected)
+            corrected = recorded if worker else f"{recorded}.{number}"
             if value == corrected:
                 continue
-            refusal = Refusal(kind="bad_arguments", fields={"detail": expected})
+            if name != recorded:
+                refusal = Refusal(
+                    kind="target_mismatch", fields={"given": value, "recorded": corrected}
+                )
+            else:
+                refusal = Refusal(kind="bad_arguments", fields={"detail": expected})
             remedy = render(
                 PromptKey.NEXT_ID,
                 audience_harness=None,

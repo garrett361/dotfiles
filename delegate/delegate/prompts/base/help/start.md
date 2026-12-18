@@ -1,5 +1,5 @@
 Launch workers without waiting. Supply the brief on stdin or with --brief-file. No parent history.
-TARGET is a name from dg capabilities.
+TARGET is a name from dg capabilities. Names must be nonempty and printable, with no whitespace or leading hyphen.
 --title names the task; --cwd is its working folder (default here).
 --permissions narrows the target permissions; --effort VALUE overrides the target's reasoning effort; --max-depth counts the orchestrator as depth 0: the default 1 allows workers without sub-workers; 2 lets workers delegate once. The result reports the effective depth and maximum.
 --output-schema FILE makes it end with JSON matching that JSON Schema.

@@ -526,6 +526,7 @@ def test_failed_creation_releases_task_folder(store: Store, follow_up: bool) -> 
 
 def test_letters_are_global_and_ignore_hex_ids(store: Store) -> None:
     (store.threads_dir / "a1b2").mkdir()
+    (store.threads_dir / "abcdef").mkdir()
     legacy = store.threads_dir / "fcaa"
     legacy.mkdir()
     (legacy / "thread.json").write_text('{"id":"fcaa"}')
@@ -537,3 +538,12 @@ def test_letters_are_global_and_ignore_hex_ids(store: Store) -> None:
     assert store.new_thread_id("one") == "one.ac"
     (legacy / "thread.json").write_text('{"id":"two.fcaa"}')
     assert store.new_thread_id("one") == "one.fcab"
+
+
+def test_gc_keeps_worker_prefix_without_tasks(store: Store) -> None:
+    from delegate.listing import collect
+
+    worker = thread(store)
+    store.save(worker)
+    assert collect(store, 0) == [worker.id]
+    assert collect(store, 0, apply=True) == [worker.id]
