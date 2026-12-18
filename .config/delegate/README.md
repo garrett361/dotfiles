@@ -7,7 +7,7 @@ When editing this file or any of these personal delegation notes, describe inten
 ## Which target for what
 
 - `astra`: implementation (runs the tests, commits in a worktree you give it) and correctness reviews. A strong all-round worker.
-- `neon`: design and structural-safety reviews, and drafting prose. Paid per token, so prefer it for work that needs it. It runs shell commands unattended only when the task has full access; for read-only work, tell it to use file tools. It needs its translator route running; `dg doctor` says how to start it.
+- `neon`: design and structural-safety reviews, and drafting prose. Paid per token, so prefer it for work that needs it. It runs shell commands unattended only when the task has full access; for read-only work, tell it to use file tools.
 - `glm`: free; suits implementing a narrowly scoped plan, and re-checks. Its reviews often add a real finding, but its approval alone is a weak signal. A review takes about 20 minutes.
 - `flash`: free; suits implementing a narrowly scoped plan, and verifying work against a numbered list with file and line evidence. As a reviewer it finds real defects but tends to propose fixes that add code where deleting would do. When asked to shorten text it can cut too much: name what must stay.
 - When the user names none of these, choose from these notes; when the user's words are ambiguous, ask.
