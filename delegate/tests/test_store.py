@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -258,7 +259,10 @@ def test_gc_never_reissues_a_task_id(store: Store, monkeypatch: pytest.MonkeyPat
 
 def claim(store: Store, by: Owner, request: str, task_id: TaskId) -> TaskId:
     with store.lock(by):
-        return store.claim_request(by, RequestId(request), task_id)
+        if existing := store.request_claim(by, RequestId(request)):
+            return existing
+        store.claim_request(by, RequestId(request), task_id)
+        return task_id
 
 
 def test_a_repeated_request_id_yields_the_first_task(store: Store) -> None:
@@ -507,8 +511,10 @@ def test_gc_keeps_records_after_failed_cleanup(
 
     task = created(store)
     store.stop_daemon = lambda _: daemon_stopped
-    monkeypatch.setattr("delegate.listing.stop", lambda _: [proc_ref()] if daemon_stopped else [])
+    stop = Mock(return_value=[proc_ref()] if daemon_stopped else [])
+    monkeypatch.setattr("delegate.listing.stop", stop)
     assert collect(store, 0, apply=True) == []
+    stop.assert_called_once_with(store.procs(task.thread_id))
     assert store.task(task.id) == task
     assert store.thread(task.thread_id).owner == owner()
 
@@ -534,3 +540,16 @@ def test_gc_skips_changed_membership(store: Store, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(store, "inactive_folders", lambda: selected)
     assert collect(store, 0, apply=True) == []
     assert store.task(later.id) == later
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_failed_creation_releases_task_folder(store: Store, follow_up: bool) -> None:
+    worker = thread(store)
+    task = fresh_task(TaskId(f"{worker.id}.1"), worker.id)
+    with pytest.raises(TypeError):
+        if follow_up:
+            store.follow_up(task, "brief", {"bad": object()})
+        else:
+            store.new_task_id(worker.id)
+            store.create(worker, task, "brief", "prompt", {"bad": object()})
+    assert store.new_task_id(worker.id) == task.id

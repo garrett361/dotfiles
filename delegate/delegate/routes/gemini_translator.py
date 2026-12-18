@@ -119,7 +119,7 @@ def any_free_port() -> int:
         return probe.getsockname()[1]
 
 
-def fingerprint(config: RouteConfig, environ: Mapping[str, str] = os.environ) -> str:
+def fingerprint(config: RouteConfig, environ: Mapping[str, str]) -> str:
     """A digest of the configuration served by the translator."""
     shape = {
         "source": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -792,10 +792,16 @@ class GeminiTranslatorRoute(Route):
         if current is not None and current.fingerprint == identity:
             return
         previous = self.record()
-        if current is not None and (threads := self.active_threads()):
-            raise RouteBusy(self.name, threads)
-        if current is not None and not self.stop_locked():
-            raise RouteDown("stop_failed")
+        if current is not None:
+            if threads := self.active_threads():
+                raise RouteBusy(self.name, threads)
+            try:
+                with self.key_path.open("a") as key:
+                    fcntl.flock(key, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RouteBusy(self.name, threads) from error
+            if not self.stop_locked():
+                raise RouteDown("stop_failed")
         if self.local_key() is None:
             write_atomic(self.key_path, secrets.token_hex(32))
         preferred = previous.port if previous is not None else default_port(self.uid, self.name)

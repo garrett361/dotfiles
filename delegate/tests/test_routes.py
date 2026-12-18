@@ -279,7 +279,7 @@ def test_header_value_changes_invalidate_the_route_fingerprint() -> None:
     from delegate.routes.gemini_translator import fingerprint
 
     config = RouteConfig(name="r", kind=KIND, headers={"X-Team": "one"})
-    assert fingerprint(config) != fingerprint(replace(config, headers={"X-Team": "two"}))
+    assert fingerprint(config, {}) != fingerprint(replace(config, headers={"X-Team": "two"}), {})
 
 
 def test_stop_escalates_and_keeps_the_record_when_the_process_survives(
@@ -555,4 +555,25 @@ def test_shared_translator_is_pruned_from_descendants(world: World) -> None:
         assert process.pid not in {child.pid for child in children}
     finally:
         route.client.close()
-        route.stop()
+        with route.locked():
+            route.stop_locked()
+
+
+def test_unpublished_proxy_client_prevents_restart(world: World) -> None:
+    from delegate.config import load_config
+    from delegate.routes.base import RouteBusy
+
+    add_config(world, TRANSLATED)
+    env = {**world.env, "EXAMPLE_API_KEY": CANARY}
+    config = load_config(environ=env).routes["gt"]
+    state = Path(env["DG_STATE_DIR"])
+    route = GeminiTranslatorRoute(config, state, environ=env)
+    route.start()
+    try:
+        other = GeminiTranslatorRoute(config, state, environ={**env, "EXAMPLE_API_KEY": "changed"})
+        with pytest.raises(RouteBusy):
+            other.start()
+    finally:
+        route.client.close()
+        with route.locked():
+            route.stop_locked()

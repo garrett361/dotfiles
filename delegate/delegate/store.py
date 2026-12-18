@@ -369,6 +369,15 @@ class Store:
             raise NotFound(worker)
         return TaskId(f"{worker}.{active or latest}")
 
+    @contextlib.contextmanager
+    def creating_task(self, task_id: TaskId) -> Generator[Path]:
+        folder = self.task_dir(task_id)
+        try:
+            yield folder
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
     def create(
         self,
         thread: Thread,
@@ -378,14 +387,14 @@ class Store:
         schema: Mapping[str, object] | None = None,
     ) -> None:
         """Write a delegated task's files: thread, brief, first prompt, schema, then the task."""
-        self.save(thread)
-        folder = self.task_dir(task.id)
-        write_atomic(folder / BRIEF_FILE, brief)
-        write_atomic(folder / PROMPT_FILE, prompt)
-        if schema is not None:
-            write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
-        self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
-        self.save(task)
+        with self.creating_task(task.id) as folder:
+            self.save(thread)
+            write_atomic(folder / BRIEF_FILE, brief)
+            write_atomic(folder / PROMPT_FILE, prompt)
+            if schema is not None:
+                write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
+            self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
+            self.save(task)
 
     def follow_up(
         self,
@@ -395,16 +404,16 @@ class Store:
         reserved: SendReserved | None = None,
     ) -> None:
         """Create a follow-up task's folder exclusively, then its brief, prompt and record."""
-        folder = self.task_dir(task.id)
-        folder.mkdir(mode=0o700)
-        write_atomic(folder / BRIEF_FILE, brief)
-        write_atomic(folder / PROMPT_FILE, brief)
-        if schema is not None:
-            write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
-        self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
-        if reserved:
-            self.append_event(task.thread_id, reserved, task.id)
-        self.save(task)
+        self.task_dir(task.id).mkdir(mode=0o700)
+        with self.creating_task(task.id) as folder:
+            write_atomic(folder / BRIEF_FILE, brief)
+            write_atomic(folder / PROMPT_FILE, brief)
+            if schema is not None:
+                write_atomic(folder / SCHEMA_FILE, json.dumps(schema))
+            self.scratch(task.id).mkdir(mode=0o700, exist_ok=True)
+            if reserved:
+                self.append_event(task.thread_id, reserved, task.id)
+            self.save(task)
 
     def scratch(self, task_id: TaskId) -> Path:
         path = self.task_dir(task_id) / "scratch"
@@ -701,23 +710,24 @@ class Store:
         if self.held.get(owner_key(owner)) != threading.get_ident():
             raise LockNotHeld(owner_key(owner))
 
-    def claim_request(
-        self, owner: Owner, request_id: RequestId, task_id: TaskId | None = None
-    ) -> TaskId | None:
-        """Return the existing claim or claim a supplied task under the owner lock."""
+    def request_path(self, owner: Owner, request_id: RequestId) -> Path:
         self.require_lock(owner)
         if not REQUEST.fullmatch(request_id):
             raise NotFound(request_id)
-        folder = self.requests_dir / owner_key(owner)
-        folder.mkdir(mode=0o700, exist_ok=True)
-        path = folder / request_id
+        return self.requests_dir / owner_key(owner) / request_id
+
+    def request_claim(self, owner: Owner, request_id: RequestId) -> TaskId | None:
+        path = self.request_path(owner, request_id)
         with contextlib.suppress(FileNotFoundError):
             claimed = TaskId(path.read_text())
-            if TASK_ID.fullmatch(claimed) and (self.tasks_dir / claimed / TASK_FILE).exists():
+            if TASK_ID.fullmatch(claimed) and self.exists(claimed):
                 return claimed
-        if task_id is not None:
-            write_atomic(path, task_id)
-        return task_id
+        return None
+
+    def claim_request(self, owner: Owner, request_id: RequestId, task_id: TaskId) -> None:
+        path = self.request_path(owner, request_id)
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        write_atomic(path, task_id)
 
     def lose_if_dead(self, task_id: TaskId, lose: Callable[[Task], Task]) -> Task:
         """Under the owner's lock: save lose(task) only if its supervisor is provably dead here."""

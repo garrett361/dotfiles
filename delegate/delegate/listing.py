@@ -310,7 +310,9 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
                     }
                     if current != {task for task in task_ids if task.startswith(prefix)}:
                         continue
-                if not store.stop_daemon(thread_id) or stop(store.procs(thread_id)):
+                daemon_stopped = store.stop_daemon(thread_id)
+                survivors = stop(store.procs(thread_id))
+                if not daemon_stopped or survivors:
                     continue
                 for path in folder.glob("*"):
                     if path.is_dir() and not path.is_symlink():

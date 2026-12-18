@@ -8,7 +8,7 @@ It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT
 
 ## Usage
 
-`TARGET` names a `target`, an entry in your config: a harness, a model and their settings. `dg start` and `dg queue` return a `TASK_ID` such as `a1b2.1`. Its `WORKER_ID` is `a1b2`, and its next `task` is `a1b2.2`. Old flat IDs remain visible in listings but are skipped by bare waits and `group` actions.
+`TARGET` names a `target`, an entry in your config: a harness, a model and their settings. `dg start` and `dg queue` return a `TASK_ID` such as `a1b2.1`. Its `WORKER_ID` is `a1b2`, and its next `task` is `a1b2.2`.
 
 ```sh
 dg start TARGET          # start a worker with a self-contained brief
