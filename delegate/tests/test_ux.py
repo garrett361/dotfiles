@@ -235,6 +235,34 @@ def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("age", [0, 1])
+def test_gc_skips_a_thread_resumed_after_selection(world: World, monkeypatch, age) -> None:
+    from delegate.listing import collect
+    from delegate.store import is_running
+
+    owner = world.orchestrator()
+    first = owner.delegate("@say done")
+    task = world.settled(first)
+    assert owner.dg("close", first).code == 0
+    store = world.store
+    scan = store.inactive_folders if age == 0 else store.tasks
+    workers = []
+
+    def resume():
+        selected = scan()
+        monkeypatch.setattr(store, scan.__name__, scan)
+        follow = owner.dg("queue", first, input="@gate").json["task_id"]
+        world.until(lambda: world.task(follow).status == "running" and world.running())
+        workers.extend(store.procs(task.thread_id))
+        return selected
+
+    monkeypatch.setattr(store, scan.__name__, resume)
+    assert collect(store, age, apply=True) == []
+    assert store.thread(task.thread_id).id == task.thread_id
+    assert any(is_running(worker) for worker in workers)
+
+
+@pytest.mark.slow
 def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
     import asyncio
     import importlib
@@ -377,6 +405,40 @@ def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
 
     results = asyncio.run(scenario())
     assert sum(task.result == "unique" for task in results) == 1
+
+
+def test_claim_across_adoption_returns_the_payload_once(world: World, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from test_store import created, owner
+
+    from delegate.store import owner_key
+    from delegate.waiting import claim_dead
+
+    store = world.store
+    task = created(store)
+    store.save(replace(task, status="completed", delivery="pending", result="unique"))
+    thread = store.thread(task.thread_id)
+    lock, save = store.lock, store.save
+    results = []
+
+    def adopt(previous):
+        save(replace(thread, owner=owner(12345)))
+        monkeypatch.setattr(store, "lock", lock)
+        return lock(previous)
+
+    def race(record):
+        monkeypatch.setattr(store, "save", save)
+        if owner_key(thread.owner) in store.held:
+            results.append(claim_dead(store, task.id))
+        save(record)
+
+    monkeypatch.setattr(store, "lock", adopt)
+    monkeypatch.setattr(store, "save", race)
+    results.append(claim_dead(store, task.id))
+    if len(results) == 1:
+        results.append(claim_dead(store, task.id))
+    assert sum(result.result == "unique" for result in results) == 1
 
 
 @pytest.mark.slow
