@@ -86,7 +86,7 @@ def readable_tasks(store: Store) -> tuple[list[tuple[Task, Thread]], tuple[str, 
         try:
             thread = store.thread(task.thread_id)
             root_owner(store, thread.owner)
-        except (NotFound, Corrupt):
+        except (NotFound, Corrupt, OSError):
             unreadable.append(task.id)
         else:
             entries.append((task, thread))

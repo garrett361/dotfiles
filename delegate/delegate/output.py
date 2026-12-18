@@ -194,13 +194,18 @@ def silence(task: Task, now: float) -> int:
 
 
 def stall_path(store: Store, task: Task) -> str:
+    from delegate.store import json_text, publish
+
     now = task.stall_at
     assert now is not None
+    path = store.view_path(task, f"stall:{float(now)}")
+    if path.is_file() and not path.is_symlink():
+        return str(path.absolute())
     dependencies = [
         {"task_id": child.id, "age_s": silence(child, now)}
         for child in sorted(store.delegated_running(task.thread_id), key=lambda child: child.id)
     ]
-    return store.view(task, {"silent_s": silence(task, now), "waiting_on": dependencies})
+    return publish(path, json_text({"silent_s": silence(task, now), "waiting_on": dependencies}))
 
 
 def observations(

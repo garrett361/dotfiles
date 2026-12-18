@@ -103,7 +103,8 @@ def test_one_fixed_record_per_task_newest_first_with_its_owner_link(
     assert [record["task_id"] for record in found] == [child_task.id, follow.id, first.id]
     assert [record["parent_worker_id"] for record in found] == [parent.id, None, None]
     assert all(tuple(record) == LS_KEYS for record in found)
-    assert found[1]["path"] is None
+    assert [row["path"] for row in found] == [None, None, None]
+    assert not (store.task_dir(first.id) / "result.txt").exists()
     assert result.code == 0
 
 
@@ -171,6 +172,26 @@ def test_an_unreadable_history_is_skipped_without_failing_the_listing(
     assert result.code == 0
     assert [row["task_id"] for row in result.records] == [visible_task.id]
     assert orphan_task.id not in {row["task_id"] for row in result.records}
+
+
+def test_ls_keeps_other_rows_when_files_are_unusable(world: World) -> None:
+    store = world.store
+    record = thread(store, owner(os.getpid()), NOW)
+    good = add(store, record, NOW, "completed", result="done")
+    path = store.result_path(good)
+    bad = add(store, record, NOW + 1, "failed")
+    (store.task_dir(bad.id) / "failure.json").symlink_to(path)
+    unreadable = add(store, record, NOW + 2, "completed")
+    (store.task_dir(unreadable.id) / "task.json").unlink()
+    (store.task_dir(unreadable.id) / "task.json").mkdir()
+
+    result = world.shell().dg("ls")
+    assert result.code == 0
+    assert [(row["task_id"], row["path"]) for row in result.records] == [
+        (bad.id, None),
+        (good.id, path),
+    ]
+    assert Path(path).read_text() == "done"
 
 
 def test_a_failed_task_still_lists_with_exit_zero(
@@ -250,6 +271,7 @@ def test_ls_writes_exact_tsv_and_json_lines(world: World) -> None:
     record = thread(store, by, time.time() + 60)
     task = add(store, record, time.time() + 60, "completed", finished_at=time.time() + 61)
 
+    store.result_path(task)
     plain = world.shell().dg("ls", json_output=False)
     assert (plain.code, plain.stderr) == (0, "")
     cells = plain.stdout.rstrip("\n").split("\t")

@@ -164,14 +164,22 @@ def test_stall_age_is_fixed_at_detection(world: World, monkeypatch: pytest.Monke
 
     from test_store import created
 
-    from delegate.output import stall_path
+    from delegate.output import observations, push_text, stall_path
 
-    task = replace(created(world.store), status="running", last_event_at=1, stall_at=46)
+    store = world.store
+    task = replace(created(store), status="running", last_event_at=1, stall_at=46)
     monkeypatch.setattr("time.time", lambda: 90)
-    assert json.loads(Path(stall_path(world.store, task)).read_bytes()) == {
+    path = stall_path(store, task)
+    assert json.loads(Path(path).read_bytes()) == {
         "silent_s": 45,
         "waiting_on": [],
     }
+    child = created(store)
+    monkeypatch.setattr(store, "delegated_running", lambda _: (child,))
+    assert observations(store, task)[0]["path"] == path
+    assert push_text(store, [task]).endswith(f"\t{path}\n")
+    renewed = stall_path(store, replace(task, stall_at=91))
+    assert json.loads(Path(renewed).read_bytes())["waiting_on"][0]["task_id"] == child.id
 
 
 def test_unchanged_usage_heartbeat_does_not_reset_silence() -> None:

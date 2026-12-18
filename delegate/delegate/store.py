@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -421,7 +422,7 @@ class Store:
     def worker_id(self, worker: str, number: str) -> str:
         with contextlib.suppress(NotFound, Corrupt, OSError):
             return self.thread(ThreadId(worker)).id
-        with contextlib.suppress(NotFound, Corrupt):
+        with contextlib.suppress(NotFound, Corrupt, OSError):
             return self.task(TaskId(f"{worker}.{number}")).thread_id
         return worker
 
@@ -528,15 +529,29 @@ class Store:
         folder = Path(tempfile.mkdtemp(dir=reports))
         return publish(folder / f"{command}.json", json_text(data))
 
-    def view(self, task: Task, data: object) -> str:
+    def view_path(self, task: Task, key: str) -> Path:
         folder = self.task_dir(task.id) / "views"
         folder.mkdir(mode=0o700, exist_ok=True)
+        return folder / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
+
+    def view(self, task: Task, data: object) -> str:
         text = json_text(data)
-        name = hashlib.sha256(text.encode()).hexdigest()
-        return publish(folder / f"{name}.json", text)
+        return publish(self.view_path(task, text), text)
 
     def projection(self, task: Task, fields: Sequence[str]) -> str:
         return self.view(task, {key: (task.result_json or {}).get(key) for key in fields})
+
+    def published_result(self, task: Task) -> str | None:
+        if task.status not in TERMINAL:
+            return None
+        name = "failure.json"
+        if task.status == "completed":
+            name = "result.json" if task.result_json is not None else RESULT_FILE
+        with contextlib.suppress(NotFound, OSError, ValueError):
+            path = self.task_dir(task.id) / name
+            if stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.R_OK):
+                return str(path.absolute())
+        return None
 
     def result_path(self, task: Task, fields: Sequence[str] | None = None) -> str:
         folder = self.task_dir(task.id)
@@ -609,7 +624,7 @@ class Store:
                 task = self.task(TaskId(path.parent.name))
                 if owner is not None and task.thread_id not in owners:
                     owners[task.thread_id] = self.thread(task.thread_id).owner
-            except (Corrupt, NotFound):
+            except (Corrupt, NotFound, OSError):
                 worker, dot, number = path.parent.name.partition(".")
                 unreadable.append(f"{self.worker_id(worker, number)}{dot}{number}")
                 continue

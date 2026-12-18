@@ -703,8 +703,7 @@ def group_action(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.listing import listed
-    from delegate.model import TERMINAL
-    from delegate.store import owner_key
+    from delegate.store import NotFound, owner_key
     from delegate.tasks import is_outstanding, settle_lost
 
     caller = agent_owner(ctx)
@@ -715,7 +714,11 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     now = time.time()
     records = []
     for task, thread in entries:
-        task = settle_lost(ctx.store, task)
+        try:
+            task = settle_lost(ctx.store, task)
+            age = max(0, int(now - task.created))
+        except (NotFound, OSError, ValueError, OverflowError):
+            continue
         if pending and (owner_key(thread.owner) != pending or not is_outstanding(task)):
             continue
         if (args.target is not None and thread.target.name != args.target) or (
@@ -727,9 +730,9 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "parent_worker_id": thread.owner.parent_thread,
             "target": thread.target.name,
             "status": task.status,
-            "age_s": max(0, int(now - task.created)),
+            "age_s": age,
             "title": task.title,
-            "path": ctx.store.result_path(task) if task.status in TERMINAL else None,
+            "path": ctx.store.published_result(task),
         }
         records.append(row)
         if len(records) == args.limit:
