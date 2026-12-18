@@ -88,6 +88,7 @@ Metrics belong in the private state folder, or a private `metrics_dir` / `DG_MET
 - Expose orchestrator `skill_directories` and `setup_hooks` for `dg skills --install`, and worker `effort_values()` for accepted effort values.
 - Ignore progress-free heartbeats as activity. Hold tasks for commands that outlive the prompt and their continuation replies; preserve usage and cancellation across continuations.
 - Record in the transport; commit scrubbed replay fixtures, one scenario per file. Add a `@pytest.mark.live` test that skips without the binary or credentials.
+- Register the harness session variable in `SESSION_ENVS` in `harnesses/base.py`.
 - Wire it in `registry.harnesses()` and rank it in `RANK`.
 
 ## Tests

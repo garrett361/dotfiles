@@ -1,7 +1,5 @@
 """Harness, OrchestratorRole, WorkerRole, capabilities, Session and Steering."""
 
-from __future__ import annotations
-
 import contextlib
 import ctypes
 import os
@@ -16,6 +14,9 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeGuard
 
+from delegate.config import Target
+from delegate.model import Owner
+from delegate.routes.base import RouteEnv
 from delegate.types import (
     Effort,
     Event,
@@ -27,14 +28,10 @@ from delegate.types import (
     RuntimeMode,
     SteeringAvailability,
 )
+from delegate.usage import Price
 
 if TYPE_CHECKING:
     import asyncio
-
-    from delegate.config import Target
-    from delegate.model import Owner
-    from delegate.routes.base import RouteEnv
-    from delegate.usage import Price
 
 SESSION_ENVS = {
     "fake": "DG_FAKE_SESSION",
@@ -242,7 +239,7 @@ def die_with_parent() -> None:
 
 async def spawn(
     argv: Sequence[str], *, env: Mapping[str, str], cwd: Path
-) -> asyncio.subprocess.Process:
+) -> "asyncio.subprocess.Process":
     """Start a worker in its own process group, piped on stdio; on Linux it dies with its parent."""
     import asyncio
 
@@ -259,7 +256,7 @@ async def spawn(
     )
 
 
-async def end(process: asyncio.subprocess.Process, timeout_s: float = END_TIMEOUT_S) -> None:
+async def end(process: "asyncio.subprocess.Process", timeout_s: float = END_TIMEOUT_S) -> None:
     """Close a worker's stdin, give it timeout_s to exit, then kill what is left of its group."""
     import asyncio
 
@@ -282,7 +279,7 @@ def writable_roots(spec: SessionSpec) -> tuple[str, ...]:
     )
 
 
-async def write_stdin(process: asyncio.subprocess.Process | None, data: str) -> None:
+async def write_stdin(process: "asyncio.subprocess.Process | None", data: str) -> None:
     stdin = None if process is None else process.stdin
     if stdin is None or stdin.is_closing():
         raise HarnessError("crashed")

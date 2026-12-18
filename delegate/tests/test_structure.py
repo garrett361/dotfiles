@@ -847,12 +847,13 @@ def test_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     assert "usage: dg" in capsys.readouterr().out
 
 
-def test_help_loads_no_runtime_dependency() -> None:
+@pytest.mark.parametrize("args", [[], ["--help"], ["start", "--help"], ["--help", "--verbose"]])
+def test_help_loads_no_runtime_dependency(args: list[str]) -> None:
     help_run = (
         "import contextlib, io\n"
         "from delegate.cli import main\n"
         "with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):\n"
-        "    main(['--help'])"
+        f"    main({args!r})"
     )
     assert heavy_loaded("import psutil") == {"psutil"}
     assert heavy_loaded(help_run) == set()

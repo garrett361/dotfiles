@@ -50,6 +50,16 @@ def test_help_budgets(
     assert rows[0]["chars"] == len(root_help)
 
 
+def test_fake_help_ignores_real_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DG_METRICS_DIR", str(tmp_path))
+    monkeypatch.setenv("DG_FAKE", "1")
+    monkeypatch.delenv("DG_FAKE_SESSION", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "real")
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert [row["session"] for row in read_output(tmp_path)] == [None]
+
+
 def test_output_metrics_aggregation(tmp_path: Path) -> None:
     from delegate.metrics import append
 
