@@ -100,4 +100,5 @@ Metrics belong in the private state folder, or a private `metrics_dir` / `DG_MET
 ## Conventions
 
 - No comments; a docstring, where one helps, is one sentence. No em or en dashes in any file.
+- In docs and help, dg's named concepts (`target`, `route`, `worker`, `task`, `group`) are in code style when used as terms.
 - Commits that touch `delegate/` touch nothing else and use the `delegate` scope: `feat(delegate): add the thread state machine`.

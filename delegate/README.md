@@ -8,7 +8,7 @@ It adapts [T3 Code](https://github.com/pingdotgg/t3code)'s delegation model (MIT
 
 ## Usage
 
-The core loop. `TARGET` is a named entry in your config: a harness, a model and their settings.
+The core loop. `TARGET` names a `target`, an entry in your config: a harness, a model and their settings.
 
 ```sh
 dg start TARGET          # start a worker with a self-contained brief; returns task ID immediately
@@ -39,7 +39,7 @@ dg wait
 dg answer a1b2 --option "Use exponential base 2"
 ```
 
-Fan a review out to two targets with a shared group and output schema:
+Fan a review out to two `target`s with a shared `group` and output schema:
 
 ```sh
 dg start coder reviewer --group pr-review --title "review diff" \
@@ -62,7 +62,7 @@ dg skills --install
 
 ## Configure
 
-Targets, routes, harness defaults, and limits live in `~/.config/delegate/config.toml` (override with `DG_CONFIG_DIR`, `--config-dir`, or a per-host `config.local.toml`).
+`target`s, `route`s, harness defaults, and limits live in `~/.config/delegate/config.toml` (override with `DG_CONFIG_DIR`, `--config-dir`, or a per-host `config.local.toml`).
 
 Start from [examples/config.toml](examples/config.toml):
 
@@ -84,9 +84,9 @@ effort = "high"
 note = "reviews and second opinions"
 ```
 
-By default a target reaches its model through the harness's own login. A route sends it somewhere else, and a target names one with `route = "NAME"`. A `direct` route points codex or claude at another endpoint that speaks their API (Responses or Messages), with its own key and headers. A `gemini-translator` route runs a local proxy so agy can use an OpenAI-compatible endpoint; `dg route start NAME` starts it.
+By default a `target` reaches its model through the harness's own login. A `route` sends it somewhere else, and a `target` names one with `route = "NAME"`. A `direct` `route` points codex or claude at another endpoint that speaks their API (Responses or Messages), with its own key and headers. A `gemini-translator` `route` runs a local proxy so agy can use an OpenAI-compatible endpoint; `dg route start NAME` starts it.
 
-Use `$NAME` or `key_env` instead of raw secrets. Validate with `dg config check` and verify binaries, logins, routes, and sandboxes with `dg doctor`.
+Use `$NAME` or `key_env` instead of raw secrets. Validate with `dg config check` and verify binaries, logins, `route`s, and sandboxes with `dg doctor`.
 
 ## Links
 
