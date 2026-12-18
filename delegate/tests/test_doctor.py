@@ -384,21 +384,11 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
     from typing import Any, cast
 
     from delegate import registry
-    from delegate.config import Target, load_config
-    from delegate.routes.base import Route, RouteEnv
+    from delegate.config import load_config
     from delegate.targets import probe_targets_readiness
-
-    class SlowRoute(Route):
-        async def health(self) -> None:
-            await asyncio.sleep(1.0)
-
-        def env(self, target: Target) -> RouteEnv:
-            return RouteEnv()
 
     add_config(
         world,
-        '[routes.slow]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
-        '[targets.slowroute]\nharness = "fake"\nroute = "slow"\nmodel = "scripted"\n'
         '[targets.slowbox]\nharness = "fake"\nmodel = "scripted"\npermissions = "auto"\n',
     )
     config = load_config(environ=world.env)
@@ -412,13 +402,10 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
 
     cast(Any, worker).sandbox_probe = slow_probe
     try:
-        routes = {**registry.routes(config, world.env), "slow": SlowRoute()}
+        routes = registry.routes(config, world.env)
         result = asyncio.run(
             probe_targets_readiness(
-                [
-                    (config.targets["slowroute"], "auto"),
-                    (config.targets["slowbox"], "auto"),
-                ],
+                [(config.targets["slowbox"], "auto")],
                 config,
                 harnesses,
                 routes,
@@ -428,55 +415,9 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
         )
     finally:
         cast(Any, worker).sandbox_probe = original_probe
-    assert result["slowroute"].ready is False
-    assert result["slowroute"].reason == "timeout"
-    assert result["slowroute"].next == "dg doctor slowroute"
     assert result["slowbox"].ready is False
     assert result["slowbox"].reason == "timeout"
     assert result["slowbox"].next == "dg doctor slowbox"
-
-
-def test_route_health_http_exception_reports_route_error(world: World) -> None:
-    import asyncio
-    import http.client
-
-    from delegate import registry
-    from delegate.config import Target, load_config
-    from delegate.routes.base import Route, RouteEnv
-    from delegate.targets import probe_route, probe_targets_readiness
-
-    class BrokenRoute(Route):
-        async def health(self) -> None:
-            raise http.client.BadStatusLine("broken")
-
-        def env(self, target: Target) -> RouteEnv:
-            return RouteEnv()
-
-    add_config(
-        world,
-        '[routes.broken]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
-        '[targets.broken]\nharness = "fake"\nroute = "broken"\nmodel = "scripted"\n',
-    )
-    config = load_config(environ=world.env)
-    harnesses = registry.harnesses(world.env)
-    broken = BrokenRoute()
-    route_result = asyncio.run(probe_route("broken", broken, config.routes["broken"], world.env))
-    assert route_result.state == "error"
-    assert route_result.detail == "BadStatusLine"
-    assert route_result.next == "dg config check"
-
-    readiness = asyncio.run(
-        probe_targets_readiness(
-            [(config.targets["broken"], "auto")],
-            config,
-            harnesses,
-            {**registry.routes(config, world.env), "broken": broken},
-            world.env,
-        )
-    )
-    assert readiness["broken"].ready is False
-    assert readiness["broken"].reason == "route:error:BadStatusLine"
-    assert readiness["broken"].next == "dg config check"
 
 
 @pytest.mark.linux

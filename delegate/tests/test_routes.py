@@ -127,7 +127,7 @@ def test_a_record_naming_a_foreign_process_is_dropped_without_signalling_it(
         record = {"pid": stranger.pid, "port": any_free_port(), "fingerprint": "x"}
         route.record_path.write_text(json.dumps(record))
         assert route.running() is None
-        assert route.stop() is False
+        assert route.stop_locked() is False
         assert not route.record_path.exists()
         assert stranger.poll() is None
     finally:
@@ -306,7 +306,7 @@ def test_stop_escalates_and_keeps_the_record_when_the_process_survives(
 
     process = SimpleNamespace(send_signal=lambda sig: sent.append((123, sig)), wait=wait)
     monkeypatch.setattr(psutil, "Process", lambda _: process)
-    assert route.stop() is False
+    assert route.stop_locked() is False
     assert (123, signal.SIGTERM) in sent and (123, signal.SIGKILL) in sent
     assert route.record_path.exists()
 
@@ -382,7 +382,7 @@ def test_stop_waits_for_the_process_even_when_health_disappears(
     monkeypatch.setattr(gt, "read_health", lambda _: None)
     monkeypatch.setattr(gt, "STOP_TIMEOUT_S", 0.1)
     try:
-        assert route.stop()
+        assert route.stop_locked()
         assert process.poll() is not None
     finally:
         if process.poll() is None:

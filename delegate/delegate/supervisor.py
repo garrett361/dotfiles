@@ -547,7 +547,6 @@ class Supervisor:
         route = self.deps.routes.get(thread.target.route)
         if route is None:
             raise HarnessError("protocol")
-        await route.health()
         route_env = route.env(thread.target)
         task_scratch = self.store.scratch(task_id)
         scratch_group = self.group_folder(task_id)

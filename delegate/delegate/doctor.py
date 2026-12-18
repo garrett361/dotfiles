@@ -272,15 +272,6 @@ def diagnose(
                     configured.key_env if configured is not None else None,
                 )
             )
-            route_task = group.create_task(
-                probe_route(
-                    route_name,
-                    route,
-                    configured,
-                    ctx.environ,
-                    prompts_dir=prompts_dir,
-                )
-            )
             sandbox_task = group.create_task(
                 probe_sandbox(
                     worker,
@@ -298,7 +289,13 @@ def diagnose(
             )
         binary = binary_task.result()
         login = login_task.result()
-        route_result = route_task.result()
+        route_result = probe_route(
+            route_name,
+            route,
+            configured,
+            ctx.environ,
+            prompts_dir=prompts_dir,
+        )
         sandbox = sandbox_task.result()
         credentials, credentials_text = credential_rows(worker, target, configured, route_env)
         return target_row(

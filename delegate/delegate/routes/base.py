@@ -41,9 +41,6 @@ class Route(ABC):
     @abstractmethod
     def env(self, target: Target) -> RouteEnv: ...
 
-    @abstractmethod
-    async def health(self) -> None: ...
-
     def prices(self) -> dict[str, Price]:
         return {}
 
