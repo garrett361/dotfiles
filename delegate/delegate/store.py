@@ -52,7 +52,6 @@ PROC = Path("/proc")
 BOOT_ID = PROC / "sys" / "kernel" / "random" / "boot_id"
 START_TICKS_FIELD = 19
 OWNER_ONLY = 0o600
-NOTE_SCAN_BYTES = 65536
 
 
 class NotFound(LookupError):
@@ -568,42 +567,6 @@ class Store:
     def task_events(self, task: Task, *, tail_bytes: int | None = None) -> list[dict]:
         events = self.thread_events(task.thread_id, tail_bytes=tail_bytes)
         return [event for event in events if event.get("task_id") == task.id]
-
-    def latest_note(self, task: Task) -> str | None:
-        """The newest Note event for task, scanning back from the end of its log."""
-        path = self.thread_dir(task.thread_id) / "events.jsonl"
-        try:
-            position = path.stat().st_size
-        except FileNotFoundError:
-            return None
-        with path.open("rb") as file:
-            tail = b""
-            while position > 0:
-                size = min(NOTE_SCAN_BYTES, position)
-                position -= size
-                file.seek(position)
-                lines = (file.read(size) + tail).split(b"\n")
-                tail = lines[0] if position else b""
-                for line in reversed(lines[1:] if position else lines):
-                    if not line:
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(event, dict):
-                        continue
-                    at = event.get("at")
-                    if (
-                        isinstance(at, (int, float))
-                        and not isinstance(at, bool)
-                        and at < task.created
-                    ):
-                        return None
-                    if event.get("type") == "Note" and event.get("task_id") == task.id:
-                        text = event.get("text")
-                        return text if isinstance(text, str) else None
-        return None
 
     def thread_events(self, thread_id: ThreadId, *, tail_bytes: int | None = None) -> list[dict]:
         path = self.thread_dir(thread_id) / "events.jsonl"

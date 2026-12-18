@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from delegate.harnesses.base import Harnesses, ProcInfo
 from delegate.model import Owner, Thread
 from delegate.store import NotFound, Store, hostname, is_running, proc_ref
-from delegate.types import InteractionMode, ProcRef, Refusal, RuntimeMode, ThreadId
+from delegate.types import ProcRef, Refusal, RuntimeMode, ThreadId
 
 if TYPE_CHECKING:
     import psutil
@@ -38,15 +38,13 @@ def info(process: "psutil.Process") -> ProcInfo | None:
     return ProcInfo(pid=process.pid, started=started, argv=argv, exe=exe)
 
 
-def parent_modes(
-    owner: Owner, parent: Thread | None, harnesses: Harnesses
-) -> tuple[RuntimeMode | None, InteractionMode]:
-    """The orchestrator's live modes, or the parent thread's inside a worker."""
+def parent_modes(owner: Owner, parent: Thread | None, harnesses: Harnesses) -> RuntimeMode | None:
+    """The orchestrator's live permissions, or the parent thread's inside a worker."""
     if parent is not None:
-        return parent.runtime_mode, parent.interaction_mode
+        return parent.runtime_mode
     harness = harnesses.get(owner.harness or "")
     if harness is None:
-        return None, "default"
+        return None
     import psutil
 
     try:
@@ -54,9 +52,8 @@ def parent_modes(
     except psutil.Error:
         proc = None
     if proc is None:
-        return None, "default"
-    runtime, interaction = harness.orchestrator.modes(proc, owner.session)
-    return runtime, interaction or "default"
+        return None
+    return harness.orchestrator.modes(proc, owner.session)
 
 
 def ancestors(pid: int | None = None) -> list[ProcInfo]:

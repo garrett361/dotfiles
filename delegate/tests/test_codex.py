@@ -91,7 +91,7 @@ def test_capabilities_match_the_probes() -> None:
         True,
         True,
     )
-    assert (worker.modes, worker.can_plan) == (RUNTIME_MODES, True)
+    assert worker.modes == RUNTIME_MODES
     orchestrator = harness.orchestrator.capabilities("0.154.0")
     assert orchestrator.sandboxed_shell
     assert orchestrator.can_receive_push
@@ -149,19 +149,17 @@ def test_modes_come_from_the_latest_turn_context_of_this_thread(
     earlier = {
         "approval_policy": "never",
         "sandbox_policy": {"type": "danger-full-access"},
-        "collaboration_mode": {"mode": "default", "settings": {}},
     }
     latest = {
         "approval_policy": "on-request",
         "approvals_reviewer": "auto_review",
         "sandbox_policy": {"type": "workspace-write", "network_access": False},
-        "collaboration_mode": {"mode": "plan", "settings": {"model": "x"}},
         "cwd": "/work",
     }
     thread_log(tmp_path, thread_id, [earlier, latest])
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_THREAD_ID", "unrelated")
-    assert CodexHarness().orchestrator.modes(proc("codex"), thread_id) == ("auto", "plan")
+    assert CodexHarness().orchestrator.modes(proc("codex"), thread_id) == "auto"
 
 
 def test_modes_are_unknown_without_a_thread_or_its_log(
@@ -170,9 +168,9 @@ def test_modes_are_unknown_without_a_thread_or_its_log(
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     role = CodexHarness().orchestrator
-    assert role.modes(proc("codex"), None) == (None, None)
+    assert role.modes(proc("codex"), None) is None
     monkeypatch.setenv("CODEX_THREAD_ID", "01a277fd-2f38-74d1-b256-2996656ad1e7")
-    assert role.modes(proc("codex"), "missing") == (None, None)
+    assert role.modes(proc("codex"), "missing") is None
 
 
 def test_push_queues_the_text_on_the_owner_thread(tmp_path: Path) -> None:
@@ -294,7 +292,6 @@ def session_spec(route: RouteEnv, tmp_path: Path) -> SessionSpec:
         env={"PATH": "/bin"},
         route=route,
         runtime_mode="auto",
-        interaction_mode="default",
     )
 
 
@@ -342,18 +339,6 @@ def test_models_come_from_codex_own_cache_for_its_login(
     assert worker.list_models(RouteEnv(base_url="https://llm.example.com/v1")) == []
 
 
-def test_visible_skills_are_codex_and_shared_agent_skills(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for folder in ("codex/skills/review", "home/.agents/skills/report", "codex/skills/notes"):
-        (tmp_path / folder).mkdir(parents=True)
-    for folder in ("codex/skills/review", "home/.agents/skills/report"):
-        (tmp_path / folder / "SKILL.md").write_text("---\nname: x\n---\n")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    assert CodexHarness().worker.visible_skills() == {"review", "report"}
-
-
 def test_nested_worker_does_not_inherit_route_key(tmp_path: Path) -> None:
     canary = "synthetic"
     route = RouteEnv(base_url="https://llm.example.com/v1", api_key=canary)
@@ -365,7 +350,6 @@ def test_nested_worker_does_not_inherit_route_key(tmp_path: Path) -> None:
         cwd=tmp_path,
         owner=owner("parent"),
         runtime_mode="auto",
-        interaction_mode="default",
         depth=1,
         max_depth=2,
         created=0,
@@ -382,7 +366,6 @@ def native_thread(tmp_path: Path) -> Thread:
         cwd=tmp_path,
         owner=owner("parent"),
         runtime_mode="auto",
-        interaction_mode="default",
         depth=1,
         max_depth=2,
         created=0,

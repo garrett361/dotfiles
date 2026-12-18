@@ -104,14 +104,13 @@ def install(
     result = render(
         PromptKey.SKILLS,
         audience_harness=None,
-        prompts_dir=None,
         source=source,
         destinations="\n".join(str(folder / source.name) for folder in folders),
         settings="\n".join(str(path) for path in requests),
         action="installed" if write else "preview",
     )
     advice = [
-        render(PromptKey.SETUP, audience_harness=harness.name, prompts_dir=None)
+        render(PromptKey.SETUP, audience_harness=harness.name)
         for harness in harnesses.values()
         if harness.orchestrator.setup_advice
     ]

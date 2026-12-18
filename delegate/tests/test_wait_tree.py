@@ -17,7 +17,6 @@ import pytest
 from conftest import World
 from support import in_process
 from test_cli import in_terminal
-from test_note import shell_note
 from test_store import created, owner
 
 from delegate import supervisor as supervisor_module
@@ -29,7 +28,6 @@ from delegate.supervisor import Deps, supervise
 from delegate.types import (
     Approval,
     NestedNotice,
-    Note,
     Question,
     Refusal,
     RequestId,
@@ -158,18 +156,6 @@ def test_the_walk_reaches_any_depth_through_settled_threads(tmp_path: Path) -> N
     assert stranger.thread_id not in subtree_threads(store, {root.thread_id})
     shutil.rmtree(store.thread_dir(middle.thread_id))
     assert subtree_threads(store, {root.thread_id}) == frozenset()
-
-
-def test_a_claimed_notice_includes_the_latest_note(tmp_path: Path) -> None:
-    store = Store(tmp_path / "state")
-    root = created(store)
-    child = under(store, root.thread_id, 51123)
-    store.save(replace(child, status="waiting", pending=(approval("r1"),)))
-    store.append_event(child.thread_id, Note(text="early"), child.id)
-    candidates = nested_notices(store, {root.thread_id})
-    store.append_event(child.thread_id, Note(text="latest"), child.id)
-    [notice] = claim_notices(store, owner(51190), candidates)
-    assert notice.note == "latest"
 
 
 def test_overlapping_roots_report_a_nested_task_once(tmp_path: Path) -> None:
@@ -334,15 +320,13 @@ def test_a_missing_or_corrupt_receipts_file_reads_as_empty(tmp_path: Path) -> No
 @pytest.mark.slow
 def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
     orchestrator = world.orchestrator()
-    brief = f"@shell {shell_note('early')}\n@shell {shell_note('latest')}\n@approve deploy"
+    brief = "@approve deploy"
     direct = orchestrator.delegate(f"@shell {delegate_line(brief)}\n@gate", "--max-depth", "2")
     child = waiting_child(world, direct).id
     before = (world.store.task_dir(TaskId(child)) / "task.json").read_bytes()
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_WAITING
     [notice] = ran.json["notices"]
-    assert notice["note"] == "latest"
-    assert "latest" in ran.json["text"] and "early" not in ran.json["text"]
     assert len(ran.json["text"].splitlines()) == 1
     assert notice["task_id"] == child
     assert notice["thread_id"] == world.task(child).thread_id
@@ -363,7 +347,7 @@ def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
 def test_a_nested_stall_wakes_a_tree_wait_with_the_stall_exit_code(world: World) -> None:
     stalling_target(world)
     orchestrator = world.orchestrator()
-    brief = f"@shell {shell_note('early')}\n@shell {shell_note('latest')}\n@sleep 30"
+    brief = "@sleep 30"
     direct = orchestrator.delegate(
         f"@shell {delegate_line(brief, 'twitchy')}\n@gate", "--max-depth", "2"
     )
@@ -372,8 +356,6 @@ def test_a_nested_stall_wakes_a_tree_wait_with_the_stall_exit_code(world: World)
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_OK
     [notice] = ran.json["notices"]
-    assert notice["note"] == "latest"
-    assert "latest" in ran.json["text"] and "early" not in ran.json["text"]
     assert len(ran.json["text"].splitlines()) == 1
     assert (notice["kind"], notice["task_id"]) == ("stall", stalled.id)
     assert notice["stall_at"] == stalled.stall_at

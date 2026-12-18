@@ -2,7 +2,6 @@ import json
 import os
 import re
 import select
-import shlex
 import signal
 import subprocess
 import sys
@@ -21,7 +20,6 @@ from delegate.types import (
     Event,
     HarnessFailed,
     Message,
-    Note,
     ProcRef,
     Question,
     RequestId,
@@ -68,27 +66,6 @@ def state_snapshot(world: World) -> dict[str, bytes]:
     }
 
 
-def override_prompts(world: World, **templates: str) -> None:
-    root = world.root / "prompts"
-    folder = root / "base"
-    folder.mkdir(parents=True, exist_ok=True)
-    for name, text in templates.items():
-        (folder / f"{name}.md").write_text(text)
-    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    config.write_text(f'prompts_dir = "{root}"\n' + config.read_text())
-
-
-def install_tmux_stub(world: World) -> Path:
-    folder = world.root / "bin"
-    folder.mkdir(exist_ok=True)
-    recorded = world.root / "tmux-args"
-    script = folder / "tmux"
-    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(str(recorded))}\n")
-    script.chmod(0o700)
-    world.env["PATH"] = f"{folder}{os.pathsep}{world.env['PATH']}"
-    return recorded
-
-
 def usage_update(turn: str = "t1") -> UsageUpdated:
     return UsageUpdated(
         turn_id=turn,
@@ -120,32 +97,11 @@ def read_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
     return line.decode()
 
 
-def read_stderr_line(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> str:
-    assert proc.stderr is not None
-    ready, _, _ = select.select([proc.stderr], [], [], timeout)
-    assert ready, "watch printed no hint"
-    line = proc.stderr.readline()
-    assert line, "watch exited"
-    return line.decode()
-
-
-def pane_child_command(argv: list[str]) -> list[str]:
-    module = next(
-        index
-        for index in range(len(argv) - 1)
-        if argv[index] == "-m" and argv[index + 1] == "delegate"
-    )
-    return argv[module - 1 :]
-
-
 def watching(world: World, task_id: TaskId) -> subprocess.Popen[bytes]:
-    env = dict(world.env)
-    env.pop("TMUX", None)
-    env.pop("TMUX_PANE", None)
     return subprocess.Popen(
         [sys.executable, "-m", "delegate", "watch", task_id.partition(".")[0]],
         cwd=ROOT,
-        env=env,
+        env=world.env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         bufsize=0,
@@ -238,113 +194,6 @@ def test_watch_json_prints_one_object_per_line(world: World) -> None:
     assert len(rows) == 4
     [metric] = read_output(world.store.root / "metrics")
     assert (metric["command"], metric["chars"]) == ("watch", len(ran.stdout))
-
-
-def test_watch_refuses_an_unknown_id_before_touching_tmux(world: World) -> None:
-    recorded = install_tmux_stub(world)
-    world.env["TMUX"] = "/tmp/tmux,1,0"
-    ran = world.shell().dg("watch", "ffff", "--pane")
-    assert (ran.code, ran.json["error"]["kind"]) == (5, "unknown_worker")
-    assert ran.json["error"]["next"] == "dg ls --all --verbose"
-    assert not recorded.exists()
-
-
-def test_watch_pane_outside_tmux_refuses_with_another_terminal_next(world: World) -> None:
-    recorded = install_tmux_stub(world)
-    world.env.pop("TMUX", None)
-    task_id = finished(world)
-    ran = world.shell().dg("watch", task_id.partition(".")[0], "--pane")
-    assert (ran.code, ran.json["error"]["kind"]) == (5, "pane_unavailable")
-    assert ran.json["error"]["next"] == f"dg watch {task_id.partition('.')[0]}"
-    assert "another terminal" in ran.json["error"]["message"]
-    assert not recorded.exists()
-
-
-def test_watch_pane_splits_beside_and_preserves_options(world: World) -> None:
-    recorded = install_tmux_stub(world)
-    world.env["TMUX"] = "/tmp/tmux,1,0"
-    world.env["TMUX_PANE"] = "%3"
-    task_id = finished(world)
-    config = world.env["DG_CONFIG_DIR"]
-    ran = world.shell().dg("--config-dir", config, "watch", task_id.partition(".")[0], "--pane")
-    assert ran.code == 0, ran
-    assert ran.json == {"ok": True, "task_id": task_id, "pane": True}
-    argv = recorded.read_text().splitlines()
-    assert argv[:2] == ["split-window", "-h"]
-    assert argv[argv.index("-t") + 1] == "%3"
-    assert "--pane" not in argv
-    assert "--json" in argv
-    assert config in argv
-    assert argv[argv.index("watch") + 1] == task_id.partition(".")[0]
-
-
-def test_watch_pane_forwards_the_resolved_config_dir(world: World) -> None:
-    recorded = install_tmux_stub(world)
-    world.env["TMUX"] = "/tmp/tmux,1,0"
-    task_id = finished(world)
-    config = Path(world.env["DG_CONFIG_DIR"]).resolve()
-    ran = world.shell().dg("watch", task_id.partition(".")[0], "--pane")
-    assert ran.code == 0, ran
-    argv = recorded.read_text().splitlines()
-    assert f"DG_CONFIG_DIR={config}" in argv
-
-
-@pytest.mark.parametrize("json_output", [True, False])
-@pytest.mark.parametrize("dismiss", ["enter", "ctrl_c"])
-def test_watch_pane_holds_the_final_status_until_dismissed(
-    world: World, json_output: bool, dismiss: str
-) -> None:
-    recorded = install_tmux_stub(world)
-    world.env["TMUX"] = "/tmp/tmux,1,0"
-    world.env["TMUX_PANE"] = "%3"
-    task_id = finished(world)
-    record(world, task_id, TurnStarted(turn_id="t1"))
-    ran = world.shell().dg("watch", task_id.partition(".")[0], "--pane", json_output=json_output)
-    assert ran.code == 0, ran
-    command = pane_child_command(recorded.read_text().splitlines())
-    env = dict(world.env)
-    env.pop("TMUX", None)
-    env.pop("TMUX_PANE", None)
-    child = subprocess.Popen(
-        command,
-        cwd=ROOT,
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    )
-    try:
-        if json_output:
-            while True:
-                final = json.loads(read_line(child))
-                if final["type"] == "final":
-                    break
-            assert (final["status"], final["next"]) == ("completed", f"dg status {task_id}")
-            assert read_stderr_line(child) == "press Enter to dismiss this pane\n"
-        else:
-            while not (line := read_line(child)).startswith("final: "):
-                assert not line.startswith("Traceback")
-            assert line.strip() == "final: completed"
-            assert read_line(child).strip() == f"next: dg status {task_id}"
-            assert read_line(child) == "press Enter to dismiss this pane\n"
-        assert child.poll() is None
-        if dismiss == "enter":
-            assert child.stdin is not None
-            child.stdin.write(b"\n")
-            child.stdin.flush()
-        else:
-            child.send_signal(signal.SIGINT)
-        assert child.wait(timeout=10) == 0
-        out = child.stdout.read().decode() if child.stdout is not None else ""
-        err = child.stderr.read().decode() if child.stderr is not None else ""
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait()
-    assert out == ""
-    assert err == ""
-    assert "--pane-child" in command
 
 
 def test_watch_shows_the_last_task_on_an_idle_worker(world: World) -> None:
@@ -556,43 +405,6 @@ def test_watch_json_uses_the_same_bounded_lines_as_text(world: World) -> None:
     assert f"says  {message['text']}" in plain.stdout
 
 
-def test_watch_pane_passes_the_state_dir_and_absolute_config(world: World) -> None:
-    recorded = install_tmux_stub(world)
-    world.env["TMUX"] = "/tmp/tmux,1,0"
-    task_id = finished(world)
-    other = world.root / "config-other"
-    other.mkdir()
-    (other / "config.toml").write_text(
-        (Path(world.env["DG_CONFIG_DIR"]) / "config.toml").read_text()
-    )
-    relative = os.path.relpath(other, Path.cwd())
-    ran = world.shell().dg("--config-dir", relative, "watch", task_id.partition(".")[0], "--pane")
-    assert ran.code == 0, ran
-    argv = recorded.read_text().splitlines()
-    assert "-e" in argv
-    assert f"DG_STATE_DIR={Path(world.env['DG_STATE_DIR']).resolve()}" in argv
-    assert argv[argv.index("--config-dir") + 1] == str(other.resolve())
-    assert f"DG_CONFIG_DIR={other.resolve()}" in argv
-
-
-def test_watch_reads_its_fallbacks_and_truncation_from_prompts(world: World) -> None:
-    override_prompts(world, watch_ellipsis="~", watch_unknown="unreported")
-    task_id = finished(world)
-    record(world, task_id, Message(turn_id="t1", text="long " + "x" * 300))
-    path = world.store.thread_dir(world.task(task_id).thread_id) / "events.jsonl"
-    with path.open("a") as file:
-        for kind in ("TurnEnded", "HarnessFailed"):
-            file.write(json.dumps({"type": kind, "at": time.time(), "task_id": task_id}) + "\n")
-    ran = world.shell().dg("watch", task_id.partition(".")[0], json_output=False)
-    assert ran.code == 0, ran
-    [says] = [line for line in ran.stdout.splitlines() if " says " in line]
-    assert says.endswith("~")
-    assert "..." not in says
-    assert "turn ended unreported" in ran.stdout
-    assert "failed unreported" in ran.stdout
-    assert "unknown" not in ran.stdout
-
-
 def test_watch_preserves_sender_like_user_content(world: World) -> None:
     note = '[dg: the agent in codex session "019b" sent this message, not the user.]'
     task_id = finished(world)
@@ -665,15 +477,3 @@ def test_watch_reports_a_lost_task_without_writing_its_state(world: World) -> No
             proc.kill()
             proc.wait()
     assert state_snapshot(world) == before
-
-
-def test_watch_shows_note_events_in_text_and_json(world: World) -> None:
-    task_id = finished(world)
-    record(world, task_id, Note(text="step 2 of 4"))
-    human = world.shell().dg("watch", task_id.partition(".")[0], json_output=False)
-    assert re.search(r"\d\d:\d\d:\d\d note step 2 of 4", human.stdout)
-    rows = [
-        json.loads(line)
-        for line in world.shell().dg("watch", task_id.partition(".")[0]).stdout.splitlines()
-    ]
-    assert (rows[1]["kind"], rows[1]["text"]) == ("note", "step 2 of 4")

@@ -40,39 +40,17 @@ class ErrorText:
     next: str
 
 
-def override_issues(folder: Path | None) -> tuple[ConfigIssue, ...]:
-    if folder is None:
-        return ()
-    issues = []
-    declared = template_fields()
-    for path in folder.glob("*/**/*.md"):
-        name = "/".join(path.relative_to(folder).parts[1:]).removesuffix(".md")
-        fields = declared.get(name)
-        if fields is None:
-            continue
-        try:
-            if "task_id" in fields:
-                fields = fields | {"worker_id"}
-            path.read_text().format_map({key: "" for key in fields})
-        except (OSError, UnicodeError, ValueError, KeyError, IndexError, AttributeError):
-            issues.append(ConfigIssue(kind="invalid_value", where=str(path)))
-    return tuple(issues)
-
-
 @cache
 def catalog() -> dict[str, str]:
     return tomllib.loads((PROMPTS / BASE / "catalog.toml").read_text())
 
 
-def find(name: str, audience_harness: str | None, prompts_dir: Path | None) -> str:
-    """The first of prompts_dir/<harness>, prompts_dir/base, prompts/<harness>, prompts/base."""
-    roots = [root for root in (prompts_dir, PROMPTS) if root is not None]
+def find(name: str, audience_harness: str | None) -> str:
     folders = [folder for folder in (audience_harness, BASE) if folder is not None]
-    for root in roots:
-        for folder in folders:
-            path = root / folder / f"{name}.md"
-            if path.is_file():
-                return path.read_text().removesuffix("\n")
+    for folder in folders:
+        path = PROMPTS / folder / f"{name}.md"
+        if path.is_file():
+            return path.read_text().removesuffix("\n")
     try:
         return catalog()[name]
     except KeyError:
@@ -84,12 +62,11 @@ def fill(
     fields: Mapping[str, object],
     *,
     audience_harness: str | None,
-    prompts_dir: Path | None,
 ) -> str:
     declared = template_fields().get(name)
     if declared is None or set(fields) != declared:
         raise TemplateError(name, sorted(fields), sorted(declared or ()))
-    text = find(name, audience_harness, prompts_dir)
+    text = find(name, audience_harness)
     values = {key: str(value) for key, value in fields.items()}
     if "task_id" in values:
         values["worker_id"] = values["task_id"].partition(".")[0]
@@ -100,18 +77,16 @@ def render(
     key: PromptKey,
     *,
     audience_harness: str | None,
-    prompts_dir: Path | None,
     **fields: object,
 ) -> str:
     """The text for key, read by a model running in audience_harness."""
-    return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+    return fill(key, fields, audience_harness=audience_harness)
 
 
 def render_error(
     refusal: Refusal,
     *,
     audience_harness: str | None,
-    prompts_dir: Path | None,
     wake: bool = False,
 ) -> ErrorText:
     """A refusal's message and its next step; wake is whether completion wakes the caller."""
@@ -119,7 +94,6 @@ def render_error(
         error_template(refusal.kind),
         refusal.fields,
         audience_harness=audience_harness,
-        prompts_dir=prompts_dir,
     )
     next_command = (
         "delivery=push"
@@ -128,21 +102,17 @@ def render_error(
             next_template(refusal.kind),
             refusal.fields,
             audience_harness=audience_harness,
-            prompts_dir=prompts_dir,
         )
     )
     return ErrorText(message=message, next=next_command)
 
 
-def render_issue(
-    issue: ConfigIssue, *, audience_harness: str | None, prompts_dir: Path | None
-) -> str:
+def render_issue(issue: ConfigIssue, *, audience_harness: str | None) -> str:
     fields = {"where": issue.where, "detail": issue.detail}
     return fill(
         issue_template(issue.kind),
         fields,
         audience_harness=audience_harness,
-        prompts_dir=prompts_dir,
     )
 
 
@@ -154,33 +124,8 @@ def render_quickstart() -> str:
     return (PROMPTS / "help" / "quickstart.md").read_text().removesuffix("\n")
 
 
-def render_help(command: Command, *, audience_harness: str | None, prompts_dir: Path | None) -> str:
-    return fill(
-        help_template(command), {}, audience_harness=audience_harness, prompts_dir=prompts_dir
-    )
-
-
-def delivery_note(
-    task: Task,
-    notes: Callable[[Task], str | None] | None,
-    *,
-    audience_harness: str | None,
-    prompts_dir: Path | None,
-) -> list[str]:
-    """The task's latest note as one line, for a delivery that should carry it."""
-    if notes is None:
-        return []
-    text = notes(task)
-    if not text:
-        return []
-    return [
-        fill(
-            PromptKey.STATUS_NOTE,
-            {"text": text},
-            audience_harness=audience_harness,
-            prompts_dir=prompts_dir,
-        )
-    ]
+def render_help(command: Command, *, audience_harness: str | None) -> str:
+    return fill(help_template(command), {}, audience_harness=audience_harness)
 
 
 def failure_text(task: Task) -> str:
@@ -192,13 +137,11 @@ def render_results(
     *,
     budget_bytes: int,
     audience_harness: str | None,
-    prompts_dir: Path | None,
     now: float | None = None,
     refer: bool = True,
     fields: Sequence[str] | None = None,
     empty: Mapping[str, str] | None = None,
     pointers: Mapping[str, str] | None = None,
-    notes: Callable[[Task], str | None] | None = None,
     verbose: bool = False,
 ) -> str:
     """T3's delivery: each result whole within the shared byte budget, spilling the largest first.
@@ -223,7 +166,6 @@ def render_results(
                 PromptKey.RESULT,
                 {**label, "result": task.result},
                 audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
             )
             candidates.append((len(whole.encode()), index, whole))
     wholes: dict[int, str] = {}
@@ -246,30 +188,23 @@ def render_results(
                         "wall_s": f"{max(0, finished - task.created):.1f}",
                     },
                     audience_harness=audience_harness,
-                    prompts_dir=prompts_dir,
                 )
             ]
             if verbose
             else []
         )
-        note = (
-            delivery_note(task, notes, audience_harness=audience_harness, prompts_dir=prompts_dir)
-            if task.status == "failed"
-            else []
-        )
         if task.failure:
-            note.insert(0, failure_text(task))
+            accounting.append(failure_text(task))
         if pointers and task.id in pointers:
             header = fill(
                 PromptKey.RESULT_HEADER,
                 label,
                 audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
             )
-            parts.append("\n".join([header, pointers[task.id], *accounting, *note]))
+            parts.append("\n".join([header, pointers[task.id], *accounting]))
             continue
         if index in wholes:
-            parts.append("\n".join([wholes[index], *accounting, *note]))
+            parts.append("\n".join([wholes[index], *accounting]))
             continue
         lost = task.failure == "supervisor_lost"
         if not lost and fields is None and empty is not None and task.id in empty:
@@ -277,22 +212,20 @@ def render_results(
                 PromptKey.RESULT_EMPTY,
                 {**label, "activity": empty[task.id]},
                 audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
             )
-            parts.append("\n".join([line, *accounting, *note]))
+            parts.append("\n".join([line, *accounting]))
             continue
         pointer = fill(
             PromptKey.RESULT_POINTER if refer and not lost else PromptKey.RESULT_HEADER,
             label,
             audience_harness=audience_harness,
-            prompts_dir=prompts_dir,
         )
         selected = (
             [fields_text(selected_fields(task, fields))]
             if fields is not None and task.result_json is not None
             else []
         )
-        parts.append("\n".join([pointer, *selected, *accounting, *note]))
+        parts.append("\n".join([pointer, *selected, *accounting]))
     return SEPARATOR.join(parts)
 
 
@@ -301,7 +234,6 @@ def render_request(
     request: Question | Approval,
     *,
     audience_harness: str | None,
-    prompts_dir: Path | None,
 ) -> str:
     """How the orchestrator learns a worker is blocked, and how to unblock it."""
     match request:
@@ -314,33 +246,22 @@ def render_request(
         case _:
             assert_never(request)
     fields = {**fields, "request_id": request.request_id}
-    return fill(key, fields, audience_harness=audience_harness, prompts_dir=prompts_dir)
+    return fill(key, fields, audience_harness=audience_harness)
 
 
-def render_notice(
-    notice: NestedNotice, *, audience_harness: str | None, prompts_dir: Path | None
-) -> str:
+def render_notice(notice: NestedNotice, *, audience_harness: str | None) -> str:
     """One nested event as the single line a tree wait reports it with."""
     shared = {
         "task_id": notice.task_id,
         "parent_thread": notice.parent_thread,
         "target": notice.target,
     }
-    shared["note"] = ""
-    if notice.note:
-        shared["note"] = " " + fill(
-            PromptKey.STATUS_NOTE,
-            {"text": notice.note},
-            audience_harness=audience_harness,
-            prompts_dir=prompts_dir,
-        )
     match notice.kind:
         case "approval":
             line = fill(
                 PromptKey.NESTED_APPROVAL,
                 {**shared, "request_id": notice.request_id or ""},
                 audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
             )
             return f"{line} result_path={notice.result_path}" if notice.result_path else line
         case "stall":
@@ -349,7 +270,6 @@ def render_notice(
                 PromptKey.NESTED_STALL,
                 {**shared, "duration": duration_text(time.time() - silent)},
                 audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
             )
         case _:
             assert_never(notice.kind)
@@ -365,7 +285,6 @@ def waiting_clause(
     waiting: Callable[[Task], Sequence[Task]] | None,
     *,
     audience_harness: str | None,
-    prompts_dir: Path | None,
 ) -> str:
     """What the silence notice appends when the worker is blocked on its own delegated tasks."""
     if waiting is None:
@@ -378,7 +297,6 @@ def waiting_clause(
             PromptKey.STALL_WAITING_TASK,
             {"task_id": child.id, "age": duration_text(time.time() - active_at(child))},
             audience_harness=audience_harness,
-            prompts_dir=prompts_dir,
         )
         for child in running
     )
@@ -386,7 +304,6 @@ def waiting_clause(
         PromptKey.STALL_WAITING,
         {"tasks": names},
         audience_harness=audience_harness,
-        prompts_dir=prompts_dir,
     )
 
 
@@ -399,38 +316,27 @@ def render_delivery(
     *,
     budget_bytes: int,
     audience_harness: str | None,
-    prompts_dir: Path | None,
     refer: bool = True,
     fields: Sequence[str] | None = None,
     empty: Mapping[str, str] | None = None,
     pointers: Mapping[str, str] | None = None,
     waiting: Callable[[Task], Sequence[Task]] | None = None,
-    notes: Callable[[Task], str | None] | None = None,
     verbose: bool = False,
 ) -> str:
     """What dg wait prints and a push sends: settled results within the budget, then requests."""
     stalls = [
-        "\n".join(
-            [
-                fill(
-                    PromptKey.STALL,
-                    {
-                        "task_id": task.id,
-                        "duration": duration_text(time.time() - task.last_event_at),
-                        "waiting": waiting_clause(
-                            task,
-                            waiting,
-                            audience_harness=audience_harness,
-                            prompts_dir=prompts_dir,
-                        ),
-                    },
+        fill(
+            PromptKey.STALL,
+            {
+                "task_id": task.id,
+                "duration": duration_text(time.time() - task.last_event_at),
+                "waiting": waiting_clause(
+                    task,
+                    waiting,
                     audience_harness=audience_harness,
-                    prompts_dir=prompts_dir,
                 ),
-                *delivery_note(
-                    task, notes, audience_harness=audience_harness, prompts_dir=prompts_dir
-                ),
-            ]
+            },
+            audience_harness=audience_harness,
         )
         for task in tasks
         if task.stall_at is not None and task.last_event_at is not None and task.status == "running"
@@ -442,12 +348,10 @@ def render_delivery(
                 finished,
                 budget_bytes=budget_bytes,
                 audience_harness=audience_harness,
-                prompts_dir=prompts_dir,
                 refer=refer,
                 fields=fields,
                 empty=empty,
                 pointers=pointers,
-                notes=notes,
                 verbose=verbose,
             )
         ]
@@ -456,20 +360,12 @@ def render_delivery(
     )
     parts += [
         "\n".join(
-            [
-                *(
-                    render_request(
-                        task.id,
-                        request,
-                        audience_harness=audience_harness,
-                        prompts_dir=prompts_dir,
-                    )
-                    for request in task.pending
-                ),
-                *delivery_note(
-                    task, notes, audience_harness=audience_harness, prompts_dir=prompts_dir
-                ),
-            ]
+            render_request(
+                task.id,
+                request,
+                audience_harness=audience_harness,
+            )
+            for request in task.pending
         )
         for task in tasks
         if task.pending

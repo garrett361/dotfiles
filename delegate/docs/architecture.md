@@ -111,7 +111,7 @@ flowchart TB
     LIST["listing.py
     ls, group, messages"]
     TGT["targets.py
-    capabilities, models"]
+    capabilities"]
     DOC["doctor.py
     doctor checks"]
   end

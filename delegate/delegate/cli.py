@@ -12,7 +12,6 @@ import sys
 import time
 import traceback
 from dataclasses import asdict, replace
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NoReturn, TextIO, assert_never, cast, get_args
 
@@ -78,7 +77,6 @@ VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once"
 WATCH_SLEEP_S = 0.25
 WATCH_RECENT = 20
 WATCH_CHARS = 160
-NOTE_CHARS = 200
 SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 if not SKILLS.is_dir():
     SKILLS = Path(__file__).parent / "skills" / "delegate"
@@ -134,28 +132,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def help_text(command: Command) -> str:
-    return render_help(command, audience_harness=None, prompts_dir=None)
-
-
-def stats_by(value: str) -> tuple[str, ...]:
-    from delegate.stats import GROUP_KEYS
-
-    keys = tuple(value.split(","))
-    if len(set(keys)) != len(keys) or any(key not in GROUP_KEYS for key in keys):
-        raise BadArguments(f"--by={value}; accepted={','.join(GROUP_KEYS)}; next=dg stats --help")
-    return keys
-
-
-def stats_since(value: str) -> object:
-    import re
-    from datetime import UTC
-
-    try:
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            raise ValueError(value)
-        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
-    except ValueError as error:
-        raise BadArguments(f"--since={value}; accepted=YYYY-MM-DD; next=dg stats --help") from error
+    return render_help(command, audience_harness=None)
 
 
 def add_output_options(parser: argparse.ArgumentParser, command: Command) -> None:
@@ -194,25 +171,15 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     skills.add_argument("--install", action="store_true")
     skills.add_argument("--dir", type=Path)
     skills.add_argument(SETTINGS_OPTION, dest="settings", type=Path)
-    stats = add("stats")
-    stats.add_argument("--by", type=stats_by, default=())
-    stats.add_argument("--since", type=stats_since)
     add("capabilities")
-    models = add("models")
-    models.add_argument("--harness")
-    models.add_argument("--search")
     delegate = add("start")
-    delegate.add_argument("targets", nargs="*")
+    delegate.add_argument("targets", nargs="+")
     delegate.add_argument("--title")
     delegate.add_argument("--group")
     delegate.add_argument("--cwd", type=Path, default=Path.cwd())
     delegate.add_argument("--permissions", choices=get_args(Permissions))
-    delegate.add_argument("--plan", action="store_true")
     delegate.add_argument("--effort")
     delegate.add_argument("--max-depth", type=int)
-    delegate.add_argument("--harness")
-    delegate.add_argument("--model")
-    delegate.add_argument("--skill", action="append", default=[])
     delegate.add_argument("--output-schema", type=Path)
     delegate.add_argument("--request-id")
     delegate.add_argument("--brief-file", type=Path, action="append")
@@ -224,12 +191,8 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     messages._negative_number_matcher = re.compile(r"^-\d+(?::(?:-?\d*)?(?::(?:-?\d*)?)?)?$")
     messages.add_argument("task_id", metavar="TASK_ID")
     messages.add_argument("slice", nargs="?", default=":")
-    note = add("note")
-    note.add_argument("text")
     watch = add("watch")
     watch.add_argument("task_id", metavar="WORKER_ID")
-    watch.add_argument("--pane", action="store_true")
-    watch.add_argument("--pane-child", action="store_true", help=argparse.SUPPRESS)
     wait = add("wait")
     wait.add_argument("task_ids", nargs="*", metavar="TASK_ID")
     wait.add_argument("--all", action="store_true")
@@ -299,7 +262,6 @@ def build_parser(*, verbose_help: bool = False) -> argparse.ArgumentParser:
     add_gc("scratch")
     gc_metrics = add_gc("metrics")
     gc_metrics.add_argument("--older-than", required=True)
-    add("config").add_argument("action", choices=("check",), nargs="?")
     doctor = add("doctor")
     doctor.add_argument("targets", nargs="*")
     hook = add("hook")
@@ -322,20 +284,15 @@ def environment(flag: Path | None) -> dict[str, str]:
 
 def context(environ: dict[str, str]) -> Context | Refusal:
     from delegate import registry
-    from delegate.config import ConfigError, failed_config_path, load_config
+    from delegate.config import check_config, failed_config_path
     from delegate.control import runtime_refusal
-    from delegate.prompts.render import override_issues, render_issue
+    from delegate.prompts.render import render_issue
 
-    try:
-        config = load_config(environ=environ)
-        issues = override_issues(config.prompts_dir)
-        if issues:
-            raise ConfigError(Path(failed_config_path(issues, environ=environ)), issues)
-    except ConfigError as error:
-        problem = "; ".join(
-            render_issue(issue, audience_harness=None, prompts_dir=None) for issue in error.issues
-        )
-        fields = {"path": str(error.path), "problem": problem}
+    config, issues = check_config(environ=environ)
+    if config is None:
+        refusing = tuple(issue for issue in issues if issue.refuses)
+        problem = "; ".join(render_issue(issue, audience_harness=None) for issue in refusing)
+        fields = {"path": failed_config_path(refusing, environ=environ), "problem": problem}
         return Refusal(kind="config_invalid", fields=fields)
     store = registry.store(environ)
     blocked = runtime_refusal(store.root, environ)
@@ -346,6 +303,7 @@ def context(environ: dict[str, str]) -> Context | Refusal:
         config=config,
         store=store,
         harnesses=registry.harnesses(environ),
+        issues=issues,
     )
 
 
@@ -438,11 +396,8 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         else full_targets
     )
     projected = [{key: item.get(key) for key in keys} for item in selected] if keys else selected
-    unavailable = {
-        issue.where: render_issue(issue, audience_harness=None, prompts_dir=None)
-        for issue in snap.issues
-    }
-    after = say(ctx, PromptKey.NEXT_START)
+    unavailable = {issue.where: render_issue(issue, audience_harness=None) for issue in snap.issues}
+    after = say(PromptKey.NEXT_START)
     if args.verbose:
         plans = ctx.store.plans()
         envelope: dict[str, object] = {
@@ -488,7 +443,6 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 str(item["harness"]),
                 str(item["model"]),
                 f"permissions={permissions['effective']}",
-                f"can_plan={item['can_plan']}",
                 f"can_steer={item['can_steer']}",
                 f"approvals={item['may_request_approval']}",
                 f"questions={item['asks_questions']}",
@@ -545,7 +499,6 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             "harness",
             "model",
             "ready",
-            "can_plan",
             "can_steer",
             "can_resume",
             "permissions",
@@ -578,31 +531,6 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         lines.append("  " + "  ".join(parts))
     envelope["targets"] = targets
     return Outcome(envelope=envelope, text="\n".join(lines))
-
-
-def models(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.targets import list_models
-
-    if args.harness is not None and args.harness not in ctx.harnesses:
-        return Refusal(
-            kind="bad_arguments", fields={"detail": f"{args.harness}: {', '.join(ctx.harnesses)}"}
-        )
-    matches, unlisted = list_models(services_for(ctx), args.harness, args.search)
-    found = [
-        {
-            "harness": name,
-            "id": model.id,
-            "endpoint": model.endpoint,
-            "price": {"input": model.price.input, "output": model.price.output}
-            if model.price
-            else None,
-        }
-        for name, model in matches
-    ]
-    rows = [f"{name}\t{model.id}\t{model.endpoint or ''}".rstrip("\t") for name, model in matches]
-    rows += [say(ctx, PromptKey.MODELS_UNLISTED, harness=name) for name in unlisted]
-    envelope = {"ok": True, "models": found, "unlisted": unlisted}
-    return Outcome(envelope=envelope, text="\n".join(rows))
 
 
 def load_schema(path: Path) -> Mapping[str, object]:
@@ -642,14 +570,10 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         group=args.group,
         deadline_s=args.deadline,
         cwd=args.cwd.resolve(),
-        target=args.targets[0] if args.targets else None,
-        harness=args.harness,
-        model=args.model,
+        target=args.targets[0],
         permissions=args.permissions,
-        plan=args.plan,
         effort=parse_effort(args.effort),
         max_depth=args.max_depth,
-        skills=tuple(args.skill),
         output_schema=schema,
         request_id=RequestId(args.request_id) if args.request_id is not None else None,
     )
@@ -669,7 +593,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             for target, item in zip(args.targets, launched, strict=True)
         )
         ids = [item.id for item in launched]
-        line = delivery(owner, ctx.harnesses, ids, ctx.config)
+        line = delivery(owner, ctx.harnesses, ids)
         return Outcome(
             envelope={
                 "ok": True,
@@ -694,7 +618,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         return task
     if task.status == "failed":
         return tasks_outcome(ctx, owner, [task], False)
-    line = delivery(owner, ctx.harnesses, [task.id], ctx.config)
+    line = delivery(owner, ctx.harnesses, [task.id])
     after = "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
     thread = ctx.store.thread(task.thread_id)
     envelope = {
@@ -723,14 +647,12 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         return task
     thread = ctx.store.thread(task.thread_id)
     owner = agent_owner(ctx)
-    latest_note = ctx.store.latest_note(task)
     head_parts = [task.id, task.status]
     if args.verbose:
-        head_parts.append(usage_field(ctx, task.usage))
-    if silent := silence(ctx.config, task):
+        head_parts.append(usage_field(task.usage))
+    if silent := silence(task):
         head_parts.append(silent)
     head = " ".join(head_parts)
-    note_line = say(ctx, PromptKey.STATUS_NOTE, text=latest_note) if latest_note else ""
     after = follow(ctx, owner, [task])
     record = task_json(task, args.verbose)
     envelope: dict[str, object] = {
@@ -739,7 +661,6 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         "target": thread.target.name,
         "pinned_permissions": thread.target.permissions,
         "pending": [request_json(request) for request in task.pending],
-        "note": latest_note,
         "next": after,
     }
     events = ctx.store.task_events(task)
@@ -755,10 +676,9 @@ def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         fields=keys,
         pointers={task.id: pointer} if pointer else None,
         verbose=args.verbose,
-        include_notes=False,
     )
-    peek = say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
-    lines = [head, note_line, peek, text, after and f"next: {after}"]
+    peek = say(PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s)) if latest else ""
+    lines = [head, peek, text, after and f"next: {after}"]
     return Outcome(
         envelope=envelope,
         text="\n\n".join(line for line in lines if line),
@@ -804,94 +724,56 @@ def messages_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     )
 
 
-def note_refusal(refusal: Refusal) -> Refusal:
-    if refusal.kind == "owner_not_found":
-        return Refusal(kind="note_plain", fields={})
-    if refusal.kind == "lineage_mismatch":
-        return Refusal(kind="note_hidden", fields={"thread_id": refusal.fields["thread_id"]})
-    return refusal
-
-
-def note_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.tasks import note
-
-    found = find_owner(ctx)
-    if isinstance(found, Refusal):
-        return note_refusal(found)
-    if found.parent_thread is None:
-        return Refusal(kind="note_root", fields={})
-    text = args.text
-    if not text.strip():
-        return Refusal(kind="note_empty", fields={})
-    if "\n" in text or "\r" in text:
-        return Refusal(kind="note_newline", fields={})
-    if len(text) > NOTE_CHARS:
-        return Refusal(kind="note_too_long", fields={"limit": str(NOTE_CHARS)})
-    thread = ctx.store.thread(found.parent_thread)
-    reply = run(note(ctx.store, thread, text, environ=ctx.environ))
-    if isinstance(reply, Refusal):
-        return reply
-    return Outcome(
-        envelope={"ok": True, "task_id": reply.id, "note": text, "next": ""},
-        text=say(ctx, PromptKey.NOTE_RECORDED, task_id=reply.id),
-    )
-
-
 def watch_clock(at: float) -> str:
     return time.strftime("%H:%M:%S", time.localtime(at))
 
 
-def watch_brief(ctx: Context, text: str) -> str:
+def watch_brief(text: str) -> str:
     line = " ".join(text.split())
     if len(line) <= WATCH_CHARS:
         return line
-    marker = say(ctx, PromptKey.WATCH_ELLIPSIS)
+    marker = say(PromptKey.WATCH_ELLIPSIS)
     return line[: WATCH_CHARS - len(marker)].rstrip() + marker
 
 
-def watch_shaped(ctx: Context, item: WatchItem) -> WatchItem:
+def watch_shaped(item: WatchItem) -> WatchItem:
     """One bounded line for each field, so text and --json show the same summary."""
-    return replace(item, name=watch_brief(ctx, item.name), text=watch_brief(ctx, item.text))
+    return replace(item, name=watch_brief(item.name), text=watch_brief(item.text))
 
 
-def watch_text(ctx: Context, item: WatchItem) -> str:
+def watch_text(item: WatchItem) -> str:
     moment = watch_clock(item.at)
     match item.kind:
         case "turn_started":
-            line = say(ctx, PromptKey.WATCH_TURN_STARTED, time=moment)
+            line = say(PromptKey.WATCH_TURN_STARTED, time=moment)
         case "turn_ended":
             line = say(
-                ctx,
                 PromptKey.WATCH_TURN_ENDED,
                 time=moment,
-                outcome=item.text or say(ctx, PromptKey.WATCH_UNKNOWN),
+                outcome=item.text or say(PromptKey.WATCH_UNKNOWN),
             )
         case "tool":
-            line = say(ctx, PromptKey.WATCH_TOOL, time=moment, name=item.name, summary=item.text)
+            line = say(PromptKey.WATCH_TOOL, time=moment, name=item.name, summary=item.text)
         case "message":
-            line = say(ctx, PromptKey.WATCH_MESSAGE, time=moment, text=item.text)
+            line = say(PromptKey.WATCH_MESSAGE, time=moment, text=item.text)
         case "steer":
-            line = say(ctx, PromptKey.WATCH_STEER, time=moment, text=item.text)
+            line = say(PromptKey.WATCH_STEER, time=moment, text=item.text)
         case "followup":
-            line = say(ctx, PromptKey.WATCH_FOLLOWUP, time=moment, text=item.text)
+            line = say(PromptKey.WATCH_FOLLOWUP, time=moment, text=item.text)
         case "question":
-            line = say(ctx, PromptKey.WATCH_QUESTION, time=moment, text=item.text)
+            line = say(PromptKey.WATCH_QUESTION, time=moment, text=item.text)
         case "approval":
             line = say(
-                ctx,
                 PromptKey.WATCH_APPROVAL,
                 time=moment,
                 action=item.name,
                 detail=item.text,
             )
-        case "note":
-            line = say(ctx, PromptKey.WATCH_NOTE, time=moment, text=item.text)
         case "failed":
             line = say(
-                ctx,
                 PromptKey.WATCH_FAILED,
                 time=moment,
-                kind=item.text or say(ctx, PromptKey.WATCH_UNKNOWN),
+                kind=item.text or say(PromptKey.WATCH_UNKNOWN),
             )
         case _:
             assert_never(item.kind)
@@ -909,7 +791,7 @@ def watch_json(item: WatchItem) -> dict[str, object]:
 
 
 def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.listing import watch_item, watch_lost, watch_pane
+    from delegate.listing import watch_item, watch_lost
     from delegate.model import TERMINAL
     from delegate.store import EventTail
     from delegate.tasks import find_task
@@ -917,15 +799,6 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     task = find_task(ctx.store, args.task_id)
     if isinstance(task, Refusal):
         return task
-    if args.pane:
-        refused = watch_pane(
-            task.id, environ=ctx.environ, config_dir=args.config_dir, json_output=args.json
-        )
-        return (
-            refused
-            if refused is not None
-            else Outcome(envelope={"ok": True, "task_id": task.id, "pane": True}, text="")
-        )
     thread = ctx.store.thread(task.thread_id)
     header = {
         "task_id": task.id,
@@ -938,14 +811,14 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             item = watch_item(record)
             if item is None:
                 continue
-            item = watch_shaped(ctx, item)
-            print(json.dumps(watch_json(item)) if args.json else watch_text(ctx, item), flush=True)
+            item = watch_shaped(item)
+            print(json.dumps(watch_json(item)) if args.json else watch_text(item), flush=True)
 
     try:
         if args.json:
             print(json.dumps({"type": "header", **header}), flush=True)
         else:
-            print(say(ctx, PromptKey.WATCH_HEADER, **header), flush=True)
+            print(say(PromptKey.WATCH_HEADER, **header), flush=True)
         tail = EventTail(
             ctx.store,
             task,
@@ -959,10 +832,10 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             if current.status in TERMINAL:
                 while records := tail.appended():
                     emit(records)
-                after = say(ctx, PromptKey.NEXT_STATUS, task_id=current.id)
+                after = say(PromptKey.NEXT_STATUS, task_id=current.id)
                 if not args.json:
                     print(
-                        say(ctx, PromptKey.WATCH_FINAL, status=current.status, next=after),
+                        say(PromptKey.WATCH_FINAL, status=current.status, next=after),
                         flush=True,
                     )
                 return Outcome(
@@ -978,9 +851,9 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             if watch_lost(ctx.store, current):
                 while records := tail.appended():
                     emit(records)
-                after = say(ctx, PromptKey.NEXT_STATUS, task_id=current.id)
+                after = say(PromptKey.NEXT_STATUS, task_id=current.id)
                 if not args.json:
-                    print(say(ctx, PromptKey.WATCH_LOST, next=after), flush=True)
+                    print(say(PromptKey.WATCH_LOST, next=after), flush=True)
                 return Outcome(
                     envelope={
                         "ok": True,
@@ -997,16 +870,6 @@ def watch_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             envelope={"ok": True, "type": "final", "task_id": task.id, "interrupted": True},
             text="",
         )
-
-
-def watch_hold(ctx: Context, as_json: bool) -> None:
-    try:
-        sys.stdout.flush()
-        stream = sys.stderr if as_json else sys.stdout
-        print(say(ctx, PromptKey.WATCH_HOLD), file=stream, flush=True)
-        sys.stdin.readline()
-    except KeyboardInterrupt:
-        pass
 
 
 def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...] | Refusal | None:
@@ -1194,14 +1057,12 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     shown_entries = selection.shown
     now = time.time()
     rows = [
-        listing_row(ctx.store, ctx.config, task, thread, owner_dead[task.id], now)
+        listing_row(ctx.store, task, thread, owner_dead[task.id], now)
         for task, thread in shown_entries
     ]
     labels = {}
     for row, (task, _) in zip(rows, shown_entries, strict=True):
-        if row["note"]:
-            labels[task.id] = say(ctx, PromptKey.STATUS_NOTE, text=row["note"])
-        elif isinstance(latest := row["activity"], dict):
+        if isinstance(latest := row["activity"], dict):
             labels[task.id] = f"{latest['kind']} {age(latest['age_s'])}"
         else:
             labels[task.id] = ""
@@ -1246,7 +1107,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                         task.title,
                         *common,
                         start_time(task.created, now),
-                        usage_field(ctx, task.usage),
+                        usage_field(task.usage),
                         labels[task.id],
                         str(row["host"]),
                         str(row["asks"]),
@@ -1258,7 +1119,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                     (
                         task_id,
                         *common,
-                        f"{task.title} {labels[task.id]}" if row["note"] else task.title,
+                        task.title,
                         *((str(row["asks"]),) if has_asks else ()),
                     )
                 )
@@ -1288,7 +1149,7 @@ def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             if (not args.status or task.status == args.status)
             and (not args.target or thread.target.name == args.target)
         ]
-        rendered = tree_lines(ctx, matched, visible, now)
+        rendered = tree_lines(matched, visible, now)
     table = iter(
         format_table([active_columns, *(row for row in rendered if isinstance(row, tuple))])
     )
@@ -1344,14 +1205,12 @@ def group_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     shown_entries = selection.shown
     now = time.time()
     rows = [
-        listing_row(ctx.store, ctx.config, task, thread, owner_dead[task.id], now)
+        listing_row(ctx.store, task, thread, owner_dead[task.id], now)
         for task, thread in shown_entries
     ]
     labels = {}
     for row, (task, _) in zip(rows, shown_entries, strict=True):
-        if row["note"]:
-            labels[task.id] = say(ctx, PromptKey.STATUS_NOTE, text=row["note"])
-        elif isinstance(latest := row["activity"], dict):
+        if isinstance(latest := row["activity"], dict):
             labels[task.id] = f"{latest['kind']} {age(latest['age_s'])}"
         else:
             labels[task.id] = ""
@@ -1378,78 +1237,13 @@ def group_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             f"{task.id} {task.status} "
             f"{age((task.finished_at or now) - task.created)} "
             f"{start_time(task.created, now)} "
-            f"{usage_field(ctx, task.usage)} {row['silent']} {labels[task.id]} {result}"
+            f"{usage_field(task.usage)} {row['silent']} {labels[task.id]} {result}"
         )
     if owner is not None:
         folder = str(ctx.store.group_folder(owner, args.group))
         envelope["folder"] = folder
         lines.insert(0, folder)
     return Outcome(envelope=envelope, text="\n".join([*lines, *hints]))
-
-
-def stats_cell(row: Mapping[str, object], key: str) -> str:
-    value = row[key]
-    if value is None:
-        return "unknown"
-    cell = format(value, ".6g") if isinstance(value, float) else str(value)
-    gaps = row["unknown_tasks"]
-    missing = gaps.get(key) if isinstance(gaps, dict) else None
-    return f"{cell} (+{missing} unknown)" if missing else cell
-
-
-def stats_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
-    from delegate.listing import OUTPUT_COMMANDS_LIMIT
-    from delegate.metrics import metrics_dir
-    from delegate.stats import (
-        InvalidMetrics,
-        aggregate,
-        aggregate_output,
-        read,
-        read_output,
-    )
-
-    verbose = args.verbose
-    root = metrics_dir(ctx.config, ctx.store.root, ctx.environ)
-    try:
-        rows = aggregate(read(root, args.since), args.by)
-        dg_output = aggregate_output(
-            read_output(root, args.since), limit=None if verbose else OUTPUT_COMMANDS_LIMIT
-        )
-    except (InvalidMetrics, OSError) as error:
-        raise BadArguments(f"{error}; next=dg stats --help") from error
-    columns = (
-        *args.by,
-        "count",
-        "success_rate",
-        "median_wall_s",
-        "p90_wall_s",
-        "turns",
-        "input_tokens",
-        "cache_read_tokens",
-        "cache_write_tokens",
-        "output_tokens",
-        "reasoning_tokens",
-        "reasoning_cost_usd",
-        "reasoning_output_share",
-        "cost_usd",
-        "notional_usd",
-    )
-    omitted = 0 if verbose else max(0, len(rows) - OUTPUT_COMMANDS_LIMIT)
-    rows = rows[: len(rows) - omitted]
-    table = [columns, *(tuple(stats_cell(row, key) for key in columns) for row in rows)]
-    lines = format_table(table)
-    lines.extend(omission_lines(omitted, 0))
-    lines.extend(dg_output_lines(dg_output, verbose=verbose))
-    return Outcome(
-        envelope={
-            "ok": True,
-            "metrics_dir": str(root),
-            "rows": rows,
-            "omitted": omitted,
-            "dg_output": dg_output,
-        },
-        text="\n".join(lines),
-    )
 
 
 def dg_output_lines(
@@ -1518,11 +1312,11 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     omitted = len(all_buckets) - len(buckets)
     labels = [f"{bucket.harness}/{bucket.model}" for bucket in buckets]
     width = max([30, *(len(label) for label in labels)])
-    lines = [usage_row(ctx, TOTAL, total, width)]
+    lines = [usage_row(TOTAL, total, width)]
     plans = ctx.store.plans()
     lines += [f"{key}: {json.dumps(value)}" for key, value in plans.items()]
     lines += [
-        usage_row(ctx, label, bucket, width) for label, bucket in zip(labels, buckets, strict=True)
+        usage_row(label, bucket, width) for label, bucket in zip(labels, buckets, strict=True)
     ]
     lines.extend(omission_lines(omitted, 0))
     output_scope = ("session" if owner is not None else "all") if args.group is not None else None
@@ -1567,47 +1361,6 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
         envelope={"ok": True, "dry_run": not args.apply, "deleted": deleted},
         text="\n".join(deleted),
     )
-
-
-def config_command(args: argparse.Namespace, environ: Mapping[str, str]) -> Outcome:
-    from delegate import registry
-    from delegate.config import check_config, failed_config_path
-    from delegate.prompts.render import override_issues, render_issue
-    from delegate.targets import config_issues, target_effort_issues
-
-    config, issues = check_config(environ=environ)
-    if config is not None:
-        harnesses = registry.harnesses(environ)
-        routes = registry.routes(config, environ)
-        issues = (
-            *issues,
-            *config_issues(config, harnesses),
-            *target_effort_issues(config, harnesses, routes),
-        )
-    if any(issue.kind == "invalid_value" for issue in issues):
-        config = None
-    if config is not None:
-        template_problems = override_issues(config.prompts_dir)
-        if template_problems:
-            issues = (*issues, *template_problems)
-            config = None
-    prompts_dir = config.prompts_dir if config else None
-    found = [
-        {
-            "kind": issue.kind,
-            "where": issue.where,
-            "message": render_issue(issue, audience_harness=None, prompts_dir=prompts_dir),
-        }
-        for issue in issues
-    ]
-    text = "\n".join(f"{issue['kind']}: {issue['message']}" for issue in found)
-    if config is not None:
-        return Outcome(envelope={"ok": True, "issues": found}, text=text)
-    problem = "; ".join(str(issue["message"]) for issue in found)
-    fields = {"path": failed_config_path(issues, environ=environ), "problem": problem}
-    next_command = render(PromptKey.NEXT_CONFIG_HELP, audience_harness=None, prompts_dir=None)
-    failed = error_outcome(Refusal(kind="config_invalid", fields=fields), None, next_command)
-    return replace(failed, envelope={**failed.envelope, "issues": found})
 
 
 def doctor_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -1657,7 +1410,6 @@ def services_for(ctx: Context) -> Services:
 
 COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal]] = {
     "capabilities": capabilities,
-    "models": models,
     "start": delegate_command,
     "status": status_command,
     "messages": messages_command,
@@ -1670,11 +1422,9 @@ COMMANDS: Mapping[str, Callable[[argparse.Namespace, Context], Outcome | Refusal
     "deny": decide_command,
     "cancel": group_action,
     "close": group_action,
-    "note": note_command,
     "ls": ls_command,
     "group": group_command,
     "usage": usage_command,
-    "stats": stats_command,
     "gc": gc_command,
     "doctor": doctor_command,
     "hook": hook_command,
@@ -1705,7 +1455,7 @@ def supervise(argv: list[str]) -> int:
     environ = dict(os.environ)
     ctx = context(environ)
     if isinstance(ctx, Refusal):
-        return emit(error_outcome(ctx, None, None), args.json)
+        return emit(error_outcome(ctx, None), args.json)
     thread_id = ThreadId(args.thread_id)
     try:
         ctx.store.thread(thread_id)
@@ -1737,7 +1487,7 @@ class CountingStream(io.TextIOBase):
 
 
 def canonical_cli_command(args_list: Sequence[str]) -> str:
-    known = {*COMMANDS, "config", "skills"}
+    known = {*COMMANDS, "skills"}
     found: str | None = None
     index = 0
     while index < len(args_list):
@@ -1914,31 +1664,12 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             remedy = render(
                 PromptKey.NEXT_ID,
                 audience_harness=None,
-                prompts_dir=None,
                 command=args.command,
                 id=corrected,
             )
-            return emit(error_outcome(refusal, None, remedy), as_json)
+            return emit(error_outcome(refusal, remedy), as_json)
         if args.command == "start" and args.deadline is not None and args.deadline <= 0:
             raise BadArguments(str(args.deadline))
-        if args.command == "start" and (
-            bool(args.targets) == (args.harness is not None)
-            or (args.model is not None and args.harness is None)
-        ):
-            raise BadArguments(
-                render(PromptKey.TARGET_REQUIRED, audience_harness=None, prompts_dir=None)
-            )
-        if args.command == "config" and args.action is None:
-            return emit(
-                error_outcome(
-                    Refusal(kind="bad_arguments", fields={"detail": "config"}),
-                    None,
-                    render(PromptKey.NEXT_CONFIG_CHECK, audience_harness=None, prompts_dir=None),
-                ),
-                as_json,
-            )
-        if args.command == "config":
-            return emit(config_command(args, environment(args.config_dir)), as_json)
         if args.command == "skills":
             from delegate import registry
             from delegate.skills import install
@@ -1956,7 +1687,7 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
             return emit(Outcome(envelope={"ok": True, "text": text}, text=text), as_json)
         ctx = context(environment(args.config_dir))
         if isinstance(ctx, Refusal):
-            return emit(error_outcome(ctx, None, None), as_json)
+            return emit(error_outcome(ctx, None), as_json)
         if metrics_meta is not None:
             from delegate.metrics import metrics_dir
 
@@ -1970,28 +1701,20 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
                 args.task_id = ctx.store.current(args.task_id)
             except NotFound:
                 refusal = Refusal(kind="unknown_worker", fields={"worker_id": args.task_id})
-                return emit(error_outcome(refusal, ctx.config.prompts_dir, None), as_json)
+                return emit(error_outcome(refusal, None), as_json)
         result = COMMANDS[args.command](args, ctx)
     except BadArguments as error:
         refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
-        return emit(error_outcome(refusal, None, None), as_json)
+        return emit(error_outcome(refusal, None), as_json)
     except Exception as error:
         traceback.print_exc()
         refusal = Refusal(kind="internal", fields={"error": type(error).__name__})
-        return emit(error_outcome(refusal, None, None), as_json)
+        return emit(error_outcome(refusal, None), as_json)
     if isinstance(result, Refusal):
         wake = result.kind == "running_limit" and wakes(ctx, agent_owner(ctx))
-        return emit(error_outcome(result, ctx.config.prompts_dir, None, wake=wake), as_json)
+        return emit(error_outcome(result, None, wake=wake), as_json)
     if metrics_meta is not None:
         items, spilled = envelope_counts(result.envelope)
         metrics_meta["items"] = items
         metrics_meta["spilled"] = spilled
-    code = emit(result, as_json)
-    if (
-        args.command == "watch"
-        and getattr(args, "pane_child", False)
-        and result.envelope.get("type") == "final"
-        and "status" in result.envelope
-    ):
-        watch_hold(ctx, as_json)
-    return code
+    return emit(result, as_json)

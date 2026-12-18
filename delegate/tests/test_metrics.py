@@ -199,9 +199,7 @@ def test_stream_preserves_provider_model_identity() -> None:
 
 
 def test_mixed_reasoning_cost_text_agrees_with_json() -> None:
-    from types import SimpleNamespace
 
-    from delegate.config import Config
     from delegate.listing import Bucket
     from delegate.output import bucket_json, usage_row
     from delegate.usage import UsageTotals
@@ -218,6 +216,6 @@ def test_mixed_reasoning_cost_text_agrees_with_json() -> None:
             unpriced_reasoning_turns=1,
         ),
     )
-    text = usage_row(SimpleNamespace(config=Config()), "mixed", bucket)
+    text = usage_row("mixed", bucket)
     assert bucket_json(bucket)["reasoning_cost_usd"] is None
     assert "unknown reasoning-cost" in text

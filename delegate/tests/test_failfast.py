@@ -76,9 +76,6 @@ def local_cli(
 CLI_GREEN = [
     ("capabilities", "--fields", "bogus"),
     ("start", "missing"),
-    ("start", "--harness", "fake", "--model", "missing"),
-    ("start", "--harness", "fake", "--model", "script"),
-    ("start", "--harness", "missing", "--model", "scripted"),
     ("start", "fake", "--group", " "),
     ("start", "fake", "--group", "x" * 129),
     ("start", "fake", "--request-id", "../bad"),
@@ -89,7 +86,6 @@ CLI_GREEN = [
     ("start", "fake", "--deadline", "nan"),
     ("start", "fake", "--deadline", "2w"),
     ("start", "fake", "--cwd", "/nonexistent-example"),
-    ("start", "fake", "--skill", "missing"),
     ("start", "fake", "--brief-file", "/nonexistent-example"),
     ("start", "fake", "--output-schema", "/nonexistent-example"),
     ("queue", "ffff", "--delivery", "bad"),
@@ -105,16 +101,11 @@ CLI_GREEN = [
     ("ls", "--fields", "score"),
     ("ls", "--status", "unknown"),
     ("ls", "--group", "g"),
-    ("note", ""),
-    ("note", "one\ntwo"),
-    ("note", "x" * 201),
-    ("note", "step"),
     ("wait", "ffff", "--fields", "score,"),
     ("gc", "threads", "--older-than", ""),
     ("gc", "threads", "--older-than", "-1d"),
     ("gc", "threads", "--older-than", "nan"),
     ("gc", "scratch", "--older-than", "0s"),
-    ("config", "bad"),
     ("doctor", "missing"),
     ("hook", "missing", "event"),
     ("--config-dir", "/nonexistent-example", "capabilities"),
@@ -138,9 +129,6 @@ def test_cli_invalid_input_is_read_only(
 
 CLI_BUGS = [
     ("start", "fake", "--request-id", ""),
-    ("start", "fake", "--harness", "missing"),
-    ("start", "fake", "--model", "missing"),
-    ("models", "--harness", "missing"),
     ("wait", "--timeout", "-1"),
     ("wait", "--timeout", "nan"),
     ("wait", "--timeout", "inf"),
@@ -216,7 +204,7 @@ def test_invalid_config_limits_are_refused(
     for name, value in world.env.items():
         monkeypatch.setenv(name, value)
     before = snapshot(world)
-    assert main(["config", "check", "--json"]) == 5
+    assert main(["doctor", "--json"]) == 5
     capsys.readouterr()
     assert snapshot(world) == before
 
@@ -246,7 +234,7 @@ def test_invalid_request_never_discovers_prices(
         environ=world.env,
     )
     valid = DelegateRequest(brief="unused", title="unused", cwd=world.root, target="fake")
-    invalid = replace(valid, skills=("missing",))
+    invalid = replace(valid, title="")
     before = snapshot(world)
     result = asyncio.run(
         delegate_many((valid, invalid), owner=owner, services=services)
@@ -311,7 +299,7 @@ def test_invalid_route_configuration_is_refused(world: World, entry: str) -> Non
     path.write_text(path.read_text() + "\n" + entry + "\n")
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("config", "check")
+    result = owner.dg("doctor")
     assert result.code == 5, result
     assert snapshot(world) == before
 
@@ -377,7 +365,7 @@ def test_invalid_config_encoding_is_refused(world: World) -> None:
     path.write_bytes(b"\xff")
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("config", "check")
+    result = owner.dg("doctor")
     assert result.json["error"]["kind"] == "config_invalid"
     assert snapshot(world) == before
 
@@ -434,7 +422,6 @@ def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     "args,accepted",
     [
         (("start", "missing"), ("fake", "rigid")),
-        (("start", "--harness", "missing", "--model", "scripted"), ("fake",)),
     ],
 )
 def test_unknown_names_list_choices(
@@ -454,7 +441,6 @@ def test_unknown_names_list_choices(
     "args",
     [
         ("capabilities", "--json=bad"),
-        ("start", "fake", "--plan=bad"),
         ("wait", "--all=bad"),
         ("ls", "--all=bad"),
         ("ls", "--pending=bad"),
@@ -462,7 +448,6 @@ def test_unknown_names_list_choices(
         ("usage", "--all=bad"),
         ("gc", "scratch", "--apply=bad"),
         ("start", "--help=bad"),
-        ("models", "--search"),
     ],
 )
 def test_boolean_flags_and_missing_values_are_read_only(
@@ -495,25 +480,6 @@ def test_invalid_target_configuration_is_read_only(world: World, change: str) ->
     parses(result.json["error"]["next"])
 
 
-@pytest.mark.parametrize("command", ["start", "config"])
-@pytest.mark.parametrize("content", [b"{missing}", b"\xff", b"{"])
-def test_invalid_prompt_configuration_is_read_only(
-    world: World, command: str, content: bytes
-) -> None:
-    folder = world.root / "prompts"
-    (folder / "base").mkdir(parents=True)
-    (folder / "base" / "output_schema.md").write_bytes(content)
-    config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
-    config.write_text(f'prompts_dir = "{folder}"\n' + config.read_text())
-    owner = world.orchestrator()
-    before = snapshot(world)
-    result = owner.dg(command, "fake" if command == "start" else "check", input="unused")
-    assert result.code == 5, result
-    assert result.json["error"]["kind"] == "config_invalid"
-    assert snapshot(world) == before
-    parses(result.json["error"]["next"])
-
-
 @pytest.mark.parametrize(
     "args", [("../bad",), ("ffff",), ("ffff", "--ready-fd", "bad"), ("ffff", "--ready-fd", "-1")]
 )
@@ -532,7 +498,7 @@ def test_invalid_route_kind_lists_choices(world: World) -> None:
     config.write_text(config.read_text() + '\n[routes.bad]\nkind = "unknown"\n')
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg("config", "check")
+    result = owner.dg("doctor")
     assert result.code == 5
     message = result.json["error"]["message"]
     assert all(value in message for value in ("unknown", "direct", "proxy"))

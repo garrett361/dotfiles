@@ -48,7 +48,6 @@ from delegate.types import (
     Event,
     HarnessError,
     HarnessFailed,
-    InteractionMode,
     LoginState,
     Message,
     NativeSessionId,
@@ -112,7 +111,6 @@ BILLING: Mapping[str, Billing] = {
     "apiKey": "metered",
     "amazonBedrock": "metered",
 }
-SKILL_FILE = "SKILL.md"
 CONTEXT_MARKER = '"turn_context"'
 
 
@@ -560,7 +558,7 @@ class CodexSession(Session):
                 if permissions.sandbox == "workspaceWrite"
                 else None,
             ),
-            collaborationMode=wire.CollaborationMode(mode=spec.interaction_mode, settings=settings),
+            collaborationMode=wire.CollaborationMode(mode="default", settings=settings),
             effort=effort,
             outputSchema=output_schema if strict_schema(output_schema) else None,
         )
@@ -1035,7 +1033,6 @@ class CodexWorker(WorkerRole):
             can_request_approval=True,
             can_resume=True,
             modes=RUNTIME_MODES,
-            can_plan=True,
             can_steer="yes",
         )
 
@@ -1063,22 +1060,10 @@ class CodexWorker(WorkerRole):
                 return model_efforts(model) if "supported_reasoning_levels" in model else None
         return None
 
-    @override
-    def visible_skills(self) -> frozenset[str]:
-        roots = (codex_home() / "skills", Path.home() / ".agents" / "skills")
-        return frozenset(
-            path.parent.name for root in roots for path in root.glob(f"*/{SKILL_FILE}")
-        )
-
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SandboxSetting:
     type: str
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class ModeSetting:
-    mode: str
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -1088,7 +1073,6 @@ class TurnContext:
     approval_policy: object = None
     approvals_reviewer: str | None = None
     sandbox_policy: SandboxSetting | None = None
-    collaboration_mode: ModeSetting | None = None
 
 
 def runtime_mode(context: TurnContext) -> RuntimeMode | None:
@@ -1170,17 +1154,14 @@ class CodexOrchestrator(OrchestratorRole):
         return NAME in names
 
     @override
-    def modes(
-        self, proc: ProcInfo, session: str | None
-    ) -> tuple[RuntimeMode | None, InteractionMode | None]:
+    def modes(self, proc: ProcInfo, session: str | None) -> RuntimeMode | None:
         """From the latest turn_context in the log of the thread whose shell runs dg."""
         thread_id = session
         path = rollout(thread_id, codex_home()) if thread_id else None
         context = latest_context(path) if path is not None else None
         if context is None:
-            return None, None
-        mode = context.collaboration_mode.mode if context.collaboration_mode else None
-        return runtime_mode(context), "plan" if mode == "plan" else "default"
+            return None
+        return runtime_mode(context)
 
     @override
     async def push(self, owner: Owner, text: str) -> None:

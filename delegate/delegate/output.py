@@ -13,9 +13,8 @@ from delegate.types import BadArguments, Refusal, ThreadId
 if TYPE_CHECKING:
     import argparse
     from collections.abc import Coroutine, Mapping, Sequence
-    from pathlib import Path
 
-    from delegate.config import Config
+    from delegate.config import Config, ConfigIssue
     from delegate.harnesses.base import Harnesses
     from delegate.listing import Bucket
     from delegate.machine import Sent
@@ -61,21 +60,20 @@ class Context:
     config: Config
     store: Store
     harnesses: Harnesses
+    issues: tuple[ConfigIssue, ...] = ()
 
 
-def error_outcome(
-    refusal: Refusal, prompts_dir: Path | None, next_command: str | None, *, wake: bool = False
-) -> Outcome:
-    text = render_error(refusal, audience_harness=None, prompts_dir=prompts_dir, wake=wake)
+def error_outcome(refusal: Refusal, next_command: str | None, *, wake: bool = False) -> Outcome:
+    text = render_error(refusal, audience_harness=None, wake=wake)
     after = text.next if next_command is None else next_command
     error = {"kind": refusal.kind, "message": text.message, "next": after}
-    line = render(PromptKey.ERROR, audience_harness=None, prompts_dir=prompts_dir, **error)
+    line = render(PromptKey.ERROR, audience_harness=None, **error)
     code = EXIT_USAGE if refusal.kind in USAGE_KINDS else EXIT_REFUSED
     return Outcome(envelope={"ok": False, "error": error}, text=line, code=code)
 
 
-def say(ctx: Context, key: PromptKey, **fields: object) -> str:
-    return render(key, audience_harness=None, prompts_dir=ctx.config.prompts_dir, **fields)
+def say(key: PromptKey, **fields: object) -> str:
+    return render(key, audience_harness=None, **fields)
 
 
 def task_json(task: Task, verbose: bool) -> dict[str, object]:
@@ -121,7 +119,7 @@ def wakes(ctx: Context, owner: Owner | None) -> bool:
 def wait_for(ctx: Context, owner: Owner | None, task_ids: Sequence[str]) -> str:
     from delegate.targets import orchestrator_caps, wait_command
 
-    return wait_command(task_ids, orchestrator_caps(owner, ctx.harnesses), ctx.config)
+    return wait_command(task_ids, orchestrator_caps(owner, ctx.harnesses))
 
 
 def follow(
@@ -131,21 +129,20 @@ def follow(
 
     for task in tasks:
         if any(isinstance(request, Approval) for request in task.pending):
-            return say(ctx, PromptKey.NEXT_STATUS, task_id=task.id)
+            return say(PromptKey.NEXT_STATUS, task_id=task.id)
     for notice in notices:
         if notice.kind == "approval":
-            return say(ctx, PromptKey.NEXT_STATUS, task_id=notice.task_id)
+            return say(PromptKey.NEXT_STATUS, task_id=notice.task_id)
     unsettled = [task.id for task in tasks if task.status in UNSETTLED]
     if unsettled:
         return "" if wakes(ctx, owner) else wait_for(ctx, owner, [])
     rejected = [task.id for task in tasks if task.failure == "output_invalid"]
     if rejected:
-        return say(ctx, PromptKey.NEXT_QUEUE, task_id=rejected[0])
+        return say(PromptKey.NEXT_QUEUE, task_id=rejected[0])
     for task in tasks:
         if task.failure == "supervisor_lost":
             target = ctx.store.thread(task.thread_id).target.name
             return say(
-                ctx,
                 PromptKey.NEXT_DOCTOR_TARGET,
                 target=target if target in ctx.config.targets else "",
             ).rstrip()
@@ -153,7 +150,7 @@ def follow(
 
     empty = [task.id for task in tasks if empty_result(ctx.store, task)]
     if empty:
-        return say(ctx, PromptKey.NEXT_EARLIER, task_id=empty[0])
+        return say(PromptKey.NEXT_EARLIER, task_id=empty[0])
     return ""
 
 
@@ -164,16 +161,16 @@ def compact(count: int) -> str:
     return str(count)
 
 
-def usage_field(ctx: Context, usage: UsageTotals) -> str:
+def usage_field(usage: UsageTotals) -> str:
     from delegate.prompts.render import cost_text
 
     tokens = compact(usage.input_tokens + usage.output_tokens)
     cost = cost_text(usage.cost_usd, usage.unpriced_turns > 0, 2)
     notional = cost_text(usage.notional_usd, usage.unpriced_turns > 0, 2)
-    return say(ctx, PromptKey.TASK_USAGE, tokens=tokens, cost_usd=cost, notional_usd=notional)
+    return say(PromptKey.TASK_USAGE, tokens=tokens, cost_usd=cost, notional_usd=notional)
 
 
-def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
+def usage_row(label: str, bucket: Bucket, width: int = 30) -> str:
     from delegate.prompts.render import cost_text
     from delegate.usage import reasoning_details
 
@@ -182,13 +179,11 @@ def usage_row(ctx: Context, label: str, bucket: Bucket, width: int = 30) -> str:
     flags = ""
     if usage.unpriced_turns or usage.incomplete_turns:
         flags = say(
-            ctx,
             PromptKey.USAGE_FLAGS,
             unpriced=usage.unpriced_turns,
             incomplete=usage.incomplete_turns,
         )
     return say(
-        ctx,
         PromptKey.USAGE_ROW,
         label=label.ljust(width),
         tasks=bucket.tasks,
@@ -237,7 +232,6 @@ def explained(
     fields: Sequence[str] | None = None,
     pointers: Mapping[str, str] | None = None,
     verbose: bool = False,
-    include_notes: bool = True,
 ) -> str:
     """The tasks as their reader gets them: results, open requests and rejected output."""
     from delegate.listing import empty_result, last_message_or_tool, task_metadata
@@ -245,9 +239,9 @@ def explained(
 
     ready = [task for task in tasks if task.status not in UNSETTLED or task.stall_at is not None]
     empty: dict[str, str] = {
-        task.id: say(ctx, PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s))
+        task.id: say(PromptKey.ACTIVITY, text=latest.text, age=age(latest.age_s))
         if (latest := last_message_or_tool(ctx.store.task_events(task))) is not None
-        else say(ctx, PromptKey.ACTIVITY_NONE)
+        else say(PromptKey.ACTIVITY_NONE)
         for task in ready
         if empty_result(ctx.store, task)
     }
@@ -256,13 +250,11 @@ def explained(
             ready,
             budget_bytes=ctx.config.limits.result_budget_bytes,
             audience_harness=owner.harness if owner else None,
-            prompts_dir=ctx.config.prompts_dir,
             refer=refer,
             fields=fields,
             empty=empty,
             pointers=pointers,
             waiting=lambda task: ctx.store.delegated_running(task.thread_id),
-            notes=ctx.store.latest_note if include_notes else None,
             verbose=verbose,
         )
     ]
@@ -275,7 +267,6 @@ def explained(
         if rejected is not None:
             parts.append(
                 say(
-                    ctx,
                     PromptKey.OUTPUT_INVALID,
                     task_id=task.id,
                     output=rejected.get("output") or "",
@@ -331,7 +322,6 @@ def tasks_outcome(
         render_notice(
             notice,
             audience_harness=owner.harness if owner else None,
-            prompts_dir=ctx.config.prompts_dir,
         )
         for notice in notices or ()
     ]
@@ -427,7 +417,6 @@ def emit(outcome: Outcome, as_json: bool) -> int:
 
 
 def tree_lines(
-    ctx: Context,
     entries: Sequence[tuple[Task, Thread]],
     visible: Mapping[TaskId, tuple[str, ...]],
     now: float,
@@ -496,7 +485,6 @@ def tree_lines(
             output.append(
                 "  " * depth
                 + say(
-                    ctx,
                     PromptKey.LS_TOTALS,
                     tokens=compact(tokens),
                     unsettled=unsettled,

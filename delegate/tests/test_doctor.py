@@ -303,7 +303,7 @@ def test_doctor_reports_a_route_whose_key_variable_is_unset(world: World) -> Non
     assert targets["down"]["status"] == "route"
     assert targets["down"]["route"]["state"] == "missing"
     assert targets["down"]["route"]["detail"] == "EXAMPLE_API_KEY"
-    assert targets["down"]["next"] == "dg config check"
+    assert targets["down"]["next"] == "dg doctor"
 
 
 def test_doctor_lists_installed_harnesses_without_a_target(world: World) -> None:
@@ -341,7 +341,7 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
     assert doc_targets["boxed"]["status"] == "sandbox"
     assert doc_targets["boxed"]["sandbox"]["state"] == "error"
     assert doc_targets["boxed"]["sandbox"]["detail"] == error_line
-    assert doc_targets["boxed"]["next"] != "dg config check"
+    assert doc_targets["boxed"]["next"] != "dg doctor"
     assert 'targets.boxed.permissions = "full-access"' in doc_targets["boxed"]["next"]
     assert doc.json["next"] == doc_targets["boxed"]["next"]
     assert doc_targets["unboxed"]["ready"] is True
@@ -463,7 +463,7 @@ def test_route_health_http_exception_reports_route_error(world: World) -> None:
     route_result = asyncio.run(probe_route("broken", broken, config.routes["broken"], world.env))
     assert route_result.state == "error"
     assert route_result.detail == "BadStatusLine"
-    assert route_result.next == "dg config check"
+    assert route_result.next == "dg doctor"
 
     readiness = asyncio.run(
         probe_targets_readiness(
@@ -476,7 +476,7 @@ def test_route_health_http_exception_reports_route_error(world: World) -> None:
     )
     assert readiness["broken"].ready is False
     assert readiness["broken"].reason == "route:error:BadStatusLine"
-    assert readiness["broken"].next == "dg config check"
+    assert readiness["broken"].next == "dg doctor"
 
 
 @pytest.mark.linux
@@ -526,3 +526,11 @@ def test_passing_sandbox_probe_marks_doctor_and_capabilities_ready(world: World)
     assert caps_targets["boxed"]["ready"] is True
     assert caps_targets["boxed"].get("reason") is None
     assert caps_targets["boxed"].get("next") is None
+
+
+def test_doctor_reports_config_issues_before_targets(world: World) -> None:
+    add_config(world, '[routes.off]\nkind = "direct"\nupstream = "$DG_MISSING_URL"\n')
+    shell = world.shell()
+    report = shell.dg("doctor", "--verbose", json_output=False).stdout
+    assert report.index("routes.off") < report.index("fake")
+    assert shell.dg("doctor").json["issues"][0]["where"] == "routes.off"

@@ -73,9 +73,6 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     assert "effort=high" in text_caps
     assert "efforts=low,medium,high" in text_caps
 
-    models = orchestrator.dg("models", "--harness", "fake").json["models"]
-    assert all("efforts" not in m for m in models)
-
     default_id = orchestrator.delegate("@effort", target="smart")
     assert world.settled(default_id).result == '"high"'
 
@@ -113,7 +110,6 @@ def test_claude_worker_advertises_sdk_efforts_and_passes_flag(tmp_path: Path) ->
         env={},
         route=RouteEnv(),
         runtime_mode="auto",
-        interaction_mode="default",
     )
     argv = claude_command(spec, NativeSessionId("s1"))
     assert "--effort=xhigh" in argv
@@ -123,7 +119,6 @@ def test_claude_worker_advertises_sdk_efforts_and_passes_flag(tmp_path: Path) ->
         env={},
         route=RouteEnv(),
         runtime_mode="auto",
-        interaction_mode="default",
     )
     assert not any(
         arg.startswith("--effort") for arg in claude_command(plain, NativeSessionId("s1"))
@@ -163,7 +158,6 @@ def test_codex_worker_reads_effort_levels_from_cache_and_maps_target_effort(
         env={},
         route=RouteEnv(),
         runtime_mode="auto",
-        interaction_mode="default",
     )
     assert thread_config(spec) == {"model_reasoning_effort": "ultra"}
     legacy = SessionSpec(
@@ -172,7 +166,6 @@ def test_codex_worker_reads_effort_levels_from_cache_and_maps_target_effort(
         env={},
         route=RouteEnv(),
         runtime_mode="auto",
-        interaction_mode="default",
     )
     assert thread_config(legacy) == {}
 
@@ -262,7 +255,6 @@ def test_agy_worker_discovers_per_model_efforts_and_sets_thought_level(tmp_path:
         env={"DG_STATE_DIR": str(tmp_path / "state")},
         route=RouteEnv(),
         runtime_mode="full-access",
-        interaction_mode="default",
     )
 
     async def run_turn() -> None:
@@ -372,7 +364,6 @@ def test_prime_agent_worker_discovers_efforts_and_sets_thought_level(
         env={"DG_STATE_DIR": str(tmp_path / "state")},
         route=RouteEnv(),
         runtime_mode="full-access",
-        interaction_mode="default",
     )
 
     async def run_turn() -> None:
@@ -556,7 +547,7 @@ def test_invalid_effort_refuses_fail_fast_with_accepted_in_next_and_no_side_effe
     result = asyncio.run(delegate(req, owner=owner, services=services))
     assert isinstance(result, Refusal)
     assert result.kind == "effort_unsupported"
-    rendered = render_error(result, audience_harness=None, prompts_dir=None)
+    rendered = render_error(result, audience_harness=None)
     assert "low, medium, high" in rendered.message
     assert "low, medium, high" in rendered.next
     assert store.tasks().tasks == ()
@@ -623,7 +614,7 @@ def test_discovery_failure_refuses_effort_unchecked_without_side_effects(
     assert spawned == []
 
 
-def test_config_check_reports_unaccepted_default_effort(
+def test_doctor_reports_unaccepted_default_effort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import io
@@ -653,9 +644,9 @@ def test_config_check_reports_unaccepted_default_effort(
         monkeypatch.setenv(key, val)
     buf = io.StringIO()
     monkeypatch.setattr("sys.stdout", buf)
-    main(["config", "check", "--json"])
+    main(["doctor", "--json"])
     data = json.loads(buf.getvalue())
-    assert any(issue["where"] == "targets.t.effort" for issue in data["issues"])
+    assert any(issue["where"] == "targets.t.effort" for issue in data["failures"][0]["config"])
 
 
 def test_parse_effort_only_parses_decimal_digits_as_int() -> None:
@@ -667,7 +658,7 @@ def test_parse_effort_only_parses_decimal_digits_as_int() -> None:
     assert parse_effort("-²") == "-²"
 
 
-def test_config_check_flags_permissions_above_limit(
+def test_doctor_flags_permissions_above_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import io
@@ -693,9 +684,9 @@ def test_config_check_flags_permissions_above_limit(
     monkeypatch.setenv("DG_STATE_DIR", str(tmp_path / "state"))
     buf = io.StringIO()
     monkeypatch.setattr("sys.stdout", buf)
-    main(["config", "check", "--json"])
+    main(["doctor", "--json"])
     data = json.loads(buf.getvalue())
-    assert any(issue["where"] == "targets.t.permissions" for issue in data["issues"])
+    assert "targets.t.permissions" in data["error"]["message"]
 
 
 def test_config_build_reports_other_issues_alongside_blank_effort(tmp_path: Path) -> None:

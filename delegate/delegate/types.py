@@ -30,7 +30,6 @@ Permissions = Literal["approval-required", "auto-accept-edits", "auto", "full-ac
 RuntimeMode = Permissions
 BoundBy = Literal["orchestrator", "max_permissions", "pinned"]
 SteeringAvailability = Literal["yes", "no", "session"]
-InteractionMode = Literal["default", "plan"]
 Effort = str | int
 RUNTIME_MODES: tuple[RuntimeMode, ...] = get_args(RuntimeMode)
 FORBID = {"extra": "forbid"}
@@ -75,9 +74,6 @@ FailureKind = Literal[
 ErrorKind = Literal[
     "control_version",
     "unknown_target",
-    "model_unknown",
-    "model_ambiguous",
-    "skill_unavailable",
     "owner_not_found",
     "owner_alive",
     "adopt_required",
@@ -89,7 +85,6 @@ ErrorKind = Literal[
     "budget_unpriced",
     "permissions_refused",
     "permissions_unsupported",
-    "plan_unsupported",
     "steer_unsupported",
     "steer_rejected",
     "effort_unsupported",
@@ -121,25 +116,12 @@ ErrorKind = Literal[
     "group_unknown",
     "fields_unknown",
     "runtime_path",
-    "pane_unavailable",
-    "note_root",
-    "note_plain",
-    "note_hidden",
-    "note_empty",
-    "note_newline",
-    "note_too_long",
-    "note_no_task",
-    "note_unrecorded",
 ]
 
-MODEL_FIELDS = frozenset({"model", "harness", "candidates"})
 
 ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "control_version": frozenset(),
     "unknown_target": frozenset({"target", "targets"}),
-    "model_unknown": MODEL_FIELDS,
-    "model_ambiguous": MODEL_FIELDS,
-    "skill_unavailable": frozenset({"skill", "harness"}),
     "owner_not_found": frozenset(),
     "adopt_required": frozenset({"task_id"}),
     "request_conflict": frozenset({"request_id"}),
@@ -151,7 +133,6 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "budget_unpriced": frozenset({"model", "limit"}),
     "permissions_refused": frozenset({"permissions", "ceiling", "bound_by"}),
     "permissions_unsupported": frozenset({"permissions", "supported"}),
-    "plan_unsupported": frozenset({"target"}),
     "steer_unsupported": frozenset({"task_id"}),
     "steer_rejected": frozenset({"task_id"}),
     "effort_unsupported": frozenset({"effort", "target", "accepted"}),
@@ -183,15 +164,6 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "group_unknown": frozenset({"group"}),
     "fields_unknown": frozenset({"group", "fields", "accepted"}),
     "runtime_path": frozenset({"length", "limit", "runtime_dir", "folder"}),
-    "pane_unavailable": frozenset({"task_id"}),
-    "note_root": frozenset(),
-    "note_plain": frozenset(),
-    "note_hidden": frozenset({"thread_id"}),
-    "note_empty": frozenset(),
-    "note_newline": frozenset(),
-    "note_too_long": frozenset({"limit"}),
-    "note_no_task": frozenset({"task_id"}),
-    "note_unrecorded": frozenset(),
 }
 
 ConfigIssueKind = Literal[
@@ -257,11 +229,6 @@ class Message:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class Note:
-    text: str
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolCall:
     turn_id: str
     name: str
@@ -301,7 +268,6 @@ class NestedNotice:
     result_path: str | None = None
     request_id: RequestId | None = None
     turn_id: str | None = None
-    note: str | None = None
     stall_at: float | None = None
     silent_since: float | None = None
 
@@ -329,7 +295,6 @@ class UsageUpdated:
 Event = (
     TurnStarted
     | Message
-    | Note
     | ToolCall
     | Question
     | Approval

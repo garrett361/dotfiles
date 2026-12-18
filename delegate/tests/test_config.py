@@ -101,7 +101,6 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
     assert config.targets["astra"].effort == "high"
     assert config.targets["astra"].options == {}
     assert config.targets["fast"].permissions == "full-access"
-    assert config.harnesses["agy"].route == "example"
     assert config.limits == Limits(max_permissions="full-access")
 
 
@@ -138,12 +137,6 @@ SHARED = """
 kind = "direct"
 headers = { "X-Team" = "$EXAMPLE_TEAM_ID" }
 
-[harnesses.on-route]
-route = "r"
-
-[harnesses.plain]
-model = "m"
-
 [targets.on-route]
 harness = "h"
 model = "m"
@@ -166,13 +159,8 @@ def test_an_unset_variable_makes_only_the_entries_that_use_it_unavailable(tmp_pa
         "routes.r": "EXAMPLE_TEAM_ID",
         "targets.own-variable": "EXAMPLE_MODEL",
         "targets.on-route": "EXAMPLE_TEAM_ID",
-        "harnesses.on-route": "EXAMPLE_TEAM_ID",
     }
-    assert (set(config.targets), set(config.routes), set(config.harnesses)) == (
-        {"plain"},
-        set(),
-        {"plain"},
-    )
+    assert (set(config.targets), set(config.routes)) == ({"plain"}, set())
     assert {issue.kind for issue in issues} == {"unavailable"}
     environ = {"EXAMPLE_TEAM_ID": "7", "EXAMPLE_MODEL": "m2"}
     everything = load_config(write(tmp_path, SHARED), environ=environ)
@@ -263,8 +251,8 @@ REFUSALS = {
         ConfigIssue(kind="literal_key", where="targets.t.options.api_key"),
     ),
     "a key reference outside key_env": (
-        '[harnesses.h]\noptions = { token = "$EXAMPLE_TOKEN" }\n',
-        ConfigIssue(kind="literal_key", where="harnesses.h.options.token"),
+        '[targets.h]\noptions = { token = "$EXAMPLE_TOKEN" }\n',
+        ConfigIssue(kind="literal_key", where="targets.h.options.token"),
     ),
     "an auth header": (
         '[routes.r]\nkind = "direct"\nheaders = { Authorization = "Bearer $T" }\n',
@@ -275,8 +263,8 @@ REFUSALS = {
         ConfigIssue(kind="literal_key", where="routes.r.headers.$H"),
     ),
     "an auth option": (
-        '[harnesses.h]\noptions = { auth = "x" }\n',
-        ConfigIssue(kind="literal_key", where="harnesses.h.options.auth"),
+        '[targets.h]\noptions = { auth = "x" }\n',
+        ConfigIssue(kind="literal_key", where="targets.h.options.auth"),
     ),
     "a cookie header": (
         '[routes.r]\nkind = "direct"\nheaders = { Cookie = "x" }\n',
@@ -515,7 +503,6 @@ def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:
         owner=owner,
         cwd=tmp_path,
         runtime_mode="auto",
-        interaction_mode="default",
         depth=1,
         max_depth=2,
         created=0.0,

@@ -12,14 +12,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
-from delegate.config import Config, Limits, Target, config_label
-from delegate.harnesses.base import EffortDiscoveryError, Harnesses
+from delegate.config import Limits, Target, config_label
+from delegate.harnesses.base import EffortDiscoveryError
 from delegate.machine import lost, new_task
 from delegate.model import TERMINAL, Owner, Task, Thread
 from delegate.owner import SUPERVISE, parent_modes
 from delegate.procs import stop
-from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import override_issues, render, render_issue
+from delegate.prompts.render import render_issue
 from delegate.store import REQUEST, Store, proc_ref
 from delegate.targets import (
     DelegateRequest,
@@ -31,7 +30,6 @@ from delegate.targets import (
     target_option_issues,
 )
 from delegate.tasks import (
-    SEPARATOR,
     Services,
     append_schema,
     remove_group_scratch,
@@ -42,7 +40,7 @@ from delegate.tasks import (
     tree,
     tree_locks,
 )
-from delegate.types import InteractionMode, Refusal, RuntimeMode, TaskId, ThreadId
+from delegate.types import Refusal, RuntimeMode, TaskId, ThreadId
 from delegate.usage import UsageTotals, load_prices, over_budget
 
 READY_TIMEOUT_S = 15.0
@@ -89,49 +87,12 @@ def depths(req: DelegateRequest, parent: Thread | None, limits: Limits) -> tuple
     return parent.depth + 1, min(req.max_depth or parent.max_depth, parent.max_depth)
 
 
-def first_prompt(
-    req: DelegateRequest,
-    target: Target,
-    config: Config,
-    *,
-    harnesses: Harnesses | None = None,
-) -> str:
-    """The brief as the worker first reads it: skill, brief and fallback schema."""
-    audience, prompts_dir = target.harness, config.prompts_dir
-    text = req.brief
-    if req.skills:
-        first, *others = req.skills
-        lead = render(
-            PromptKey.SKILL_REFERENCE,
-            audience_harness=audience,
-            prompts_dir=prompts_dir,
-            skill=first,
-        )
-        named = [
-            render(
-                PromptKey.SKILL_REFERENCE,
-                audience_harness=None,
-                prompts_dir=prompts_dir,
-                skill=skill,
-            )
-            for skill in others
-        ]
-        text = SEPARATOR.join([lead, *named, text])
-    return append_schema(
-        text,
-        req.output_schema,
-        audience=audience,
-        prompts_dir=prompts_dir,
-        harnesses=harnesses,
-    )
-
-
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Prepared:
     target: Target
     parent: Thread | None
     limits: Limits
-    modes: tuple[RuntimeMode, InteractionMode]
+    mode: RuntimeMode
     depth: int
     max_depth: int
 
@@ -139,19 +100,7 @@ class Prepared:
 async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> Prepared | Refusal:
     """Validate every option before allocating task or thread records."""
     config, store, harnesses = services.config, services.store, services.harnesses
-    if req.target is not None and (req.harness is not None or req.model is not None):
-        return Refusal(
-            kind="bad_arguments",
-            fields={"detail": f"{req.target}: --harness={req.harness}, --model={req.model}"},
-        )
     routes, environ = services.routes, services.environ
-    problems = override_issues(config.prompts_dir)
-    if problems:
-        problem = render_issue(problems[0], audience_harness=None, prompts_dir=None)
-        return Refusal(
-            kind="config_invalid",
-            fields={"path": config_label(environ=environ), "problem": problem},
-        )
     if not req.title.strip():
         return Refusal(kind="bad_arguments", fields={"detail": f"--title={req.title!r}"})
     if not req.cwd.is_dir():
@@ -164,7 +113,7 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
         return Refusal(kind="bad_arguments", fields={"detail": str(req.deadline_s)})
     if req.group is not None and (not req.group.strip() or len(req.group) > 128):
         return Refusal(kind="bad_arguments", fields={"detail": req.group})
-    target = resolve_target(req, config, harnesses, routes, environ)
+    target = resolve_target(req, config, harnesses, environ)
     if isinstance(target, Refusal):
         return target
     route_config = config.routes.get(target.route)
@@ -183,9 +132,7 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     harness = harnesses[target.harness]
     option_issues = target_option_issues(target, harnesses)
     if option_issues:
-        problem = render_issue(
-            option_issues[0], audience_harness=None, prompts_dir=config.prompts_dir
-        )
+        problem = render_issue(option_issues[0], audience_harness=None)
         return Refusal(
             kind="config_invalid",
             fields={"path": config_label(environ=environ), "problem": problem},
@@ -193,7 +140,9 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     caps = harness.worker.capabilities(harness.version())
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
     limits = config.limits if parent is None else parent.limits
-    modes = resolve_modes(req, target, parent_modes(owner, parent, harnesses), limits, caps)
+    modes = resolve_modes(
+        req.permissions, target, parent_modes(owner, parent, harnesses), limits, caps
+    )
     if isinstance(modes, Refusal):
         return modes
     wanted_effort = target.effort if req.effort is None else req.effort
@@ -213,13 +162,8 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     if depth > max_depth:
         fields = {"depth": str(depth), "max_depth": str(max_depth)}
         return Refusal(kind="depth_limit", fields=fields)
-    missing = [skill for skill in req.skills if skill not in harness.worker.visible_skills()]
-    if missing:
-        return Refusal(
-            kind="skill_unavailable", fields={"skill": missing[0], "harness": harness.name}
-        )
     return Prepared(
-        target=target, parent=parent, limits=limits, modes=modes, depth=depth, max_depth=max_depth
+        target=target, parent=parent, limits=limits, mode=modes, depth=depth, max_depth=max_depth
     )
 
 
@@ -267,7 +211,7 @@ def create_prepared(
     task_id: TaskId,
 ) -> Task:
     target, parent, limits = checked.target, checked.parent, checked.limits
-    modes, depth, max_depth = checked.modes, checked.depth, checked.max_depth
+    depth, max_depth = checked.depth, checked.max_depth
     config, store, config_dir = services.config, services.store, services.config_dir
     now = time.time()
     thread = Thread(
@@ -275,8 +219,7 @@ def create_prepared(
         target=target,
         cwd=req.cwd,
         owner=owner,
-        runtime_mode=modes[0],
-        interaction_mode=modes[1],
+        runtime_mode=checked.mode,
         depth=depth,
         max_depth=max_depth,
         created=now,
@@ -286,7 +229,9 @@ def create_prepared(
     )
     created = new_task(task_id=task_id, thread_id=thread_id, title=req.title, created=now)
     task = replace(created, supervisor=proc_ref(), timeout_s=req.deadline_s)
-    prompt = first_prompt(req, target, config, harnesses=services.harnesses)
+    prompt = append_schema(
+        req.brief, req.output_schema, audience=target.harness, harnesses=services.harnesses
+    )
     store.create(thread, task, req.brief, prompt, req.output_schema)
     if req.group is not None:
         store.join_group(owner, req.group, task.id)

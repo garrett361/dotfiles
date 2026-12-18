@@ -89,7 +89,6 @@ def spec_for(
         env=env,
         route=route,
         runtime_mode=mode,
-        interaction_mode="default",
         resume=NativeSessionId(resume) if resume else None,
     )
 

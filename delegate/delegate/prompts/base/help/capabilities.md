@@ -1,4 +1,4 @@
-List targets, readiness, permissions, efforts and support for planning, steering and resuming. Use --target NAME or --fields a,b to narrow the list.
+List targets, readiness, permissions, efforts and support for steering and resuming. Use --target NAME or --fields a,b to narrow the list.
 
 --verbose includes target notes, orchestrator detection and config paths. Readiness checks policy, route health and sandbox availability. Use dg doctor for a full check.
 

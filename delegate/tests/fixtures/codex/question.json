@@ -191,7 +191,7 @@
       "type": "dangerFullAccess"
      },
      "collaborationMode": {
-      "mode": "plan",
+      "mode": "default",
       "settings": {
        "model": "gpt-5.6-luna",
        "reasoning_effort": "low"

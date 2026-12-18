@@ -27,7 +27,7 @@ from delegate.routes.gemini_translator import (
     openai_request,
 )
 from delegate.store import is_running, proc_ref
-from delegate.targets import DelegateRequest, resolve_modes
+from delegate.targets import resolve_modes
 from delegate.types import Refusal
 from tests.conftest import World
 
@@ -88,24 +88,20 @@ def full_access_only() -> WorkerCapabilities:
         can_request_approval=False,
         can_resume=False,
         modes=("full-access",),
-        can_plan=False,
     )
 
 
 def test_a_full_access_only_worker_needs_a_pinned_mode() -> None:
-    request = DelegateRequest(brief="b", title="t", cwd=Path())
     target = Target(name="pa", harness="pa", model="m")
     caps = full_access_only()
-    refused = resolve_modes(request, target, ("auto", "default"), Limits(), caps)
+    refused = resolve_modes(None, target, "auto", Limits(), caps)
     assert refused == Refusal(
         kind="permissions_unsupported", fields={"permissions": "auto", "supported": "full-access"}
     )
     pinned = replace(target, permissions="full-access")
-    assert resolve_modes(
-        request, pinned, ("auto", "default"), Limits(max_permissions="full-access"), caps
-    ) == (
-        "full-access",
-        "default",
+    assert (
+        resolve_modes(None, pinned, "auto", Limits(max_permissions="full-access"), caps)
+        == "full-access"
     )
 
 

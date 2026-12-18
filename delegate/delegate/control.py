@@ -27,7 +27,7 @@ RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
-CONTROL_VERSION = 8
+CONTROL_VERSION = 9
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
@@ -64,15 +64,6 @@ class WatchRequest:
 
     op: Literal["watch"] = "watch"
     task_id: TaskId
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class NoteRequest:
-    __pydantic_config__ = FORBID
-
-    op: Literal["note"] = "note"
-    text: str
-    expires_at: float
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -136,7 +127,6 @@ Request = (
     | CloseRequest
     | ReownRequest
     | WatchRequest
-    | NoteRequest
 )
 
 

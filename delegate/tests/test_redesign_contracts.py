@@ -1,12 +1,11 @@
 import asyncio
-from pathlib import Path
 
 import pytest
 
 from delegate.config import Limits, Target
 from delegate.harnesses.base import Steering, WorkerCapabilities
-from delegate.modes import permission_bound, resolve_permissions, resolve_plan
-from delegate.targets import DelegateRequest, target_policy
+from delegate.modes import permission_bound, resolve_permissions
+from delegate.targets import target_policy
 from delegate.types import HarnessError, Refusal
 
 
@@ -29,34 +28,25 @@ def test_permission_bounds_and_refusals() -> None:
     )
 
 
-def test_inherited_plan() -> None:
-    assert resolve_plan(False, True, True, "worker") is True
-    assert resolve_plan(False, False, False, "worker") is False
-    assert resolve_plan(True, False, False, "worker") == Refusal(
-        kind="plan_unsupported", fields={"target": "worker"}
-    )
-
-
-def test_policy_keeps_capabilities_when_both_requests_fail() -> None:
+def test_policy_keeps_capabilities_when_permissions_fail() -> None:
     policy = target_policy(
-        DelegateRequest(brief="x", title="x", cwd=Path(), permissions="full-access"),
+        "full-access",
         Target(name="worker", harness="fake", model="model"),
-        (None, True),
+        None,
         Limits(),
         WorkerCapabilities(
             can_ask_questions=False,
             can_request_approval=False,
             can_resume=True,
             modes=("auto",),
-            can_plan=False,
             can_steer="session",
         ),
     )
     assert policy.refusal.kind == "permissions_refused"
-    assert policy.effective is None and policy.plan
+    assert policy.effective is None
     assert (policy.ceiling, policy.bound_by) == ("auto", "orchestrator")
     assert policy.supported == ("auto",)
-    assert policy.can_steer == "session" and policy.can_resume and not policy.can_plan
+    assert policy.can_steer == "session" and policy.can_resume
 
 
 def test_steering_refuses_by_default() -> None:

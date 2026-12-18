@@ -15,7 +15,6 @@ from delegate.types import (
     HarnessError,
     HarnessFailed,
     Message,
-    Note,
     Question,
     Refusal,
     Reply,
@@ -134,13 +133,6 @@ class WatchCmd:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class NoteCmd:
-    call: CallId | None
-    text: str
-    expires_at: float
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
 class WaitGone:
     call: CallId
 
@@ -238,13 +230,6 @@ class Push:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class AddNote:
-    call: CallId | None
-    text: str
-    expires_at: float
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
 class AnswerCaller:
     call: CallId
     answer: Sent | Task | Refusal
@@ -269,7 +254,6 @@ Effect = (
     | AnswerCaller
     | Notify
     | Reown
-    | AddNote
 )
 
 
@@ -297,7 +281,6 @@ Input = (
     | ReownCmd
     | WaitCmd
     | WatchCmd
-    | NoteCmd
     | WaitGone
     | OwnerGone
     | Deadline
@@ -310,7 +293,7 @@ Input = (
 
 Request = Question | Approval
 
-BEST_EFFORT = (Interrupt, Close, Record, Push, Notify, AnswerCaller, AddNote)
+BEST_EFFORT = (Interrupt, Close, Record, Push, Notify, AnswerCaller)
 
 
 def new_task(*, task_id: TaskId, thread_id: ThreadId, title: str, created: float) -> Task:
@@ -471,11 +454,6 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             ), ()
         case _, EffectFailed() as failed:
             return effect_failed(state, failed, caps)
-        case _, NoteCmd(call=call, text=text, expires_at=expires_at):
-            if state.task.status in TERMINAL:
-                fields = {"task_id": state.task.id}
-                return state, answer(call, Refusal(kind="note_no_task", fields=fields))
-            return state, (AddNote(call=call, text=text, expires_at=expires_at),)
         case "ended", CloseCmd(call=call):
             return state, answer(call, state.task)
         case "ended", SendCmd() | ReplyCmd() | CancelCmd() | ReownCmd() as command:
@@ -518,13 +496,7 @@ def transition(state: ThreadState, item: Input, caps: Caps) -> Step:
             return ask(state, request, caps)
         case (
             _,
-            TurnStarted()
-            | Message()
-            | Note()
-            | ToolCall()
-            | Question()
-            | Approval()
-            | UsageUpdated(),
+            TurnStarted() | Message() | ToolCall() | Question() | Approval() | UsageUpdated(),
         ):
             return state, ()
         case _, HarnessFailed() as failed:
@@ -1068,8 +1040,6 @@ def effect_failed(state: ThreadState, failed: EffectFailed, caps: Caps) -> Step:
             return previous, answer(
                 send.call, Refusal(kind="queue_unknown", fields={"task_id": send.task_id})
             )
-        case AddNote(call=call):
-            return state, answer(call, Refusal(kind="note_unrecorded", fields={}))
         case _ if state.phase == "ended":
             return state, ()
         case Interrupt() | AnswerCaller() | Close():

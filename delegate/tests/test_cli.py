@@ -85,10 +85,10 @@ def test_an_invalid_config_is_refused_with_its_issues(
 ) -> None:
     config = Path(plain_shell.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text("[limits]\nmax_running = 'many'\n")
-    code, envelope = run_main(["config", "check"], capsys, monkeypatch)
+    code, envelope = run_main(["doctor"], capsys, monkeypatch)
     assert code == 5
     assert envelope["error"]["kind"] == "config_invalid"
-    assert [issue["where"] for issue in envelope["issues"]] == ["limits.max_running"]
+    assert "limits.max_running" in envelope["error"]["message"]
 
 
 EXITS = {

@@ -385,7 +385,6 @@ def test_only_native_signins_are_subscription_billing(world: World) -> None:
             env={},
             route=route,
             runtime_mode="full-access",
-            interaction_mode="default",
         )
         session = ClaudeSession(spec, NativeSessionId("example"))
         asyncio.run(
@@ -472,7 +471,6 @@ def test_claude_billing_respects_route_and_native_login(world: World, authentica
         env={API_KEY_ENV: "example"} if authentication == "env" else {},
         route=route,
         runtime_mode="full-access",
-        interaction_mode="default",
     )
     session = ClaudeSession(spec, NativeSessionId("example"))
     asyncio.run(session.on_system(SystemFrame(type="system", subtype="init", apiKeySource="none")))

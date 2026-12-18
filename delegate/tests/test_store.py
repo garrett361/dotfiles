@@ -29,13 +29,11 @@ from delegate.store import (
 )
 from delegate.types import (
     Approval,
-    Note,
     ProcRef,
     Question,
     RequestId,
     TaskId,
     ThreadId,
-    ToolCall,
     TurnEnded,
     Usage,
 )
@@ -75,7 +73,6 @@ def thread(store: Store, by: Owner | None = None) -> Thread:
         cwd=Path("/work/repo"),
         owner=by or owner(),
         runtime_mode="auto",
-        interaction_mode="default",
         depth=1,
         max_depth=1,
         created=1797283001.5,
@@ -470,30 +467,3 @@ def test_metrics_name_the_group_of_an_owner_scoped_folder(store: Store) -> None:
         store.join_group(by, "neon notes", task.id)
     recorder = Recorder(store.root / "metrics", store, store.thread(task.thread_id), "1", None)
     assert recorder.common(task, 1.0, 2.0)["group"] == "neon notes"
-
-
-def test_the_latest_note_scans_back_past_the_tail(store: Store) -> None:
-    task = created(store)
-    store.append_event(task.thread_id, Note(text="old note"), task.id)
-    for _ in range(3000):
-        store.append_event(
-            task.thread_id, ToolCall(turn_id="t1", name="Read", summary="x" * 120), task.id
-        )
-    path = store.thread_dir(task.thread_id) / "events.jsonl"
-    assert path.stat().st_size > 65536
-    assert store.latest_note(task) == "old note"
-    store.append_event(task.thread_id, Note(text="new note"), task.id)
-    assert store.latest_note(task) == "new note"
-
-
-def test_the_latest_note_ignores_another_tasks_note(store: Store) -> None:
-    task = created(store)
-    store.append_event(task.thread_id, Note(text="mine"), task.id)
-    store.append_event(task.thread_id, Note(text="theirs"), TaskId("c9d0"))
-    assert store.latest_note(task) == "mine"
-
-
-def test_a_task_without_notes_has_none(store: Store) -> None:
-    task = created(store)
-    store.append_event(task.thread_id, Note(text="theirs"), TaskId("c9d0"))
-    assert store.latest_note(task) is None
