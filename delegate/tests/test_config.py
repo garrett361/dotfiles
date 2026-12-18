@@ -181,7 +181,7 @@ def test_an_unset_variable_outside_an_entry_names_the_variable(tmp_path: Path) -
 
 def test_keys_and_key_env_values_may_be_references(tmp_path: Path) -> None:
     text = (
-        '[routes."$EXAMPLE_ROUTE"]\nkind = "direct"\nkey_env = "$EXAMPLE_KEY_NAME"\n'
+        '[routes."$EXAMPLE_ROUTE"]\nkey_env = "$EXAMPLE_KEY_NAME"\n'
         'headers = { "$EXAMPLE_HEADER" = "$EXAMPLE_TEAM_ID" }\n'
     )
     environ = {
@@ -245,6 +245,10 @@ def test_an_env_field_with_an_unset_reference_records_no_held_variable(tmp_path:
 
 
 REFUSALS = {
+    "invalid upstream on a default direct route": (
+        '[routes.r]\nupstream = "invalid"\n',
+        ConfigIssue(kind="invalid_value", where="routes.r.upstream"),
+    ),
     "a credential in key_env": (
         '[routes.r]\nkind = "direct"\nkey_env = "hf' + "_" + "a1B2" * 9 + '"\n',
         ConfigIssue(kind="literal_key", where="routes.r.key_env"),

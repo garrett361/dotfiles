@@ -27,7 +27,7 @@ String values and nested keys expand `$NAME` or `${NAME}` in memory after mergin
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `kind` | string | required | `direct` uses the harness's protocol. `proxy` translates agy to OpenAI Chat Completions. |
+| `kind` | string | `direct` | Use the harness's protocol. `proxy` translates agy to OpenAI Chat Completions. |
 | `upstream` | string | none | HTTP(S) base URL, required for `proxy` or upstream prices. |
 | `key_env` | string | none | Variable name holding the API key, e.g. `EXAMPLE_API_KEY`. Required for `proxy`. |
 | `headers` | string table | empty | Extra upstream request headers. |
