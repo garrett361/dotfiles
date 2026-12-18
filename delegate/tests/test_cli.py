@@ -253,15 +253,20 @@ def test_messages_parser_handles_negative_slices_and_flags() -> None:
 
 
 @pytest.mark.parametrize("as_json", [False, True])
-def test_record_streams(world: World, as_json: bool) -> None:
-    owner = world.orchestrator()
+@pytest.mark.parametrize("lower", [False, True])
+def test_record_streams(world: World, as_json: bool, lower: bool) -> None:
+    (Path(world.env["DG_CONFIG_DIR"]) / "config.local.toml").write_text(
+        '[targets.fake]\npermissions = "full-access"\n'
+    )
+    owner = world.orchestrator("--mode", "approval-required")
 
     def check(*args: str, expected: dict, text: str | None = None) -> None:
         ran = owner.dg(*args, input=text, json_output=as_json)
         assert (ran.code, ran.stderr) == (0, "")
         assert ran.stdout == wire(expected, as_json)
 
-    start = owner.dg("start", "fake", input="@gate", json_output=as_json)
+    flags = ("--permissions", "auto") if lower else ()
+    start = owner.dg("start", "fake", *flags, input="@gate", json_output=as_json)
     task = "fake.a.1"
     worker = "fake.a"
     status = start.json["status"] if as_json else start.stdout.split("\t")[2]
@@ -274,6 +279,8 @@ def test_record_streams(world: World, as_json: bool) -> None:
             "delivery": "push",
             "depth": 1,
             "max_depth": 1,
+            "permissions": "auto" if lower else "full-access",
+            "may_request_approval": lower,
         },
         as_json,
     )

@@ -415,16 +415,15 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         request_id=RequestId(args.request_id) if args.request_id is not None else None,
     )
     errors: list[Refusal] = []
+    services = services_for(ctx)
     if len(args.targets) > 1:
         group = request.group if request.group is not None else request.title
         requests = tuple(replace(request, target=target, group=group) for target in args.targets)
-        launched = run(
-            delegate_many(requests, owner=owner, services=services_for(ctx), errors=errors)
-        )
+        launched = run(delegate_many(requests, owner=owner, services=services, errors=errors))
         if isinstance(launched, Refusal):
             return launched
     else:
-        task = run(delegate(request, owner=owner, services=services_for(ctx)))
+        task = run(delegate(request, owner=owner, services=services))
         if isinstance(task, Refusal):
             return task
         launched = (task,)
@@ -433,6 +432,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
     records = []
     for item in launched:
         thread = ctx.store.thread(item.thread_id)
+        worker = services.worker_caps(ctx.harnesses[thread.target.harness])
         records.append(
             {
                 "task_id": item.id,
@@ -441,6 +441,9 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
                 "delivery": delivery,
                 "depth": thread.depth,
                 "max_depth": thread.max_depth,
+                "permissions": thread.runtime_mode,
+                "may_request_approval": worker.can_request_approval
+                and thread.runtime_mode in worker.approval_modes,
             }
         )
     return batch(records, errors, exit_code(launched, False))

@@ -131,7 +131,7 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     option_issues = target_option_issues(target, harnesses)
     if option_issues:
         return invalid_config(option_issues[0], environ)
-    caps = harness.worker.capabilities(harness.version())
+    caps = services.worker_caps(harness)
     parent = store.thread(owner.parent_thread) if owner.parent_thread else None
     limits = config.limits if parent is None else parent.limits
     modes = resolve_modes(
