@@ -239,4 +239,4 @@ sequenceDiagram
 
 The CLI and supervisor share `output.py`. The store publishes immutable results and views in the `task` folder, independently of scratch. `dg gc threads` collects these with the `worker` and expires separate reports by age.
 
-Every input (a request, a worker event, a tick, the owner exiting) goes through `machine.step`, which returns the new state and a list of effects. `Supervisor` runs those effects (open, prompt, interrupt, respond, close, record, push) with timeouts. Status changes happen only in `machine.py`.
+Every input (a request, a worker event, a tick, the owner exiting) goes through `machine.step`, which returns the new state and a list of effects. `Supervisor` runs those effects (open, prompt, interrupt, respond, close, record, push) with timeouts. Status changes happen only in `machine.py`. The supervisor publishes result files and requested views before recording delivery. A publication failure leaves the prior receipts intact.

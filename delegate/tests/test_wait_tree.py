@@ -495,7 +495,12 @@ def test_a_tree_wait_does_not_notice_a_directly_selected_task(
     store.save(waiting)
 
     async def ready(
-        store: Store, task_id: str, caller: str | None = None, *, upgrade: object = None
+        store: Store,
+        task_id: str,
+        caller: str | None = None,
+        *,
+        upgrade: object = None,
+        fields: tuple[str, ...] = (),
     ) -> Task:
         if task_id == nested.id:
             return waiting

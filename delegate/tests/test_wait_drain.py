@@ -19,7 +19,12 @@ def test_wait_drains_results_despite_different_socket_latencies(
     store.save(second)
 
     async def ready(
-        store: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+        store: object,
+        task_id: str,
+        caller: str | None = None,
+        *,
+        upgrade: object = None,
+        fields: tuple[str, ...] = (),
     ) -> Task:
         if task_id == second.id:
             await asyncio.sleep(0.02)
@@ -41,7 +46,12 @@ def test_wait_drains_terminal_task_already_marked_read_by_supervisor(
     store.save(second)
 
     async def ready(
-        store_arg: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+        store_arg: object,
+        task_id: str,
+        caller: str | None = None,
+        *,
+        upgrade: object = None,
+        fields: tuple[str, ...] = (),
     ) -> Task:
         if task_id == second.id:
             claimed = replace(second, delivery="read")
@@ -89,7 +99,12 @@ def test_wait_drains_ready_results_even_when_a_refusal_arrives(
     drained: list[str] = []
 
     async def outcome(
-        store: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+        store: object,
+        task_id: str,
+        caller: str | None = None,
+        *,
+        upgrade: object = None,
+        fields: tuple[str, ...] = (),
     ) -> Task | Refusal:
         if task_id == refused.id:
             return Refusal(kind="bad_arguments", fields={"detail": "refused"})
@@ -125,7 +140,12 @@ def test_drain_does_not_wait_again_for_a_seen_question(
     store.save(second)
 
     async def ready(
-        store: object, task_id: str, caller: str | None = None, *, upgrade: object = None
+        store: object,
+        task_id: str,
+        caller: str | None = None,
+        *,
+        upgrade: object = None,
+        fields: tuple[str, ...] = (),
     ) -> Task:
         if task_id == second.id:
             await asyncio.Event().wait()

@@ -59,7 +59,7 @@ def test_an_unknown_task_is_refused_with_its_kind_and_next(
     assert envelope["next"] == "dg ls --all"
 
 
-def test_bad_arguments_exit_two_with_an_envelope(
+def test_bad_arguments_exit_two_on_stderr(
     plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     code, envelope = run_main(["queue", "a41c", "--delivery", "sideways"], capsys, monkeypatch)
@@ -255,22 +255,98 @@ def test_messages_parser_handles_negative_slices_and_flags() -> None:
         assert parsed.json is expected_json
 
 
-def test_record_streams(world: World) -> None:
+@pytest.mark.parametrize("as_json", [False, True])
+def test_record_streams(world: World, as_json: bool) -> None:
     owner = world.orchestrator()
-    start = owner.dg("start", "fake", input="@gate")
-    task = start.json["task_id"]
-    worker = task.rpartition(".")[0]
-    assert start.json["status"] in ("starting", "running")
-    assert start.stdout == (
-        f'{{"task_id":"{task}","target":"fake","status":"{start.json["status"]}",'
-        '"delivery":"push","depth":1,"max_depth":1}\n'
+
+    def check(*args: str, expected: dict, text: str | None = None) -> None:
+        ran = owner.dg(*args, input=text, json_output=as_json)
+        assert (ran.code, ran.stderr) == (0, "")
+        assert ran.stdout == wire(expected, as_json)
+
+    start = owner.dg("start", "fake", input="@gate", json_output=as_json)
+    task = "fake.a.1"
+    worker = "fake.a"
+    status = start.json["status"] if as_json else start.stdout.split("\t")[2]
+    assert status in ("starting", "running")
+    assert start.stdout == wire(
+        {
+            "task_id": task,
+            "target": "fake",
+            "status": status,
+            "delivery": "push",
+            "depth": 1,
+            "max_depth": 1,
+        },
+        as_json,
     )
     assert start.stderr == ""
-    assert owner.dg("queue", worker, input="@gate", json_output=False).stdout == (
-        f"{worker}.2\tqueued\n"
+    world.started(task)
+    check("steer", worker, text="change", expected={"task_id": task, "outcome": "steered"})
+    check("queue", worker, text="@gate", expected={"task_id": "fake.a.2", "outcome": "queued"})
+    check("cancel", task, expected={"task_id": task, "status": "cancelled"})
+    check("close", worker, expected={"worker_id": worker, "outcome": "closed"})
+
+
+def wire(record: dict, as_json: bool) -> str:
+    if as_json:
+        return json.dumps(record, separators=(",", ":")) + "\n"
+    return (
+        "\t".join(
+            r"\N" if value is None else str(value) if isinstance(value, str) else json.dumps(value)
+            for value in record.values()
+        )
+        + "\n"
     )
-    assert owner.dg("cancel", task).json == {"task_id": task, "status": "cancelled"}
-    assert owner.dg("close", worker, json_output=False).stdout == f"{worker}\tclosed\n"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_report_records(world: World, as_json: bool) -> None:
+    shell = world.shell()
+    for argv, expected in (
+        (
+            ("capabilities",),
+            {"delivery": None, "max_running": 8, "depth": None, "max_depth": 1, "targets": 2},
+        ),
+        (("doctor", "fake"), {"target": "fake", "harness": "fake", "status": "ready"}),
+        (
+            ("usage",),
+            {
+                "tasks": 0,
+                "turns": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+                "notional_usd": 0.0,
+                "unpriced_turns": 0,
+                "incomplete_turns": 0,
+            },
+        ),
+    ):
+        ran = shell.dg(*argv, json_output=as_json)
+        assert (ran.code, ran.stderr) == (0, "")
+        path = ran.json["path"] if as_json else ran.stdout.rstrip("\n").split("\t")[-1]
+        assert ran.stdout == wire({**expected, "path": path}, as_json)
+        assert Path(path).name == argv[0] + ".json"
+        assert isinstance(json.loads(Path(path).read_bytes()), dict)
+    hook = shell.dg("hook", "fake", "event", input="{}", json_output=as_json)
+    assert (hook.code, hook.stdout, hook.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+@pytest.mark.slow
+def test_input_receipts(world: World, decision: str, as_json: bool) -> None:
+    owner = world.orchestrator()
+    task = owner.delegate(f"{QUESTION}\n@approve test")
+    worker = task.rpartition(".")[0]
+    assert owner.dg("wait", task).code == 3
+    expected = wire({"task_id": task, "status": "running"}, as_json)
+    answer = owner.dg("answer", worker, "--option", "dev", json_output=as_json)
+    assert (answer.code, answer.stdout, answer.stderr) == (0, expected, "")
+    world.until(lambda: any(r.request_id == "r2" for r in world.task(task).pending))
+    code, output = in_terminal(world, [decision, worker, *(["--json"] if as_json else [])])
+    assert (code, output) == (0, expected.replace("\n", "\r\n"))
 
 
 def test_usage_refusal_encoding(world: World) -> None:
@@ -316,3 +392,62 @@ def test_gc_reports_only_successful_removals(
     assert json.loads(output.out) == {"task_id": second.id, "dry_run": False}
     assert (store.scratch(first.id) / "data").exists()
     assert not (store.scratch(second.id) / "data").exists()
+
+
+def test_fanout_keeps_created_tasks_after_storage_failure(
+    plain_shell: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from test_store import created
+
+    from delegate.model import Thread
+    from delegate.store import Store
+
+    store = plain_shell.store
+    owner = store.thread(created(store).thread_id).owner
+    monkeypatch.setattr("delegate.cli.find_owner", lambda ctx: owner)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("@say ok"))
+    create = Store.create
+
+    def selective(self: Store, thread: Thread, *args: object) -> None:
+        if thread.target.name == "rigid":
+            raise PermissionError
+        create(self, thread, *args)
+
+    monkeypatch.setattr(Store, "create", selective)
+    assert main(["start", "fake", "rigid", "--json"]) == 5
+    output = capsys.readouterr()
+    assert json.loads(output.err)["subject"] == "rigid"
+    assert store.task(json.loads(output.out)["task_id"]).title == "@say ok"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_settled_task_records(world: World, as_json: bool) -> None:
+    owner = world.orchestrator()
+    task = owner.delegate("@say done", "--group", "test")
+    settled = world.settled(task)
+    thread = world.store.thread(settled.thread_id)
+    path = str(world.store.task_dir(task) / "result.txt")
+    observation = {
+        "kind": "result",
+        "task_id": task,
+        "status": "completed",
+        "parent_worker_id": None,
+        "request_id": None,
+        "path": path,
+    }
+    assert settled.finished_at is not None
+    group = {
+        "task_id": task,
+        "status": "completed",
+        "elapsed_s": int(settled.finished_at - settled.created),
+        "folder": str(world.store.group_folder(thread.owner, "test")),
+        "path": path,
+    }
+    for args, record in (
+        (("status", task), observation),
+        (("wait", task), observation),
+        (("group", "test"), group),
+        (("gc", "scratch"), {"task_id": task, "dry_run": True}),
+    ):
+        ran = owner.dg(*args, json_output=as_json)
+        assert (ran.code, ran.stdout, ran.stderr) == (0, wire(record, as_json), "")

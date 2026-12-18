@@ -1,3 +1,3 @@
 Preview or install each skill link and hook settings file. kind action path source? Only links have a source directory. Settings are JSON.
 
-`dg skills` previews the bundled skill, destinations and hooks without writing anything. `dg skills --install` links into the harness discovery folders and merges requested hooks into settings. `--dir DIR` overrides the skill destination. `--claude-settings FILE` overrides the hook settings file. Existing unrelated hooks and settings are preserved; invalid JSON and foreign skill destinations are refused. Repeating installation repairs owned links and does not duplicate hooks.
+Installation repairs owned links, preserves unrelated settings and hooks, and refuses invalid JSON or foreign destinations.

@@ -244,3 +244,19 @@ def test_multi_delegation_reports_depth_and_delivery(world: World) -> None:
         (item["target"], item["delivery"], item["depth"], item["max_depth"])
         for item in result.records
     ] == [("fake", "push", 1, 2), ("rigid", "push", 1, 2)]
+
+
+def test_projection_failure_leaves_an_attached_result_pending(world: World) -> None:
+    owner = world.orchestrator()
+    task = owner.delegate("@gate\n@say retry")
+    views = world.store.task_dir(task) / "views"
+    views.touch()
+    owner.background("wait", task, "--fields", "missing")
+    world.until(lambda: world.logged(task, "input=WaitCmd"))
+    world.gate(task)
+    [failed] = owner.wait_inbox(1)
+    assert failed["code"] == 5 and not failed["stdout"]
+    assert world.task(task).delivery == "pending"
+    views.unlink()
+    assert owner.dg("wait", "--fields", "missing").payload == {"missing": None}
+    assert world.task(task).delivery == "read"

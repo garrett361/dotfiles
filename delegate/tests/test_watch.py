@@ -12,6 +12,7 @@ import pytest
 from conftest import World
 from test_store import created, fresh_task, thread
 
+from delegate.listing import watch_item
 from delegate.store import EventTail, hostname, is_running, proc_ref
 from delegate.types import (
     Approval,
@@ -47,16 +48,7 @@ def record(world: World, task_id: TaskId, event: Event | Send) -> None:
 
 
 def shown(record: dict) -> bool:
-    return record.get("type") in {
-        "TurnStarted",
-        "TurnEnded",
-        "ToolCall",
-        "Message",
-        "Send",
-        "Question",
-        "Approval",
-        "HarnessFailed",
-    }
+    return watch_item(record) is not None
 
 
 def dead_ref() -> ProcRef:
@@ -116,11 +108,6 @@ def watching(world: World, task_id: TaskId, *flags: str) -> subprocess.Popen[byt
     )
 
 
-def lines(ran: subprocess.CompletedProcess[str] | object) -> list[dict[str, object]]:
-    stdout = ran.stdout
-    return [json.loads(line) for line in stdout.splitlines()]
-
-
 def test_each_event_is_one_record_with_its_byte_offset(world: World) -> None:
     task_id = finished(world, status="failed")
     record(world, task_id, TurnStarted(turn_id="t1"))
@@ -151,7 +138,7 @@ def test_each_event_is_one_record_with_its_byte_offset(world: World) -> None:
 
     ran = world.shell().dg("watch", task_id.rpartition(".")[0])
     assert (ran.code, ran.stderr) == (0, "")
-    found = lines(ran)
+    found = ran.records
     assert [row["kind"] for row in found] == [
         "turn_started",
         "tool",
@@ -189,7 +176,7 @@ def test_the_log_record_carries_the_event_fields_verbatim(world: World) -> None:
 
     ran = world.shell().dg("watch", task_id.rpartition(".")[0])
     assert ran.code == 0
-    found = lines(ran)
+    found = ran.records
     assert [row["kind"] for row in found] == ["message", "steer", "followup", "result"]
     log = Path(found[0]["path"])
     first = json.loads(log.read_bytes()[found[0]["offset"] :].split(b"\n", 1)[0])
@@ -226,7 +213,7 @@ def test_only_the_last_twenty_recorded_events_are_flushed(world: World) -> None:
 
     ran = world.shell().dg("watch", task_id.rpartition(".")[0])
     assert ran.code == 0
-    found = lines(ran)
+    found = ran.records
     assert [row["kind"] for row in found] == ["message"] * 20 + ["result"]
     texts = []
     log = Path(found[0]["path"]).read_bytes()
@@ -241,7 +228,7 @@ def test_a_quiet_final_record_is_the_result_path_status_uses(world: World) -> No
 
     ran = world.shell().dg("watch", task_id.rpartition(".")[0])
     assert (ran.code, ran.stderr) == (0, "")
-    [row] = lines(ran)
+    [row] = ran.records
     assert row == {
         "kind": "result",
         "task_id": task_id,
@@ -259,7 +246,7 @@ def test_a_dead_supervisor_is_reported_lost_without_writing_state(world: World) 
 
     ran = world.shell().dg("watch", task.id.rpartition(".")[0])
     assert (ran.code, ran.stderr) == (0, "")
-    [row] = lines(ran)
+    [row] = ran.records
     assert (row["kind"], row["task_id"], row["status"], row["path"], row["offset"]) == (
         "lost",
         task.id,
@@ -423,7 +410,7 @@ def test_watch_exits_zero_and_silent_on_ctrl_c(world: World) -> None:
     world.store.append_event(task.thread_id, TurnStarted(turn_id="t1"), task.id)
     proc = watching(world, task.id)
     try:
-        [first] = [json.loads(line) for line in read_line(proc).splitlines()]
+        first = json.loads(read_line(proc))
         assert first["kind"] == "turn_started"
         proc.send_signal(signal.SIGINT)
         assert proc.wait(timeout=10) == 0
@@ -443,13 +430,13 @@ def test_watch_follows_appended_events_until_the_task_settles(world: World) -> N
     world.started(task_id)
     proc = watching(world, TaskId(task_id))
     try:
-        [started] = [json.loads(line) for line in read_line(proc).splitlines()]
+        started = json.loads(read_line(proc))
         assert started["kind"] == "turn_started"
         task = world.task(task_id)
         world.store.append_event(
             task.thread_id, ToolCall(turn_id="t1", name="rg", summary="flush src/"), task.id
         )
-        [tool] = [json.loads(line) for line in read_line(proc).splitlines()]
+        tool = json.loads(read_line(proc))
         assert tool["kind"] == "tool" and tool["offset"] > started["offset"]
         world.gate(task_id)
         while (row := json.loads(read_line(proc)))["kind"] != "result":
@@ -486,7 +473,7 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     world.gate(first)
     assert world.settled(first).status == "completed"
     first_view = owner.dg("watch", first.rpartition(".")[0])
-    first_rows = [json.loads(line) for line in first_view.stdout.splitlines()]
+    first_rows = first_view.records
     assert [row["kind"] for row in first_rows].count("steer") == 1
     second = owner.dg("queue", first.rpartition(".")[0], input="@say second").json["task_id"]
     world.settled(second)
@@ -498,7 +485,7 @@ def test_watch_reports_steers_and_follow_ups_for_their_task(world: World) -> Non
     assert follow["text"].endswith("@say second")
     assert (follow["delivery"], follow["task_id"]) == ("started", second)
     second_view = owner.dg("watch", second.rpartition(".")[0])
-    second_rows = [json.loads(line) for line in second_view.stdout.splitlines()]
+    second_rows = second_view.records
     assert [row["kind"] for row in second_rows].count("followup") == 1
     assert "steer" not in {row["kind"] for row in second_rows}
     assert all(

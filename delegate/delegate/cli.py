@@ -25,6 +25,7 @@ from delegate.output import (
     EXIT_WAITING,
     Context,
     Outcome,
+    batch,
     emit,
     encode,
     error_outcome,
@@ -423,10 +424,13 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         output_schema=schema,
         request_id=RequestId(args.request_id) if args.request_id is not None else None,
     )
+    errors: list[Refusal] = []
     if len(args.targets) > 1:
         group = request.group if request.group is not None else request.title
         requests = tuple(replace(request, target=target, group=group) for target in args.targets)
-        launched = run(delegate_many(requests, owner=owner, services=services_for(ctx)))
+        launched = run(
+            delegate_many(requests, owner=owner, services=services_for(ctx), errors=errors)
+        )
         if isinstance(launched, Refusal):
             return launched
     else:
@@ -449,7 +453,7 @@ def delegate_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
                 "max_depth": thread.max_depth,
             }
         )
-    return Outcome(records=tuple(records), code=exit_code(launched, False))
+    return batch(records, errors, exit_code(launched, False))
 
 
 def status_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -574,6 +578,7 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
             timeout_s=args.timeout,
             services=services_for(ctx),
             observer=owner if args.tree else None,
+            fields=tuple(keys or ()),
         )
     )
     if isinstance(result, Refusal):
@@ -598,12 +603,8 @@ def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusa
         )
     if result.timed_out:
         records.append(observation("timeout"))
-    return Outcome(
-        records=tuple(records),
-        refusals=tuple(row for error in result.refusals for row in error_outcome(error).refusals),
-        code=EXIT_REFUSED
-        if result.refusals
-        else exit_code(result.tasks, result.timed_out, result.notices or ()),
+    return batch(
+        records, result.refusals, exit_code(result.tasks, result.timed_out, result.notices or ())
     )
 
 
@@ -702,14 +703,12 @@ def group_action(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     errors = []
     for reply in replies:
         if isinstance(reply, Refusal):
-            errors.extend(error_outcome(reply).refusals)
+            errors.append(reply)
         elif args.command == "close":
             records.append({"worker_id": reply.thread_id, "outcome": "closed"})
         else:
             records.append({"task_id": reply.id, "status": reply.status})
-    return Outcome(
-        records=tuple(records), refusals=tuple(errors), code=EXIT_REFUSED if errors else EXIT_OK
-    )
+    return batch(records, errors)
 
 
 def ls_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
@@ -796,12 +795,12 @@ def usage_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     from delegate.listing import bucket_json, output_summary, readable_tasks, usage
     from delegate.tasks import root_owner
 
-    owner = None if args.all else agent_owner(ctx)
+    scope = agent_owner(ctx)
+    owner = None if args.all else scope
     members = selected_group(args, ctx)
     if isinstance(members, Refusal):
         return members
     readable, unreadable = readable_tasks(ctx.store)
-    scope = owner
     if args.session:
         if owner is None:
             return Refusal(kind="bad_arguments", fields={"detail": "--session"})
@@ -872,12 +871,9 @@ def gc_command(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
             assert_never(target)
     key = {"threads": "worker_id", "scratch": "task_id", "metrics": "path"}[target]
     failed = {error.fields["subject"] for error in errors}
-    return Outcome(
-        records=tuple(
-            {key: item, "dry_run": not args.apply} for item in sorted(deleted) if item not in failed
-        ),
-        refusals=tuple(row for error in errors for row in error_outcome(error).refusals),
-        code=EXIT_REFUSED if errors else EXIT_OK,
+    return batch(
+        [{key: item, "dry_run": not args.apply} for item in sorted(deleted) if item not in failed],
+        errors,
     )
 
 
@@ -1148,11 +1144,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = None) -> int:
-    as_json = json_requested(args_list)
+    config_dir = config_dir_flag(args_list)
+    options = args_list[: args_list.index("--") if "--" in args_list else None]
+    as_json = "--json" in options
     try:
         if args_list[:1] == [SUPERVISE]:
             return supervise(args_list[1:])
-        options = args_list[: args_list.index("--") if "--" in args_list else None]
         if "--verbose" in options and not {"-h", "--help"}.intersection(options):
             raise BadArguments("--verbose")
         args = build_parser(verbose_help="--verbose" in options).parse_args(args_list)
@@ -1198,13 +1195,14 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
                 command=args.command,
                 id=corrected,
             )
-            return emit(error_outcome(refusal, remedy), as_json, config_dir_flag(args_list))
+            return emit(error_outcome(refusal, remedy), as_json, config_dir)
         if args.command == "start" and args.deadline is not None and args.deadline <= 0:
             raise BadArguments(str(args.deadline))
         if args.command == "skills":
             from delegate import registry
             from delegate.skills import install
 
+            errors: list[Refusal] = []
             try:
                 records = install(
                     registry.harnesses({}),
@@ -1212,13 +1210,14 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
                     destination=args.dir,
                     settings=args.settings,
                     write=args.install,
+                    errors=errors,
                 )
-            except (OSError, ValueError, RuntimeError) as error:
+            except (ValueError, RuntimeError) as error:
                 raise BadArguments(str(error)) from error
-            return emit(Outcome(records=records), as_json, config_dir_flag(args_list))
+            return emit(batch(records, errors), as_json, config_dir)
         ctx = context(environment(args.config_dir), doctor=args.command == "doctor")
         if isinstance(ctx, Outcome):
-            return emit(ctx, as_json, config_dir_flag(args_list))
+            return emit(ctx, as_json, config_dir)
         if metrics_meta is not None:
             from delegate.metrics import metrics_dir
 
@@ -1232,16 +1231,16 @@ def dispatch(args_list: list[str], *, metrics_meta: dict[str, object] | None = N
                 args.task_id = ctx.store.current(args.task_id)
             except NotFound:
                 refusal = Refusal(kind="unknown_worker", fields={"worker_id": args.task_id})
-                return emit(error_outcome(refusal, None), as_json, config_dir_flag(args_list))
+                return emit(error_outcome(refusal), as_json, config_dir)
         result = COMMANDS[args.command](args, ctx)
     except BadArguments as error:
         refusal = Refusal(kind="bad_arguments", fields={"detail": error.detail})
-        return emit(error_outcome(refusal, None), as_json, config_dir_flag(args_list))
+        return emit(error_outcome(refusal), as_json, config_dir)
     except Exception as error:
         refusal = Refusal(kind="internal", fields={"error": type(error).__name__})
-        return emit(error_outcome(refusal, None), as_json, config_dir_flag(args_list))
+        return emit(error_outcome(refusal), as_json, config_dir)
     if isinstance(result, Refusal):
         result = error_outcome(result)
     if metrics_meta is not None:
         metrics_meta["items"] = len(result.records)
-    return emit(result, as_json, config_dir_flag(args_list))
+    return emit(result, as_json, config_dir)

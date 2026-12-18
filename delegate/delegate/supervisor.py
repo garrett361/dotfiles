@@ -81,7 +81,7 @@ from delegate.machine import (
 )
 from delegate.metrics import Recorder, metrics_dir
 from delegate.model import TERMINAL, Task, Thread
-from delegate.output import push_text
+from delegate.output import observations, push_text
 from delegate.owner import gone, may_decide
 from delegate.procs import (
     descendants,
@@ -219,6 +219,7 @@ class Supervisor:
         self.inputs: asyncio.Queue[Input] = asyncio.Queue()
         self.backlog: deque[Input] = deque()
         self.calls: dict[CallId, asyncio.Future[Response]] = {}
+        self.projections: dict[CallId, tuple[str, ...]] = {}
         self.ids = itertools.count(1)
         self.finished_turns = 0
         self.plan_state = ()
@@ -384,7 +385,32 @@ class Supervisor:
                 effects=",".join(type(effect).__name__ for effect in effects) or "-",
             )
             failures: list[EffectFailed] = []
+            unpublished: dict[TaskId, Refusal] = {}
             for effect in effects:
+                if isinstance(effect, Record):
+                    task = effect.task
+                    try:
+                        self.publish(task, effects)
+                    except OSError as error:
+                        unpublished[task.id] = Refusal(
+                            kind="storage_failed",
+                            fields={"subject": task.id, "error": type(error).__name__},
+                        )
+                        old = self.store.task(task.id)
+                        task = replace(
+                            task,
+                            delivery=old.delivery,
+                            seen_requests=old.seen_requests,
+                            seen_stalls=old.seen_stalls,
+                        )
+                        effect = Record(task=task)
+                        if state.task.id == task.id:
+                            state = replace(state, task=task)
+                elif isinstance(effect, (Notify, Push)) and effect.task.id in unpublished:
+                    if isinstance(effect, Notify):
+                        for waiter in effect.calls:
+                            self.answer(waiter, Response(refusal=unpublished[effect.task.id]))
+                    continue
                 budget = OPEN_TIMEOUT_S if isinstance(effect, Open) else EFFECT_TIMEOUT_S
                 try:
                     async with asyncio.timeout(budget):
@@ -652,6 +678,21 @@ class Supervisor:
             await asyncio.to_thread(stop, [*children, *adopted])
             reap([*children, *adopted])
 
+    def publish(self, task: Task, effects: tuple[Effect, ...]) -> None:
+        if task.status in TERMINAL:
+            self.store.result_path(task)
+        elif not task.pending and task.stall_at is None:
+            return
+        for effect in effects:
+            if isinstance(effect, (Notify, Push)) and effect.task.id == task.id:
+                if task.status not in TERMINAL:
+                    observations(self.store, task)
+                    return
+                if isinstance(effect, Notify) and task.status == "completed":
+                    for waiter in effect.calls:
+                        if fields := self.projections.get(waiter):
+                            self.store.projection(task, fields)
+
     def record(self, task: Task, item: Input, active: bool) -> None:
         """Save the task; a follow-up's folder is created exclusively, never over another task."""
         if not self.store.exists(task.id):
@@ -760,6 +801,8 @@ class Supervisor:
                 item = WatchCmd(call=call, task_id=task_id)
             case WaitRequest(task_id=task_id):
                 item = WaitCmd(call=call, task_id=task_id, caller=request.caller)
+                if request.fields:
+                    self.projections[call] = request.fields
             case _:
                 assert_never(request)
         future: asyncio.Future[Response] = asyncio.get_running_loop().create_future()
@@ -769,6 +812,7 @@ class Supervisor:
             return await future
         finally:
             self.calls.pop(call, None)
+            self.projections.pop(call, None)
             if isinstance(request, (WaitRequest, WatchRequest)):
                 self.backlog.append(WaitGone(call=call))
                 self.inputs.put_nowait(WaitGone(call=call))

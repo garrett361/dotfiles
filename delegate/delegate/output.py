@@ -86,6 +86,16 @@ def error_outcome(refusal: Refusal, next_command: str | None = None) -> Outcome:
     )
 
 
+def batch(
+    records: Sequence[Mapping[str, object]], errors: Sequence[Refusal], code: int = EXIT_OK
+) -> Outcome:
+    return Outcome(
+        records=tuple(records),
+        refusals=tuple(error_outcome(error).refusals[0] for error in errors),
+        code=EXIT_REFUSED if errors else code,
+    )
+
+
 def output_fields(args: argparse.Namespace) -> list[str] | None:
     keys = None if args.fields is None else args.fields.split(",")
     if keys is not None and (not all(keys) or len(set(keys)) != len(keys)):
@@ -177,19 +187,20 @@ def request_path(store: Store, task: Task, request: Approval | Question) -> str:
     return store.view(task, data)
 
 
+def silence(task: Task, now: float) -> int:
+    return max(
+        0, int(now - (task.last_event_at if task.last_event_at is not None else task.created))
+    )
+
+
 def stall_path(store: Store, task: Task) -> str:
     now = time.time()
 
-    def age(item: Task) -> int:
-        return max(
-            0, int(now - (item.last_event_at if item.last_event_at is not None else item.created))
-        )
-
     dependencies = [
-        {"task_id": child.id, "age_s": age(child)}
+        {"task_id": child.id, "age_s": silence(child, now)}
         for child in store.delegated_running(task.thread_id)
     ]
-    return store.view(task, {"silent_s": age(task), "waiting_on": dependencies})
+    return store.view(task, {"silent_s": silence(task, now), "waiting_on": dependencies})
 
 
 def observations(

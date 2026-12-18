@@ -18,7 +18,7 @@ from delegate.model import TERMINAL, Owner, Task, Thread
 from delegate.owner import SUPERVISE, parent_modes
 from delegate.procs import stop
 from delegate.prompts.render import render_issue
-from delegate.store import REQUEST, Store, proc_ref
+from delegate.store import REQUEST, Store, proc_ref, storage_errors
 from delegate.targets import (
     DelegateRequest,
     mapped_model,
@@ -246,7 +246,11 @@ async def launch(task: Task, services: Services) -> Task:
 
 
 async def delegate_many(
-    requests: Sequence[DelegateRequest], *, owner: Owner, services: Services
+    requests: Sequence[DelegateRequest],
+    *,
+    owner: Owner,
+    services: Services,
+    errors: list[Refusal] | None = None,
 ) -> tuple[Task, ...] | Refusal:
     prepared = []
     for request in requests:
@@ -269,10 +273,10 @@ async def delegate_many(
         for checked in prepared:
             if failure := start_route(services, checked.target):
                 return failure
-        tasks = tuple(
-            create_prepared(request, checked, owner, services)
-            for request, checked in zip(requests, prepared, strict=True)
-        )
+        tasks = []
+        for request, checked in zip(requests, prepared, strict=True):
+            with storage_errors(checked.target.name, errors):
+                tasks.append(create_prepared(request, checked, owner, services))
     return tuple(await asyncio.gather(*(launch(task, services) for task in tasks)))
 
 

@@ -88,10 +88,6 @@ def listing(
     return result
 
 
-def rows(result: Outcome) -> list[dict[str, object]]:
-    return [dict(record) for record in result.records]
-
-
 def test_one_fixed_record_per_task_newest_first_with_its_owner_link(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -104,7 +100,7 @@ def test_one_fixed_record_per_task_newest_first_with_its_owner_link(
     child_task = add(store, child, NOW - 50, "completed", finished_at=NOW - 20)
 
     result = listing(world, monkeypatch, by=by)
-    found = rows(result)
+    found = result.records
     assert [record["task_id"] for record in found] == [child_task.id, follow.id, first.id]
     assert [record["parent_worker_id"] for record in found] == [parent.id, None, None]
     assert all(tuple(record) == LS_KEYS for record in found)
@@ -120,7 +116,7 @@ def test_ages_are_whole_nonnegative_seconds_rounded_down(
     old = add(store, record, NOW - 21.9, "completed", finished_at=NOW - 5)
     future = add(store, record, NOW + 5, "running")
 
-    found = {record["task_id"]: record for record in rows(listing(world, monkeypatch, by=by))}
+    found = {record["task_id"]: record for record in listing(world, monkeypatch, by=by).records}
     assert found[old.id]["age_s"] == 21
     assert found[future.id]["age_s"] == 0
 
@@ -134,10 +130,10 @@ def test_the_limit_applies_last_and_no_implicit_limit_hides_tasks(
     created = [NOW - 4000 + index for index in range(20)]
     tasks = [add(store, record, value, "completed", finished_at=value + 1) for value in created]
 
-    everything = rows(listing(world, monkeypatch, by=by))
+    everything = listing(world, monkeypatch, by=by).records
     assert [row["task_id"] for row in everything] == [task.id for task in reversed(tasks)]
 
-    capped = rows(listing(world, monkeypatch, "--limit", "3", by=by))
+    capped = listing(world, monkeypatch, "--limit", "3", by=by).records
     assert [row["task_id"] for row in capped] == [task.id for task in reversed(tasks[-3:])]
 
 
@@ -150,13 +146,13 @@ def test_status_and_target_filters_keep_the_record_shape(
     done = add(store, record, NOW - 300, "completed", finished_at=NOW - 200)
     live = add(store, record, NOW - 100, "running")
 
-    found = rows(listing(world, monkeypatch, "--status", "running", by=by))
+    found = listing(world, monkeypatch, "--status", "running", by=by).records
     assert [row["task_id"] for row in found] == [live.id]
     assert tuple(found[0]) == LS_KEYS and found[0]["path"] is None
 
     missing = listing(world, monkeypatch, "--target", "absent", by=by)
     assert missing.records == () and missing.code == 0
-    assert done.id not in {row["task_id"] for row in rows(missing)}
+    assert done.id not in {row["task_id"] for row in missing.records}
 
 
 def test_an_unreadable_history_is_skipped_without_failing_the_listing(
@@ -173,8 +169,8 @@ def test_an_unreadable_history_is_skipped_without_failing_the_listing(
 
     result = listing(world, monkeypatch, "--all", by=by)
     assert result.code == 0
-    assert [row["task_id"] for row in rows(result)] == [visible_task.id]
-    assert orphan_task.id not in {row["task_id"] for row in rows(result)}
+    assert [row["task_id"] for row in result.records] == [visible_task.id]
+    assert orphan_task.id not in {row["task_id"] for row in result.records}
 
 
 def test_a_failed_task_still_lists_with_exit_zero(
@@ -186,8 +182,8 @@ def test_a_failed_task_still_lists_with_exit_zero(
     failed = add(store, record, NOW - 200, "failed", failure="supervisor_lost")
 
     result = listing(world, monkeypatch, by=by)
-    assert (result.code, rows(result)[0]["status"]) == (0, "failed")
-    assert rows(result)[0]["task_id"] == failed.id
+    assert (result.code, result.records[0]["status"]) == (0, "failed")
+    assert result.records[0]["task_id"] == failed.id
 
 
 def test_fields_project_into_one_shared_report_keyed_by_task(
@@ -199,8 +195,9 @@ def test_fields_project_into_one_shared_report_keyed_by_task(
     first = add(store, record, NOW - 300, "completed", finished_at=NOW - 200)
     second = add(store, record, NOW - 100, "running")
 
-    result = listing(world, monkeypatch, "--fields", "task_id,status,usage", by=by)
-    found = rows(result)
+    store.save(replace(second, stall_at=NOW - 5))
+    result = listing(world, monkeypatch, "--fields", "task_id,status,usage,silent_s", by=by)
+    found = result.records
     assert len(found) == 2
     assert all(tuple(record) == LS_KEYS for record in found)
     paths = {record["path"] for record in found}
@@ -213,8 +210,9 @@ def test_fields_project_into_one_shared_report_keyed_by_task(
     projected = json.loads(report.read_text())
     assert list(projected) == [second.id, first.id]
     for task_id, value in projected.items():
-        assert list(value) == ["task_id", "status", "usage"]
+        assert list(value) == ["task_id", "status", "usage", "silent_s"]
         assert value["task_id"] == task_id
+    assert projected[second.id]["silent_s"] == 100
     assert projected[second.id]["usage"]["turns"] == 0
     assert projected[first.id]["usage"]["input_tokens"] == 1
 
@@ -249,7 +247,7 @@ def test_group_records_repeat_their_folder_in_membership_order(
     assert isinstance(ctx, Context)
     result = group_command(build_parser().parse_args(["group", "batch"]), ctx)
     assert isinstance(result, Outcome)
-    found = rows(result)
+    found = result.records
     assert [record["task_id"] for record in found] == [first.id, second.id]
     assert all(tuple(record) == GROUP_KEYS for record in found)
     folder = store.group_folder(by, "batch")
@@ -277,7 +275,7 @@ def test_group_does_not_report_task_outcomes_through_its_exit_code(
     assert isinstance(ctx, Context)
     result = group_command(build_parser().parse_args(["group", "batch"]), ctx)
     assert isinstance(result, Outcome)
-    assert (result.code, rows(result)[0]["status"]) == (0, "failed")
+    assert (result.code, result.records[0]["status"]) == (0, "failed")
 
 
 def test_an_unknown_group_is_refused(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -304,7 +302,7 @@ def test_ls_writes_exact_tsv_and_json_lines(world: World) -> None:
 
     structured = world.shell().dg("ls")
     assert (structured.code, structured.stderr) == (0, "")
-    [found] = [json.loads(line) for line in structured.stdout.splitlines()]
+    [found] = structured.records
     assert found == {
         "task_id": task.id,
         "parent_worker_id": None,
@@ -332,7 +330,7 @@ def test_titles_escape_and_decode_once_in_both_encodings(world: World) -> None:
 
     structured = world.shell().dg("ls")
     assert structured.code == 0
-    [found] = [json.loads(line) for line in structured.stdout.splitlines()]
+    [found] = structured.records
     assert found["title"] == title
 
 

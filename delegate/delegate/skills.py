@@ -8,10 +8,11 @@ import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from delegate.store import write_atomic
+from delegate.store import storage_errors, write_atomic
 
 if TYPE_CHECKING:
     from delegate.harnesses.base import Harnesses, SetupHook
+    from delegate.types import Refusal
 
 RECEIPT = ".delegate-install.json"
 
@@ -43,6 +44,7 @@ def install(
     destination: Path | None,
     settings: Path | None,
     write: bool,
+    errors: list[Refusal],
 ) -> tuple[dict[str, object], ...]:
     source = Path(__file__).resolve().parents[1] / "skills" / "delegate"
     if not source.is_dir():
@@ -84,34 +86,29 @@ def install(
                 and str(link.readlink()) == record["target"]
             ):
                 raise ValueError(str(link))
-        for folder in folders:
-            folder.mkdir(parents=True, exist_ok=True)
-            link = folder / source.name
-            if link.is_symlink() and link.readlink() != source:
-                link.unlink()
-            write_atomic(folder / RECEIPT, json.dumps({"target": str(source)}))
-            if not link.is_symlink():
-                link.symlink_to(source, target_is_directory=True)
-        for path, data in updates.items():
-            if path.exists() and path.read_text() == data:
-                continue
-            mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
-            path.parent.mkdir(parents=True, exist_ok=True)
-            write_atomic(path, data)
-            path.chmod(mode)
     action = "installed" if write else "preview"
-    return (
-        *(
-            {
-                "kind": "link",
-                "action": action,
-                "path": str(folder / source.name),
-                "source": str(source),
-            }
-            for folder in folders
-        ),
-        *(
-            {"kind": "settings", "action": action, "path": str(path), "source": None}
-            for path in requests
-        ),
-    )
+    records: list[dict[str, object]] = []
+    for folder in folders:
+        link = folder / source.name
+        with storage_errors(str(link), errors):
+            if write:
+                folder.mkdir(parents=True, exist_ok=True)
+                if link.is_symlink() and link.readlink() != source:
+                    link.unlink()
+                write_atomic(folder / RECEIPT, json.dumps({"target": str(source)}))
+                if not link.is_symlink():
+                    link.symlink_to(source, target_is_directory=True)
+            records.append(
+                {"kind": "link", "action": action, "path": str(link), "source": str(source)}
+            )
+    for path in requests:
+        with storage_errors(str(path), errors):
+            if write and (not path.exists() or path.read_text() != updates[path]):
+                mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(path, updates[path])
+                path.chmod(mode)
+            records.append(
+                {"kind": "settings", "action": action, "path": str(path), "source": None}
+            )
+    return tuple(records)

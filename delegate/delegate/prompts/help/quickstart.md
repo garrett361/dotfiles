@@ -8,4 +8,4 @@ Delegate work to other coding agents.
 
 Use `dg --help --verbose` for the guide or `dg CMD --help --verbose` for full command help.
 
-Records are TSV or --json JSON Lines. ? marks nullable fields. TSV escapes backslash, tab, CR and LF as `\\`, `\t`, `\r`, `\n`; raw `\N` means null. Read payloads from path. Exit 0 unless stated. Refusals on stderr carry kind subject? message next and exit 2 for usage or 5 otherwise.
+Use --json for JSON Lines instead of TSV. Read payloads at path.

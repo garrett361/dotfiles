@@ -27,7 +27,7 @@ RUNTIME_ENV = "DG_RUNTIME_DIR"
 RUNTIME_ROOT = Path("/tmp")
 LONGEST_THREAD_ID = ThreadId("0" * 16)
 FORBID = {"extra": "forbid", "cache_strings": False}
-CONTROL_VERSION = 9
+CONTROL_VERSION = 10
 BUILD_SUFFIXES = frozenset({".py", ".json", ".md"})
 LINE_LIMIT = 16 * 1024 * 1024
 SOL_LOCAL = 0
@@ -56,6 +56,7 @@ class WaitRequest:
     op: Literal["wait"] = "wait"
     task_id: TaskId
     caller: str | None = None
+    fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

@@ -289,7 +289,7 @@ def bucket_json(bucket: Bucket) -> dict[str, object]:
 def listing_row(
     store: Store, task: Task, thread: Thread, now: float, keys: Sequence[str]
 ) -> dict[str, object]:
-    from delegate.output import activity
+    from delegate.output import activity, silence
 
     return {
         "worker_id": thread.id,
@@ -304,8 +304,8 @@ def listing_row(
         "activity": activity(store.task_events(task))
         if "activity" in keys and task.status not in TERMINAL
         else None,
-        "silent_s": max(0, int(now - task.last_event_at))
-        if task.status == "running" and task.stall_at is not None and task.last_event_at is not None
+        "silent_s": silence(task, now)
+        if task.status == "running" and task.stall_at is not None
         else None,
         "requests": [
             {"kind": type(req).__name__.lower(), "request_id": req.request_id}

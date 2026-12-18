@@ -75,7 +75,7 @@ def test_foreign_destination_refuses_before_other_writes(home: Path, kind: str) 
         link.write_text("foreign")
     else:
         link.symlink_to(home / "missing")
-    assert main(["skills", "--install"]) != 0
+    assert main(["skills", "--install"]) == 2
     assert not (home / ".claude").exists()
     assert link.is_symlink() or link.exists()
 
@@ -109,7 +109,38 @@ def test_receipt_write_failure_is_repairable(home: Path, monkeypatch: pytest.Mon
         raise OSError("disk")
 
     monkeypatch.setattr(skills, "write_atomic", fail)
-    assert main(["skills", "--install"]) != 0
+    assert main(["skills", "--install"]) == 5
     monkeypatch.setattr(skills, "write_atomic", original)
     assert main(["skills", "--install"]) == 0
     assert (home / ".agents/skills/delegate/SKILL.md").is_file()
+
+
+def test_settings_failure_keeps_link_receipt(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from delegate import skills
+
+    settings = home / "settings.json"
+    original = skills.write_atomic
+
+    def write(path: Path, text: str) -> None:
+        if path == settings:
+            raise PermissionError
+        original(path, text)
+
+    monkeypatch.setattr(skills, "write_atomic", write)
+    args = ["skills", "--dir", str(home), "--claude-settings", str(settings)]
+    assert main([*args, "--install", "--json"]) == 5
+    output = capsys.readouterr()
+    assert json.loads(output.err)["subject"] == str(settings)
+    source = (home / "delegate").resolve()
+    assert json.loads(output.out) == {
+        "kind": "link",
+        "action": "installed",
+        "path": str(home / "delegate"),
+        "source": str(source),
+    }
+    assert main(args) == 0
+    assert capsys.readouterr().out == (
+        f"link\tpreview\t{home}/delegate\t{source}\nsettings\tpreview\t{settings}\t\\N\n"
+    )

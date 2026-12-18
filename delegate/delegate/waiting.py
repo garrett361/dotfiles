@@ -49,7 +49,7 @@ def ready(task: Task) -> bool:
     return task.status in TERMINAL or task.status == "waiting"
 
 
-def claim_dead(store: Store, task_id: TaskId) -> Task | None:
+def claim_dead(store: Store, task_id: TaskId, fields: tuple[str, ...] = ()) -> Task | None:
     with store.lock_thread_owner(store.task(task_id).thread_id):
         task = store.task(task_id)
         if supervisor_alive(store, task.thread_id):
@@ -58,6 +58,7 @@ def claim_dead(store: Store, task_id: TaskId) -> Task | None:
         if task.delivery == "read":
             return replace(task, result=None, result_json=None)
         if task.delivery == "pending":
+            store.result_path(task, fields)
             store.save(replace(task, delivery="read"))
         return task
 
@@ -72,11 +73,18 @@ def thread_upgrade(store: Store, task_id: TaskId, services: Services | None) -> 
 
 
 async def wait_one(
-    store: Store, task_id: TaskId, caller: str | None = None, *, upgrade: Upgrader | None = None
+    store: Store,
+    task_id: TaskId,
+    caller: str | None = None,
+    *,
+    upgrade: Upgrader | None = None,
+    fields: tuple[str, ...] = (),
 ) -> Task | Refusal:
     while True:
         task = store.task(task_id)
-        reply = await ask(store, task, WaitRequest(task_id=task_id, caller=caller), upgrade=upgrade)
+        reply = await ask(
+            store, task, WaitRequest(task_id=task_id, caller=caller, fields=fields), upgrade=upgrade
+        )
         if isinstance(reply, Refusal):
             return reply
         if reply is not None:
@@ -84,7 +92,12 @@ async def wait_one(
                 return reply.refusal
             if reply.task is not None:
                 return reply.task
-        claimed = await asyncio.to_thread(claim_dead, store, task_id)
+        try:
+            claimed = await asyncio.to_thread(claim_dead, store, task_id, fields)
+        except OSError as error:
+            return Refusal(
+                kind="storage_failed", fields={"subject": task_id, "error": type(error).__name__}
+            )
         if claimed is not None:
             return claimed
         await asyncio.sleep(RETRY_S)
@@ -333,6 +346,7 @@ async def wait(
     caller: str | None = None,
     services: Services | None = None,
     observer: Owner | None = None,
+    fields: tuple[str, ...] = (),
 ) -> WaitResult | Refusal:
     """Until the tasks settle or ask something, or until timeout_s passes."""
     if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s < 0):
@@ -360,7 +374,13 @@ async def wait(
     async with asyncio.TaskGroup() as group:
         waits = [
             group.create_task(
-                wait_one(store, task_id, caller, upgrade=thread_upgrade(store, task_id, services))
+                wait_one(
+                    store,
+                    task_id,
+                    caller,
+                    upgrade=thread_upgrade(store, task_id, services),
+                    fields=fields,
+                )
             )
             for task_id in ids
         ]

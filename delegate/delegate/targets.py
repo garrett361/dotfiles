@@ -25,8 +25,7 @@ from delegate.harnesses.base import (
 from delegate.model import Owner, Thread
 from delegate.modes import permission_bound, resolve_permissions
 from delegate.owner import parent_modes
-from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render, render_error, render_issue
+from delegate.prompts.render import render_error, render_issue
 from delegate.routes.base import Route, RouteDown, RouteEnv
 from delegate.tasks import Services
 from delegate.types import (
@@ -302,7 +301,6 @@ class DoctorRoute:
     name: str
     state: str
     detail: str
-    next: str
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -322,17 +320,15 @@ def probe_route(
     route: Route | None,
     configured: RouteConfig | None,
     environ: Mapping[str, str],
-    remedy: PromptKey = PromptKey.DOCTOR,
 ) -> DoctorRoute:
     if route is None:
-        return DoctorRoute(name=name, state="unknown", detail="", next="")
-    next_config = render(remedy, audience_harness=None)
+        return DoctorRoute(name=name, state="unknown", detail="")
     key_env = configured.key_env if configured is not None else None
     if configured is not None and configured.kind == "proxy" and key_env is None:
-        return DoctorRoute(name=name, state="missing", detail="key_env", next=next_config)
+        return DoctorRoute(name=name, state="missing", detail="key_env")
     if key_env is not None and not environ.get(key_env):
-        return DoctorRoute(name=name, state="missing", detail=key_env, next=next_config)
-    return DoctorRoute(name=name, state="ok", detail="", next="")
+        return DoctorRoute(name=name, state="missing", detail=key_env)
+    return DoctorRoute(name=name, state="ok", detail="")
 
 
 async def probe_sandbox(

@@ -4,7 +4,6 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 from delegate.output import EXIT_FAILED, EXIT_OK, Context, Outcome, run
-from delegate.prompts.keys import PromptKey
 from delegate.types import Refusal
 
 if TYPE_CHECKING:
@@ -245,7 +244,6 @@ def diagnose(
             route,
             configured,
             ctx.environ,
-            PromptKey.DOCTOR_HELP,
         )
         sandbox = sandbox_task.result()
         problems = (
@@ -267,13 +265,7 @@ def diagnose(
             model=target.model if target else None,
             config=[*general, *(describe(issue) for issue in found)],
             login=login if harness else None,
-            route={
-                "name": route_result.name,
-                "state": route_result.state,
-                "detail": route_result.detail,
-            }
-            if target
-            else None,
+            route=asdict(route_result) if target else None,
             sandbox=asdict(sandbox) if harness else None,
             credentials=[
                 asdict(item) for item in credential_rows(worker, target, configured, route_env)

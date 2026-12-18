@@ -540,6 +540,9 @@ class Store:
         name = hashlib.sha256(text.encode()).hexdigest()
         return publish(folder / f"{name}.json", text)
 
+    def projection(self, task: Task, fields: Sequence[str]) -> str:
+        return self.view(task, {key: (task.result_json or {}).get(key) for key in fields})
+
     def result_path(self, task: Task, fields: Sequence[str] | None = None) -> str:
         folder = self.task_dir(task.id)
         if task.status != "completed":
@@ -554,7 +557,7 @@ class Store:
         if task.result_json is not None:
             path = publish(folder / "result.json", json_text(task.result_json))
         if fields:
-            return self.view(task, {key: (task.result_json or {}).get(key) for key in fields})
+            return self.projection(task, fields)
         return path
 
     def save(self, record: Thread | Task) -> None:
@@ -565,8 +568,6 @@ class Store:
         else:
             path = self.task_dir(record.id) / TASK_FILE
             data = task_adapter().dump_json(record, indent=2)
-            if record.status in TERMINAL:
-                self.result_path(record)
         write_atomic(path, data.decode())
 
     def thread(self, thread_id: ThreadId) -> Thread:

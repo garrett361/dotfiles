@@ -1,6 +1,5 @@
 "background_completed" = "Background command completed{exit}: {command}{output}"
 "background_output" = "Output tail:\n{output}"
-"doctor" = "dg doctor"
 "doctor_help" = "dg doctor --help"
 "next_id" = "dg {command} {id}"
 "config/credential" = "{where} looks like a credential. Keep secrets in environment variables and refer to them by name."
