@@ -497,3 +497,40 @@ def test_a_task_without_notes_has_none(store: Store) -> None:
     task = created(store)
     store.append_event(task.thread_id, Note(text="theirs"), TaskId("c9d0"))
     assert store.latest_note(task) is None
+
+
+@pytest.mark.parametrize("daemon_stopped", [False, True])
+def test_gc_keeps_records_after_failed_cleanup(
+    store: Store, monkeypatch: pytest.MonkeyPatch, daemon_stopped: bool
+) -> None:
+    from delegate.listing import collect
+
+    task = created(store)
+    store.stop_daemon = lambda _: daemon_stopped
+    monkeypatch.setattr("delegate.listing.stop", lambda _: [proc_ref()] if daemon_stopped else [])
+    assert collect(store, 0, apply=True) == []
+    assert store.task(task.id) == task
+    assert store.thread(task.thread_id).owner == owner()
+
+
+def test_gc_skips_creation(store: Store) -> None:
+    from delegate.listing import collect
+
+    worker = thread(store)
+    task = fresh_task(store.new_task_id(worker.id), worker.id)
+    store.save(worker)
+    assert collect(store, 0, apply=True) == []
+    store.save(task)
+    assert store.task(task.id) == task
+
+
+def test_gc_skips_changed_membership(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.listing import collect
+
+    task = created(store)
+    selected = store.inactive_folders()
+    later = replace(task, id=store.new_task_id(task.thread_id, 2), status="completed")
+    store.save(later)
+    monkeypatch.setattr(store, "inactive_folders", lambda: selected)
+    assert collect(store, 0, apply=True) == []
+    assert store.task(later.id) == later

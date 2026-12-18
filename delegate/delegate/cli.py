@@ -1011,6 +1011,7 @@ def watch_hold(ctx: Context, as_json: bool) -> None:
 
 def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...] | Refusal | None:
     from delegate.listing import group_members
+    from delegate.store import TASK_ID
 
     if args.group is None:
         return None
@@ -1020,7 +1021,10 @@ def selected_group(args: argparse.Namespace, ctx: Context) -> tuple[TaskId, ...]
         or (getattr(args, "all", False) and args.command != "wait")
     ):
         raise BadArguments(args.group)
-    return group_members(ctx.store, agent_owner(ctx), args.group)
+    members = group_members(ctx.store, agent_owner(ctx), args.group)
+    if isinstance(members, Refusal) or args.command not in ("wait", "cancel", "close"):
+        return members
+    return tuple(task for task in members if TASK_ID.fullmatch(task))
 
 
 def wait_command_run(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:

@@ -515,6 +515,9 @@ class Store:
             ):
                 continue
             task_id = TaskId(folder.name)
+            if TASK_ID.fullmatch(task_id) and not self.exists(task_id):
+                active.add(ThreadId(task_id.partition(".")[0]))
+                continue
             tasks[task_id] = None
             try:
                 record = parse_record((folder / TASK_FILE).read_bytes())
@@ -698,8 +701,10 @@ class Store:
         if self.held.get(owner_key(owner)) != threading.get_ident():
             raise LockNotHeld(owner_key(owner))
 
-    def claim_request(self, owner: Owner, request_id: RequestId, task_id: TaskId) -> TaskId:
-        """Under the owner's lock: the task request_id already names, else task_id, now claimed."""
+    def claim_request(
+        self, owner: Owner, request_id: RequestId, task_id: TaskId | None = None
+    ) -> TaskId | None:
+        """Return the existing claim or claim a supplied task under the owner lock."""
         self.require_lock(owner)
         if not REQUEST.fullmatch(request_id):
             raise NotFound(request_id)
@@ -710,7 +715,8 @@ class Store:
             claimed = TaskId(path.read_text())
             if TASK_ID.fullmatch(claimed) and (self.tasks_dir / claimed / TASK_FILE).exists():
                 return claimed
-        write_atomic(path, task_id)
+        if task_id is not None:
+            write_atomic(path, task_id)
         return task_id
 
     def lose_if_dead(self, task_id: TaskId, lose: Callable[[Task], Task]) -> Task:

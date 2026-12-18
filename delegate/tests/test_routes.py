@@ -76,9 +76,10 @@ def test_proxy_start_failure_refuses_with_the_cause(world: World) -> None:
     owner = world.orchestrator(env={"EXAMPLE_API_KEY": CANARY})
     key = Path(world.env["DG_STATE_DIR"]) / "routes/gt.key"
     key.mkdir(parents=True)
-    ran = owner.dg("start", "translated", input="@say hi")
+    ran = owner.dg("start", "translated", "--request-id", "retry", input="@say hi")
     assert ran.json["error"]["kind"] == "proxy_failed"
     assert str(key) in ran.json["error"]["message"]
+    assert not list(world.store.requests_dir.glob("*/retry"))
     assert not world.store.tasks().tasks
 
 
@@ -521,3 +522,37 @@ def test_serve_exits_cleanly_when_the_selected_config_has_no_route(
 
     monkeypatch.setattr(gt, "load_config", lambda: SimpleNamespace(routes={}))
     assert gt.serve("absent", 0, tmp_path) == 2
+
+
+def test_proxy_credential_change_refuses_reuse(world: World) -> None:
+    add_config(world, TRANSLATED + TRANSLATED_TARGET)
+    owner = world.orchestrator(env={"EXAMPLE_API_KEY": CANARY})
+    task = owner.delegate("@gate", target="translated")
+    other = world.orchestrator(env={"EXAMPLE_API_KEY": "changed"})
+    ran = other.dg("start", "translated", input="@say hi")
+    assert ran.json["error"]["kind"] == "route_busy"
+    assert task.partition(".")[0] in ran.json["error"]["message"]
+
+
+def test_shared_translator_is_pruned_from_descendants(world: World) -> None:
+    import os
+
+    from delegate.config import load_config
+    from delegate.procs import descendants
+    from delegate.registry import deps
+    from delegate.supervisor import daemons
+
+    add_config(world, TRANSLATED)
+    env = {**world.env, "EXAMPLE_API_KEY": CANARY}
+    services = deps(env, load_config(environ=env))
+    route = services.routes["gt"]
+    assert isinstance(route, GeminiTranslatorRoute)
+    route.start()
+    try:
+        process = route.running()
+        assert process is not None
+        children = descendants([os.getpid()], prune=daemons(services))
+        assert process.pid not in {child.pid for child in children}
+    finally:
+        route.client.close()
+        route.stop()
