@@ -235,6 +235,55 @@ def test_gc_removes_only_old_settled_inactive_threads(world: World) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("age", [0, 1])
+def test_gc_skips_a_thread_resumed_after_selection(
+    world: World, monkeypatch: pytest.MonkeyPatch, age: int
+) -> None:
+    from dataclasses import replace
+
+    from delegate.listing import collect
+    from delegate.store import is_running
+
+    owner = world.orchestrator()
+    first = owner.delegate("@say done")
+    task = world.settled(first)
+    assert owner.dg("close", first).code == 0
+    store = world.store
+    store.save(replace(task, created=0))
+    scan = store.inactive_folders if age == 0 else store.tasks
+    workers = []
+
+    def resume() -> object:
+        selected = scan()
+        monkeypatch.setattr(store, scan.__name__, scan)
+        assert owner.dg("queue", first, input="@gate").code == 0
+        world.until(lambda: any(is_running(proc) for proc in store.procs(task.thread_id)))
+        workers.extend(store.procs(task.thread_id))
+        return selected
+
+    monkeypatch.setattr(store, scan.__name__, resume)
+    assert collect(store, age, apply=True) == []
+    assert store.thread(task.thread_id).id == task.thread_id
+    assert any(is_running(worker) for worker in workers)
+
+
+def test_gc_skips_a_thread_already_collected(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from test_store import created
+
+    from delegate.listing import collect
+
+    store = world.store
+    task = created(store)
+    store.save(replace(task, status="completed"))
+    selected = store.tasks()
+    assert collect(store, 1, apply=True) == [task.thread_id]
+    monkeypatch.setattr(store, "tasks", lambda: selected)
+    assert collect(store, 1, apply=True) == []
+
+
+@pytest.mark.slow
 def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
     import asyncio
     import importlib
@@ -377,6 +426,42 @@ def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
 
     results = asyncio.run(scenario())
     assert sum(task.result == "unique" for task in results) == 1
+
+
+def test_claim_across_adoption_returns_the_payload_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from test_store import created, owner
+
+    from delegate.store import owner_key
+    from delegate.waiting import claim_dead
+
+    store = world.store
+    task = created(store)
+    store.save(replace(task, status="completed", delivery="pending", result="unique"))
+    thread = store.thread(task.thread_id)
+    lock, save = store.lock, store.save
+    results = []
+
+    def adopt(previous: object) -> object:
+        save(replace(thread, owner=owner(12345)))
+        monkeypatch.setattr(store, "lock", lock)
+        return lock(previous)
+
+    def race(record: object) -> None:
+        monkeypatch.setattr(store, "save", save)
+        if owner_key(thread.owner) in store.held:
+            results.append(claim_dead(store, task.id))
+        save(record)
+
+    monkeypatch.setattr(store, "lock", adopt)
+    monkeypatch.setattr(store, "save", race)
+    results.append(claim_dead(store, task.id))
+    if len(results) == 1:
+        results.append(claim_dead(store, task.id))
+    assert sum(result.result == "unique" for result in results) == 1
 
 
 @pytest.mark.slow
