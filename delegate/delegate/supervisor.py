@@ -883,7 +883,7 @@ class Supervisor:
                         return
                     if response.refusal is not None and response.refusal.kind == "control_version":
                         return
-                with self.store.lock(self.store.thread(task.thread_id).owner):
+                with self.store.lock_thread_owner(task.thread_id):
                     latest = self.store.latest(task.thread_id)
                     if latest.supervisor is None or provably_dead(latest.supervisor):
                         found = self.store.task(task.id)
