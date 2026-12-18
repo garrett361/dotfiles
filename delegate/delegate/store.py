@@ -61,6 +61,13 @@ def storage_key(record_id: str) -> str:
     return record_id.rpartition(".")[2] if WORKER_ID.fullmatch(record_id) else record_id
 
 
+def legacy_hex_folder(folder: Path) -> bool:
+    if re.fullmatch("[a-f]{4}", folder.name):
+        with contextlib.suppress(OSError, ValueError):
+            return parse_record((folder / "thread.json").read_bytes()).get("id") == folder.name
+    return False
+
+
 def next_letters(letters: str) -> str:
     stem = letters.rstrip("z")
     if not stem:
@@ -352,7 +359,11 @@ class Store:
     def new_thread_id(self, target: str) -> ThreadId:
         self.initialize()
         letters = max(
-            (p.name for p in self.threads_dir.glob("*/") if re.fullmatch("[a-z]+", p.name)),
+            (
+                p.name
+                for p in self.threads_dir.glob("*/")
+                if re.fullmatch("[a-z]+", p.name) and not legacy_hex_folder(p)
+            ),
             key=lambda name: (len(name), name),
             default="",
         )

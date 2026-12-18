@@ -524,8 +524,11 @@ def test_failed_creation_releases_task_folder(store: Store, follow_up: bool) -> 
     assert store.new_task_id(worker.id) == task.id
 
 
-def test_letters_are_global_and_ignore_mixed_hex_ids(store: Store) -> None:
+def test_letters_are_global_and_ignore_hex_ids(store: Store) -> None:
     (store.threads_dir / "a1b2").mkdir()
+    legacy = store.threads_dir / "fcaa"
+    legacy.mkdir()
+    (legacy / "thread.json").write_text('{"id":"fcaa"}')
     assert store.new_thread_id("one") == "one.a"
     (store.threads_dir / "z").mkdir()
     assert store.new_thread_id("two") == "two.aa"
