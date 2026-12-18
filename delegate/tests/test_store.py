@@ -355,6 +355,15 @@ def test_the_owner_lock_excludes_other_holders_of_that_owner_only(store: Store) 
     assert lock_is_free(store, owner())
 
 
+@pytest.mark.linux
+def test_psutils_private_unshifted_start_time_still_exists() -> None:
+    import psutil
+
+    start = psutil.Process()._proc.create_time(monotonic=True)
+    assert isinstance(start, float)
+    assert start > 0
+
+
 @pytest.mark.parametrize(
     "module",
     [

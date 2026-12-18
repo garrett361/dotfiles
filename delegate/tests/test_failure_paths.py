@@ -160,12 +160,10 @@ def test_an_idle_thread_closes_and_a_later_send_resumes_its_session(world: World
             running = group.create_task(supervise(thread_id, deps))
             await until(lambda: store.task(first.id).status == "completed")
             now[0] += 50
-            await until(
-                lambda: (
-                    "1050.000 step input=IdleTick" in world.thread_file(first.id, "supervisor.log")
-                )
-            )
-            assert not running.done()
+            tick = "1050.000 step input=IdleTick"
+            await until(lambda: tick in world.thread_file(first.id, "supervisor.log"))
+            lines = world.thread_file(first.id, "supervisor.log").splitlines()
+            assert all("effects=Close" not in line for line in lines if tick in line)
             await idle_out(running, now)
         closed = running.result()
         assert all(exited(proc) for proc in store.procs(thread_id))
@@ -771,6 +769,7 @@ def test_a_session_that_fails_to_reopen_reports_the_harness_error(
 def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
     import psutil
 
+    world.configure("idle_close_s = 30")
     owner = world.orchestrator()
     task_id = owner.delegate(
         "@shell for i in $(seq 20); do setsid sleep 60 >/dev/null 2>&1 & echo $!; done"

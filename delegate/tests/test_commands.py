@@ -432,7 +432,8 @@ def test_a_second_sigterm_does_not_interrupt_teardown(world: World) -> None:
     os.kill(supervisor.pid, signal.SIGTERM)
     world.until(lambda: not path.exists())
     assert is_running(worker)
-    os.kill(supervisor.pid, signal.SIGTERM)
+    if is_running(supervisor):
+        os.kill(supervisor.pid, signal.SIGTERM)
     world.until(lambda: not is_running(supervisor))
     assert not is_running(worker)
     assert world.task(task_id).status == "failed"

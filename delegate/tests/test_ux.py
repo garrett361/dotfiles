@@ -718,6 +718,9 @@ def test_idle_parent_remains_open_while_child_runs(
                 scanned.clear()
                 await asyncio.wait_for(scanned.wait(), 5)
                 assert not running.done()
+            log = world.thread_file(first.id, "supervisor.log")
+            assert "2000.000 step input=IdleTick" not in log
+            assert "3000.000 step input=IdleTick" not in log
             store.save(replace(child, status="cancelled"))
             await idle_out(running, now)
 

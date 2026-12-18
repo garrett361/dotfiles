@@ -49,7 +49,7 @@ def test_installed_skill_opens_the_full_guide(
     assert main(["skills", "--install"]) == 0
     capsys.readouterr()
     command = ["--help", "--verbose"]
-    assert command in invocations(tmp_path / ".agents/skills/delegate/SKILL.md")
+    assert invocations(tmp_path / ".agents/skills/delegate/SKILL.md") == [command]
     with pytest.raises(SystemExit) as exit_info:
         main(command)
     assert exit_info.value.code == 0

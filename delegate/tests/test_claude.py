@@ -722,6 +722,7 @@ def test_a_steer_claude_drops_after_queuing_is_never_replayed(tmp_path: Path) ->
             2000003600.0,
         ),
     ],
+    ids=["warning-ignored", "missing-reset", "latest-rejected-reset"],
 )
 def test_usage_limit_reset_time(
     tmp_path: Path, frames: tuple[dict, ...], expected_reset: float | None

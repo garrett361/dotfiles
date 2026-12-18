@@ -331,8 +331,8 @@ def test_translator_returns_gemini_errors_for_malformed_input(world: World) -> N
         request = urllib.request.Request(url, data=body, headers={"x-goog-api-key": key})
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(request, timeout=5)
-        assert error.value.code == 400
-        assert json.load(error.value)["error"]["status"] == "INVALID_ARGUMENT"
+        assert error.value.code == 400, body
+        assert json.load(error.value)["error"]["status"] == "INVALID_ARGUMENT", body
 
 
 @pytest.mark.parametrize(
