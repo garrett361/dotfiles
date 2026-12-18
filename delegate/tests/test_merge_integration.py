@@ -53,20 +53,6 @@ def test_agy_missing_model_options_refuses_unchecked(tmp_path: Path) -> None:
         worker.effort_values(target, RouteEnv())
 
 
-def test_neon_advertised_efforts_pass_through(tmp_path: Path) -> None:
-    agent = tmp_path / "agent"
-    write_fake_acp_agent(agent, tmp_path / "log")
-    agent.write_text(
-        agent.read_text().replace(
-            '"model-b": ["low", "medium", "high", "xhigh"]',
-            '"gemini-4-neon": ["low", "medium", "high", "xhigh"]',
-        )
-    )
-    worker = AgyWorker(binary=str(agent))
-    target = Target(name="neon", harness="agy", model="gemini-4-neon")
-    assert worker.effort_values(target, RouteEnv()) == ("low", "medium", "high", "xhigh")
-
-
 def test_prime_failure_memo_is_per_provider_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

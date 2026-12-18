@@ -34,7 +34,6 @@ from delegate.types import (
 FIXTURES = Path(__file__).parent / "fixtures"
 REPLAY = Path(__file__).parent / "acp_replay.py"
 EVENT_TIMEOUT_S = 10.0
-PERMISSION_ROUND_TRIP_S = 0.5
 AGY_MODEL = "gemini-3.1-pro"
 SCRUBBED_MODEL = "<private>"
 TRANSLATED = RouteEnv(base_url="http://127.0.0.1:9", api_key="local")
@@ -145,6 +144,8 @@ def test_agy_start_reports_the_reply_and_the_turns_usage(tmp_path: Path) -> None
         replay(tmp_path, agy(tmp_path, "start"), spec, prompt_texts("agy", "start")[0])
     )
     assert kinds(events) == ["TurnStarted", "UsageUpdated", "Message", "TurnEnded"]
+    assert isinstance(events[0], TurnStarted)
+    assert {event.turn_id for event in events if hasattr(event, "turn_id")} == {events[0].turn_id}
     assert isinstance(events[2], Message) and events[2].text == "pong"
     ended = events[-1]
     assert isinstance(ended, TurnEnded) and ended.outcome == "completed"
@@ -213,10 +214,22 @@ def test_agy_full_access_answers_permission_itself(tmp_path: Path) -> None:
     assert misses(tmp_path) == []
 
 
-def test_agy_interrupt_cancels_the_turn(tmp_path: Path) -> None:
+def test_agy_interrupt_cancels_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.harnesses.acp import AcpSession
+
+    processed = asyncio.Event()
+    permission = AcpSession.permission
+
+    async def decide(session: AcpSession, body: dict) -> dict:
+        reply = await permission(session, body)
+        processed.set()
+        return reply
+
+    monkeypatch.setattr(AcpSession, "permission", decide)
+
     async def stop(session: Session, event: Event) -> None:
         if isinstance(event, ToolCall):
-            await asyncio.sleep(PERMISSION_ROUND_TRIP_S)
+            await asyncio.wait_for(processed.wait(), EVENT_TIMEOUT_S)
             await session.interrupt()
 
     spec = spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED)
@@ -283,21 +296,22 @@ def test_prime_agent_steers_through_its_steering_method(tmp_path: Path) -> None:
     assert misses(tmp_path) == []
 
 
-def test_prime_agent_interrupt_and_crash(tmp_path: Path) -> None:
+def test_prime_agent_interrupt_cancels_the_turn(tmp_path: Path) -> None:
     async def stop(session: Session, event: Event) -> None:
         if isinstance(event, ToolCall):
             await session.interrupt()
 
-    spec = spec_for(tmp_path / "a", "prime-agent", SCRUBBED_MODEL, RouteEnv())
-    (tmp_path / "a").mkdir()
+    spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
     text = prompt_texts("prime-agent", "interrupt")[0]
-    worker = prime_agent(tmp_path / "a", "interrupt")
-    events = asyncio.run(replay(tmp_path / "a", worker, spec, text, stop))
+    worker = prime_agent(tmp_path, "interrupt")
+    events = asyncio.run(replay(tmp_path, worker, spec, text, stop))
     assert isinstance(events[-1], TurnEnded) and events[-1].outcome == "interrupted"
-    (tmp_path / "b").mkdir()
-    spec = spec_for(tmp_path / "b", "prime-agent", SCRUBBED_MODEL, RouteEnv())
+
+
+def test_prime_agent_crash_fails_the_session(tmp_path: Path) -> None:
+    spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
     text = prompt_texts("prime-agent", "crash")[0]
-    events = asyncio.run(replay(tmp_path / "b", prime_agent(tmp_path / "b", "crash"), spec, text))
+    events = asyncio.run(replay(tmp_path, prime_agent(tmp_path, "crash"), spec, text))
     assert events[-1] == HarnessFailed(kind="crashed")
 
 
@@ -321,15 +335,6 @@ def test_a_steer_after_the_turn_ended_is_rejected(
             assert error.value.kind == "steer_rejected"
 
     asyncio.run(run())
-
-
-def test_events_start_with_the_turn(tmp_path: Path) -> None:
-    spec = spec_for(tmp_path, "agy", AGY_MODEL, TRANSLATED)
-    events = asyncio.run(
-        replay(tmp_path, agy(tmp_path, "start"), spec, prompt_texts("agy", "start")[0])
-    )
-    assert isinstance(events[0], TurnStarted)
-    assert {event.turn_id for event in events if hasattr(event, "turn_id")} == {events[0].turn_id}
 
 
 def test_prime_agent_rejects_an_unavailable_model(tmp_path: Path) -> None:

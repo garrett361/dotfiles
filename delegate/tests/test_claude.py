@@ -575,10 +575,11 @@ def test_the_normalizer_numbers_ids_by_first_appearance_and_hides_paths(tmp_path
     ]
 
 
-def test_fixtures_hold_no_home_or_workspace_paths() -> None:
+def test_fixtures_hold_no_private_paths_or_account_state() -> None:
     home = str(Path.home())
     for path in FIXTURES.glob("*.ndjson"):
         text = path.read_text()
+        assert not re.search(r"overage|isUsingOverage|1797\d{6}", text), path.name
         assert home not in text, path.name
         assert "/private/var/folders" not in text, path.name
 
@@ -682,55 +683,57 @@ def test_a_steer_claude_drops_after_queuing_is_never_replayed(tmp_path: Path) ->
     assert [type(event) for event in events] == [TurnStarted, TurnEnded]
 
 
-def test_a_blocking_limit_of_one_type_is_not_cleared_by_another_type(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "frames,expected_reset",
+    [
+        (
+            (
+                limit("five_hour", "rejected", 2000000000.0),
+                limit("seven_day", "allowed_warning"),
+                result("{turn}", is_error=True, terminal_reason="blocking_limit"),
+            ),
+            2000000000.0,
+        ),
+        (
+            (
+                limit("five_hour", "rejected", 2000000000.0),
+                limit("seven_day", "rejected"),
+                result("{turn}", is_error=True, api_error_status=429, terminal_reason="api_error"),
+            ),
+            None,
+        ),
+        (
+            (
+                limit("seven_day", "rejected", 2000003600.0),
+                {
+                    "type": "assistant",
+                    "error": "rate_limit",
+                    "api_error_params": {
+                        "rate_limit_info": {
+                            "status": "rejected",
+                            "rateLimitType": "five_hour",
+                            "resetsAt": 2000000000.0,
+                        }
+                    },
+                    "message": {"content": []},
+                },
+                result("{turn}", is_error=True, api_error_status=429),
+            ),
+            2000003600.0,
+        ),
+    ],
+    ids=["warning-ignored", "missing-reset", "latest-rejected-reset"],
+)
+def test_usage_limit_reset_time(
+    tmp_path: Path, frames: tuple[dict, ...], expected_reset: float | None
+) -> None:
     session, client = fed(tmp_path)
-    frames = (
-        limit("five_hour", "rejected", 2000000000.0),
-        limit("seven_day", "allowed_warning"),
-        result("{turn}", is_error=True, terminal_reason="blocking_limit"),
-    )
 
     async def run() -> list[Event]:
         await fed_turn(session, client, *frames)
         return await drained(session)
 
-    assert asyncio.run(run())[-1] == HarnessFailed(kind="usage_limit", reset_at=2000000000.0)
-
-
-def test_a_blocking_limit_without_a_reset_time_leaves_the_reset_unknown(tmp_path: Path) -> None:
-    session, client = fed(tmp_path)
-    frames = (
-        limit("five_hour", "rejected", 2000000000.0),
-        limit("seven_day", "rejected"),
-        result("{turn}", is_error=True, api_error_status=429, terminal_reason="api_error"),
-    )
-
-    async def run() -> list[Event]:
-        await fed_turn(session, client, *frames)
-        return await drained(session)
-
-    assert asyncio.run(run())[-1] == HarnessFailed(kind="usage_limit", reset_at=None)
-
-
-def test_a_usage_limit_reports_the_latest_reset_it_saw(tmp_path: Path) -> None:
-    session, client = fed(tmp_path)
-    rejected = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 2000000000.0}
-    frames = (
-        limit("seven_day", "rejected", 2000003600.0),
-        {
-            "type": "assistant",
-            "error": "rate_limit",
-            "api_error_params": {"rate_limit_info": rejected},
-            "message": {"content": []},
-        },
-        result("{turn}", is_error=True, api_error_status=429),
-    )
-
-    async def run() -> list[Event]:
-        await fed_turn(session, client, *frames)
-        return await drained(session)
-
-    assert asyncio.run(run())[-1] == HarnessFailed(kind="usage_limit", reset_at=2000003600.0)
+    assert asyncio.run(run())[-1] == HarnessFailed(kind="usage_limit", reset_at=expected_reset)
 
 
 def test_a_turn_that_fails_leaves_no_usage_for_the_next_turn(tmp_path: Path) -> None:
@@ -831,12 +834,6 @@ def test_recorded_rate_limits_keep_only_whether_they_block_and_a_fixed_reset() -
             "resetsAt": 2000000000,
         },
     }
-
-
-def test_recorded_fixtures_hold_no_account_state() -> None:
-    for path in FIXTURES.glob("*.ndjson"):
-        text = path.read_text()
-        assert not re.search(r"overage|isUsingOverage|1797\d{6}", text), path.name
 
 
 def test_a_changed_sdk_surface_fails_as_protocol_drift(

@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from support import until
 from test_codex_replay import SCENARIOS, ended, messages, run, spec
 
 from delegate.harnesses.codex import CodexWorker, codex_home
@@ -59,18 +60,18 @@ def test_schema_acceptance_and_terminal_cleanup(tmp_path: Path) -> None:
                         if isinstance(event, TurnEnded):
                             print(f"non_strict_schema_outcome={event.outcome}")
                             break
+                    else:
+                        pytest.fail("schema turn did not end")
                     await session.prompt(
                         f"Run exactly this shell command: sleep 600 & echo $! > {pid_file}; wait",
                         None,
                     )
-                    for _ in range(1200):
-                        if pid_file.exists():
-                            break
-                        await asyncio.sleep(0.1)
+                    await until(pid_file.exists, timeout_s=120)
                     sleeper = psutil.Process(int(pid_file.read_text()))
                     assert sleeper.is_running()
-            await asyncio.sleep(0.2)
-            assert not sleeper.is_running() or sleeper.status() == psutil.STATUS_ZOMBIE
+            await until(
+                lambda: not sleeper.is_running() or sleeper.status() == psutil.STATUS_ZOMBIE
+            )
         finally:
             if sleeper is not None:
                 with contextlib.suppress(psutil.Error):

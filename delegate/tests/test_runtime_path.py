@@ -70,9 +70,3 @@ def test_a_long_runtime_dir_is_refused_before_any_side_effect(
     assert not (Path(world.env["DG_STATE_DIR"]) / "tasks").exists()
     assert not (Path(world.env["DG_STATE_DIR"]) / "threads").exists()
     assert snapshot(world) == before
-
-
-def test_a_short_runtime_dir_still_delegates(world: World) -> None:
-    owner = world.orchestrator()
-    task_id = owner.delegate("@say done")
-    assert world.settled(task_id).status == "completed"

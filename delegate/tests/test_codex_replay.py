@@ -94,7 +94,6 @@ class Scenario:
 
 async def steer_once(session: Session, event: Event) -> None:
     if isinstance(event, TurnStarted) and session.steering is not None:
-        await asyncio.sleep(STEER_DELAY_S)
         await session.steering.steer_turn(
             event.turn_id,
             "Change of plan: skip the command and reply with exactly the word STEERED.",
@@ -103,7 +102,6 @@ async def steer_once(session: Session, event: Event) -> None:
 
 async def interrupt_once(session: Session, event: Event) -> None:
     if isinstance(event, TurnStarted):
-        await asyncio.sleep(STEER_DELAY_S)
         await session.interrupt()
 
 
@@ -167,7 +165,7 @@ def spec(
     )
 
 
-async def act(session: Session, step: Act) -> list[Event]:
+async def act(session: Session, step: Act, *, live: bool) -> list[Event]:
     await session.prompt(step.text, step.schema)
     seen: list[Event] = []
     async with contextlib.aclosing(session.events()) as events:
@@ -178,6 +176,12 @@ async def act(session: Session, step: Act) -> list[Event]:
             if isinstance(event, HarnessFailed) and event.kind != "usage_limit":
                 break
             if step.hook is not None:
+                if (
+                    live
+                    and isinstance(event, TurnStarted)
+                    and step.hook in (steer_once, interrupt_once)
+                ):
+                    await asyncio.sleep(STEER_DELAY_S)
                 await step.hook(session, event)
     return seen
 
@@ -194,7 +198,7 @@ async def run(worker: CodexWorker, scenario: Scenario, session_spec: SessionSpec
     async with worker.open(session_spec) as session:
         found.native_id = session.native_id
         for step in scenario.acts:
-            found.events += await act(session, step)
+            found.events += await act(session, step, live=PAUSE_ENV not in session_spec.env)
         if isinstance(session, CodexSession):
             found.counted_turns = len(session.turns)
     return found
@@ -524,11 +528,8 @@ def test_prompt_after_a_bad_frame_fails_fast(tmp_path: Path) -> None:
     assert raised.value.kind == "protocol"
 
 
-def test_every_scenario_has_a_fixture() -> None:
+def test_each_scenario_records_the_stored_protocol_version() -> None:
     assert sorted([*SCENARIOS, "usage_limit"]) == list(names())
-
-
-def test_fixtures_record_the_stored_protocol_version() -> None:
     assert {fixture(name)["version"] for name in names()} == {wire.stored_version()}
 
 
@@ -586,13 +587,9 @@ def test_resume_continues_the_recorded_thread(tmp_path: Path) -> None:
     assert (usage.input_tokens, usage.output_tokens) == (12883, 7)
 
 
-def test_a_crashed_app_server_fails_the_session(tmp_path: Path) -> None:
-    outcome = replayed("crash", tmp_path).outcome
-    assert outcome.events[-1] == HarnessFailed(kind="crashed")
-
-
-def test_a_crash_is_reported_even_when_its_kill_lands_first(tmp_path: Path) -> None:
-    outcome = replayed("crash", tmp_path, pause_s=1.0).outcome
+@pytest.mark.parametrize("pause_s", [0.0, 1.0])
+def test_a_crashed_app_server_fails_the_session(tmp_path: Path, pause_s: float) -> None:
+    outcome = replayed("crash", tmp_path, pause_s=pause_s).outcome
     assert outcome.events[-1] == HarnessFailed(kind="crashed")
 
 

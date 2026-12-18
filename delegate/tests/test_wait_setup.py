@@ -14,15 +14,19 @@ SETUP_S = 0.3
 TIMEOUT_S = 0.1
 
 
-def slow_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+def slow_hash(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    finished = []
     real = operations.build_id
 
     def build() -> str:
         time.sleep(SETUP_S)
-        return real()
+        value = real()
+        finished.append(time.monotonic())
+        return value
 
     own_build_id.cache_clear()
     monkeypatch.setattr(operations, "build_id", build)
+    return finished
 
 
 def test_wait_starts_its_deadline_after_the_first_build_hash(
@@ -50,17 +54,15 @@ def test_wait_keeps_its_contact_timeout_after_the_first_build_hash(
     owner = world.orchestrator()
     task_id = owner.delegate("@gate")
     world.started(task_id)
-    slow_hash(monkeypatch)
-    started = time.monotonic()
+    finished = slow_hash(monkeypatch)
     try:
         result = asyncio.run(wait(world.store, (task_id,), any_=False, timeout_s=TIMEOUT_S))
-        elapsed = time.monotonic() - started
+        elapsed = time.monotonic() - finished[0]
     finally:
         own_build_id.cache_clear()
     assert isinstance(result, WaitResult)
     assert result.timed_out
-    assert elapsed >= SETUP_S + TIMEOUT_S - 0.01
-    assert elapsed < SETUP_S + TIMEOUT_S + 3.0
+    assert TIMEOUT_S - 0.01 <= elapsed < TIMEOUT_S + 3.0
 
 
 def test_help_never_builds_a_build_id() -> None:

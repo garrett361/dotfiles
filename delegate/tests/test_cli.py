@@ -183,15 +183,6 @@ def test_dg_fake_replaces_the_real_harnesses_unless_it_names_them(tmp_path: Path
     assert set(registry.harnesses({**state, "DG_FAKE": "agy,codex"})) == {"fake", "agy", "codex"}
 
 
-def test_negative_message_slice_separated_from_option(
-    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    task_id = plain_shell.orchestrator().delegate("@say first\n@say second")
-    plain_shell.settled(task_id)
-    assert main(["messages", task_id, "-3:"]) == 0
-    assert capsys.readouterr().out == "0\tfirst\n1\tsecond\n2\tsecond\n"
-
-
 @pytest.mark.slow
 def test_a_question_is_answered_from_a_file(world: World, tmp_path: Path) -> None:
     orchestrator = world.orchestrator()

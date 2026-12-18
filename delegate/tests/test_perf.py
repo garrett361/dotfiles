@@ -100,8 +100,11 @@ def test_event_throughput(world: World) -> None:
     orchestrator = world.orchestrator()
     start = time.perf_counter()
     task_id = orchestrator.delegate(f"@burst {EVENTS}")
-    world.settled(task_id, timeout_s=120)
+    task = world.settled(task_id, timeout_s=120)
     elapsed = time.perf_counter() - start
+    assert task.status == "completed"
+    messages = [row["text"] for row in world.store.task_events(task) if row["type"] == "Message"]
+    assert messages[:EVENTS] == [str(i) for i in range(EVENTS)]
     report(
         "events",
         count=EVENTS,
@@ -113,13 +116,12 @@ def test_event_throughput(world: World) -> None:
 
 def test_memory_of_concurrent_supervisors(world: World) -> None:
     orchestrator = world.orchestrator()
-    task_ids = [orchestrator.delegate("@sleep 30") for _ in range(SUPERVISORS)]
-    deadline = time.monotonic() + 20
-    while any(world.task(task_id).status != "running" for task_id in task_ids):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    supervisors = [world.task(task_id).supervisor for task_id in task_ids]
-    total = sum(rss(proc) for proc in supervisors if proc is not None)
+    task_ids = [orchestrator.delegate("@gate") for _ in range(SUPERVISORS)]
+    for task_id in task_ids:
+        world.started(task_id)
+    supervisors = {world.task(task_id).supervisor for task_id in task_ids}
+    assert None not in supervisors and len(supervisors) == SUPERVISORS
+    total = sum(rss(proc) for proc in supervisors)
     workers = sum(
         rss(proc)
         for path in world.store.threads_dir.iterdir()

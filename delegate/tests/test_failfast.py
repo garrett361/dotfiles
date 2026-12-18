@@ -74,18 +74,22 @@ def local_cli(
     return code, json.loads((streams.err if code in (2, 5) else streams.out).splitlines()[0])
 
 
-CLI_GREEN = [
+INVALID_INPUTS = [
+    ("start", "fake", "--request-id", ""),
+    ("wait", "--timeout", "-1"),
+    ("wait", "--timeout", "nan"),
+    ("wait", "--timeout", "inf"),
+    ("hook", "fake", "event"),
     ("capabilities", "--fields", "bogus"),
     ("start", "missing"),
     ("start", "fake", "--group", " "),
+    ("start", "fake", "rigid", "--group", ""),
     ("start", "fake", "--group", "x" * 129),
     ("start", "fake", "--request-id", "../bad"),
     ("start", "fake", "--permissions", "bad"),
     ("start", "fake", "--max-depth", "0"),
     ("start", "fake", "--max-depth", "abc"),
-    ("start", "fake", "--deadline", "0"),
-    ("start", "fake", "--deadline", "nan"),
-    ("start", "fake", "--deadline", "2w"),
+    *(("start", "fake", "--deadline", value) for value in ("-1", "0", "nan", "inf", "bad", "2w")),
     ("start", "fake", "--cwd", "/nonexistent-example"),
     ("start", "fake", "--brief-file", "/nonexistent-example"),
     ("start", "fake", "--output-schema", "/nonexistent-example"),
@@ -113,7 +117,7 @@ CLI_GREEN = [
 ]
 
 
-@pytest.mark.parametrize("args", CLI_GREEN)
+@pytest.mark.parametrize("args", INVALID_INPUTS)
 def test_cli_invalid_input_is_read_only(
     world: World,
     args: tuple[str, ...],
@@ -123,30 +127,10 @@ def test_cli_invalid_input_is_read_only(
     before = snapshot(world)
     code, result = local_cli(world, args, monkeypatch, capsys)
     assert code in (2, 5), result
-    assert result["kind"] != "internal"
-    assert snapshot(world) == before
-    parses(result["next"])
-
-
-CLI_BUGS = [
-    ("start", "fake", "--request-id", ""),
-    ("wait", "--timeout", "-1"),
-    ("wait", "--timeout", "nan"),
-    ("wait", "--timeout", "inf"),
-    ("hook", "fake", "event"),
-]
-
-
-@pytest.mark.parametrize("args", CLI_BUGS)
-def test_cli_rejects_ignored_inputs(
-    world: World,
-    args: tuple[str, ...],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    before = snapshot(world)
-    code, result = local_cli(world, args, monkeypatch, capsys)
-    assert code in (2, 5), result
+    if "--deadline" in args:
+        assert code == 2
+    if args == ("gc", "threads", "--older-than", ""):
+        assert result["kind"] == "bad_arguments"
     assert result["kind"] != "internal"
     assert snapshot(world) == before
     parses(result["next"])
@@ -254,6 +238,7 @@ def test_invalid_request_never_discovers_prices(
         ("answer", ("--request", "missing")),
         ("approve", ("--request", "missing")),
         ("deny", ("--request", "missing")),
+        *((command, ()) for command in ("answer", "approve", "deny")),
     ],
 )
 def test_invalid_reply_does_not_change_task(
@@ -261,27 +246,35 @@ def test_invalid_reply_does_not_change_task(
 ) -> None:
     from dataclasses import replace
 
-    from delegate.types import Question, RequestId
+    from delegate.types import Approval, Question, RequestId
 
     store, _, task = in_process(world, "unused", lambda: 1.0)
+    request = (
+        Approval(request_id=RequestId("q"), turn_id="turn", action="write", detail="file")
+        if command == "answer" and not args
+        else Question(
+            request_id=RequestId("q"), turn_id="turn", text="Pick", choices=("red", "blue")
+        )
+    )
     store.save(
         replace(
             task,
             status="waiting",
             supervisor=replace(task.supervisor, pid=99999999),
-            pending=(
-                Question(
-                    request_id=RequestId("q"), turn_id="turn", text="Pick", choices=("red", "blue")
-                ),
-            ),
+            pending=(request,),
         )
     )
     owner = world.orchestrator()
     before = snapshot(world)
-    result = owner.dg(command, task.thread_id, *args, input="unused")
+    result = owner.dg(command, task.thread_id, *(args or ("--request", "q")), input="red")
     assert result.code in (2, 5)
     assert snapshot(world) == before
-    assert args[-1] in result.error["message"]
+    if args:
+        assert args[-1] in result.error["message"]
+    else:
+        assert result.error["kind"] == (
+            "cannot_approve" if command == "answer" else "request_unknown"
+        )
     parses(result.error["next"])
 
 
@@ -385,35 +378,6 @@ def test_missing_route_credential_is_refused(world: World, kind: str) -> None:
     result = owner.dg("start", "fake", input="unused")
     assert result.code in (2, 5), result
     assert "EXAMPLE_ABSENT_CREDENTIAL" in result.error["message"]
-    assert snapshot(world) == before
-
-
-@pytest.mark.parametrize("command", ["answer", "approve", "deny"])
-def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
-    from dataclasses import replace
-
-    from delegate.types import Approval, Question, RequestId
-
-    store, _, task = in_process(world, "unused", lambda: 1.0)
-    request = (
-        Approval(request_id=RequestId("q"), turn_id="turn", action="write", detail="file")
-        if command == "answer"
-        else Question(
-            request_id=RequestId("q"), turn_id="turn", text="Pick", choices=("red", "blue")
-        )
-    )
-    store.save(
-        replace(
-            task,
-            status="waiting",
-            supervisor=replace(task.supervisor, pid=99999999),
-            pending=(request,),
-        )
-    )
-    owner = world.orchestrator()
-    before = snapshot(world)
-    result = owner.dg(command, task.thread_id, "--request", "q", input="red")
-    assert result.error["kind"] == ("cannot_approve" if command == "answer" else "request_unknown")
     assert snapshot(world) == before
 
 

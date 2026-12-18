@@ -127,9 +127,12 @@ def supervised(build: Build) -> bool:
 
 
 @pytest.mark.slow
-def test_idle_resumable_thread_upgrades_under_a_new_protocol(world: World) -> None:
+@pytest.mark.parametrize("protocol", [None, CONTROL_VERSION + 1])
+def test_idle_resumable_thread_upgrades_to_the_current_build(
+    world: World, protocol: int | None
+) -> None:
     builds = Builds(world.root / "builds")
-    old = builds.copy("old-protocol", protocol=CONTROL_VERSION + 1)
+    old = builds.copy("old-build", protocol=protocol)
     owner = world.orchestrator()
     first = run(owner, old, builds.work, "start", "fake", "--title", "idle", input="@say first")
     assert first.code == 0, first
@@ -171,6 +174,7 @@ def test_idle_thread_that_cannot_resume_is_refused_with_a_new_task(world: World)
     )
 
     error = refusal(refused)
+    assert error["kind"] == "unresumable"
     message = str(error["message"]).lower()
     assert "build" in message
     assert "resume" in message
@@ -206,6 +210,7 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
         world.until(lambda: world.task(task_id).pending)
     previous = supervisor(world, task_id)
 
+    before = world.task(task_id)
     if action == "answer":
         ran = run(owner, PROJECT, builds.work, "answer", task_id.rpartition(".")[0], input="fine")
     elif action in ("approve", "deny", "wait"):
@@ -218,7 +223,7 @@ def test_control_requests_on_a_running_new_protocol_are_refused(
     assert error["kind"] == "control_version", error
     assert "different control protocol" in error["message"]
     assert is_running(previous)
-    assert world.task(task_id).status in ("running", "waiting")
+    assert world.task(task_id) == before
 
 
 @pytest.mark.parametrize("action", ["cancel", "close"])
@@ -242,30 +247,6 @@ def test_cancel_and_close_refuse_a_busy_mismatched_supervisor(world: World, acti
     assert is_running(previous)
     world.gate(task_id)
     assert world.settled(task_id).status == "completed"
-
-
-@pytest.mark.slow
-def test_idle_thread_upgrades_when_only_the_build_differs(world: World) -> None:
-    builds = Builds(world.root / "builds")
-    old = builds.copy("old-build")
-    owner = world.orchestrator()
-    first = run(owner, old, builds.work, "start", "fake", "--title", "idle", input="@say first")
-    assert first.code == 0, first
-    task_id = first.json["task_id"]
-    assert world.settled(task_id).result == "first"
-    previous = supervisor(world, task_id)
-    assert supervised(old)
-
-    sent = run(
-        owner, PROJECT, builds.work, "queue", task_id.rpartition(".")[0], input="@say second"
-    )
-
-    assert sent.code == 0, sent
-    follow_up = sent.json["task_id"]
-    assert world.settled(follow_up).result == "second"
-    current = upgraded(world, follow_up, previous)
-    assert current.pid != previous.pid
-    world.until(lambda: not is_running(previous), timeout_s=STOP_S)
 
 
 @pytest.mark.slow

@@ -1,7 +1,6 @@
 """dg wait --tree: nested approvals and stalls surfaced to the waiting orchestrator."""
 
 import asyncio
-import contextlib
 import json
 import shlex
 import shutil
@@ -305,7 +304,8 @@ def test_concurrent_claims_deliver_a_notice_once(tmp_path: Path) -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: claim(), range(2)))
-    assert sorted(result == () for result in results) == [False, True]
+    (notice,) = (item for result in results for item in result)
+    assert (notice.task_id, notice.request_id) == (grand.id, "r1")
 
 
 def test_a_missing_or_corrupt_receipts_file_reads_as_empty(tmp_path: Path) -> None:
@@ -345,7 +345,7 @@ def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
 def test_a_nested_stall_wakes_a_tree_wait_with_the_stall_exit_code(world: World) -> None:
     stalling_target(world)
     orchestrator = world.orchestrator()
-    brief = "@sleep 30"
+    brief = "@gate"
     direct = orchestrator.delegate(
         f"@shell {delegate_line(brief, 'twitchy')}\n@gate", "--max-depth", "2"
     )
@@ -364,7 +364,7 @@ def test_a_nested_stall_wakes_a_tree_wait_with_the_stall_exit_code(world: World)
 def test_a_new_stall_interval_is_a_new_notice(world: World) -> None:
     stalling_target(world)
     orchestrator = world.orchestrator()
-    child_brief = "@gate\n@say back\n@sleep 30"
+    child_brief = "@gate\n@say back\n@hang"
     direct = orchestrator.delegate(
         f"@shell {delegate_line(child_brief, 'twitchy')}\n@gate",
         "--max-depth",
@@ -392,7 +392,7 @@ def test_a_stalled_overseer_with_running_children_is_noticed_only_through_them(
 ) -> None:
     stalling_target(world)
     orchestrator = world.orchestrator()
-    grand_line = delegate_line("@sleep 30", "twitchy")
+    grand_line = delegate_line("@gate", "twitchy")
     middle_brief = f"@shell {grand_line}\n@gate"
     direct = orchestrator.delegate(
         f"@shell {delegate_line(middle_brief, 'twitchy')}\n@gate", "--max-depth", "3"
@@ -430,17 +430,16 @@ def test_a_settled_middle_thread_still_leads_to_its_grandchild(world: World) -> 
 def test_a_descendant_created_during_the_wait_is_noticed(world: World) -> None:
     orchestrator = world.orchestrator()
     direct = orchestrator.delegate(
-        f"@gate\n@shell {delegate_line('@approve deploy')}\n@sleep 30", "--max-depth", "2"
+        f"@gate\n@shell {delegate_line('@approve deploy')}\n@hang", "--max-depth", "2"
     )
     world.started(direct)
     pid = orchestrator.background("wait", direct, "--tree", "--timeout", "15")
+    world.until(lambda: world.logged(direct, "input=WaitCmd"))
     world.gate(direct)
     child = waiting_child(world, direct).id
-    deadline = time.monotonic() + 20
-    while not any(row.get("background") == pid for row in orchestrator.inbox()):
-        assert time.monotonic() < deadline, pid
-        time.sleep(0.02)
-    [answer] = [row for row in orchestrator.inbox() if row.get("background") == pid]
+    world.until(lambda: any(row.get("background") == pid for row in orchestrator.inbox()))
+    (answer,) = (row for row in orchestrator.inbox() if row.get("background") == pid)
+    assert answer["code"] == EXIT_WAITING
     envelope = json.loads(answer["stdout"])
     assert (envelope["kind"], envelope["task_id"]) == ("approval", child)
 
@@ -587,16 +586,13 @@ def test_two_observers_each_get_a_nested_notice_once(world: World) -> None:
     two = world.orchestrator()
     direct = one.delegate(f"@shell {delegate_line('@approve deploy')}\n@gate", "--max-depth", "2")
     child = waiting_child(world, direct).id
-    a = one.dg("wait", direct, "--tree", "--timeout", "10")
-    b = two.dg("wait", direct, "--tree", "--timeout", "10")
-    assert (a.code, b.code) == (EXIT_WAITING, EXIT_WAITING)
-    assert [notice["task_id"] for notice in a.records if notice["parent_worker_id"]] == [child]
-    assert [notice["task_id"] for notice in b.records if notice["parent_worker_id"]] == [child]
-    again = one.dg("wait", direct, "--tree", "--timeout", "0.5")
-    assert (again.code, again.json["kind"]) == (EXIT_TIMEOUT, "timeout")
-    folders = sorted((world.store.root / "orchestrators").iterdir())
-    assert len(folders) == 2
-    assert all((folder / RECEIPTS_FILE).is_file() for folder in folders)
+    for observer in (one, two):
+        waited = observer.dg("wait", direct, "--tree", "--timeout", "10")
+        assert waited.code == EXIT_WAITING
+        assert [row["task_id"] for row in waited.records if row["parent_worker_id"]] == [child]
+    for observer in (one, two):
+        again = observer.dg("wait", direct, "--tree", "--timeout", "0.5")
+        assert (again.code, again.json["kind"]) == (EXIT_TIMEOUT, "timeout")
 
 
 @pytest.mark.slow
@@ -609,15 +605,21 @@ def test_concurrent_tree_waits_deliver_a_nested_notice_once(world: World) -> Non
     world.until(lambda: tasks_below(world, direct))
     child = tasks_below(world, direct)[0].id
     pids = {orchestrator.background("wait", direct, "--tree", "--timeout", "6") for _ in range(2)}
+    world.until(lambda: world.thread_file(direct, "supervisor.log").count("input=WaitCmd") >= 2)
     world.gate(child)
     deadline = time.monotonic() + 20
     while len(found := [row for row in orchestrator.inbox() if row.get("background") in pids]) < 2:
         assert time.monotonic() < deadline, found
         time.sleep(0.02)
-    envelopes = [json.loads(row["stdout"]) for row in found]
-    with_notices = [envelope for envelope in envelopes if envelope["parent_worker_id"]]
-    assert len(with_notices) == 1
-    assert with_notices[0]["task_id"] == child
+    assert {row["background"] for row in found} == pids
+    assert {(row["code"], json.loads(row["stdout"])["kind"]) for row in found} == {
+        (EXIT_WAITING, "approval"),
+        (EXIT_TIMEOUT, "timeout"),
+    }
+    assert (
+        next(json.loads(row["stdout"])["task_id"] for row in found if row["code"] == EXIT_WAITING)
+        == child
+    )
 
 
 @pytest.mark.slow
@@ -682,16 +684,18 @@ def test_a_direct_result_wins_a_simultaneous_nested_wake_and_is_delivered_once(
             )
             await until(lambda: world.logged(direct.id, "input=WaitCmd"))
             world.gate(direct.id)
-            await notified.wait()
-            world.gate(child)
-            receipts = store.orchestrator_folder(owner) / RECEIPTS_FILE
-            await until(entered.is_set)
-            assert not receipts.exists()
-            assert store.task(direct.id).status == "completed"
-            assert store.task(direct.id).delivery == "read"
-            assert not waited.done()
-            release.set()
-            result = await waited
+            try:
+                await asyncio.wait_for(notified.wait(), 10)
+                world.gate(child)
+                receipts = store.orchestrator_folder(owner) / RECEIPTS_FILE
+                await until(entered.is_set)
+                assert not receipts.exists()
+                assert store.task(direct.id).status == "completed"
+                assert store.task(direct.id).delivery == "read"
+                assert not waited.done()
+            finally:
+                release.set()
+            result = await asyncio.wait_for(waited, 10)
             running.cancel()
             return result, child
 
@@ -705,14 +709,19 @@ def test_a_direct_result_wins_a_simultaneous_nested_wake_and_is_delivered_once(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("any_", [True, False])
+@pytest.mark.parametrize("any_,extra", [(True, False), (False, False), (False, True)])
 def test_a_direct_result_and_a_concurrent_nested_approval_are_both_delivered(
-    world: World, monkeypatch: pytest.MonkeyPatch, any_: bool
+    world: World, monkeypatch: pytest.MonkeyPatch, any_: bool, extra: bool
 ) -> None:
     child_brief = "@gate\n@approve deploy"
     nested = f"@shell {delegate_line(child_brief)}\n@gate"
     store, deps, direct = in_process_tree(world, monkeypatch, nested)
     owner = store.thread(direct.thread_id).owner
+    ids = [direct.id]
+    if extra:
+        other = world.orchestrator().delegate("@gate")
+        world.started(other)
+        ids.append(TaskId(other))
     real = operations.TreeWatch.scan
 
     def gated(self: operations.TreeWatch) -> tuple[NestedNotice, ...]:
@@ -731,7 +740,7 @@ def test_a_direct_result_and_a_concurrent_nested_approval_are_both_delivered(
             waited = group.create_task(
                 operations.wait(
                     store,
-                    [direct.id],
+                    ids,
                     any_=any_,
                     timeout_s=2,
                     observer=owner,
@@ -754,61 +763,11 @@ def test_a_direct_result_and_a_concurrent_nested_approval_are_both_delivered(
 
     result, child, again = asyncio.run(scenario())
     assert result.timed_out is False
-    assert [task.id for task in result.tasks] == [direct.id]
+    assert [task.id for task in result.tasks] == ids
     assert result.tasks[0].status == "completed"
     [notice] = result.notices
     assert (notice.task_id, notice.kind, notice.request_id) == (TaskId(child), "approval", "r1")
     assert again.notices == ()
-
-
-@pytest.mark.slow
-def test_all_tree_waits_poll_when_a_direct_result_arrives(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    child_brief = "@gate\n@approve deploy"
-    nested = f"@shell {delegate_line(child_brief)}\n@gate"
-    store, deps, direct = in_process_tree(world, monkeypatch, nested)
-    owner = store.thread(direct.thread_id).owner
-    orchestrator = world.orchestrator()
-    other = orchestrator.delegate("@gate")
-    world.started(other)
-    real = operations.TreeWatch.scan
-
-    def gated(self: operations.TreeWatch) -> tuple[NestedNotice, ...]:
-        if self.store.task(direct.id).status not in TERMINAL:
-            return ()
-        return real(self)
-
-    monkeypatch.setattr(operations.TreeWatch, "scan", gated)
-    monkeypatch.setattr(operations, "TREE_POLL_S", 60.0)
-
-    async def scenario() -> tuple[WaitResult, str]:
-        async with asyncio.TaskGroup() as group:
-            running = group.create_task(supervise(ThreadId(direct.thread_id), deps))
-            await until(lambda: tasks_below(world, direct.id))
-            child = tasks_below(world, direct.id)[0].id
-            waited = group.create_task(
-                operations.wait(
-                    store,
-                    [direct.id, other],
-                    any_=False,
-                    timeout_s=2,
-                    observer=owner,
-                )
-            )
-            world.gate(child)
-            await until(lambda: store.task(TaskId(child)).status == "waiting")
-            world.gate(direct.id)
-            await until(lambda: store.task(direct.id).status in TERMINAL)
-            result = await waited
-            running.cancel()
-            return result, child
-
-    result, child = asyncio.run(scenario())
-    assert result.timed_out is False
-    assert {task.id for task in result.tasks} == {direct.id, TaskId(other)}
-    [notice] = result.notices
-    assert (notice.task_id, notice.kind, notice.request_id) == (TaskId(child), "approval", "r1")
 
 
 @pytest.mark.parametrize("trigger", ["deadline", "cancel"])
@@ -827,33 +786,34 @@ def test_an_abandoned_tree_wait_leaves_the_nested_notice_unclaimed(
     def slow_scan(self: operations.TreeWatch) -> tuple[NestedNotice, ...]:
         if threading.current_thread() is not threading.main_thread():
             entered.set()
-            release.wait(5)
+            assert release.wait(10)
         return real(self)
 
     monkeypatch.setattr(operations.TreeWatch, "scan", slow_scan)
     monkeypatch.setattr(operations, "TREE_POLL_S", 60.0)
 
     async def scenario() -> WaitResult | None:
-        if trigger == "deadline":
-            result = await operations.wait(
-                store, [direct.id], any_=True, timeout_s=0.2, observer=observer
-            )
+        try:
+            async with asyncio.TaskGroup() as group:
+                task = group.create_task(
+                    operations.wait(
+                        store,
+                        [direct.id],
+                        any_=True,
+                        timeout_s=0.5 if trigger == "deadline" else None,
+                        observer=observer,
+                    )
+                )
+                assert await asyncio.to_thread(entered.wait, 5)
+                assert not task.done()
+                if trigger == "deadline":
+                    return await asyncio.wait_for(task, 5)
+                task.cancel()
+        finally:
             release.set()
-            return result
-        async with asyncio.TaskGroup() as group:
-            task = group.create_task(
-                operations.wait(store, [direct.id], any_=True, timeout_s=None, observer=observer)
-            )
-            assert await asyncio.to_thread(entered.wait, 2)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        release.set()
         return None
 
     result = asyncio.run(scenario())
-    if trigger == "deadline":
-        assert entered.is_set()
     assert read_receipts(store.orchestrator_folder(observer)) == frozenset()
     if trigger == "deadline":
         assert isinstance(result, WaitResult)

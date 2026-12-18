@@ -520,11 +520,13 @@ def test_a_waiter_on_a_waiting_task_is_answered_at_once(name: str) -> None:
     assert step(state, wait(), CAPS) == (state, (Notify(calls=(CALL,), task=state.task),))
 
 
-def test_a_waiter_on_a_read_result_is_answered_without_a_record() -> None:
-    state = replace(IDLE, task=replace(COMPLETED, delivery="read"))
+@pytest.mark.parametrize("delivery", ["read", "pushed"])
+def test_a_waiter_on_a_delivered_result_is_answered_without_a_record(delivery: str) -> None:
+    state = replace(IDLE, task=replace(COMPLETED, delivery=delivery))
+    reply = replace(state.task, result=None) if delivery == "read" else state.task
     assert step(state, wait(), CAPS) == (
         state,
-        (Notify(calls=(CALL,), task=replace(state.task, result=None)),),
+        (Notify(calls=(CALL,), task=reply),),
     )
 
 

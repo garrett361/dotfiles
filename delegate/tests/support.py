@@ -1,5 +1,4 @@
 import asyncio
-import os
 import time
 from collections.abc import Callable
 
@@ -35,7 +34,7 @@ def in_process(world: World, brief: str, clock: Callable[[], float]) -> tuple[St
                 harnesses=harnesses,
                 routes=routes,
                 spawn=lambda _: True,
-                environ=os.environ,
+                environ=environ,
             ),
         )
     )

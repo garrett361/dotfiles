@@ -53,6 +53,7 @@ def dangling_default_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 UNREADABLE_PATHS = {
+    "malformed TOML": (lambda tmp, _: write(tmp, "[limits\n"), {}),
     "a dangling symlink at the default path": (dangling_default, {}),
     "a dangling symlink as the default folder": (dangling_default_folder, {}),
     "a named path that is missing": (lambda tmp, _: tmp / "absent.toml", {}),
@@ -66,7 +67,7 @@ UNREADABLE_PATHS = {
 @pytest.mark.parametrize(
     ("path", "environ"), UNREADABLE_PATHS.values(), ids=UNREADABLE_PATHS.keys()
 )
-def test_a_config_that_should_exist_but_does_not_is_unreadable(
+def test_unreadable_config_is_refused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     path: Callable[[Path, pytest.MonkeyPatch], Path | None],
@@ -98,6 +99,7 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
         headers={"X-Example-Team": "team-7"},
         prices="upstream",
     )
+    assert config.targets["astra"].name == "astra"
     assert config.targets["astra"].effort == "high"
     assert config.targets["astra"].options == {}
     assert config.targets["fast"].permissions == "full-access"
@@ -242,6 +244,10 @@ def test_an_env_field_with_an_unset_reference_records_no_held_variable(tmp_path:
 
 
 REFUSALS = {
+    "a credential in key_env": (
+        '[routes.r]\nkind = "direct"\nkey_env = "hf' + "_" + "a1B2" * 9 + '"\n',
+        ConfigIssue(kind="literal_key", where="routes.r.key_env"),
+    ),
     "a key value in key_env": (
         '[routes.r]\nkind = "direct"\nkey_env = "q8Zr2-L.mP"\n',
         ConfigIssue(kind="literal_key", where="routes.r.key_env"),
@@ -328,12 +334,6 @@ def test_a_key_that_expands_to_an_env_field_must_hold_a_variable_name(tmp_path: 
     assert issues == (ConfigIssue(kind="literal_key", where="targets.t.options.$EXAMPLE_FIELD"),)
 
 
-def test_unreadable_toml_is_refused(tmp_path: Path) -> None:
-    config, issues = check_config(write(tmp_path, "[limits\n"), environ={})
-    assert config is None
-    assert [issue.kind for issue in issues] == ["unreadable"]
-
-
 def test_a_credential_looking_value_warns_but_loads(tmp_path: Path) -> None:
     token = "gh" + "p_" + "a1B2" * 9
     path = write(tmp_path, f'[targets.t]\nharness = "h"\nmodel = "m"\nnote = "{token}"\n')
@@ -341,13 +341,6 @@ def test_a_credential_looking_value_warns_but_loads(tmp_path: Path) -> None:
     assert config is not None
     assert issues == (ConfigIssue(kind="credential", where="targets.t.note"),)
     assert load_config(path, environ={}).targets["t"].note == token
-
-
-def test_target_names_come_from_their_tables(tmp_path: Path) -> None:
-    path = write(tmp_path, '[targets.astra]\nharness = "codex"\nmodel = "gpt"\n')
-    assert load_config(path, environ={}).targets == {
-        "astra": Target(name="astra", harness="codex", model="gpt")
-    }
 
 
 TARGET = '[targets.t]\nharness = "h"\nmodel = "m"\n'
@@ -389,15 +382,6 @@ def test_a_secret_given_through_a_reference_is_refused_without_its_value(
     assert refused.value.issues == (issue,)
     assert canary not in str(refused.value)
     assert canary not in repr(refused.value.issues)
-
-
-def test_a_credential_written_into_key_env_is_a_literal_key(tmp_path: Path) -> None:
-    token = "hf" + "_" + "a1B2" * 9
-    config, issues = check_config(
-        write(tmp_path, f'[routes.r]\nkind = "direct"\nkey_env = "{token}"\n'), environ={}
-    )
-    assert config is None
-    assert issues == (ConfigIssue(kind="literal_key", where="routes.r.key_env"),)
 
 
 def test_an_unavailable_route_named_by_a_reference_takes_its_targets_with_it(

@@ -104,6 +104,8 @@ def test_agy_orchestrator_mode_comes_from_its_startup_flags() -> None:
     def modes(found: ProcInfo) -> str | None:
         return AGY.orchestrator.modes(found, "conversation")
 
+    assert AGY.orchestrator.modes(proc("agy", "--mode=accept-edits"), None) == "auto-accept-edits"
+    assert not PRIME_AGENT.orchestrator.is_me(proc("prime-agent", "--mode=daemon"))
     assert modes(proc("agy")) == "approval-required"
     assert modes(proc("agy", "--mode", "accept-edits")) == "auto-accept-edits"
     assert modes(proc("agy", "--dangerously-skip-permissions")) == "full-access"
@@ -201,11 +203,6 @@ def test_prime_agent_authentication_errors_fail_as_auth() -> None:
     assert worker.failure(-32603, f"Internal error {other}", NOW) is None
 
 
-def test_orchestrator_modes_accept_equals_flags() -> None:
-    assert AGY.orchestrator.modes(proc("agy", "--mode=accept-edits"), None) == "auto-accept-edits"
-    assert not PRIME_AGENT.orchestrator.is_me(proc("prime-agent", "--mode=daemon"))
-
-
 def test_agy_requires_the_advertised_config_option_model_path() -> None:
     from unittest.mock import AsyncMock
 
@@ -231,30 +228,23 @@ def test_agy_requires_the_advertised_config_option_model_path() -> None:
     asyncio.run(run())
 
 
-def test_agy_under_full_access_does_not_step_down_from_the_auto_ceiling() -> None:
+@pytest.mark.parametrize(
+    "mode,ceiling,expected",
+    [
+        ("full-access", None, "auto"),
+        ("approval-required", "full-access", "approval-required"),
+        ("auto-accept-edits", "full-access", "auto-accept-edits"),
+        ("auto", "full-access", "auto"),
+        ("full-access", "full-access", "full-access"),
+    ],
+)
+def test_agy_inherits_the_runtime_mode_up_to_the_ceiling(
+    mode: str, ceiling: str | None, expected: str
+) -> None:
     from delegate.config import Limits, Target
     from delegate.targets import resolve_modes
 
     target = Target(name="a", harness="agy", model="m")
-    assert (
-        resolve_modes(None, target, "full-access", Limits(), AGY.worker.capabilities("1.5.31"))
-        == "auto"
-    )
-
-
-@pytest.mark.parametrize("mode", ["approval-required", "auto-accept-edits", "auto", "full-access"])
-def test_agy_inherits_every_runtime_mode_when_the_ceiling_allows_it(mode: str) -> None:
-    from delegate.config import Limits, Target
-    from delegate.targets import resolve_modes
-
-    target = Target(name="a", harness="agy", model="m")
-    assert (
-        resolve_modes(
-            None,
-            target,
-            mode,
-            Limits(max_permissions="full-access"),
-            AGY.worker.capabilities("1.5.31"),
-        )
-        == mode
-    )
+    caps = AGY.worker.capabilities("1.5.31")
+    limits = Limits() if ceiling is None else Limits(max_permissions=ceiling)
+    assert resolve_modes(None, target, mode, limits, caps) == expected

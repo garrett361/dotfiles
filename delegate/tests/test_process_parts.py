@@ -26,6 +26,9 @@ ORCHESTRATOR_ENV = {
     "HOME": "/home/you",
     "LANG": "C.UTF-8",
     "DG_STATE_DIR": "/state",
+    "DG_CONFIG_DIR": "/config",
+    "DG_RUNTIME_DIR": "/runtime",
+    "DG_UNLISTED": "private",
     "DG_FAKE_API_KEY": "WORKER_VALUE",
     "OTHER_API_KEY": "ORCHESTRATOR_VALUE",
     "SESSION_TOKEN": "ORCHESTRATOR_VALUE",
@@ -54,6 +57,8 @@ def test_the_worker_env_is_an_allowlist_plus_credentials_route_and_lineage() -> 
         "HOME": "/home/you",
         "LANG": "C.UTF-8",
         "DG_STATE_DIR": "/state",
+        "DG_CONFIG_DIR": "/config",
+        "DG_RUNTIME_DIR": "/runtime",
         "DG_FAKE_API_KEY": "WORKER_VALUE",
         "EXAMPLE_BASE_URL": "http://localhost:8080",
         "DG_TARGET": "fake",
@@ -70,32 +75,20 @@ CONFIG_VARIABLES = ("EXAMPLE_MODEL", "EXAMPLE_API_KEY", "EXAMPLE_UNSET")
 CONFIGURED_ENV = ORCHESTRATOR_ENV | {"EXAMPLE_MODEL": "m", "EXAMPLE_API_KEY": "WORKER_KEY"}
 
 
-def test_a_worker_that_may_delegate_gets_the_variables_its_config_references() -> None:
+@pytest.mark.parametrize(
+    "depth,expected", [(1, {"EXAMPLE_MODEL": "m", "EXAMPLE_API_KEY": "WORKER_KEY"}), (2, {})]
+)
+def test_only_delegating_workers_get_config_variables(depth: int, expected: dict[str, str]) -> None:
     env = worker_env(
         FakeWorker(),
         RouteEnv(),
-        thread(depth=1, max_depth=2),
+        thread(depth=depth, max_depth=2),
         TaskId("a41c"),
         CONFIGURED_ENV,
         config_variables=CONFIG_VARIABLES,
     )
-    assert env["EXAMPLE_MODEL"] == "m"
-    assert env["EXAMPLE_API_KEY"] == "WORKER_KEY"
-    assert "EXAMPLE_UNSET" not in env
+    assert {key: env[key] for key in CONFIG_VARIABLES if key in env} == expected
     assert "OTHER_API_KEY" not in env
-
-
-def test_a_worker_at_its_depth_limit_gets_none_of_the_config_variables() -> None:
-    env = worker_env(
-        FakeWorker(),
-        RouteEnv(),
-        thread(depth=2, max_depth=2),
-        TaskId("a41c"),
-        CONFIGURED_ENV,
-        config_variables=CONFIG_VARIABLES,
-    )
-    assert "EXAMPLE_MODEL" not in env
-    assert "EXAMPLE_API_KEY" not in env
 
 
 def test_a_route_key_never_shows_in_a_repr() -> None:
@@ -113,11 +106,11 @@ def test_the_probe_env_has_the_allowlist_and_route_without_lineage() -> None:
         "HOME": "/home/you",
         "LANG": "C.UTF-8",
         "DG_STATE_DIR": "/state",
+        "DG_CONFIG_DIR": "/config",
+        "DG_RUNTIME_DIR": "/runtime",
         "DG_FAKE_API_KEY": "WORKER_VALUE",
         "EXAMPLE_BASE_URL": "http://localhost:8080",
     }
-    assert "OTHER_API_KEY" not in env
-    assert "DG_THREAD_ID" not in env
 
 
 SUPERVISORS = {
@@ -155,7 +148,6 @@ def test_the_control_socket_is_owner_only_and_names_its_peer(tmp_path: Path) -> 
         runtime.rmdir()
     assert answer.sent == Sent(delivery="queue", outcome="queued", task_id=TaskId("a41c"))
     assert peers == [os.getpid()]
-    assert len(str(path)) < 104
 
 
 def test_a_waiter_that_hangs_up_is_dropped(tmp_path: Path) -> None:
@@ -289,19 +281,6 @@ def test_stop_kills_a_group_that_ignores_sigterm_after_the_grace() -> None:
     finally:
         if stubborn.poll() is None:
             stubborn.kill()
-
-
-def test_unknown_dg_variables_do_not_reach_workers() -> None:
-    env = worker_env(
-        FakeWorker(),
-        RouteEnv(),
-        thread(),
-        TaskId("a41c"),
-        {"DG_UNLISTED": "private", "DG_CONFIG_DIR": "/config", "DG_RUNTIME_DIR": "/runtime"},
-    )
-    assert "DG_UNLISTED" not in env
-    assert env["DG_CONFIG_DIR"] == "/config"
-    assert env["DG_RUNTIME_DIR"] == "/runtime"
 
 
 @pytest.mark.parametrize("error_number", [errno.ENOSYS, errno.EPERM])

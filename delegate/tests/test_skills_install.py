@@ -110,9 +110,14 @@ def test_receipt_write_failure_is_repairable(home: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(skills, "write_atomic", fail)
     assert main(["skills", "--install"]) == 5
+    assert not (home / ".agents/skills/.delegate-install.json").exists()
     monkeypatch.setattr(skills, "write_atomic", original)
     assert main(["skills", "--install"]) == 0
-    assert (home / ".agents/skills/delegate/SKILL.md").is_file()
+    folder = home / ".agents/skills"
+    assert (folder / "delegate/SKILL.md").is_file()
+    assert json.loads((folder / ".delegate-install.json").read_text())["target"] == str(
+        (folder / "delegate").resolve()
+    )
 
 
 def test_settings_failure_keeps_link_receipt(
