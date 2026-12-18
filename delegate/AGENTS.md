@@ -75,7 +75,7 @@ Metrics belong in the private state folder, or a private `metrics_dir` / `DG_MET
 
 - Each `prime-agent` worker thread runs its own daemon with the worker's allowlisted environment; sessions stay in prime-agent's normal store.
 - Codex and ACP workers keep a task running while their background commands finish, then report in a continuation turn. An ACP silence timeout fails the task with `silence_expired`.
-- Codex and Claude forward `direct` route headers on model requests. A `gemini-translator` route serves a local Gemini-compatible proxy in front of an OpenAI-compatible endpoint and forwards Gemini's thinking level or budget as upstream `reasoning_effort`.
+- Codex and Claude forward `direct` route headers on model requests. A `proxy` `route` translates agy requests to OpenAI chat completions and forwards Gemini's thinking level or budget as upstream `reasoning_effort`.
 - On Linux, Codex's sandbox requires `bwrap` (bubblewrap); on Ubuntu 24.04, install `apparmor-profiles`, copy `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`, and load it with `apparmor_parser -r` so unprivileged user namespaces are allowed. Inside containers without user namespaces, pin the target to `permissions = "full-access"` in `config.local.toml` (with `limits.max_permissions = "full-access"`).
 
 ## Adding a harness

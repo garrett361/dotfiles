@@ -219,6 +219,7 @@ class OrchestratorRole(ABC):
 
 
 class Harness(ABC):
+    supports_proxy = False
     name: str
     worker: WorkerRole
     orchestrator: OrchestratorRole

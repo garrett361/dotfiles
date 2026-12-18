@@ -3,7 +3,7 @@ max_permissions = "full-access"
 unknown_parent_permissions = "auto"
 
 [routes.pi]
-kind = "gemini-translator"
+kind = "proxy"
 prices = "upstream"
 upstream = "$DG_PI_URL"
 key_env = "PRIME_API_KEY"

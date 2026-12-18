@@ -4,7 +4,7 @@ unknown_parent_permissions = "auto"
 max_depth = 1
 
 [routes.example]
-kind = "gemini-translator"
+kind = "proxy"
 upstream = "https://llm.example.com/v1"
 key_env = "EXAMPLE_API_KEY"
 headers = { "X-Example-Team" = "$EXAMPLE_TEAM_ID" }

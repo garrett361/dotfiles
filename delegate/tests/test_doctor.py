@@ -139,7 +139,7 @@ def test_doctor_reports_every_target_without_printing_values(world: World) -> No
         f'options = {{ sessions = "{sessions}" }}\n'
         '[targets.unset]\nharness = "fake"\nmodel = "$DG_MISSING_MODEL"\n'
         f'options = {{ sessions = "{sessions}" }}\n'
-        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        '[routes.gt]\nkind = "proxy"\nupstream = "http://127.0.0.1:9"\n'
         'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
         '[routes.dr]\nkind = "direct"\nupstream = "https://example.com/v1"\n'
         'key_env = "OPENAI_API_KEY"\n',
@@ -161,8 +161,7 @@ def test_doctor_reports_every_target_without_printing_values(world: World) -> No
     }
     assert targets["out"]["status"] == "login"
     assert targets["out"]["login"] == "logged_out"
-    assert targets["down"]["status"] == "route"
-    assert targets["down"]["next"] == "dg route start gt"
+    assert targets["down"]["status"] == "ready"
     assert targets["unset"]["status"] == "config"
     assert "DG_MISSING_MODEL" in json.dumps(targets["unset"]["config"])
     credentials = {row["name"]: row for row in targets["fake"]["credentials"]}
@@ -292,7 +291,7 @@ def test_doctor_reports_a_route_whose_key_variable_is_unset(world: World) -> Non
     sessions = world.root / "sessions"
     add_config(
         world,
-        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        '[routes.gt]\nkind = "proxy"\nupstream = "http://127.0.0.1:9"\n'
         'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
         '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
         f'options = {{ sessions = "{sessions}" }}\n',
@@ -358,12 +357,12 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
     assert caps_targets["unboxed"].get("next") is None
 
 
-def test_capabilities_reports_down_route_and_ready_target(world: World) -> None:
+def test_capabilities_reports_an_idle_proxy_as_ready(world: World) -> None:
     sessions = world.root / "sessions"
     world.env["EXAMPLE_API_KEY"] = ROUTE_KEY
     add_config(
         world,
-        '[routes.gt]\nkind = "gemini-translator"\nupstream = "http://127.0.0.1:9"\n'
+        '[routes.gt]\nkind = "proxy"\nupstream = "http://127.0.0.1:9"\n'
         'key_env = "EXAMPLE_API_KEY"\nmodels = { "gemini-x" = "upstream-x" }\n'
         '[targets.down]\nharness = "fake"\nroute = "gt"\nmodel = "scripted"\n'
         f'options = {{ sessions = "{sessions}" }}\n',
@@ -375,9 +374,7 @@ def test_capabilities_reports_down_route_and_ready_target(world: World) -> None:
     assert targets["fake"]["ready"] is True
     assert targets["fake"].get("reason") is None
     assert targets["fake"].get("next") is None
-    assert targets["down"]["ready"] is False
-    assert targets["down"]["reason"] == "route:down"
-    assert targets["down"]["next"] == "dg route start gt"
+    assert targets["down"]["ready"] is True
 
 
 def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None:

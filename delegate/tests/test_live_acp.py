@@ -3,8 +3,6 @@
 import json
 import os
 import shutil
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -136,7 +134,7 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
         config.read_text() + "[routes.live]\n"
-        'kind = "gemini-translator"\n'
+        'kind = "proxy"\n'
         f'upstream = "${UPSTREAM}"\n'
         f'key_env = "${KEY_ENV}"\n'
         f"{headers}"
@@ -159,11 +157,6 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
             ),
         },
     )
-    down = orchestrator.dg("start", "neon", "--title", "t", input="Reply with: pong")
-    assert down.code != 0 and down.json["error"]["kind"] == "route_down", down
-    assert down.json["error"]["next"] == "dg route start live"
-    started = orchestrator.dg("route", "start", "live")
-    assert started.code == 0 and started.json["port"], started
     try:
         effort = os.environ.get(EFFORT, DEFAULT_EFFORT)
         first = orchestrator.delegate(
@@ -198,21 +191,4 @@ def test_live_agy_through_the_translator_answers_asks_and_steers(world: World) -
         assert "STEERED" in said(world, third)
     finally:
         orchestrator.kill()
-        stopped = subprocess.run(
-            [sys.executable, "-m", "delegate", "route", "stop", "live", "--json"],
-            env={
-                **world.env,
-                **live,
-                **passed_env(
-                    {
-                        "key_env": os.environ.get(KEY_ENV, ""),
-                        "team_env": os.environ.get(TEAM_ENV, ""),
-                    }
-                ),
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    assert json.loads(stopped.stdout)["stopped"] is True
     assert world.all_gone(60.0)

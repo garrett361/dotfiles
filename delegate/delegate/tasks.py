@@ -13,7 +13,7 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Literal
 
-from delegate.config import Config, Limits
+from delegate.config import Config, Limits, Target
 from delegate.control import (
     CancelRequest,
     CloseRequest,
@@ -37,7 +37,7 @@ from delegate.owner import parent_modes
 from delegate.procs import stop, wait_gone
 from delegate.prompts.keys import PromptKey
 from delegate.prompts.render import render
-from delegate.routes.base import Route
+from delegate.routes.base import Route, RouteBusy, RouteDown
 from delegate.store import (
     REQUEST,
     Corrupt,
@@ -480,6 +480,32 @@ async def note(
     return reply.task
 
 
+def start_route(services: Services, target: Target) -> Refusal | None:
+    name = target.route
+    route = services.routes.get(name)
+    if route is None:
+        return Refusal(kind="bad_arguments", fields={"detail": name})
+    if route.kind != "proxy":
+        return None
+    harness = services.harnesses.get(target.harness)
+    if harness is None or not harness.supports_proxy:
+        return Refusal(kind="bad_arguments", fields={"detail": f"{target.harness}: {route.kind}"})
+    configured = services.config.routes[name]
+    if not configured.key_env or not services.environ.get(configured.key_env):
+        return Refusal(
+            kind="proxy_failed", fields={"route": name, "detail": configured.key_env or "key_env"}
+        )
+    try:
+        route.start()
+    except RouteBusy as error:
+        return Refusal(
+            kind="route_busy", fields={"route": name, "threads": ", ".join(error.threads)}
+        )
+    except (OSError, RouteDown) as error:
+        return Refusal(kind="proxy_failed", fields={"route": name, "detail": str(error)})
+    return None
+
+
 async def send(
     task_id: str,
     text: str,
@@ -512,6 +538,8 @@ async def send(
         if not provably_dead(thread.owner.proc):
             return Refusal(kind="owner_alive", fields={"thread_id": thread.id})
         return Refusal(kind="adopt_required", fields={"task_id": task.id})
+    if delivery == "queue" and (failure := start_route(services, thread.target)):
+        return failure
     upgrade = upgrade_spawn(services, thread) if delivery == "queue" else None
     if adopting and owner is not None:
         if upgrade is None:

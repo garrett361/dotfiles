@@ -27,7 +27,6 @@ from delegate.targets import (
     resolve_effort,
     resolve_modes,
     resolve_target,
-    route_up,
     target_efforts,
     target_option_issues,
 )
@@ -39,6 +38,7 @@ from delegate.tasks import (
     root_owner,
     running_refusal,
     settle_lost,
+    start_route,
     tree,
     tree_locks,
 )
@@ -167,8 +167,6 @@ async def prepare(req: DelegateRequest, *, owner: Owner, services: Services) -> 
     target = resolve_target(req, config, harnesses, routes, environ)
     if isinstance(target, Refusal):
         return target
-    if not await route_up(routes.get(target.route)):
-        return Refusal(kind="route_down", fields={"route": target.route})
     route_config = config.routes.get(target.route)
     if (
         route_config is not None
@@ -242,6 +240,9 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         if refusal is not None:
             discard(store, thread_id, task_id)
             return refusal
+        if failure := start_route(services, checked.target):
+            discard(store, thread_id, task_id)
+            return failure
         task = create_prepared(req, checked, owner, services, thread_id, task_id)
     return await launch(task, services)
 
@@ -326,6 +327,9 @@ async def delegate_many(
         refusal = admit(store, root, prepared[0].limits, len(requests))
         if refusal is not None:
             return refusal
+        for checked in prepared:
+            if failure := start_route(services, checked.target):
+                return failure
         tasks = tuple(
             create_prepared(
                 request, checked, owner, services, store.new_thread_id(), store.new_task_id()

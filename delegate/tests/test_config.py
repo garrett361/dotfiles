@@ -92,7 +92,7 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
     config = load_config(EXAMPLE, environ={"EXAMPLE_TEAM_ID": "team-7"})
     assert config.routes["example"] == RouteConfig(
         name="example",
-        kind="gemini-translator",
+        kind="proxy",
         upstream="https://llm.example.com/v1",
         key_env="EXAMPLE_API_KEY",
         headers={"X-Example-Team": "team-7"},

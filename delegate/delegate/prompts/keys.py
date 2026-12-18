@@ -68,7 +68,6 @@ class PromptKey(StrEnum):
     DOCTOR_NEXT = "doctor_next"
     DOCTOR_SANDBOX_REMEDY = "doctor_sandbox_remedy"
     NEXT_DOCTOR = "next_doctor"
-    NEXT_DOCTOR_ROUTE = "next_doctor_route"
     NEXT_DOCTOR_TARGET = "next_doctor_target"
     NEXT_EARLIER = "next_earlier"
     NOTE_RECORDED = "note_recorded"
@@ -85,7 +84,6 @@ Command = Literal[
     "wait",
     "queue",
     "steer",
-    "route",
     "answer",
     "approve",
     "deny",
@@ -196,7 +194,6 @@ FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.DOCTOR_NEXT: frozenset({"next"}),
     PromptKey.DOCTOR_SANDBOX_REMEDY: frozenset({"target"}),
     PromptKey.NEXT_DOCTOR: frozenset({"target"}),
-    PromptKey.NEXT_DOCTOR_ROUTE: frozenset({"route"}),
     PromptKey.NEXT_DOCTOR_TARGET: frozenset({"target"}),
     PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
     PromptKey.NOTE_RECORDED: frozenset({"task_id"}),
