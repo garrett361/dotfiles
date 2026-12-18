@@ -62,10 +62,12 @@ def storage_key(record_id: str) -> str:
 
 
 def legacy_hex_folder(folder: Path) -> bool:
-    if re.fullmatch("[a-f]{4}", folder.name):
-        with contextlib.suppress(OSError, ValueError):
-            return parse_record((folder / "thread.json").read_bytes()).get("id") == folder.name
-    return False
+    if not re.fullmatch("[a-f]{4}", folder.name):
+        return False
+    with contextlib.suppress(OSError, ValueError):
+        worker = parse_record((folder / "thread.json").read_bytes()).get("id")
+        return not (isinstance(worker, str) and re.fullmatch(rf".+\.{folder.name}", worker))
+    return True
 
 
 def next_letters(letters: str) -> str:

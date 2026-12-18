@@ -533,5 +533,7 @@ def test_letters_are_global_and_ignore_hex_ids(store: Store) -> None:
     (store.threads_dir / "z").mkdir()
     assert store.new_thread_id("two") == "two.aa"
     assert store.new_thread_id("one") == "one.ab"
-    (store.threads_dir / "ffff").mkdir()
-    assert store.new_thread_id("one") == "one.fffg"
+    (legacy / "thread.json").unlink()
+    assert store.new_thread_id("one") == "one.ac"
+    (legacy / "thread.json").write_text('{"id":"two.fcaa"}')
+    assert store.new_thread_id("one") == "one.fcab"
