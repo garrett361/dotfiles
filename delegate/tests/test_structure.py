@@ -85,7 +85,10 @@ HARNESS_NAME = re.compile(
 WORD = re.compile(r"[A-Za-z][a-z]*[,.;:!?]?")
 PROSE_MIN_WORDS = 3
 
-PUBLIC_UPSTREAM_URLS = ("https://github.com/pingdotgg/t3code",)
+PUBLIC_UPSTREAM_URLS = (
+    "https://github.com/pingdotgg/t3code",
+    "https://github.com/garrett361/dotfiles#subdirectory=delegate",
+)
 
 GENERIC: dict[str, re.Pattern[str]] = {
     "URL to a non-example host": re.compile(
@@ -532,7 +535,7 @@ def generic_patterns() -> dict[str, re.Pattern[str]]:
     return {
         **GENERIC,
         "URL to a non-example host": re.compile(
-            rf"(?!(?:{upstreams})(?=$|[\s<>()\[\]`\"']))" + url_pattern.pattern,
+            rf"(?!(?:git\+)?(?:{upstreams})(?=$|[\s<>()\[\]`\"']))" + url_pattern.pattern,
             url_pattern.flags,
         ),
         "home path": re.compile(re.escape(str(Path.home()))),
