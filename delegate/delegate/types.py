@@ -309,6 +309,7 @@ class TurnEnded:
     turn_id: str
     outcome: Literal["completed", "failed", "interrupted"]
     usage: Usage | None
+    failure_detail: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

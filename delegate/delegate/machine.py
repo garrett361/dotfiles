@@ -741,6 +741,8 @@ def settle(state: ThreadState, ended: TurnEnded, caps: Caps) -> Step:
     task = replace(
         with_usage(state.task, ended.usage, caps),
         status=ended.outcome,
+        failure="protocol" if ended.failure_detail else None,
+        failure_detail=ended.failure_detail,
         result=result_text(state),
         pending=(),
     )
