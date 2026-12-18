@@ -20,7 +20,7 @@ local snippets, autosnippets = {}, {}
 -- or itemized lists
 local nn_in_align_node = fmta(
 	[[
-    \nn
+    \nonumber \\
     <> &= <>
     ]],
 	{ i(1), i(2) }
@@ -43,6 +43,14 @@ local function bb_dynamic()
 		return sn(nil, fmta([[\mathbf{<>}]], { i(1) }))
 	else
 		return sn(nil, fmta([[\textbf{<>}]], { i(1) }))
+	end
+end
+
+local function rm_dynamic()
+	if tex_utils.in_mathzone() then
+		return sn(nil, fmta([[\mathrm{<>}<>]], { i(1), i(2) }))
+	else
+		return sn(nil, fmta([[\textrm{<>}<>]], { i(1), i(2) }))
 	end
 end
 
@@ -127,17 +135,21 @@ local env = {
 		",nb",
 		fmta(
 			[[
-    \begin{nicebox}{<>}
-        <>
-    \end{nicebox}
+    \begin{center}
+        \fbox{\begin{minipage}{0.9\linewidth}
+            \textbf{<>}
+
+            <>
+        \end{minipage}}
+    \end{center}
     ]],
 			{ i(1), i(2) }
 		)
 	),
-	s(",py", fmta([[\pyinline{<>}]], { i(1) })),
+	s(",py", fmta([[\verb|<>|]], { i(1) })),
 	s(
 		",pY",
-		fmta([[\pyfile<>{<>}]], {
+		fmta([[\lstinputlisting<>{<>}]], {
 			c(1, {
 				fmta(
 					[[
@@ -151,12 +163,12 @@ local env = {
 		})
 	),
 	s(
-		",py",
+		",V",
 		fmta(
 			[[
-          \begin{py}
+          \begin{verbatim}
           <>
-          \end{py}
+          \end{verbatim}
         ]],
 			{ i(1) }
 		)
@@ -223,7 +235,7 @@ local comma = {
 	s({ trig = ",D", wordTrig = false }, fmta([[\cdot ]], {}), { condition = tex_utils.in_mathzone }),
 	s({ trig = ",L", wordTrig = false }, fmta([[\label{<>}]], { i(1) })),
 	s({ trig = ",N", wordTrig = false }, { d(1, nn_dynamic) }),
-	s({ trig = ",O", wordTrig = false }, fmta([[\Ocal \left( <> \right) ]], { i(1) }), { condition = tex_utils.in_mathzone }),
+	s({ trig = ",O", wordTrig = false }, fmta([[\mathcal{O} \left( <> \right) ]], { i(1) }), { condition = tex_utils.in_mathzone }),
 	s({ trig = ",P", wordTrig = false }, fmta([[\paragraph{<>}]], { i(1) })),
 	s({ trig = ",Q", wordTrig = false }, fmta([[\ , \quad ]], {}), { condition = tex_utils.in_mathzone }),
 	s({ trig = ",R", wordTrig = false }, fmta([[\ref{<>}]], { i(1) })),
@@ -244,7 +256,7 @@ local comma = {
 	s({ trig = ",rA", wordTrig = false }, fmta([[App.~\ref{<>}<>]], { i(1), i(2) })),
 	s({ trig = ",rF", wordTrig = false }, fmta([[Foot.~\ref{<>}<>]], { i(1), i(2) })),
 	s({ trig = ",rf", wordTrig = false }, fmta([[Fig.~\ref{<>}<>]], { i(1), i(2) })),
-	s({ trig = ",rm", wordTrig = false }, fmta([[{\rm <>}<>]], { i(1), i(2) })),
+	s({ trig = ",rm", wordTrig = false }, { d(1, rm_dynamic) }),
 	s({ trig = ",rr", wordTrig = false }, fmta([[\right <>]], { i(1) }), { condition = tex_utils.in_mathzone }),
 	s({ trig = ",rs", wordTrig = false }, fmta([[Sec.~\ref{<>}<>]], { i(1), i(2) })),
 	s({ trig = ",s", wordTrig = false }, fmta([[\section{<>}<>]], { i(1), i(2) })),

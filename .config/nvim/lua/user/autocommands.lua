@@ -42,9 +42,9 @@ vim.api.nvim_create_autocmd("TextYankPost", {
 -- 	desc = "Update global marks when we leave a file",
 -- })
 
--- Wrapping and sensible motions in md files:
+-- Wrapping and sensible motions in md and tex files:
 vim.api.nvim_create_autocmd("FileType", {
-	pattern = "markdown",
+	pattern = { "markdown", "tex" },
 	callback = function()
 		vim.opt_local.wrap = true
 		vim.opt_local.linebreak = true
