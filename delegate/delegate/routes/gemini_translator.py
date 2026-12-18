@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 from typing_extensions import override
 
 from delegate.config import RouteConfig, Target, load_config, resolve_secret
-from delegate.routes.base import Route, RouteBusy, RouteDown, RouteEnv, RouteProcess, write_atomic
+from delegate.routes.base import Route, RouteBusy, RouteDown, RouteEnv, write_atomic
 from delegate.routes.pricing import route_prices
 from delegate.usage import Price
 
@@ -782,18 +782,17 @@ class GeminiTranslatorRoute(Route):
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
     @override
-    def start(self) -> RouteProcess:
+    def start(self) -> None:
         with self.locked():
-            started = self.start_locked()
+            self.start_locked()
             self.client = self.key_path.open()
             fcntl.flock(self.client, fcntl.LOCK_SH)
-            return started
 
-    def start_locked(self, retries: int = 3) -> RouteProcess:
+    def start_locked(self, retries: int = 3) -> None:
         """Start the translator unless one serving this config already runs; record it."""
         current = self.running()
         if current is not None and current.fingerprint == fingerprint(self.config):
-            return RouteProcess(pid=current.pid, port=current.port)
+            return
         previous = self.record()
         if current is not None and (threads := self.active_threads()):
             raise RouteBusy(self.name, threads)
@@ -824,7 +823,7 @@ class GeminiTranslatorRoute(Route):
             ):
                 record = Record(pid=process.pid, port=port, fingerprint=fingerprint(self.config))
                 write_atomic(self.record_path, json.dumps(asdict(record)))
-                return RouteProcess(pid=process.pid, port=port)
+                return
             time.sleep(POLL_S)
         timed_out = process.poll() is None
         if timed_out:

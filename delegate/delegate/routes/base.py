@@ -21,14 +21,6 @@ class RouteEnv:
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
-@dataclass(frozen=True, kw_only=True, slots=True)
-class RouteProcess:
-    """A running proxy."""
-
-    pid: int
-    port: int
-
-
 class RouteDown(Exception):
     pass
 
@@ -55,8 +47,7 @@ class Route(ABC):
     def prices(self) -> dict[str, Price]:
         return {}
 
-    def start(self) -> RouteProcess | None:
-        """Start what the route runs, if anything; None when it runs nothing."""
+    def start(self) -> None:
         return None
 
 

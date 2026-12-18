@@ -1248,7 +1248,8 @@ def test_translator_restart_preserves_clients(
             route.start()
         assert "abcd" in str(error.value)
     else:
-        assert route.start().port == previous.port
+        route.start()
+        assert json.loads(route.record_path.read_text())["port"] == previous.port
 
 
 def test_agy_inactivity_fails_unanswered_steer(

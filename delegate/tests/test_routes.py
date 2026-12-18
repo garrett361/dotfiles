@@ -26,6 +26,7 @@ from delegate.routes.gemini_translator import (
     gemini_stream,
     openai_request,
 )
+from delegate.store import is_running, proc_ref
 from delegate.targets import DelegateRequest, resolve_modes
 from delegate.types import Refusal
 from tests.conftest import World
@@ -57,11 +58,13 @@ def test_workers_share_a_proxy_until_the_last_close_and_resume_it(world: World) 
     record = state / "gt.json"
     assert all(world.settled(task).result == "hi" for task in tasks)
     assert (state / "gt.log").read_text().count("listening") == 1
-    port = json.loads(record.read_text())["port"]
+    running = json.loads(record.read_text())
+    process = proc_ref(running["pid"])
     assert owners[0].dg("close", tasks[0]).code == 0
-    assert gemini_call(port, "gemini-x", "wrong")[0] == 401
+    assert gemini_call(running["port"], "gemini-x", "wrong")[0] == 401
     assert owners[1].dg("close", tasks[1]).code == 0
-    world.until(lambda: not record.exists())
+    world.until(lambda: not is_running(process))
+    assert not record.exists()
     resumed = owners[1].dg("queue", tasks[1], input="@say again")
     assert world.settled(resumed.json["task_id"]).result == "again"
     assert (state / "gt.log").read_text().count("listening") == 2
@@ -405,8 +408,7 @@ def test_start_serializes_process_creation(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 123, "route": "r"})
     monkeypatch.setattr(gt, "free", lambda _: True)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: route.start(), range(2)))
-    assert [result.pid for result in results] == [123, 123]
+        list(pool.map(lambda _: route.start(), range(2)))
     assert spawned == [123]
 
 
@@ -446,7 +448,8 @@ def test_state_readers_never_observe_partial_record_or_key(
     )
     monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 123, "route": "r"})
     monkeypatch.setattr(gt, "free", lambda _: True)
-    assert route.start().pid == 123
+    route.start()
+    assert route.record().pid == 123
     assert observed
     assert all(bool(contents) for _, contents in observed)
     assert all(

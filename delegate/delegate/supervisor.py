@@ -996,10 +996,10 @@ async def shell_up(
                         group.create_task(supervisor.watch_owner()),
                         group.create_task(supervisor.tick()),
                     )
-                    supervisor.note("ready", pid=os.getpid(), task=state.task.id)
                     route = deps.routes.get(thread.target.route)
                     if route is not None and route.kind == "proxy":
                         await asyncio.to_thread(route.start)
+                    supervisor.note("ready", pid=os.getpid(), task=state.task.id)
                     ready()
                     if state.task.status == "starting":
                         supervisor.backlog.append(

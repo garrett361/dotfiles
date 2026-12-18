@@ -240,7 +240,7 @@ async def delegate(req: DelegateRequest, *, owner: Owner, services: Services) ->
         if refusal is not None:
             discard(store, thread_id, task_id)
             return refusal
-        if failure := await start_route(services, checked.target):
+        if failure := start_route(services, checked.target):
             discard(store, thread_id, task_id)
             return failure
         task = create_prepared(req, checked, owner, services, thread_id, task_id)
@@ -328,7 +328,7 @@ async def delegate_many(
         if refusal is not None:
             return refusal
         for checked in prepared:
-            if failure := await start_route(services, checked.target):
+            if failure := start_route(services, checked.target):
                 return failure
         tasks = tuple(
             create_prepared(
