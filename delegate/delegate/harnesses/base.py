@@ -181,7 +181,6 @@ class SetupHook:
 class OrchestratorRole(ABC):
     skill_directories: tuple[str, ...] = ()
     setup_hooks: tuple[SetupHook, ...] = ()
-    setup_advice: bool = False
     session_env: str | None = None
     batch_completions: bool = False
 

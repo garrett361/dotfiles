@@ -877,16 +877,12 @@ def test_a_missing_group_and_an_unstructured_group_say_what_is_wrong(world: Worl
     assert error["next"] == "dg group notes"
 
 
-def test_the_guide_and_codex_notes_carry_the_cycle_3_advice(world: World) -> None:
-    from delegate.cli import SKILLS
+def test_the_guide_names_the_brief_locations(world: World) -> None:
     from delegate.prompts.render import render_guide
 
     guide = render_guide()
     assert "orchestrator_scratch" in guide
     assert "dg stores each brief with its task." in guide
-    notes = (SKILLS / "codex" / "NOTES.md").read_text()
-    assert "only a command that starts with `dg` and has no pipe, redirect or heredoc" in notes
-    assert "pass text with `--brief-file`, not stdin." in notes
 
     owner = world.orchestrator()
     assert owner.dg("capabilities", "--verbose").json["orchestrator_scratch"]

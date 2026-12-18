@@ -77,10 +77,6 @@ VERDICTS: Mapping[str, Literal["allow_once", "deny"]] = {"approve": "allow_once"
 WATCH_SLEEP_S = 0.25
 WATCH_RECENT = 20
 WATCH_CHARS = 160
-SKILLS = Path(__file__).resolve().parents[1] / "skills" / "delegate"
-if not SKILLS.is_dir():
-    SKILLS = Path(__file__).parent / "skills" / "delegate"
-NOTES = "NOTES.md"
 TOTAL = "total"
 COMPACT_COLUMNS = ("TASK_ID", "TARGET", "STATUS", "AGE", "TITLE")
 COLUMNS = (
@@ -377,14 +373,12 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
     snap = run(capabilities_snapshot(services_for(ctx), owner))
     orchestrator = None
     if owner is not None:
-        notes = SKILLS / (owner.harness or "") / NOTES
         orchestrator = {
             "harness": owner.harness,
             "session": owner.session,
             "permissions": snap.permissions,
             "depth": snap.depth,
             "max_depth": snap.max_depth,
-            "notes": str(notes) if notes.exists() else None,
             "push": snap.push,
             "delivery": "push" if snap.push else "pull",
             "wait_command": "" if snap.push else wait_for(ctx, owner, []),
@@ -429,7 +423,6 @@ def capabilities(args: argparse.Namespace, ctx: Context) -> Outcome | Refusal:
                 f"permissions={orchestrator['permissions'] or '-'} "
                 f"depth={orchestrator['depth']}/{orchestrator['max_depth']}"
             )
-            lines.append(f"notes: {orchestrator['notes'] or '-'}")
             lines.append(f"delivery: {orchestrator['delivery']}")
             lines.append(f"wait: {orchestrator['wait_command']}")
         lines.append("targets:")

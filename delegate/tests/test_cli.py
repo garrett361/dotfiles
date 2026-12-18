@@ -35,6 +35,8 @@ def test_delegate_without_an_agent_owner_is_refused(world: World) -> None:
     assert code == 5
     assert envelope["ok"] is False
     assert envelope["error"]["kind"] == "owner_not_found"
+    message = envelope["error"]["message"]
+    assert all(word in message for word in ("sandbox", "Codex", "--brief-file", "heredoc"))
     assert envelope["error"]["next"] == "dg capabilities"
 
 

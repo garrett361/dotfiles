@@ -1,6 +1,6 @@
 A worker (WORKER_ID `a1b2`) has numbered tasks (TASK_ID `a1b2.1`, `a1b2.2`, ...).
 
-`dg capabilities` lists targets, limits, delivery and orchestrator_scratch for brief files. Verbose output includes notes and config paths.
+`dg capabilities` lists targets, limits, delivery and orchestrator_scratch for brief files. Verbose output includes config paths.
 
 `dg start TARGET` starts a worker with the brief from stdin or a file and no parent history. dg stores each brief with its task. Multiple targets start one worker each in a group.
 

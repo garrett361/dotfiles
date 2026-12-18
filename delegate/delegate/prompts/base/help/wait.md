@@ -1,4 +1,4 @@
-Drain ready results, questions, approvals and stall notices or block for the next event. Without ids, select your outstanding tasks. --all waits for all selected tasks unless a question, approval or stall notice arrives.
+Drain ready results, questions, approvals and stall notices or block for the next event. Without ids, each dg wait selects the tasks outstanding when it starts. Claude orchestrators wake when a background shell command finishes. --all waits for all selected tasks unless a question, approval or stall notice arrives.
 --timeout DURATION (seconds or s/m/h/d) stops waiting without cancelling tasks.
 Exit codes: 0 completed, 1 failed, cancelled or interrupted, 3 waiting on a question or approval, 4 timed out, 5 refused.
 

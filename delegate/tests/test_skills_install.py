@@ -18,7 +18,6 @@ def test_preview_writes_nothing(home: Path, capsys: pytest.CaptureFixture[str]) 
     output = capsys.readouterr().out
     assert str(home / ".agents/skills/delegate") in output
     assert str(home / ".claude/skills/delegate") in output
-    assert "prefix_rule" in output
     assert list(home.iterdir()) == []
 
 

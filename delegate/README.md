@@ -59,7 +59,7 @@ dg wait --group pr-review --all --fields verdict,risk_count
 uv tool install --editable /path/to/dotfiles/delegate
 ```
 
-Install the bundled Agent Skill ([skills/delegate/SKILL.md](skills/delegate/SKILL.md)) and orchestrator hooks once:
+Preview with `dg skills`, then install the bundled Agent Skill ([skills/delegate/SKILL.md](skills/delegate/SKILL.md)) and orchestrator hooks once:
 
 ```sh
 dg skills --install

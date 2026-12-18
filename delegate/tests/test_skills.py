@@ -8,9 +8,8 @@ from delegate.cli import BadArguments, build_parser, main
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "delegate"
 MAX_WORDS = 500
-HARNESSES = ("claude", "codex", "agy", "prime-agent")
 GUIDE = SKILL.parents[1] / "delegate" / "prompts" / "help" / "guide.md"
-DOCUMENTS = [GUIDE, SKILL / "SKILL.md", *(SKILL / harness / "NOTES.md" for harness in HARNESSES)]
+DOCUMENTS = [GUIDE, SKILL / "SKILL.md"]
 INLINE = re.compile(r"`dg ([^`\n]+)`")
 
 
