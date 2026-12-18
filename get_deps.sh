@@ -97,6 +97,11 @@ else
     curl -LsSf https://astral.sh/uv/install.sh | UV_NO_MODIFY_PATH=1 sh
 fi
 
+# prime CLI. Arch-suffixed uv tool and bin dirs, like dg in install.sh. PATH is prepended because a
+# fresh bootstrap has not put uv's install dir on PATH yet.
+PATH="$bin_dir:$HOME/.local/bin:$PATH" UV_TOOL_DIR="$HOME/.local/share/uv/tools-$arch" \
+    UV_TOOL_BIN_DIR="$bin_dir" uv tool install --upgrade prime
+
 # Rust toolchain. RUSTUP_HOME has to be set here rather than inherited: .commonrc exports it,
 # but get_deps.sh runs before install.sh has symlinked .commonrc into $HOME, so on a fresh
 # machine the toolchain would land in ~/.rustup while every later shell looks in
