@@ -15,7 +15,7 @@ Name each `target` after its model; roles live in briefs, not `target`s:
 kind = "proxy"
 upstream = "https://llm.example.com/v1"
 key_env = "EXAMPLE_API_KEY"
-models = { "gemini-4-neon" = "example-org/gemini-4-neon", "gemini-4-flash" = "example-org/open-model" }
+models = { "gemini-4-neon" = "example-org/gemini-4-neon", "gemini-4-flash" = "example-org/deepseek-v4.1" }
 
 [targets.opus]
 harness = "claude"
@@ -26,7 +26,7 @@ harness = "agy"
 route = "example"
 model = "gemini-4-neon"
 
-[targets.open]
+[targets.deepseek]
 harness = "agy"
 route = "example"
 model = "gemini-4-flash"
@@ -58,9 +58,9 @@ result	gemini.c.1	completed	\N	\N	/home/user/.local/state/delegate/tasks/c.1/res
 
 An overseer allowed one level of recursion that delegates to a cheaper `target`:
 
-> You: `/delegate` have `opus` audit `src/` and fan out per-module checks to `open`.
+> You: `/delegate` have `opus` audit `src/` and fan out per-module checks to `deepseek`.
 
-The agent pipes the brief to `dg start opus --max-depth 2`, starting `opus.d` at depth 1 of 2. Inside `opus.d`, the overseer delegates module checks to `open` (depth 2 of 2, so `open.e` cannot delegate further) and writes the combined report to `result.txt`.
+The agent pipes the brief to `dg start opus --max-depth 2`, starting `opus.d` at depth 1 of 2. Inside `opus.d`, the overseer delegates module checks to `deepseek` (depth 2 of 2, so `deepseek.e` cannot delegate further) and writes the combined report to `result.txt`.
 
 A long-running implementer steered mid-task:
 
