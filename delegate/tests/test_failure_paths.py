@@ -1393,9 +1393,9 @@ def test_verified_retirement(
             limits = (
                 replace(thread.limits, max_permissions="approval-required")
                 if reply == "mode"
-                else None
+                else thread.limits
             )
-            return await tasks.adopt(store, thread, owner(51123), limits)
+            return await asyncio.to_thread(tasks.adopt_locked, store, thread, owner(51123), limits)
 
     try:
         monkeypatch.setattr(store, "save", checked_save)

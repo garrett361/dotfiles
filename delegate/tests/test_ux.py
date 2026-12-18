@@ -161,11 +161,17 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
 
 
 @pytest.mark.slow
-def test_live_adoption_reopens_with_narrower_modes(world: World) -> None:
+@pytest.mark.parametrize("pinned", [False, True])
+def test_live_adoption_respects_target_permissions(world: World, pinned: bool) -> None:
     from dataclasses import replace
 
+    if pinned:
+        (Path(world.env["DG_CONFIG_DIR"]) / "config.local.toml").write_text(
+            '[targets.fake]\npermissions = "full-access"\n'
+        )
     task = world.orchestrator().delegate("@say old")
-    thread = world.store.thread(world.settled(task).thread_id)
+    original = world.settled(task)
+    thread = world.store.thread(original.thread_id)
     dead = replace(thread.owner.proc, pid=99999999)
     world.store.save(replace(thread, owner=replace(thread.owner, proc=dead)))
     before = world.store.procs(thread.id)
@@ -173,8 +179,9 @@ def test_live_adoption_reopens_with_narrower_modes(world: World) -> None:
     sent = owner.dg("queue", task.rpartition(".")[0], "--adopt", input="@say new")
     assert world.settled(sent.json["task_id"]).result == "new"
     adopted = world.store.thread(thread.id)
-    assert adopted.runtime_mode == "approval-required"
-    assert world.store.procs(thread.id) != before
+    assert adopted.runtime_mode == ("full-access" if pinned else "approval-required")
+    assert (world.store.procs(thread.id) == before) == pinned
+    assert (world.task(sent.json["task_id"]).supervisor == original.supervisor) == pinned
 
 
 def test_send_reads_a_brief_file(world: World) -> None:
@@ -292,12 +299,12 @@ def test_gc_skips_a_thread_already_collected(
 
 
 @pytest.mark.slow
-def test_concurrent_adoptions_share_the_new_owner(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
+    from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    operations = importlib.import_module("delegate.tasks")
+    from delegate.tasks import adopt_locked, supervisor_alive
+
     first = world.orchestrator()
     second = world.orchestrator()
     task_id = first.delegate("@say original")
@@ -307,24 +314,17 @@ def test_concurrent_adoptions_share_the_new_owner(
     thread = world.store.thread(world.task(task_id).thread_id)
     owner = world.store.thread(world.task(other).thread_id).owner
     first.kill()
-    world.until(lambda: not operations.supervisor_alive(world.store, thread.id))
+    world.until(lambda: not supervisor_alive(world.store, thread.id))
     store = world.store
 
     ready = Barrier(2, timeout=5)
-    adopt = operations.adopt_locked
 
-    def together(*args: object) -> object:
+    def together(_: int) -> object:
         ready.wait()
-        return adopt(*args)
+        return adopt_locked(store, thread, owner, thread.limits)
 
-    monkeypatch.setattr(operations, "adopt_locked", together)
-
-    async def scenario() -> list:
-        return await asyncio.gather(
-            operations.adopt(store, thread, owner), operations.adopt(store, thread, owner)
-        )
-
-    adopted = asyncio.run(scenario())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        adopted = list(pool.map(together, range(2)))
     assert all(result.owner == owner for result in adopted)
     assert store.thread(thread.id).owner == owner
 
@@ -451,18 +451,21 @@ def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
     assert store.task(task_id).delivery == "read"
 
 
-def test_claim_across_adoption_returns_the_payload_once(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("consume", [False, True])
+def test_delivery_across_adoption_uses_current_owner(
+    world: World, monkeypatch: pytest.MonkeyPatch, consume: bool
 ) -> None:
     from dataclasses import replace
+    from io import StringIO
 
-    from test_store import created, owner
+    from test_store import owner
 
+    from delegate.supervisor import Supervisor
     from delegate.waiting import claim_dead
 
-    store = world.store
-    task = created(store)
-    store.save(replace(task, status="completed", delivery="pending", result="unique"))
+    store, deps, task = in_process(world, "old", lambda: 1.0)
+    task = replace(task, supervisor=None, status="completed", delivery="pending", result="unique")
+    store.save(task)
     thread = store.thread(task.thread_id)
     lock, save = store.lock, store.save
 
@@ -477,8 +480,16 @@ def test_claim_across_adoption_returns_the_payload_once(
 
     monkeypatch.setattr(store, "lock", adopt)
     monkeypatch.setattr(store, "save", checked_save)
-    results = [claim_dead(store, task.id), claim_dead(store, task.id)]
-    assert {result.result for result in results} == {"unique", None}
+
+    async def consume_task() -> None:
+        async with asyncio.TaskGroup() as group:
+            await Supervisor(thread, deps, group, StringIO()).consume(task)
+
+    if consume:
+        asyncio.run(consume_task())
+    else:
+        results = [claim_dead(store, task.id), claim_dead(store, task.id)]
+        assert {result.result for result in results} == {"unique", None}
     assert store.task(task.id).delivery == "read"
 
 
@@ -621,7 +632,7 @@ def test_disconnected_peer_is_unreachable(world: World, monkeypatch: pytest.Monk
 def test_adoption_checks_new_tree_before_mutation(world: World, reason: str) -> None:
     from dataclasses import replace
 
-    from delegate.tasks import adopt
+    from delegate.tasks import adopt_locked
     from delegate.types import Refusal
 
     world.configure("max_running = 1")
@@ -639,7 +650,7 @@ def test_adoption_checks_new_tree_before_mutation(world: World, reason: str) -> 
         owner = replace(owner, parent_thread=world.task(active).thread_id)
     if reason == "lineage_mismatch":
         owner = replace(owner, parent_thread=thread.id)
-    result = asyncio.run(adopt(store, thread, owner))
+    result = adopt_locked(store, thread, owner, thread.limits)
     assert isinstance(result, Refusal), result
     assert result.kind == reason
     assert store.thread(thread.id) == thread
@@ -787,7 +798,7 @@ def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> No
     from dataclasses import replace
 
     from delegate.model import Thread
-    from delegate.tasks import adopt
+    from delegate.tasks import adopt_locked
 
     world.configure("max_depth = 3")
     first = world.orchestrator()
@@ -817,7 +828,7 @@ def test_adoption_inherits_parent_limits(world: World, nested_child: bool) -> No
     store.save(parent)
     thread = store.thread(world.task(old).thread_id)
     owner = replace(parent.owner, parent_thread=parent.id)
-    adopted = asyncio.run(adopt(store, thread, owner))
+    adopted = adopt_locked(store, thread, owner, thread.limits)
     assert isinstance(adopted, Thread)
     assert adopted.limits == parent.limits
     assert adopted.depth == parent.depth + 1

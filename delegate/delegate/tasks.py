@@ -360,14 +360,6 @@ def outcome(store: Store, task: Task, reply: Response | Refusal | None) -> Sent 
     return reply.refusal or reply.sent or reply.task or task
 
 
-async def adopt(
-    store: Store, thread: Thread, owner: Owner | None, limits: Limits | None = None
-) -> Thread | Refusal:
-    if owner is None or owner_key(owner) == owner_key(thread.owner):
-        return thread
-    return await asyncio.to_thread(adopt_locked, store, thread, owner, limits or thread.limits)
-
-
 def adopt_locked(
     store: Store, thread: Thread, owner: Owner, limits: Limits, harnesses: Harnesses | None = None
 ) -> Thread | Refusal:
@@ -410,7 +402,7 @@ def adopt_locked(
                 runtime,
                 inherited.unknown_parent_permissions,
                 inherited.max_permissions,
-                None,
+                current.target.permissions,
             )
             mode = min(current.runtime_mode, ceiling, key=runtime_rank)
             if harnesses is not None:
