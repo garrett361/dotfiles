@@ -48,7 +48,7 @@ def ready(task: Task) -> bool:
 
 
 def claim_dead(store: Store, task_id: TaskId) -> Task | None:
-    with store.lock(store.thread(store.task(task_id).thread_id).owner):
+    with store.lock_thread_owner(store.task(task_id).thread_id):
         task = store.task(task_id)
         if supervisor_alive(store, task.thread_id):
             return None

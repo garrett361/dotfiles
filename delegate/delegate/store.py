@@ -489,7 +489,7 @@ class Store:
                 found.append(task)
         return Listing(tasks=tuple(found), unreadable=tuple(unreadable))
 
-    def inactive_folders(self) -> tuple[set[ThreadId], set[TaskId]]:
+    def inactive_folders(self) -> tuple[set[ThreadId], dict[TaskId, ThreadId | None]]:
         """Find folders without a live supervisor even when task schemas have changed."""
         threads = {
             ThreadId(p.name)
@@ -519,7 +519,9 @@ class Store:
         for thread in threads.difference(tasks.values()):
             if any(not provably_dead(proc) for proc in self.procs(thread)):
                 active.add(thread)
-        return threads - active, {task for task, thread in tasks.items() if thread not in active}
+        return threads - active, {
+            task: thread for task, thread in tasks.items() if thread not in active
+        }
 
     def latest(self, thread_id: ThreadId) -> Task:
         """The most recently created task, which need not be the thread's active task."""

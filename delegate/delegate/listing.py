@@ -23,6 +23,7 @@ from delegate.store import (
     provably_dead,
     task_adapter,
 )
+from delegate.supervisor import LOCK_FILE, exclusive
 from delegate.tasks import is_outstanding, remove_group_scratch, root_owner, settle_lost
 from delegate.types import Approval, Question, Refusal, TaskId, ThreadId
 from delegate.usage import UsageTotals
@@ -261,11 +262,12 @@ def clear_scratch(store: Store, *, apply: bool = False) -> list[TaskId]:
 def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[ThreadId]:
     """Delete inactive threads on this host and their tasks."""
     cutoff = time.time() - older_than_s
+    latest: dict[ThreadId, Task] = {}
     if older_than_s == 0:
         threads, task_ids = store.inactive_folders()
     else:
         threads = set()
-        task_ids = set()
+        task_ids = {}
         by_thread: dict[ThreadId, list[Task]] = {}
         for task in store.tasks().tasks:
             by_thread.setdefault(task.thread_id, []).append(task)
@@ -276,16 +278,29 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
             if newest.created > cutoff or any(task.status not in TERMINAL for task in tasks):
                 continue
             threads.add(thread_id)
-            task_ids.update(task.id for task in tasks)
+            latest[thread_id] = newest
+            task_ids.update((task.id, thread_id) for task in tasks)
     if apply:
+        removed = set()
         for thread_id in threads:
-            store.stop_daemon(thread_id)
-            stop(store.procs(thread_id))
-        for task_id in task_ids:
+            folder = store.thread_dir(thread_id)
+            with exclusive(folder / LOCK_FILE) as held:
+                if not held:
+                    continue
+                if thread_id in latest:
+                    newest = latest[thread_id]
+                    if store.task(newest.id).supervisor != newest.supervisor:
+                        continue
+                store.stop_daemon(thread_id)
+                stop(store.procs(thread_id))
+                shutil.rmtree(folder, ignore_errors=True)
+                removed.add(thread_id)
+        for task_id, thread in task_ids.items():
+            if thread in threads and thread not in removed:
+                continue
             remove_group_scratch(store, task_id)
             shutil.rmtree(store.task_dir(task_id), ignore_errors=True)
-        for thread_id in threads:
-            shutil.rmtree(store.thread_dir(thread_id), ignore_errors=True)
+        threads = removed
         store.prune_groups()
         store.prune_orchestrator_scratch(cutoff)
     return sorted(threads)
