@@ -39,8 +39,7 @@ def test_silent_hooks_skipped_and_nonempty_hooks_counted(tmp_path: Path) -> None
     assert [row["command"] for row in summary["commands"]] == ["ls", "hook"]
 
 
-def test_output_bounded_fields_verbose_labels_and_pushes(tmp_path: Path) -> None:
-    from delegate.cli import dg_output_lines
+def test_output_counts_and_pushes(tmp_path: Path) -> None:
     from delegate.metrics import record_output
     from delegate.stats import aggregate_output, read_output
 
@@ -53,7 +52,6 @@ def test_output_bounded_fields_verbose_labels_and_pushes(tmp_path: Path) -> None
         chars=200,
         outcome="ok",
         items=1,
-        spilled=1,
         fmt="json",
     )
     record_output(root, surface="cli", kind="call", command="status", chars=100)
@@ -78,22 +76,16 @@ def test_output_bounded_fields_verbose_labels_and_pushes(tmp_path: Path) -> None
 
     rows = list(read_output(root))
     correction = next(r for r in rows if r["command"] == "correction")
-    assert all(correction[key] is None for key in ("outcome", "items", "spilled", "format"))
+    assert all(correction[key] is None for key in ("outcome", "items", "format"))
     assert any(r["kind"] == "push" and r["items"] == 2 for r in rows)
     summary = aggregate_output(rows)
     assert summary["pushes"] == {"count": 1, "chars": 300, "approx_tokens": 75}
     assert summary["briefs"] == {"count": 2, "chars": 600, "approx_tokens": 150}
     cmd = summary["commands"][0]
     assert cmd["mean_chars"] == 150
-    assert cmd["spilled_calls"] == 1
-
-    lines = "\n".join(dg_output_lines(summary, verbose=True, scope="session"))
-    assert "est_emitted,upper_bound" in lines
-    assert "scope=session" in lines
-    assert "pushes=~75tok" in lines
-    assert "worker_prompts=~150tok" in lines
-    assert "discovery(startup_est)=~200tok" in lines
-    assert "mean=150 spills=1/1" in lines
+    assert summary["discovery"]["approx_tokens"] == 200
+    assert correction["schema_version"] == 1
+    assert "spilled" not in correction
 
 
 def test_metrics_prune_only_old_local_files(tmp_path: Path) -> None:
@@ -161,4 +153,4 @@ def test_cli_silent_hook_gc_metrics(world: World) -> None:
     refused_gc = owner.dg("gc", "metrics")
     assert refused_gc.code != 0
     dry_gc = owner.dg("gc", "metrics", "--older-than", "7d")
-    assert dry_gc.code == 0 and dry_gc.json["dry_run"] is True
+    assert dry_gc.code == 0 and dry_gc.stdout == ""

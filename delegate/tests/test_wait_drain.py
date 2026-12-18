@@ -68,8 +68,7 @@ def test_explicit_ids_default_to_draining_ready_events(world: World) -> None:
     world.settled(ready)
     running = owner.delegate("@gate")
     result = owner.dg("wait", ready, running, "--timeout", "0.2")
-    assert not result.json["timed_out"]
-    assert [task["id"] for task in result.json["tasks"]] == [ready]
+    assert [task["task_id"] for task in result.records] == [ready]
 
 
 def test_wait_drains_ready_results_even_when_a_refusal_arrives(
@@ -102,7 +101,9 @@ def test_wait_drains_ready_results_even_when_a_refusal_arrives(
     result = asyncio.run(
         wait(store, (refused.id, ready.id), any_=True, timeout_s=1, caller="owner")
     )
-    assert isinstance(result, Refusal)
+    assert isinstance(result, WaitResult)
+    assert result.tasks == (ready,)
+    assert [error.kind for error in result.refusals] == ["bad_arguments"]
     assert drained == [ready.id]
 
 

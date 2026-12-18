@@ -36,19 +36,19 @@ def main() -> int:
     try:
         asked = orchestrator.delegate("@ask continue? | yes | no\n@gate\n@say finished")
         waited = orchestrator.dg("wait", asked, "--timeout", "10")
-        check("wait returns on a question", waited.code == 3, waited.json["next"])
+        check("wait returns on a question", waited.code == 3, waited.json["kind"])
         answered = orchestrator.dg("answer", asked.rpartition(".")[0], "--option", "yes")
-        check("answer", answered.json["ok"], answered.json["task"]["status"])
+        check("answer", answered.code == 0, answered.json["status"])
         steered = orchestrator.dg("steer", asked.rpartition(".")[0], input="also check the tests")
         check("steer", steered.json.get("outcome") == "steered", steered.json)
         world.gate(asked)
         done = orchestrator.dg("wait", asked, "--timeout", "10")
-        task = done.json["tasks"][0]
-        result = task["result"] or ""
+        task = done.json
+        result = Path(task["path"]).read_text()
         check("wait returns the result", done.code == 0 and "steered=" in result, result[:60])
         long = orchestrator.delegate("@sleep 60")
         cancelled = orchestrator.dg("cancel", long)
-        check("cancel", cancelled.json["task"]["status"] == "cancelled")
+        check("cancel", cancelled.json["status"] == "cancelled")
         running = orchestrator.delegate("@child\n@sleep 60")
         deadline = time.monotonic() + 10
         while world.task(running).status != "running":

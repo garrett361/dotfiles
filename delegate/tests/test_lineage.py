@@ -54,8 +54,7 @@ def recorded(world: World, task_id: str) -> str:
 
 def refusal(world: World, task_id: str) -> str:
     result = json.loads(output(world, task_id))
-    assert result["ok"] is False, result
-    return result["error"]["kind"]
+    return result["kind"]
 
 
 @pytest.mark.slow
@@ -91,7 +90,7 @@ def test_an_orchestrator_started_inside_a_worker_stays_within_its_lineage(world:
     command = f"echo {shlex.quote(request)} | env -u DG_THREAD_ID {inner}"
     task_id = orchestrator.delegate(f"@shell {command}", "--max-depth", "1")
     ran = json.loads(output(world, task_id))
-    assert json.loads(ran["stdout"])["error"]["kind"] == "depth_limit"
+    assert json.loads(ran["stderr"])["kind"] == "depth_limit"
 
 
 @pytest.mark.slow
@@ -106,7 +105,6 @@ def test_a_worker_within_its_depth_limit_delegates_as_its_thread(world: World) -
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate(f"@shell {nested()}", "--max-depth", "2")
     result = json.loads(output(world, task_id))
-    assert result["ok"] is True, result
     child = world.settled(result["task_id"])
     child_thread = world.store.thread(child.thread_id)
     assert (child.result, child_thread.depth) == ("nested", 2)
@@ -153,7 +151,7 @@ def test_a_worker_switching_its_state_folder_is_refused(world: World) -> None:
     command = f"echo {shlex.quote(request)} | {unset} DG_STATE_DIR={fresh} {inner}"
     task_id = orchestrator.delegate(f"@shell {command}")
     ran = json.loads(output(world, task_id))
-    assert json.loads(ran["stdout"])["error"]["kind"] == "lineage_mismatch"
+    assert json.loads(ran["stderr"])["kind"] == "lineage_mismatch"
 
 
 @pytest.mark.slow
@@ -171,8 +169,7 @@ def test_a_worker_pointing_at_a_config_that_pins_mode_keeps_its_parents_mode(
     nested_command = f"echo '@say nested' | DG_CONFIG_DIR={lax} {DG}"
     task_id = orchestrator.delegate(f"@shell {nested_command}", "--max-depth", "2")
     result = json.loads(output(world, task_id))
-    assert result["ok"] is True, result
-    child = world.store.thread(result["thread_id"])
+    child = world.store.thread(result["task_id"].rpartition(".")[0])
     assert (world.store.thread(world.task(task_id).thread_id).runtime_mode, child.runtime_mode) == (
         "approval-required",
         "approval-required",
@@ -238,7 +235,7 @@ def test_a_worker_allowed_to_delegate_sees_targets_that_need_config_variables(
     orchestrator = world.orchestrator(env={"EXAMPLE_MODEL": "scripted"})
     brief = f"@shell {PYTHON} -m delegate capabilities --json"
     task_id = orchestrator.delegate(brief, "--max-depth", "2")
-    targets = json.loads(output(world, task_id))["targets"]
+    targets = json.loads(Path(json.loads(output(world, task_id))["path"]).read_bytes())["targets"]
     assert "keyed" in [target["name"] for target in targets]
 
 
@@ -263,7 +260,5 @@ def test_capabilities_exposes_depth_and_max_depth(world: World) -> None:
     orchestrator = world.orchestrator()
     compact = orchestrator.dg("capabilities").json
     assert compact["depth"] == 0 and compact["max_depth"] == 1
-    verbose = orchestrator.dg("capabilities", "--verbose").json["orchestrator"]
-    assert verbose["depth"] == 0 and verbose["max_depth"] == 1
     plain = orchestrator.dg("capabilities", json_output=False).stdout
-    assert "depth=0/1" in plain
+    assert plain.split("\t")[2:4] == ["0", "1"]

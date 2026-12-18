@@ -16,7 +16,7 @@ def parallel(orchestrator: Orchestrator, briefs: list[str], *flags: str) -> list
     while len(finished := background_results(orchestrator, pids)) < len(pids):
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    return [json.loads(entry["stdout"]) for entry in finished]
+    return [json.loads(entry["stdout"] or entry["stderr"]) for entry in finished]
 
 
 def background_results(orchestrator: Orchestrator, pids: set[int]) -> list[dict]:
@@ -24,7 +24,7 @@ def background_results(orchestrator: Orchestrator, pids: set[int]) -> list[dict]
 
 
 def kinds(envelopes: list[dict]) -> Counter[str]:
-    return Counter("ok" if found["ok"] else found["error"]["kind"] for found in envelopes)
+    return Counter(found.get("kind", "ok") for found in envelopes)
 
 
 @pytest.mark.slow
@@ -52,7 +52,7 @@ def test_parallel_delegations_never_collide_on_ids(world: World) -> None:
     envelopes = parallel(orchestrator, ["@say mine"] * 12)
     assert kinds(envelopes) == Counter({"ok": 12})
     assert len({found["task_id"] for found in envelopes}) == 12
-    assert len({found["thread_id"] for found in envelopes}) == 12
+    assert len({found["task_id"].rpartition(".")[0] for found in envelopes}) == 12
     assert {world.settled(found["task_id"]).result for found in envelopes} == {"mine"}
 
 
@@ -70,12 +70,12 @@ def test_a_repeated_request_id_yields_one_task(world: World) -> None:
 def test_group_launch_returns_both_ids_before_either_finishes(world: World) -> None:
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
     launched = owner.dg("start", "fake", "fake", "--group", "pair", input="@gate")
-    first, second = launched.json["task_ids"]
+    first, second = [row["task_id"] for row in launched.records]
     assert first != second
     assert owner.dg("wait", "--group", "pair", "--timeout", "0.01s").code == 4
     for task_id in (first, second):
         world.started(task_id)
         world.gate(task_id)
         waited = owner.dg("wait", "--group", "pair")
-        assert [row["id"] for row in waited.json["tasks"]] == [task_id]
+        assert [row["task_id"] for row in waited.records] == [task_id]
     assert owner.dg("wait", "--group", "pair", "--all").code == 0

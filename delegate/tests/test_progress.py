@@ -68,14 +68,17 @@ def test_stall_reaches_push_wait_status_and_group(world: World) -> None:
     task_id = owner.delegate("@gate\n@say done", "--group", "workers")
     world.started(task_id)
     world.until(lambda: world.task(task_id).stall_at is not None)
-    assert any("silent" in entry["text"] for entry in owner.wait_inbox(1))
-    for args in [("wait", task_id, "--timeout", "1"), ("wait", "--timeout", "1")]:
+    assert owner.wait_inbox(1)[0]["text"].startswith(f"stall\t{task_id}\t")
+    for args in [
+        ("wait", task_id, "--timeout", "1"),
+        ("wait", "--timeout", "1"),
+        ("status", task_id),
+    ]:
         result = owner.dg(*args)
-        assert not result.json["timed_out"]
-        assert "silent" in result.json["text"]
-    for args in [("status", task_id), ("ls",), ("group", "workers")]:
-        result = owner.dg(*args, json_output=False)
-        assert "silent " in result.stdout and "silent 0m" not in result.stdout
+        assert result.json["kind"] == "stall"
+        assert result.payload["silent_s"] >= 0
+    assert owner.dg("ls", "--fields", "silent_s").payload[task_id]["silent_s"] >= 0
+    assert owner.dg("group", "workers").json["path"] is None
     world.gate(task_id)
     world.settled(task_id)
     assert world.task(task_id).stall_at is None
@@ -109,9 +112,10 @@ def test_a_stall_notice_names_the_delegated_task_the_worker_waits_on(world: Worl
     )
     world.until(lambda: world.task(overseer).stall_at is not None)
     notice = owner.wait_inbox(1)[0]
-    assert f"waiting on {child}, active" in notice["text"]
+    assert notice["text"].startswith(f"stall\t{overseer}\t")
     waited = owner.dg("wait", overseer)
-    assert f"waiting on {child}, active" in waited.json["text"]
+    [dependency] = waited.payload["waiting_on"]
+    assert dependency["task_id"] == child and dependency["age_s"] >= 0
 
 
 def test_stall_receipts_do_not_accumulate_in_question_history() -> None:
@@ -155,13 +159,20 @@ def test_stall_push_waits_for_ready_and_is_delivered_once() -> None:
     assert not any(isinstance(effect, Push) for effect in effects)
 
 
-def test_stall_text_uses_seconds_below_a_minute(monkeypatch: pytest.MonkeyPatch) -> None:
-    from delegate.prompts.render import render_delivery
+def test_stall_age_in_whole_seconds(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    from pathlib import Path
 
-    monkeypatch.setattr("delegate.prompts.render.time.time", lambda: 46)
-    task = replace(TURN.task, status="running", last_event_at=1, stall_at=46)
-    text = render_delivery([task], budget_bytes=1000, audience_harness=None)
-    assert "silent 45s" in text
+    from test_store import created
+
+    from delegate.output import stall_path
+
+    task = replace(created(world.store), status="running", last_event_at=1, stall_at=46)
+    monkeypatch.setattr("delegate.output.time.time", lambda: 46.9)
+    assert json.loads(Path(stall_path(world.store, task)).read_bytes()) == {
+        "silent_s": 45,
+        "waiting_on": [],
+    }
 
 
 def test_unchanged_usage_heartbeat_does_not_reset_silence() -> None:
@@ -196,12 +207,10 @@ def test_ls_and_digest_show_latest_activity(world: World, brief: str, kind: str)
             for event in world.store.task_events(world.task(task_id))
         )
     )
-    for args in [("ls", "--verbose"), ("group", "workers", "--verbose")]:
-        result = owner.dg(*args)
-        row = next(row for row in result.json["tasks"] if row["task_id"] == task_id)
-        assert row["activity"]["kind"] == kind
-        assert row["activity"]["age_s"] >= 0
-        assert kind in owner.dg(*args, json_output=False).stdout
+    row = owner.dg("ls", "--fields", "activity").payload[task_id]
+    assert row["activity"]["kind"] == kind
+    assert row["activity"]["age_s"] >= 0
+    assert owner.dg("status", task_id).payload["activity"]["kind"] == kind
 
 
 @pytest.mark.parametrize("kind", ["started", "usage"])
@@ -211,5 +220,5 @@ def test_activity_includes_latest_worker_events(world: World, kind: str) -> None
     world.started(task_id)
     if kind == "usage":
         world.until(lambda: world.task(task_id).usage.input_tokens == 20)
-    row = owner.dg("ls", "--verbose").json["tasks"][0]
+    row = owner.dg("ls", "--fields", "activity").payload[task_id]
     assert row["activity"]["kind"] == kind

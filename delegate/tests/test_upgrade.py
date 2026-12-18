@@ -178,7 +178,7 @@ def test_wait_uses_an_old_supervisor_that_speaks_the_same_protocol(
     ran = owner.dg("wait", task_id)
 
     assert ran.code == 0, ran
-    assert ran.json["tasks"][0]["result"] == "done"
+    assert Path(ran.json["path"]).read_text() == "done"
     assert is_running(old)
     assert world.task(task_id).delivery == "read"
 

@@ -13,6 +13,7 @@ import pytest
 from conftest import World
 from support import in_process
 from test_codex_replay import SCENARIOS, spec
+from test_doctor import reports
 
 from delegate.cli import BadArguments, build_parser
 from delegate.config import Target
@@ -42,10 +43,18 @@ def test_a_question_shows_its_text_and_choices_in_text_mode(world: World) -> Non
     waiting(world, task_id)
     for command in (("status", task_id), ("wait", task_id)):
         ran = orchestrator.dg(*command, json_output=False)
-        assert "which branch?" in ran.stdout and "main, dev" in ran.stdout, ran
-        assert "next: dg answer" not in ran.stdout
+        kind, observed, status, parent, request, path = ran.stdout.rstrip().split("\t")
+        assert (kind, observed, status, parent, request) == (
+            "question",
+            task_id,
+            "waiting",
+            r"\N",
+            "r1",
+        )
+        data = json.loads(Path(path).read_bytes())
+        assert (data["text"], data["choices"]) == ("which branch?", ["main", "dev"])
     [pushed] = [entry["text"] for entry in orchestrator.wait_inbox(1)]
-    assert "which branch?" in pushed and "main, dev" in pushed
+    assert pushed == ran.stdout
 
 
 @pytest.mark.slow
@@ -55,7 +64,7 @@ def test_cancel_acts_on_the_named_task_not_the_threads_newer_one(world: World) -
     world.settled(old)
     newer = orchestrator.dg("queue", old.rpartition(".")[0], input="@sleep 30").json["task_id"]
     ran = orchestrator.dg("cancel", old)
-    assert (ran.code, ran.json["task"]["id"], ran.json["task"]["status"]) == (0, old, "completed")
+    assert (ran.code, ran.json["task_id"], ran.json["status"]) == (0, old, "completed")
     assert world.task(newer).status == "running"
 
 
@@ -64,7 +73,7 @@ def test_an_answer_must_be_one_of_the_questions_choices(world: World) -> None:
     task_id = orchestrator.delegate(QUESTION)
     waiting(world, task_id)
     ran = orchestrator.dg("answer", task_id.rpartition(".")[0], "--option", "feature")
-    assert (ran.code, ran.json["error"]["kind"]) == (2, "invalid_choice")
+    assert (ran.code, ran.error["kind"]) == (2, "invalid_choice")
     assert world.task(task_id).status == "waiting"
 
 
@@ -73,8 +82,8 @@ def test_answering_a_task_with_nothing_open_is_refused_plainly(world: World) -> 
     task_id = orchestrator.delegate("@say done")
     world.settled(task_id)
     ran = orchestrator.dg("answer", task_id.rpartition(".")[0], "--option", "x")
-    assert ran.json["error"]["kind"] == "no_request"
-    assert "  " not in ran.json["error"]["message"]
+    assert ran.error["kind"] == "no_request"
+    assert "  " not in ran.error["message"]
 
 
 def test_a_target_on_an_unknown_harness_is_reported_everywhere(world: World) -> None:
@@ -83,13 +92,13 @@ def test_a_target_on_an_unknown_harness_is_reported_everywhere(world: World) -> 
     orchestrator = world.orchestrator()
     checked = orchestrator.dg("doctor")
     assert ("unknown_harness", "targets.ghost") in {
-        (issue["kind"], issue["where"]) for issue in checked.json["failures"][0]["config"]
+        (issue["kind"], issue["where"]) for issue in reports(checked)["ghost"]["config"]
     }
     capabilities = orchestrator.dg("capabilities")
-    assert "bogus" in capabilities.json["unavailable"]["targets.ghost"]
+    assert "bogus" in str(capabilities.payload["unavailable"])
     refused = orchestrator.dg("start", "ghost", input="@say hi")
-    assert refused.json["error"]["kind"] == "config_invalid"
-    assert "bogus" in refused.json["error"]["message"]
+    assert refused.error["kind"] == "config_invalid"
+    assert "bogus" in refused.error["message"]
 
 
 def schema_file(world: World) -> Path:
@@ -112,20 +121,19 @@ def test_a_result_that_fails_its_schema_shows_the_output_and_the_problem(world: 
     )
     task = world.settled(task_id)
     assert (task.status, task.failure) == ("failed", "output_invalid")
-    ran = orchestrator.dg("status", task_id, json_output=False)
-    assert (
-        "Last output:\n{\"x\": \"three\"}\nWhat did not fit:\n'three' is not of type 'integer'"
-        in ran.stdout
-    )
-    assert f"next: dg queue {task_id.rpartition('.')[0]}" in ran.stdout
+    ran = orchestrator.dg("status", task_id)
+    assert ran.payload["rejected"] == {
+        "output": '{"x": "three"}',
+        "problem": "'three' is not of type 'integer'",
+    }
 
 
 def test_a_malformed_schema_is_bad_arguments_naming_the_file(world: World) -> None:
     bad = world.root / "bad-schema.json"
     bad.write_text("{not json")
     ran = world.orchestrator().dg("start", "fake", "--output-schema", str(bad), input="@say x")
-    assert (ran.code, ran.json["error"]["kind"]) == (2, "bad_arguments")
-    assert str(bad) in ran.json["error"]["message"]
+    assert (ran.code, ran.error["kind"]) == (2, "bad_arguments")
+    assert str(bad) in ran.error["message"]
 
 
 def test_a_follow_up_can_require_a_structured_result(world: World) -> None:
@@ -140,12 +148,12 @@ def test_a_follow_up_can_require_a_structured_result(world: World) -> None:
         input='@json {"x": 3}',
     )
     assert followed.code == 0, followed
-    assert (followed.json["delivery"], followed.json["outcome"]) == ("queue", "started")
+    assert followed.json["outcome"] == "started"
     second = followed.json["task_id"]
     assert world.settled(second).result_json == {"x": 3}
     waited = orchestrator.dg("wait", second, "--fields", "x")
-    assert waited.json["tasks"][0]["fields"] is None
-    assert orchestrator.dg("status", second, "--fields", "x").json["task"]["fields"] == {"x": 3}
+    assert waited.payload == {"x": 3}
+    assert orchestrator.dg("status", second, "--fields", "x").payload == {"x": 3}
 
 
 def test_a_follow_up_without_a_schema_does_not_inherit_one(world: World) -> None:
@@ -181,7 +189,7 @@ def test_a_queued_schema_is_isolated_from_the_running_task(world: World) -> None
     second = world.settled(sent.json["task_id"])
     assert (second.status, second.result_json) == ("completed", {"x": 3})
     waited = orchestrator.dg("wait", second.id, "--fields", "x")
-    assert waited.json["tasks"][0]["fields"] == {"x": 3}
+    assert waited.payload == {"x": 3}
 
 
 def test_steer_refuses_output_schema_at_parser(world: World) -> None:
@@ -210,28 +218,26 @@ def test_a_malformed_schema_on_send_is_refused_before_anything_starts(world: Wor
     ran = orchestrator.dg(
         "queue", first.rpartition(".")[0], "--output-schema", str(bad), input="@say again"
     )
-    assert (ran.code, ran.json["error"]["kind"]) == (2, "bad_arguments")
-    assert str(bad) in ran.json["error"]["message"]
+    assert (ran.code, ran.error["kind"]) == (2, "bad_arguments")
+    assert str(bad) in ran.error["message"]
     assert world.store.tasks().tasks == before
 
 
 def test_a_missing_brief_file_is_bad_arguments(world: World) -> None:
     absent = world.root / "absent.md"
     ran = world.orchestrator().dg("start", "fake", "--brief-file", str(absent))
-    assert (ran.code, ran.json["error"]["kind"]) == (2, "bad_arguments")
-    assert str(absent) in ran.json["error"]["message"]
+    assert (ran.code, ran.error["kind"]) == (2, "bad_arguments")
+    assert str(absent) in ran.error["message"]
 
 
 def test_capabilities_text_names_the_config_folder_and_its_readme(world: World) -> None:
     folder = Path(world.env["DG_CONFIG_DIR"])
     (folder / "README.md").write_text("Use fake for everything.\n")
-    ran = world.orchestrator().dg("capabilities", "--verbose", json_output=False)
-    assert f"config: {folder}" in ran.stdout
-    assert f"readme: {folder / 'README.md'}" in ran.stdout
-    assert "{" not in ran.stdout
+    report = world.orchestrator().dg("capabilities").payload
+    assert report["config_dir"] == str(folder)
+    assert report["config_readme"] == str(folder / "README.md")
 
 
-@pytest.mark.slow
 def test_pinned_permissions_predict_launch(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text(
@@ -239,7 +245,7 @@ def test_pinned_permissions_predict_launch(world: World) -> None:
         + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\npermissions = "full-access"\n'
     )
     orchestrator = world.orchestrator("--mode", "approval-required")
-    caps = orchestrator.dg("capabilities", "--verbose").json["targets"]
+    caps = orchestrator.dg("capabilities").payload["targets"]
     pinned = next(target for target in caps if target["name"] == "pinned")
     policy = pinned["permissions"]
     assert policy["bound_by"] == "pinned"
@@ -252,7 +258,7 @@ def test_an_invalid_config_points_to_doctor(world: World) -> None:
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
     config.write_text("[limits]\nmax_running = 'many'\n")
     ran = world.orchestrator().dg("capabilities")
-    assert ran.json["error"]["next"] == "dg doctor"
+    assert ran.error["next"] == "dg doctor"
 
 
 def parses(command: str) -> None:
@@ -289,11 +295,6 @@ def test_every_next_command_parses(key: PromptKey) -> None:
     fields = sample(template_fields()[key])
     command = fill(key, fields, audience_harness=None)
     parses(command)
-    if key == PromptKey.NEXT_EARLIER:
-        from delegate.listing import messages
-
-        events = [{"type": "Message", "text": text} for text in "abcd"]
-        assert messages(events, command.split()[-1]) == ("b", "c", "d")
 
 
 DELEGATE_AND_DIE = """
@@ -333,7 +334,7 @@ def test_a_task_whose_delegator_died_before_its_supervisor_started_is_lost(
     task_id = ran.stdout.strip()
     assert world.task(task_id).status == "starting"
     status = world.orchestrator().dg("status", task_id)
-    assert (status.json["task"]["status"], status.json["task"]["failure"]) == (
+    assert (status.json["status"], status.payload["failure"]) == (
         "failed",
         "supervisor_lost",
     )
@@ -411,11 +412,11 @@ def test_cancel_with_a_live_supervisor_that_does_not_answer_is_refused(
             monkeypatch.setenv(name, value)
         monkeypatch.setattr(operations, "CONNECT_TRIES", 3)
         code = main(["cancel", task.id, "--json"])
-        envelope = json.loads(capsys.readouterr().out)
+        envelope = json.loads(capsys.readouterr().err)
     finally:
         silent.kill()
         silent.wait()
-    assert (code, envelope["ok"], envelope["error"]["kind"]) == (5, False, "supervisor_lost")
+    assert (code, envelope["kind"]) == (5, "supervisor_lost")
 
 
 @pytest.mark.slow
@@ -459,16 +460,16 @@ def test_usage_sums_each_harness_and_model_and_flags_unpriced_turns(world: World
     for task_id in (*priced, unpriced):
         world.settled(task_id)
     ran = orchestrator.dg("usage")
-    buckets = {(b["harness"], b["model"]): b for b in ran.json["buckets"]}
+    buckets = {(b["harness"], b["model"]): b for b in ran.payload["buckets"]}
     scripted, unlisted = buckets[("fake", "scripted")], buckets[("fake", "unlisted")]
     assert (scripted["tasks"], scripted["turns"], scripted["input_tokens"]) == (2, 2, 3_000_000)
     assert (scripted["cost_usd"], scripted["notional_usd"]) == (3.0, 1.0)
     assert (unlisted["unpriced_turns"], unlisted["cost_usd"]) == (1, 0.0)
-    total = ran.json["total"]
+    total = ran.payload["total"]
     assert (total["tasks"], total["turns"], total["cost_usd"]) == (3, 3, 3.0)
     assert total["output_tokens"] == 1_000_500
     text = orchestrator.dg("usage", json_output=False).stdout
-    assert "fake/scripted" in text and "1 unpriced" in text and "notional" in text
+    assert text.split("\t")[:8] == ["3", "3", "3000500", "1000500", "3.0", "1.0", "1", "0"]
 
 
 def test_delegate_help_documents_only_the_task_deadline() -> None:
@@ -525,7 +526,7 @@ def test_group_scratch_folder(world: World, monkeypatch: pytest.MonkeyPatch) -> 
 
     listed = group_command(build_parser().parse_args(["group", "batch"]), ctx)
     assert isinstance(listed, Outcome)
-    assert listed.envelope["folder"] == str(expected.parent)
+    assert listed.records[0]["folder"] == str(expected.parent)
 
 
 def test_collected_group_task_removes_its_scratch(tmp_path: Path) -> None:
@@ -652,7 +653,7 @@ def test_scratch_lifecycle(world: World) -> None:
     running_scratch = world.store.task_dir(active) / "scratch"
     (running_scratch / "note").write_text("running")
     dry = owner.dg("gc", "scratch")
-    assert dry.code == 0 and dry.json["dry_run"] is True
+    assert dry.code == 0 and dry.records and all(row["dry_run"] for row in dry.records)
     assert (scratch / "note").exists()
     assert owner.dg("gc", "scratch", "--apply").code == 0
     assert not (scratch / "note").exists()
@@ -689,14 +690,17 @@ def test_groups_select_only_their_members(world: World) -> None:
     unrelated = owner.delegate("@gate")
     ids = {first.json["task_id"], second.json["task_id"]}
     listed = owner.dg("group", "batch")
-    assert {row["task_id"] for row in listed.json["tasks"]} == ids
-    assert owner.dg("usage", "--group", "batch").json["total"]["tasks"] == 2
+    assert {row["task_id"] for row in listed.records} == ids
+    assert owner.dg("usage", "--group", "batch").payload["total"]["tasks"] == 2
     owner.dg("cancel", "--group", "batch")
     assert all(world.task(task_id).status == "cancelled" for task_id in ids)
     assert world.task(unrelated).status == "running"
     waited = owner.dg("wait", "--group", "batch", "--all", "--timeout", "1")
-    assert {task["id"] for task in waited.json["tasks"]} == ids
-    assert owner.dg("close", "--group", "batch").json["ok"]
+    assert {task["task_id"] for task in waited.records} == ids
+    assert [row["outcome"] for row in owner.dg("close", "--group", "batch").records] == [
+        "closed",
+        "closed",
+    ]
     for task_id in ids:
         task = world.task(task_id)
         assert not is_running(task.supervisor)
@@ -720,10 +724,9 @@ def test_multi_target_validates_all_then_starts_group(world: World) -> None:
     assert list(world.store.tasks_dir.iterdir()) == []
     result = owner.dg("start", "fake", "rigid", "--title", "fanout", input="@say yes")
     assert result.code == 0, result
-    assert len(result.json["task_ids"]) == 2
-    assert result.json["group"] == "fanout"
-    rows = owner.dg("group", "fanout").json["tasks"]
-    assert {row["target"] for row in rows} == {"fake", "rigid"}
+    assert [row["target"] for row in result.records] == ["fake", "rigid"]
+    rows = owner.dg("group", "fanout").records
+    assert [row["task_id"] for row in rows] == [row["task_id"] for row in result.records]
 
 
 @pytest.mark.slow
@@ -756,9 +759,9 @@ def test_wait_fields_without_a_structured_result_prints_only_the_pointer(world: 
     waited = owner.dg("wait", task_id, "--fields", "score", json_output=False)
     assert waited.code == 0, waited
     assert "score=" not in waited.stdout
-    assert f"dg status {task_id}" in waited.stdout
+    assert json.loads(Path(waited.stdout.rstrip().split("\t")[-1]).read_bytes()) == {"score": None}
     enveloped = owner.dg("wait", task_id, "--fields", "score")
-    assert enveloped.json["tasks"][0]["fields"] is None
+    assert enveloped.payload == {"score": None}
 
 
 @pytest.mark.slow
@@ -782,12 +785,10 @@ def test_group_digest_selects_structured_fields(world: World) -> None:
     digest = owner.dg("group", "digest", "--fields", "score", json_output=False)
     assert digest.code == 0, digest
     group_owner = world.store.thread(world.task(task_id).thread_id).owner
-    assert digest.stdout.splitlines()[0] == str(world.store.group_folder(group_owner, "digest"))
-    assert len(digest.stdout.strip().splitlines()) == 2
-    assert "score=3" in digest.stdout
-    assert "completed" in digest.stdout
-    plain = owner.dg("group", "digest", json_output=False)
-    assert '{"score": 3}' in plain.stdout
+    fields = digest.stdout.rstrip().split("\t")
+    assert fields[3] == str(world.store.group_folder(group_owner, "digest"))
+    assert json.loads(Path(fields[4]).read_bytes()) == {"score": 3}
+    assert owner.dg("group", "digest").payload == {"score": 3}
 
 
 @pytest.mark.slow
@@ -804,9 +805,9 @@ def test_pending_lists_only_tasks_that_need_this_caller(world: World) -> None:
     other = world.orchestrator().delegate("@gate")
     rows = owner.dg("ls", "--pending")
     assert rows.code == 0, rows
-    assert {row["task_id"] for row in rows.json["tasks"]} == {active, question}
+    assert {row["task_id"] for row in rows.records} == {active, question}
     world.store.save(replace(world.task(done), delivery="pending"))
-    rows = owner.dg("ls", "--pending").json["tasks"]
+    rows = owner.dg("ls", "--pending").records
     assert {row["task_id"] for row in rows} == {done, active, question}
     assert other not in {row["task_id"] for row in rows}
 
@@ -820,7 +821,7 @@ def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
     assert world.settled(task_id).status == "cancelled"
     world.until(lambda: any(task_id in row.get("text", "") for row in owner.inbox()))
     assert len([row for row in owner.inbox() if task_id in row.get("text", "")]) == 1
-    assert task_id in {row["task_id"] for row in owner.dg("ls", "--pending").json["tasks"]}
+    assert task_id in {row["task_id"] for row in owner.dg("ls", "--pending").records}
 
 
 def test_invalid_deadline_is_refused_before_creation(
@@ -855,8 +856,7 @@ def test_result_headers_include_tokens_cost_and_wall_time(world: World) -> None:
     assert "wall=" not in pushed
     waited = owner.dg("wait", task_id, json_output=False)
     assert "tokens" not in waited.stdout
-    verbose = owner.dg("status", task_id, "--verbose", json_output=False)
-    assert "tokens" in verbose.stdout and "wall=" in verbose.stdout
+    assert owner.dg("status", task_id, json_output=False).stdout == waited.stdout
     assert world.task(task_id).finished_at >= world.task(task_id).created
 
 
@@ -903,9 +903,9 @@ def test_json_digest_preserves_requested_values(world: World) -> None:
     ).json["task_id"]
     world.settled(task_id)
     result = owner.dg("group", "values", "--fields", "score,status")
-    [row] = result.json["tasks"]
+    [row] = result.records
     assert row["status"] == "completed"
-    assert row["fields"] == {"score": 7, "status": "reviewed"}
+    assert result.payload == {"score": 7, "status": "reviewed"}
 
 
 def test_relative_state_directory_exports_usable_scratch(
@@ -942,7 +942,7 @@ def test_gc_scratch_refuses_older_than(world: World) -> None:
     note.write_text("keep")
     result = owner.dg("gc", "scratch", "--older-than", "7d")
     assert result.code != 0
-    assert result.json["error"]["kind"] == "bad_arguments"
+    assert result.error["kind"] == "bad_arguments"
     assert note.read_text() == "keep"
 
 
@@ -962,7 +962,7 @@ def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
     path = world.store.group_path(group_owner, "empty")
     assert path.exists()
     dry = owner.dg("gc", "threads", "--older-than", "0s")
-    assert dry.code == 0 and dry.json["dry_run"] is True
+    assert dry.code == 0 and dry.records and all(row["dry_run"] for row in dry.records)
     assert path.exists()
     assert owner.dg("gc", "threads", "--older-than", "0s", "--apply").code == 0
     assert not path.exists()
@@ -973,7 +973,7 @@ def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
 def test_gc_refuses_an_explicitly_empty_age(world: World) -> None:
     result = world.orchestrator().dg("gc", "threads", "--older-than", "")
     assert result.code != 0
-    assert result.json["error"]["kind"] == "bad_arguments"
+    assert result.error["kind"] == "bad_arguments"
 
 
 @pytest.mark.slow
@@ -990,13 +990,15 @@ def test_wait_fields_prints_the_selected_fields_instead_of_the_result(world: Wor
     )
     waited = owner.dg("wait", texts, "--fields", "score,missing", json_output=False)
     assert waited.code == 0, waited
-    assert "score=7 missing=null" in waited.stdout
-    assert f"dg status {texts}" in waited.stdout
+    assert json.loads(Path(waited.stdout.splitlines()[0].split("\t")[-1]).read_bytes()) == {
+        "score": 7,
+        "missing": None,
+    }
     assert "LONG_REPORT_TEXT" not in waited.stdout
     enveloped = owner.dg("wait", jsons, "--fields", "score")
-    assert enveloped.json["tasks"][0]["fields"] == {"score": 7}
+    assert enveloped.payload == {"score": 7}
     assert "LONG_REPORT_TEXT" not in enveloped.stdout
-    assert "LONG_REPORT_TEXT" in owner.dg("status", texts, json_output=False).stdout
+    assert "LONG_REPORT_TEXT" in Path(owner.dg("status", texts).json["path"]).read_text()
 
 
 def test_acp_accepts_environment_options() -> None:
@@ -1020,19 +1022,19 @@ def test_option_validation_is_shared(world: World) -> None:
     owner = world.orchestrator()
     checked = owner.dg("doctor")
     assert checked.code == 1
-    assert "targets.bad.options.typo" in str(checked.json)
+    assert "targets.bad.options.typo" in str(reports(checked))
     caps = owner.dg("capabilities")
-    assert "targets.bad.options.typo" in str(caps.json)
+    assert "targets.bad.options.typo" in str(caps.payload)
     refused = owner.dg("start", "bad", input="@say unused")
     assert refused.code == 5
-    assert str(path) in refused.json["error"]["message"]
-    assert "targets.bad.options.typo" in refused.json["error"]["message"]
+    assert str(path) in refused.error["message"]
+    assert "targets.bad.options.typo" in refused.error["message"]
     assert world.store.tasks().tasks == ()
 
 
 def test_capabilities_reports_questions(world: World) -> None:
     owner = world.orchestrator()
-    assert owner.dg("capabilities", "--verbose").json["targets"][0]["asks_questions"] is True
+    assert owner.dg("capabilities").payload["targets"][0]["asks_questions"] is True
 
 
 def test_answer_without_request_points_to_send(world: World) -> None:
@@ -1040,12 +1042,12 @@ def test_answer_without_request_points_to_send(world: World) -> None:
     task = owner.delegate("@say done")
     world.settled(task)
     result = owner.dg("answer", task.rpartition(".")[0], "--option", "x")
-    assert result.json["error"]["next"] == f"dg queue {task.rpartition('.')[0]}"
+    assert result.error["next"] == f"dg status {task}"
 
 
 def test_capabilities_waits_for_next_event(world: World) -> None:
     owner = world.orchestrator()
-    assert owner.dg("capabilities", "--verbose").json["orchestrator"]["wait_command"] == ""
+    assert owner.dg("capabilities").json["delivery"] == "push"
 
 
 def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1064,9 +1066,6 @@ def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.Monk
     )
     store.save(first)
     store.save(second)
-    for task in (first, second):
-        thread = store.thread(task.thread_id)
-        store.save(replace(thread, limits=replace(thread.limits, result_budget_bytes=20000)))
     role = deps.harnesses["fake"].orchestrator
     monkeypatch.setattr(role, "batch_completions", True, raising=False)
     sent = []
@@ -1086,7 +1085,10 @@ def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.Monk
     asyncio.run(scenario())
     assert len(sent) == 1
     assert first.id in sent[0] and second.id in sent[0]
-    assert len(sent[0].encode()) <= 16000
+    assert [Path(line.split("\t")[-1]).read_text() for line in sent[0].splitlines()] == [
+        first.result,
+        second.result,
+    ]
     assert store.task(second.id).delivery == "read"
 
 
@@ -1107,7 +1109,7 @@ def test_codex_defers_completion_until_idle(
     assert role.push_ready(owner("t-1"))
 
 
-@pytest.mark.parametrize("check", ["fields", "pairs", "input", "host"])
+@pytest.mark.parametrize("check", ["fields", "input", "host"])
 @pytest.mark.slow
 def test_small_cli_fixes(world: World, check: str) -> None:
     from delegate.store import hostname
@@ -1116,16 +1118,10 @@ def test_small_cli_fixes(world: World, check: str) -> None:
     if check == "fields":
         task = owner.dg("start", "fake", "--group", "g", input="@say done").json["task_id"]
         world.settled(task)
-        assert owner.dg("group", "g", "--fields", "typo").code == 2
-    elif check == "pairs":
-        result = owner.dg("start", "fake", "rigid", input="@say done")
-        assert result.json["tasks"] == [
-            {"target": target, "task_id": task, "depth": 1, "max_depth": 1}
-            for target, task in zip(("fake", "rigid"), result.json["task_ids"], strict=True)
-        ]
+        assert owner.dg("group", "g", "--fields", "typo").payload == {"typo": None}
     elif check == "input":
         result = owner.dg("queue", "ffff", input="")
-        assert "with dg start" not in result.json["error"]["message"]
+        assert "with dg start" not in result.error["message"]
     else:
         task = owner.delegate("@say done")
         world.settled(task)
@@ -1342,8 +1338,8 @@ def test_agy_steer_final_usage_is_complete(tmp_path: Path) -> None:
 def test_fanout_keeps_target_pairs(world: World) -> None:
     owner = world.orchestrator()
     result = owner.dg("start", "fake", "rigid", input="@say done")
-    pairs = [(task["target"], task["task_id"]) for task in result.json["tasks"]]
-    assert pairs == list(zip(("fake", "rigid"), result.json["task_ids"], strict=True))
+    pairs = [(task["target"], task["task_id"]) for task in result.records]
+    assert pairs == [("fake", "fake.a.1"), ("rigid", "rigid.b.1")]
 
 
 def test_local_task_status_omits_hostname(world: World) -> None:

@@ -1,3 +1,1 @@
-Cancel one task by id, leaving other tasks on its worker intact.
-
-Use --group NAME to select the members of your named group.
+Cancel each selected task without touching follow-ups. task_id status.

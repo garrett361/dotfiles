@@ -1,3 +1,3 @@
-Read one delegated task you started: its status, any pending question, and the result when done. Select top-level output keys with --fields a,b. Read large results at result_path.
+Read one task without consuming delivery. kind task_id status parent_worker_id? request_id? path. JSON views or text/JSON results. Exit 3 for input, 1 for failure. Parent always null.
 
-The result is the worker's last message. A lost supervisor points to dg doctor. Otherwise, a missing final message points to dg messages TASK_ID -3:. Background continuations retain the preceding report followed by the continuation response.
+--fields a,b projects structured results to a JSON file.

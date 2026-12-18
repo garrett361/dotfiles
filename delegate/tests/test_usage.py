@@ -9,8 +9,7 @@ from conftest import World
 from pydantic import ValidationError
 from support import in_process
 
-from delegate.listing import Bucket
-from delegate.output import bucket_json
+from delegate.listing import Bucket, bucket_json
 from delegate.store import is_running
 from delegate.types import Billing, Refusal, Usage
 from delegate.usage import (
@@ -405,15 +404,15 @@ def test_usage_session_survives_owner_process_change(world: World) -> None:
     world.store.save(
         replace(thread, owner=replace(thread.owner, proc=replace(thread.owner.proc, pid=99999999)))
     )
-    assert owner.dg("usage").json["total"]["tasks"] == 0
+    assert owner.dg("usage").payload["total"]["tasks"] == 0
     resumed = owner.dg("usage", "--session")
     assert resumed.code == 0, resumed
-    assert resumed.json["total"]["tasks"] == 1
-    assert resumed.json["total"]["input_tokens"] == 100
+    assert resumed.payload["total"]["tasks"] == 1
+    assert resumed.payload["total"]["input_tokens"] == 100
 
 
 @pytest.mark.slow
-def test_usage_buckets_name_the_upstream_model_and_align_long_names(world: World) -> None:
+def test_usage_buckets_name_the_upstream_model(world: World) -> None:
     from pathlib import Path
 
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
@@ -427,16 +426,10 @@ def test_usage_buckets_name_the_upstream_model_and_align_long_names(world: World
     for target in ("fake", "mapped"):
         world.settled(owner.delegate("@usage 10 5", target=target))
     result = owner.dg("usage")
-    assert {row["model"] for row in result.json["buckets"]} == {
+    assert {row["model"] for row in result.payload["buckets"]} == {
         "scripted",
         "example/a-very-long-upstream-model-name",
     }
-    lines = [
-        line
-        for line in owner.dg("usage", json_output=False).stdout.strip().splitlines()
-        if " tasks " in line
-    ]
-    assert len({line.index(" tasks ") for line in lines}) == 1
 
 
 @pytest.mark.parametrize("route", ["key", "endpoint", "native"])
@@ -511,7 +504,7 @@ def test_upstream_price_source_requires_an_endpoint_before_allocation(world: Wor
 
 
 @pytest.mark.slow
-def test_usage_columns_align_without_model_mapping(world: World) -> None:
+def test_usage_keeps_long_model_names(world: World) -> None:
     from pathlib import Path
 
     config = Path(world.env["DG_CONFIG_DIR"]) / "config.toml"
@@ -523,12 +516,10 @@ def test_usage_columns_align_without_model_mapping(world: World) -> None:
     owner = world.orchestrator()
     for target in ("fake", "long"):
         world.settled(owner.delegate("@usage 10 5", target=target))
-    lines = [
-        line
-        for line in owner.dg("usage", json_output=False).stdout.strip().splitlines()
-        if " tasks " in line
-    ]
-    assert len({line.index(" tasks ") for line in lines}) == 1
+    assert {row["model"] for row in owner.dg("usage").payload["buckets"]} == {
+        "scripted",
+        "example/a-model-name-longer-than-thirty-characters",
+    }
 
 
 def test_missing_local_price_file_refuses_before_allocation(world: World) -> None:
@@ -561,7 +552,7 @@ def test_local_route_prices_meter_the_mapped_model(world: World) -> None:
     task = world.settled(owner.delegate("@usage 1000000 1000000 0 subscription", target="priced"))
     assert task.usage.cost_usd == 8
     assert task.usage.notional_usd == 0
-    assert owner.dg("usage").json["buckets"][0]["model"] == "example/upstream"
+    assert owner.dg("usage").payload["buckets"][0]["model"] == "example/upstream"
 
 
 def test_malformed_upstream_price_url_is_a_config_issue(world: World) -> None:

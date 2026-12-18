@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -23,6 +23,7 @@ from delegate.types import (
     Event,
     PlanWindow,
     ProcRef,
+    Refusal,
     RequestId,
     Send,
     SendReserved,
@@ -46,7 +47,7 @@ BRIEF_FILE = "brief.md"
 TASK_FILE = "task.json"
 CREATION_GRACE_S = 60
 BUILD_FILE = "build.json"
-RESULT_FILE = "result.md"
+RESULT_FILE = "result.txt"
 PROMPT_FILE = "prompt.md"
 SCHEMA_FILE = "schema.json"
 REJECTED_FILE = "rejected.json"
@@ -177,6 +178,40 @@ def write_atomic(path: Path, data: str) -> None:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
         raise
+
+
+@contextlib.contextmanager
+def storage_errors(subject: str, errors: list[Refusal] | None) -> Generator[None, None, None]:
+    try:
+        yield
+    except OSError as error:
+        if errors is None:
+            raise
+        errors.append(
+            Refusal(
+                kind="storage_failed", fields={"subject": subject, "error": type(error).__name__}
+            )
+        )
+
+
+def publish(path: Path, data: str) -> str:
+    payload = data.encode()
+    if not path.exists():
+        fd, tmp = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(payload)
+            with contextlib.suppress(FileExistsError):
+                os.link(tmp, path)
+        finally:
+            os.unlink(tmp)
+    if path.is_symlink() or path.read_bytes() != payload:
+        raise FileExistsError(path)
+    return str(path.absolute())
+
+
+def json_text(data: object) -> str:
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
 @cache
@@ -327,6 +362,14 @@ class Store:
             path,
             group_adapter().dump_json(replace(group, members=(*group.members, task_id))).decode(),
         )
+
+    def group_names(self) -> dict[TaskId, str]:
+        names = {}
+        for path in (self.root / "groups").glob("*.json"):
+            with contextlib.suppress(OSError, ValueError):
+                group = group_adapter().validate_json(path.read_bytes(), extra="ignore")
+                names.update(dict.fromkeys(group.members, group.name))
+        return names
 
     def prune_groups(self) -> None:
         for path in (self.root / "groups").glob("*.json"):
@@ -483,6 +526,37 @@ class Store:
         path = self.task_dir(task_id) / REJECTED_FILE
         return parse_record(path.read_text()) if path.exists() else None
 
+    def report(self, command: str, data: object) -> str:
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        reports = self.root / "reports"
+        reports.mkdir(mode=0o700, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(dir=reports))
+        return publish(folder / f"{command}.json", json_text(data))
+
+    def view(self, task: Task, data: object) -> str:
+        folder = self.task_dir(task.id) / "views"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        text = json_text(data)
+        name = hashlib.sha256(text.encode()).hexdigest()
+        return publish(folder / f"{name}.json", text)
+
+    def result_path(self, task: Task, fields: Sequence[str] | None = None) -> str:
+        folder = self.task_dir(task.id)
+        if task.status != "completed":
+            failure = {
+                "failure": task.failure,
+                "detail": task.failure_detail,
+                "partial": task.result,
+                "rejected": self.rejected(task.id) if task.failure == "output_invalid" else None,
+            }
+            return publish(folder / "failure.json", json_text(failure))
+        path = publish(folder / RESULT_FILE, task.result or "")
+        if task.result_json is not None:
+            path = publish(folder / "result.json", json_text(task.result_json))
+        if fields:
+            return self.view(task, {key: (task.result_json or {}).get(key) for key in fields})
+        return path
+
     def save(self, record: Thread | Task) -> None:
         """Write the record's file through a temporary file and os.replace."""
         if isinstance(record, Thread):
@@ -491,8 +565,8 @@ class Store:
         else:
             path = self.task_dir(record.id) / TASK_FILE
             data = task_adapter().dump_json(record, indent=2)
-            if record.result is not None:
-                write_atomic(self.task_dir(record.id) / RESULT_FILE, record.result)
+            if record.status in TERMINAL:
+                self.result_path(record)
         write_atomic(path, data.decode())
 
     def thread(self, thread_id: ThreadId) -> Thread:
@@ -796,11 +870,7 @@ class EventTail:
                 self.pending = data[cut + 1 :]
                 if start:
                     complete = complete[complete.find(b"\n") + 1 :]
-                found = [
-                    record
-                    for line in complete.split(b"\n")
-                    if line and (record := self._record(line)) is not None
-                ]
+                found = self._records(complete, start + cut + 1 - len(complete))
                 if len(found) >= self.recent_count or start == 0:
                     self.offset = size
                     return tuple(found[-self.recent_count :])
@@ -821,11 +891,17 @@ class EventTail:
         except FileNotFoundError:
             return ()
         self.offset = size
-        lines = data.split(b"\n")
-        self.pending = lines.pop()
-        return tuple(
-            record for line in lines if line and (record := self._record(line)) is not None
-        )
+        end = data.rfind(b"\n") + 1
+        self.pending = data[end:]
+        return tuple(self._records(data[:end], size - len(data)))
+
+    def _records(self, data: bytes, offset: int) -> list[dict]:
+        found = []
+        for line in data.split(b"\n"):
+            if line and (record := self._record(line)) is not None:
+                found.append({**record, "offset": offset})
+            offset += len(line) + 1
+        return found
 
     def _record(self, line: bytes) -> dict | None:
         try:

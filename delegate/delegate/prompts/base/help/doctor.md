@@ -1,4 +1,4 @@
-Report config issues first, then check each `target` for invalid settings, harness availability, login, `route` credentials, sandbox support and credential forwarding. Names are reported, never values. TARGET arguments limit the check; an unknown target is refused before any probe. Exit 0 when all selected `target`s are ready, 1 if any fail, 5 if the config cannot load. Use --verbose to include passing checks and harness details.
+Check targets then unused harnesses. target? harness? status path. JSON checks. Unused binaries lack a target, unresolved targets may lack a harness. Exit 1 if unhealthy.
 
 Set a `route`'s prices to "upstream" for prices from its model list or to a TOML file path for USD per million tokens.
 

@@ -12,58 +12,10 @@ SETTINGS_OPTION = "--claude-settings"
 class PromptKey(StrEnum):
     BACKGROUND_OUTPUT = "background_output"
     BACKGROUND_COMPLETED = "background_completed"
-    SKILLS = "skills"
-    STALL = "stall"
-    STALL_WAITING = "stall_waiting"
-    STALL_WAITING_TASK = "stall_waiting_task"
-    SILENT = "silent"
-    ACTIVITY = "activity"
-    ACTIVITY_NONE = "activity_none"
-    WATCH_HEADER = "watch_header"
-    WATCH_TURN_STARTED = "watch_turn_started"
-    WATCH_TURN_ENDED = "watch_turn_ended"
-    WATCH_TOOL = "watch_tool"
-    WATCH_MESSAGE = "watch_message"
-    WATCH_STEER = "watch_steer"
-    WATCH_FOLLOWUP = "watch_followup"
-    WATCH_QUESTION = "watch_question"
-    WATCH_APPROVAL = "watch_approval"
-    WATCH_FAILED = "watch_failed"
-    WATCH_FINAL = "watch_final"
-    WATCH_LOST = "watch_lost"
-    WATCH_UNKNOWN = "watch_unknown"
-    WATCH_ELLIPSIS = "watch_ellipsis"
-    RESULT = "result"
-    RESULT_POINTER = "result_pointer"
-    RESULT_HEADER = "result_header"
-    RESULT_EMPTY = "result_empty"
-    RESULT_ACCOUNTING = "result_accounting"
-    QUESTION = "question"
-    APPROVAL = "approval"
-    NESTED_APPROVAL = "nested_approval"
-    NESTED_STALL = "nested_stall"
     OUTPUT_SCHEMA = "output_schema"
-    ERROR = "error"
     DOCTOR = "doctor"
     DOCTOR_HELP = "doctor_help"
-    NEXT_WAIT = "next_wait"
-    NEXT_WAIT_TIMEOUT = "next_wait_timeout"
-    NEXT_STATUS = "next_status"
-    NEXT_START = "next_start"
     NEXT_ID = "next_id"
-    NEXT_QUEUE = "next_queue"
-    OUTPUT_INVALID = "output_invalid"
-    LS_TOTALS = "ls_totals"
-    USAGE_ROW = "usage_row"
-    USAGE_FLAGS = "usage_flags"
-    TASK_USAGE = "task_usage"
-    DOCTOR_ROW = "doctor_row"
-    DOCTOR_HARNESS = "doctor_harness"
-    DOCTOR_NEXT = "doctor_next"
-    DOCTOR_SANDBOX_REMEDY = "doctor_sandbox_remedy"
-    NEXT_DOCTOR = "next_doctor"
-    NEXT_DOCTOR_TARGET = "next_doctor_target"
-    NEXT_EARLIER = "next_earlier"
 
 
 Command = Literal[
@@ -90,92 +42,13 @@ Command = Literal[
 ]
 COMMANDS: tuple[Command, ...] = get_args(Command)
 
-RESULT_FIELDS = frozenset({"task_id", "title", "status"})
-USAGE_FIELDS = frozenset(
-    {
-        "label",
-        "tasks",
-        "turns",
-        "input_tokens",
-        "cache_read_tokens",
-        "cache_write_tokens",
-        "output_tokens",
-        "reasoning_tokens",
-        "reasoning_cost_usd",
-        "reasoning_output_share",
-        "cost_usd",
-        "notional_usd",
-        "flags",
-    }
-)
-
 FIELDS: Mapping[PromptKey, frozenset[str]] = {
     PromptKey.BACKGROUND_OUTPUT: frozenset({"output"}),
     PromptKey.BACKGROUND_COMPLETED: frozenset({"exit", "command", "output"}),
-    PromptKey.SKILLS: frozenset({"source", "destinations", "settings", "action"}),
-    PromptKey.STALL: frozenset({"task_id", "duration", "waiting"}),
-    PromptKey.STALL_WAITING: frozenset({"tasks"}),
-    PromptKey.STALL_WAITING_TASK: frozenset({"task_id", "age"}),
-    PromptKey.SILENT: frozenset({"duration"}),
-    PromptKey.ACTIVITY: frozenset({"text", "age"}),
-    PromptKey.ACTIVITY_NONE: frozenset(),
-    PromptKey.WATCH_HEADER: frozenset({"task_id", "target", "harness"}),
-    PromptKey.WATCH_TURN_STARTED: frozenset({"time"}),
-    PromptKey.WATCH_TURN_ENDED: frozenset({"time", "outcome"}),
-    PromptKey.WATCH_TOOL: frozenset({"time", "name", "summary"}),
-    PromptKey.WATCH_MESSAGE: frozenset({"time", "text"}),
-    PromptKey.WATCH_STEER: frozenset({"time", "text"}),
-    PromptKey.WATCH_FOLLOWUP: frozenset({"time", "text"}),
-    PromptKey.WATCH_QUESTION: frozenset({"time", "text"}),
-    PromptKey.WATCH_APPROVAL: frozenset({"time", "action", "detail"}),
-    PromptKey.WATCH_FAILED: frozenset({"time", "kind"}),
-    PromptKey.WATCH_FINAL: frozenset({"status", "next"}),
-    PromptKey.WATCH_LOST: frozenset({"next"}),
-    PromptKey.WATCH_UNKNOWN: frozenset(),
-    PromptKey.WATCH_ELLIPSIS: frozenset(),
-    PromptKey.RESULT: RESULT_FIELDS | {"result"},
-    PromptKey.RESULT_POINTER: RESULT_FIELDS,
-    PromptKey.RESULT_HEADER: RESULT_FIELDS,
-    PromptKey.RESULT_EMPTY: RESULT_FIELDS | {"activity"},
-    PromptKey.RESULT_ACCOUNTING: frozenset({"tokens", "cost_usd", "wall_s"}),
-    PromptKey.QUESTION: frozenset({"task_id", "request_id", "question", "choices"}),
-    PromptKey.APPROVAL: frozenset({"task_id", "request_id", "action"}),
-    PromptKey.NESTED_APPROVAL: frozenset({"task_id", "parent_thread", "target", "request_id"}),
-    PromptKey.NESTED_STALL: frozenset({"task_id", "parent_thread", "target", "duration"}),
     PromptKey.OUTPUT_SCHEMA: frozenset({"schema"}),
-    PromptKey.ERROR: frozenset({"kind", "message", "next"}),
     PromptKey.DOCTOR: frozenset(),
     PromptKey.DOCTOR_HELP: frozenset(),
-    PromptKey.NEXT_WAIT: frozenset({"task_ids"}),
-    PromptKey.NEXT_WAIT_TIMEOUT: frozenset({"task_ids", "timeout_s"}),
-    PromptKey.NEXT_STATUS: frozenset({"task_id"}),
-    PromptKey.NEXT_START: frozenset(),
     PromptKey.NEXT_ID: frozenset({"command", "id"}),
-    PromptKey.NEXT_QUEUE: frozenset({"task_id"}),
-    PromptKey.OUTPUT_INVALID: frozenset({"task_id", "output", "problem"}),
-    PromptKey.LS_TOTALS: frozenset({"tokens", "unsettled", "activity"}),
-    PromptKey.USAGE_ROW: USAGE_FIELDS,
-    PromptKey.USAGE_FLAGS: frozenset({"unpriced", "incomplete"}),
-    PromptKey.TASK_USAGE: frozenset({"tokens", "cost_usd", "notional_usd"}),
-    PromptKey.DOCTOR_ROW: frozenset(
-        {
-            "target",
-            "harness",
-            "status",
-            "config",
-            "binary",
-            "login",
-            "route",
-            "sandbox",
-            "credentials",
-        }
-    ),
-    PromptKey.DOCTOR_HARNESS: frozenset({"harness", "path", "version"}),
-    PromptKey.DOCTOR_NEXT: frozenset({"next"}),
-    PromptKey.DOCTOR_SANDBOX_REMEDY: frozenset({"target"}),
-    PromptKey.NEXT_DOCTOR: frozenset({"target"}),
-    PromptKey.NEXT_DOCTOR_TARGET: frozenset({"target"}),
-    PromptKey.NEXT_EARLIER: frozenset({"task_id"}),
 }
 
 ISSUE_FIELDS = frozenset({"where", "detail"})

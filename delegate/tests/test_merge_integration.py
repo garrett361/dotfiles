@@ -21,13 +21,13 @@ def test_multi_target_effort_validated_before_any_start(world: World, effort: st
     owner = world.orchestrator()
     result = owner.dg("start", "fake", "limited", "--effort", effort, input="@effort")
     if effort == "high":
-        assert result.json["error"]["kind"] == "effort_unsupported"
+        assert result.error["kind"] == "effort_unsupported"
         assert world.store.tasks().tasks == ()
         assert list((world.store.root / "threads").iterdir()) == []
         assert list((world.store.root / "tasks").iterdir()) == []
     else:
-        assert result.json["ok"], result
-        for task_id in result.json["task_ids"]:
+        assert result.code == 0, result
+        for task_id in [row["task_id"] for row in result.records]:
             assert world.settled(task_id).result == '"low"'
 
 
@@ -38,7 +38,7 @@ def test_capabilities_effective_mode_respects_inheritance_and_pinning(world: Wor
         + '[targets.pinned]\nharness = "fake"\nmodel = "scripted"\npermissions = "full-access"\n'
     )
     owner = world.orchestrator("--mode", "approval-required")
-    targets = {target["name"]: target for target in owner.dg("capabilities").json["targets"]}
+    targets = {target["name"]: target for target in owner.dg("capabilities").payload["targets"]}
     assert targets["fake"]["permissions"]["effective"] == "approval-required"
     assert targets["pinned"]["permissions"]["effective"] == "full-access"
 

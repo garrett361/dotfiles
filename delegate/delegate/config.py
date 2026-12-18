@@ -74,7 +74,6 @@ class Limits:
     max_running: int = 8
     idle_close_s: int = 3600
     stall_s: float = 600
-    result_budget_bytes: int = 16_000
     max_cost_usd: float | None = None
 
 
@@ -254,7 +253,6 @@ def check_config(
             ("max_depth", 1),
             ("max_running", 1),
             ("idle_close_s", 0),
-            ("result_budget_bytes", 1),
             ("max_cost_usd", 0),
         ):
             value = getattr(config.limits, name)

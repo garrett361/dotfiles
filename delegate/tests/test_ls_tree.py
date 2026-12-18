@@ -1,51 +1,30 @@
+import json
 import os
 import time
 from collections.abc import Iterator
 from dataclasses import replace
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 from conftest import World
 
-from delegate.cli import COMPACT_COLUMNS, build_parser, context, ls_command
+from delegate.cli import build_parser, context, group_command, ls_command
 from delegate.config import Target
 from delegate.machine import new_task
 from delegate.model import Owner, Task, Thread
 from delegate.output import Context, Outcome
 from delegate.store import Store, hostname
-from delegate.types import ProcRef
+from delegate.types import ProcRef, Refusal
 from delegate.usage import UsageTotals
 
 NOW = 1797361200.0
-FIELD_ORDER = [
-    "task_id",
-    "thread_id",
-    "parent_thread",
-    "owner_gone",
-    "depth",
-    "title",
-    "target",
-    "harness",
-    "model",
-    "permissions",
-    "pinned_permissions",
-    "status",
-    "silent",
-    "activity",
-    "age_s",
-    "started_at",
-    "usage",
-    "host",
-    "asks",
-]
+LS_KEYS = ("task_id", "parent_worker_id", "target", "status", "age_s", "title", "path")
+GROUP_KEYS = ("task_id", "status", "elapsed_s", "folder", "path")
 
 
 @pytest.fixture
 def pinned(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(
-        "delegate.cli.time",
-        SimpleNamespace(time=lambda: NOW, localtime=time.localtime, strftime=time.strftime),
-    )
+    monkeypatch.setattr(time, "time", lambda: NOW)
     yield
 
 
@@ -76,25 +55,23 @@ def add(
     created: float,
     status: str,
     *,
-    tokens: tuple[int, int] = (0, 0),
-    last_event_at: float | None = None,
+    title: str = "task",
     finished_at: float | None = None,
     failure: str | None = None,
-    delivery: str = "pending",
+    result: str | None = None,
 ) -> Task:
     task = replace(
         new_task(
             task_id=store.new_task_id(record.id, len(store.tasks().tasks) + 1),
             thread_id=record.id,
-            title="task",
+            title=title,
             created=created,
         ),
         status=status,
-        usage=UsageTotals(input_tokens=tokens[0], output_tokens=tokens[1]),
-        last_event_at=last_event_at,
+        usage=UsageTotals(input_tokens=1, output_tokens=1),
         finished_at=finished_at,
         failure=failure,
-        delivery=delivery,
+        result=result,
     )
     store.create(record, task, "brief", "prompt")
     return task
@@ -111,405 +88,260 @@ def listing(
     return result
 
 
-def task_rows(lines: list[str], ids: set[str]) -> list[str]:
-    return [line for line in lines[1:] if line.split()[0] in ids]
+def rows(result: Outcome) -> list[dict[str, object]]:
+    return [dict(record) for record in result.records]
 
 
-def totals_lines(lines: list[str]) -> list[str]:
-    return [line for line in lines[1:] if line.strip().startswith("totals:")]
-
-
-def test_followups_stay_before_child_threads_and_keep_their_order(
+def test_one_fixed_record_per_task_newest_first_with_its_owner_link(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40001)
     parent = thread(store, by, NOW - 500)
     child = thread(store, replace(by, parent_thread=parent.id), NOW - 400, depth=2)
-    first = add(store, parent, NOW - 300, "completed", tokens=(10, 5), finished_at=NOW - 200)
-    follow = add(store, parent, NOW - 100, "running", tokens=(20, 10), last_event_at=NOW - 5)
-    child_task = add(store, child, NOW - 50, "completed", tokens=(1, 1), finished_at=NOW - 20)
+    first = add(store, parent, NOW - 300, "completed", finished_at=NOW - 200)
+    follow = add(store, parent, NOW - 100, "running")
+    child_task = add(store, child, NOW - 50, "completed", finished_at=NOW - 20)
 
     result = listing(world, monkeypatch, by=by)
-    lines = result.text.splitlines()
-    assert lines[0].split() == list(COMPACT_COLUMNS)
-    rows = task_rows(lines, {first.id, follow.id, child_task.id})
-    assert [line.split()[0] for line in rows] == [follow.id, first.id, child_task.id]
-    assert rows[0].startswith(follow.id) and rows[1].startswith(first.id)
-    assert rows[2].startswith("  " + child_task.id)
-    assert [row["task_id"] for row in result.envelope["tasks"]] == [
-        follow.id,
-        child_task.id,
-        first.id,
-    ]
+    found = rows(result)
+    assert [record["task_id"] for record in found] == [child_task.id, follow.id, first.id]
+    assert [record["parent_worker_id"] for record in found] == [parent.id, None, None]
+    assert all(tuple(record) == LS_KEYS for record in found)
+    assert result.code == 0
 
 
-def test_a_completed_subtree_gets_one_totals_line_after_its_child(
+def test_ages_are_whole_nonnegative_seconds_rounded_down(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40002)
-    parent = thread(store, by, NOW - 300)
-    child = thread(store, replace(by, parent_thread=parent.id), NOW - 200, depth=2)
-    parent_task = add(
-        store, parent, NOW - 250, "completed", tokens=(100, 20), finished_at=NOW - 200
-    )
-    child_task = add(store, child, NOW - 150, "completed", tokens=(10, 5), finished_at=NOW - 50)
+    record = thread(store, by, NOW - 500)
+    old = add(store, record, NOW - 21.9, "completed", finished_at=NOW - 5)
+    future = add(store, record, NOW + 5, "running")
 
-    result = listing(world, monkeypatch, by=by)
-    lines = result.text.splitlines()
-    rows = task_rows(lines, {parent_task.id, child_task.id})
-    assert [line.split()[0] for line in rows] == [parent_task.id, child_task.id]
-    assert rows[1].startswith("  " + child_task.id)
-    assert totals_lines(lines) == ["totals: 135 tokens, 0 unsettled, latest 50s"]
-    assert lines[-1].startswith("total")
+    found = {record["task_id"]: record for record in rows(listing(world, monkeypatch, by=by))}
+    assert found[old.id]["age_s"] == 21
+    assert found[future.id]["age_s"] == 0
 
 
-def test_a_settled_middle_thread_keeps_its_running_child_and_its_totals(
+def test_the_limit_applies_last_and_no_implicit_limit_hides_tasks(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40003)
-    top = thread(store, by, NOW - 500)
-    middle = thread(store, replace(by, parent_thread=top.id), NOW - 400, depth=2)
-    leaf = thread(
-        store,
-        replace(by, parent_thread=middle.id),
-        NOW - 300,
-        depth=3,
-    )
-    top_task = add(store, top, NOW - 490, "completed", tokens=(10, 5), finished_at=NOW - 450)
-    middle_task = add(store, middle, NOW - 390, "completed", tokens=(10, 5), finished_at=NOW - 350)
-    leaf_task = add(store, leaf, NOW - 200, "running", tokens=(2, 3), last_event_at=NOW - 10)
+    record = thread(store, by, NOW - 5000)
+    created = [NOW - 4000 + index for index in range(20)]
+    tasks = [add(store, record, value, "completed", finished_at=value + 1) for value in created]
 
-    result = listing(world, monkeypatch, by=by)
-    lines = result.text.splitlines()
-    rows = task_rows(lines, {top_task.id, middle_task.id, leaf_task.id})
-    assert [line.split()[0] for line in rows] == [top_task.id, middle_task.id, leaf_task.id]
-    assert rows[0].startswith(top_task.id)
-    assert rows[1].startswith("  " + middle_task.id)
-    assert rows[2].startswith("    " + leaf_task.id)
-    assert totals_lines(lines) == [
-        "  totals: 20 tokens, 1 unsettled, latest 10s",
-        "totals: 35 tokens, 1 unsettled, latest 10s",
-    ]
-    assert lines[-1].startswith("total")
+    everything = rows(listing(world, monkeypatch, by=by))
+    assert [row["task_id"] for row in everything] == [task.id for task in reversed(tasks)]
+
+    capped = rows(listing(world, monkeypatch, "--limit", "3", by=by))
+    assert [row["task_id"] for row in capped] == [task.id for task in reversed(tasks[-3:])]
 
 
-def test_a_thread_whose_parent_is_not_listed_becomes_a_root(
+def test_status_and_target_filters_keep_the_record_shape(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40004)
-    missing = thread(store, by, NOW - 500)
-    store.save(missing)
-    child = thread(store, replace(by, parent_thread=missing.id), NOW - 400, depth=2)
-    child_task = add(store, child, NOW - 300, "running", tokens=(1, 2), last_event_at=NOW - 30)
-    newer = thread(store, by, NOW - 200)
-    newer_task = add(store, newer, NOW - 100, "completed", tokens=(3, 4), finished_at=NOW - 50)
+    record = thread(store, by, NOW - 500)
+    done = add(store, record, NOW - 300, "completed", finished_at=NOW - 200)
+    live = add(store, record, NOW - 100, "running")
 
-    result = listing(world, monkeypatch, "--all", "--limit", "4")
-    lines = result.text.splitlines()
-    rows = task_rows(lines, {child_task.id, newer_task.id})
-    assert [line.split()[0] for line in rows] == [newer_task.id, child_task.id]
-    assert rows[1].startswith(child_task.id)
-    assert totals_lines(lines) == []
+    found = rows(listing(world, monkeypatch, "--status", "running", by=by))
+    assert [row["task_id"] for row in found] == [live.id]
+    assert tuple(found[0]) == LS_KEYS and found[0]["path"] is None
+
+    missing = listing(world, monkeypatch, "--target", "absent", by=by)
+    assert missing.records == () and missing.code == 0
+    assert done.id not in {row["task_id"] for row in rows(missing)}
 
 
-def test_a_parent_cycle_breaks_at_its_newest_member_and_lists_every_task_once(
+def test_an_unreadable_history_is_skipped_without_failing_the_listing(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
-    by = owner(40012)
-    older = thread(store, by, NOW - 500)
-    newer = thread(store, replace(by, parent_thread=older.id), NOW - 400, depth=2)
-    older = replace(older, owner=replace(older.owner, parent_thread=newer.id))
-    descendant = thread(store, replace(by, parent_thread=older.id), NOW - 300, depth=3)
-    other = thread(store, by, NOW - 200)
-    older_task = add(store, older, NOW - 490, "completed", tokens=(1, 1), finished_at=NOW - 480)
-    newer_task = add(store, newer, NOW - 390, "completed", tokens=(2, 2), finished_at=NOW - 380)
-    descendant_task = add(
-        store, descendant, NOW - 290, "completed", tokens=(3, 3), finished_at=NOW - 280
-    )
-    other_task = add(store, other, NOW - 190, "completed", tokens=(4, 4), finished_at=NOW - 180)
-
-    result = listing(world, monkeypatch, "--all", "--limit", "4")
-    lines = result.text.splitlines()
-    ids = {older_task.id, newer_task.id, descendant_task.id, other_task.id}
-    rows = task_rows(lines, ids)
-    assert [line.split()[0] for line in rows] == [
-        other_task.id,
-        newer_task.id,
-        older_task.id,
-        descendant_task.id,
-    ]
-    assert rows[0].startswith(other_task.id)
-    assert rows[1].startswith(newer_task.id)
-    assert rows[2].startswith("  " + older_task.id)
-    assert rows[3].startswith("    " + descendant_task.id)
-    assert totals_lines(lines) == [
-        "  totals: 8 tokens, 0 unsettled, latest 4m",
-        "totals: 12 tokens, 0 unsettled, latest 4m",
-    ]
-
-
-def test_a_task_missing_an_ancestor_record_is_unreadable_and_skipped(
-    world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = world.store
-    by = owner(40013)
+    by = owner(40005)
     orphan = thread(store, by, NOW - 300, depth=2)
-    orphan_task = add(store, orphan, NOW - 250, "running", tokens=(5, 5), last_event_at=NOW - 10)
+    orphan_task = add(store, orphan, NOW - 250, "running")
     visible = thread(store, by, NOW - 200)
-    visible_task = add(store, visible, NOW - 100, "completed", tokens=(1, 2), finished_at=NOW - 50)
+    visible_task = add(store, visible, NOW - 100, "completed", finished_at=NOW - 50)
     absent = store.new_thread_id("fake")
     store.save(replace(orphan, owner=replace(orphan.owner, parent_thread=absent)))
 
-    result = listing(world, monkeypatch, "--all", "--limit", "4")
-    lines = result.text.splitlines()
-    assert result.envelope["unreadable"] == [orphan_task.id]
-    assert orphan_task.id not in {line.split()[0] for line in lines}
-    assert [line.split()[0] for line in task_rows(lines, {visible_task.id})] == [visible_task.id]
-    assert totals_lines(lines) == []
+    result = listing(world, monkeypatch, "--all", by=by)
+    assert result.code == 0
+    assert [row["task_id"] for row in rows(result)] == [visible_task.id]
+    assert orphan_task.id not in {row["task_id"] for row in rows(result)}
 
 
-def test_all_roots_follow_thread_creation_and_children_follow_start_order(
+def test_a_failed_task_still_lists_with_exit_zero(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
-    first = owner(40005)
-    second = owner(40006)
-    top = thread(store, first, NOW - 500)
-    early_child = thread(store, replace(first, parent_thread=top.id), NOW - 400, depth=2)
-    late_child = thread(store, replace(first, parent_thread=top.id), NOW - 200, depth=2)
-    other = thread(store, second, NOW - 100)
-    top_task = add(store, top, NOW - 10, "running", tokens=(10, 1), last_event_at=NOW - 5)
-    early_task = add(
-        store, early_child, NOW - 350, "completed", tokens=(1, 1), finished_at=NOW - 300
-    )
-    late_task = add(store, late_child, NOW - 250, "completed", tokens=(2, 2), finished_at=NOW - 200)
-    other_task = add(store, other, NOW - 300, "completed", tokens=(3, 3), finished_at=NOW - 250)
+    by = owner(40006)
+    record = thread(store, by, NOW - 300)
+    failed = add(store, record, NOW - 200, "failed", failure="supervisor_lost")
 
-    result = listing(world, monkeypatch, "--all", "--limit", "4")
-    lines = result.text.splitlines()
-    ids = {top_task.id, early_task.id, late_task.id, other_task.id}
-    rows = task_rows(lines, ids)
-    assert [line.split()[0] for line in rows] == [
-        other_task.id,
-        top_task.id,
-        early_task.id,
-        late_task.id,
-    ]
-    assert rows[0].startswith(other_task.id)
-    assert rows[1].startswith(top_task.id)
-    assert rows[2].startswith("  " + early_task.id)
-    assert rows[3].startswith("  " + late_task.id)
-    assert totals_lines(lines) == ["totals: 17 tokens, 1 unsettled, latest 5s"]
-    assert lines[-1].startswith("total")
+    result = listing(world, monkeypatch, by=by)
+    assert (result.code, rows(result)[0]["status"]) == (0, "failed")
+    assert rows(result)[0]["task_id"] == failed.id
 
 
-def test_totals_count_statuses_and_use_created_for_zero_event_and_lost_tasks(
+def test_fields_project_into_one_shared_report_keyed_by_task(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40007)
-    parent = thread(store, by, NOW - 4000)
-    child = thread(store, replace(by, parent_thread=parent.id), NOW - 3000, depth=2)
-    parent_task = add(store, parent, NOW - 3600, "waiting", tokens=(1_000_000, 2_000_000))
-    child_task = add(store, child, NOW - 1800, "failed", tokens=(2, 2), failure="supervisor_lost")
+    record = thread(store, by, NOW - 500)
+    first = add(store, record, NOW - 300, "completed", finished_at=NOW - 200)
+    second = add(store, record, NOW - 100, "running")
 
-    result = listing(world, monkeypatch, by=by)
-    lines = result.text.splitlines()
-    rows = task_rows(lines, {parent_task.id, child_task.id})
-    assert [line.split()[0] for line in rows] == [parent_task.id, child_task.id]
-    assert totals_lines(lines) == ["totals: 3.0M tokens, 1 unsettled, latest 30m"]
-    assert lines[-1].startswith("total")
+    result = listing(world, monkeypatch, "--fields", "task_id,status,usage", by=by)
+    found = rows(result)
+    assert len(found) == 2
+    assert all(tuple(record) == LS_KEYS for record in found)
+    paths = {record["path"] for record in found}
+    assert len(paths) == 1
+    report = Path(paths.pop())
+    assert report.name == "ls.json"
+    assert report.parent.parent == store.root / "reports"
+    assert report.is_absolute()
 
-
-def test_totals_combine_starting_waiting_and_running_into_one_unsettled_count(
-    world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = world.store
-    by = owner(40011)
-    parent = thread(store, by, NOW - 500)
-    early = thread(store, replace(by, parent_thread=parent.id), NOW - 400, depth=2)
-    late = thread(store, replace(by, parent_thread=parent.id), NOW - 200, depth=2)
-    parent_task = add(store, parent, NOW - 450, "starting", tokens=(1, 0))
-    waiting_task = add(store, early, NOW - 350, "waiting", tokens=(2, 0))
-    running_task = add(store, late, NOW - 150, "running", tokens=(4, 0), last_event_at=NOW - 3)
-    done_task = add(store, late, NOW - 100, "completed", tokens=(8, 0), finished_at=NOW - 50)
-
-    result = listing(world, monkeypatch, by=by)
-    lines = result.text.splitlines()
-    rows = task_rows(lines, {parent_task.id, waiting_task.id, running_task.id, done_task.id})
-    assert [line.split()[0] for line in rows] == [
-        parent_task.id,
-        waiting_task.id,
-        done_task.id,
-        running_task.id,
-    ]
-    assert rows[0].startswith(parent_task.id)
-    assert rows[1].startswith("  " + waiting_task.id)
-    assert rows[2].startswith("  " + done_task.id)
-    assert rows[3].startswith("  " + running_task.id)
-    assert totals_lines(lines) == ["totals: 15 tokens, 3 unsettled, latest 3s"]
-    assert lines[-1].startswith("total")
+    projected = json.loads(report.read_text())
+    assert list(projected) == [second.id, first.id]
+    for task_id, value in projected.items():
+        assert list(value) == ["task_id", "status", "usage"]
+        assert value["task_id"] == task_id
+    assert projected[second.id]["usage"]["turns"] == 0
+    assert projected[first.id]["usage"]["input_tokens"] == 1
 
 
-def test_json_rows_stay_flat_with_the_same_fields_and_order(
+def test_an_empty_selection_writes_no_report(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40008)
-    top = thread(store, by, NOW - 500)
-    middle = thread(store, replace(by, parent_thread=top.id), NOW - 400, depth=2)
-    leaf = thread(store, replace(by, parent_thread=middle.id), NOW - 300, depth=3)
-    top_task = add(store, top, NOW - 490, "completed", tokens=(1, 0), finished_at=NOW - 450)
-    middle_task = add(store, middle, NOW - 390, "completed", tokens=(1, 0), finished_at=NOW - 350)
-    leaf_task = add(store, leaf, NOW - 200, "running", tokens=(1, 0), last_event_at=NOW - 10)
+    record = thread(store, by, NOW - 300)
+    add(store, record, NOW - 100, "running")
 
-    result = listing(world, monkeypatch, "--verbose", by=by)
-    assert [row["task_id"] for row in result.envelope["tasks"]] == [
-        leaf_task.id,
-        middle_task.id,
-        top_task.id,
-    ]
-    assert list(result.envelope["tasks"][0]) == FIELD_ORDER
+    result = listing(world, monkeypatch, "--status", "failed", "--fields", "task_id", by=by)
+    assert result.records == () and result.code == 0
+    assert not list((store.root / "reports").rglob("ls.json"))
 
 
-def test_group_listing_keeps_its_digest_shape(
+def test_group_records_repeat_their_folder_in_membership_order(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40009)
     record = thread(store, by, NOW - 300)
-    first = add(store, record, NOW - 200, "completed", tokens=(1, 1), finished_at=NOW - 150)
-    second = add(store, record, NOW - 100, "running", tokens=(2, 2), last_event_at=NOW - 5)
+    first = add(store, record, NOW - 200, "completed", finished_at=NOW - 150, result="done")
+    second = add(store, record, NOW - 100, "running")
     with store.lock(by):
         store.join_group(by, "batch", first.id)
         store.join_group(by, "batch", second.id)
 
-    from delegate.cli import build_parser, context, group_command
-    from delegate.output import Context, Outcome
-
     monkeypatch.setattr("delegate.cli.agent_owner", lambda _ctx: by)
-    monkeypatch.setattr("delegate.cli.time.time", lambda: NOW)
     ctx = context(world.env)
     assert isinstance(ctx, Context)
     result = group_command(build_parser().parse_args(["group", "batch"]), ctx)
     assert isinstance(result, Outcome)
-    lines = result.text.splitlines()
-    assert lines[0] == str(store.group_folder(by, "batch"))
-    assert [line.split()[0] for line in lines[1:]] == [second.id, first.id]
-    assert totals_lines(lines) == []
-    assert all(not line.startswith(" ") for line in lines[1:])
-    assert {"fields", "result"} <= set(result.envelope["tasks"][0])
+    found = rows(result)
+    assert [record["task_id"] for record in found] == [first.id, second.id]
+    assert all(tuple(record) == GROUP_KEYS for record in found)
+    folder = store.group_folder(by, "batch")
+    assert {Path(record["folder"]).resolve() for record in found} == {folder.resolve()}
+    assert [record["status"] for record in found] == ["completed", "running"]
+    assert [record["elapsed_s"] for record in found] == [50, 100]
+    assert found[0]["path"] is not None
+    assert Path(found[0]["path"]).name == "result.txt"
+    assert found[1]["path"] is None
+    assert result.code == 0
 
 
-def test_pending_listing_keeps_the_flat_table(
+def test_group_does_not_report_task_outcomes_through_its_exit_code(
     world: World, pinned: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = world.store
     by = owner(40010)
     record = thread(store, by, NOW - 300)
-    done = add(
-        store, record, NOW - 200, "completed", tokens=(1, 1), finished_at=NOW - 150, delivery="read"
-    )
-    active = add(store, record, NOW - 100, "running", tokens=(2, 2), last_event_at=NOW - 5)
+    failed = add(store, record, NOW - 200, "failed", failure="protocol")
+    with store.lock(by):
+        store.join_group(by, "batch", failed.id)
 
-    result = listing(world, monkeypatch, "--pending", by=by)
-    lines = result.text.splitlines()
-    assert lines[0].split() == list(COMPACT_COLUMNS)
-    assert totals_lines(lines) == []
-    assert [line.split()[0] for line in lines[1:]] == [active.id]
-    assert [row["task_id"] for row in result.envelope["tasks"]] == [active.id]
-    assert done.id not in result.text
-
-
-def test_the_default_cli_prints_a_real_thread_tree(world: World) -> None:
-    owner = world.orchestrator()
-    parent = owner.delegate("@say done")
-    world.settled(parent)
-    parent_thread = world.store.thread(world.task(parent).thread_id)
-    child_thread = replace(
-        parent_thread,
-        id=world.store.new_thread_id("fake"),
-        owner=replace(parent_thread.owner, parent_thread=parent_thread.id),
-        created=parent_thread.created - 100,
-        depth=parent_thread.depth + 1,
-    )
-    child_task = add(
-        world.store,
-        child_thread,
-        time.time() - 50,
-        "completed",
-        tokens=(7, 3),
-        finished_at=time.time() - 10,
-    )
-
-    result = owner.dg("ls", json_output=False)
-    assert result.code == 0, result
-    lines = result.stdout.splitlines()
-    parent_row = next(line for line in lines if line.split()[0] == parent)
-    child_row = next(line for line in lines if line.split()[0] == child_task.id)
-    assert parent_row.startswith(parent)
-    assert child_row.startswith("  " + child_task.id)
-    totals = [line for line in lines if line.strip().startswith("totals:")]
-    assert len(totals) == 1
-    assert totals[0].startswith("totals: 130 tokens, 0 unsettled, latest ")
-
-
-TODAY = 1797343500.0
-EARLIER = 1797024600.0
-
-
-@pytest.fixture
-def pinned_tz(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    before = os.environ.get("TZ")
-    monkeypatch.setenv("TZ", "XXX5")
-    time.tzset()
-    yield
-    if before is None:
-        monkeypatch.delenv("TZ")
-    else:
-        monkeypatch.setenv("TZ", before)
-    time.tzset()
-
-
-def test_start_times_in_the_table_digest_and_json(
-    world: World, monkeypatch: pytest.MonkeyPatch, pinned: None, pinned_tz: None
-) -> None:
-    from test_store import created
-
-    store = world.store
-    today = created(store)
-    earlier = created(store)
-    store.save(replace(today, created=TODAY, status="completed"))
-    store.save(replace(earlier, created=EARLIER, status="completed"))
-    owner = store.thread(today.thread_id).owner
-    for task in (today, earlier):
-        with store.lock(owner):
-            store.join_group(owner, "batch", task.id)
-    monkeypatch.setattr("delegate.cli.agent_owner", lambda _: owner)
+    monkeypatch.setattr("delegate.cli.agent_owner", lambda _ctx: by)
     ctx = context(world.env)
     assert isinstance(ctx, Context)
+    result = group_command(build_parser().parse_args(["group", "batch"]), ctx)
+    assert isinstance(result, Outcome)
+    assert (result.code, rows(result)[0]["status"]) == (0, "failed")
 
-    tree = ls_command(build_parser().parse_args(["ls", "--all", "--verbose"]), ctx)
-    assert isinstance(tree, Outcome)
-    text = tree.text.splitlines()
-    header = text[0].split()
-    assert header[header.index("AGE") + 1] == "STARTED"
-    lines = {line.split()[0]: line for line in text[1:]}
-    assert "09:05" in lines[today.id]
-    assert "Dec 11 16:30" in lines[earlier.id]
-    rows = {row["task_id"]: row for row in tree.envelope["tasks"]}
-    assert rows[today.id]["started_at"] == "2026-12-15T09:05:00-05:00"
-    assert rows[earlier.id]["started_at"] == "2026-12-11T16:30:00-05:00"
 
-    from delegate.cli import group_command
+def test_an_unknown_group_is_refused(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    by = owner(40011)
+    monkeypatch.setattr("delegate.cli.agent_owner", lambda _ctx: by)
+    ctx = context(world.env)
+    assert isinstance(ctx, Context)
+    result = group_command(build_parser().parse_args(["group", "absent"]), ctx)
+    assert isinstance(result, Refusal)
+    assert result.kind == "group_unknown"
 
-    digest = group_command(build_parser().parse_args(["group", "batch"]), ctx)
-    assert isinstance(digest, Outcome)
-    lines = {line.split()[0]: line for line in digest.text.splitlines()[1:]}
-    assert "09:05" in lines[today.id]
-    assert "Dec 11 16:30" in lines[earlier.id]
+
+def test_ls_writes_exact_tsv_and_json_lines(world: World) -> None:
+    store = world.store
+    by = owner(os.getpid())
+    record = thread(store, by, time.time() + 60)
+    task = add(store, record, time.time() + 60, "completed", finished_at=time.time() + 61)
+
+    plain = world.shell().dg("ls", json_output=False)
+    assert (plain.code, plain.stderr) == (0, "")
+    cells = plain.stdout.rstrip("\n").split("\t")
+    assert cells[:4] == [task.id, "\\N", "fake", "completed"]
+    assert cells[5:] == ["task", "\\N"]
+
+    structured = world.shell().dg("ls")
+    assert (structured.code, structured.stderr) == (0, "")
+    [found] = [json.loads(line) for line in structured.stdout.splitlines()]
+    assert found == {
+        "task_id": task.id,
+        "parent_worker_id": None,
+        "target": "fake",
+        "status": "completed",
+        "age_s": int(found["age_s"]),
+        "title": "task",
+        "path": None,
+    }
+    assert cells[4] == str(found["age_s"])
+
+
+def test_titles_escape_and_decode_once_in_both_encodings(world: World) -> None:
+    store = world.store
+    by = owner(os.getpid())
+    record = thread(store, by, time.time() + 60)
+    title = "a\tb\\N\r\nc\\"
+    task = add(store, record, time.time() + 60, "running", title=title)
+
+    plain = world.shell().dg("ls", json_output=False)
+    assert plain.code == 0
+    cells = plain.stdout.rstrip("\n").split("\t")
+    assert cells[0] == task.id
+    assert cells[5] == "a\\tb\\\\N\\r\\nc\\\\"
+
+    structured = world.shell().dg("ls")
+    assert structured.code == 0
+    [found] = [json.loads(line) for line in structured.stdout.splitlines()]
+    assert found["title"] == title
+
+
+def test_duplicate_and_empty_fields_are_usage_errors(world: World) -> None:
+    shell = world.shell()
+    for value in ("status,status", ""):
+        ran = shell.dg("ls", "--fields", value, json_output=False)
+        assert ran.code == 2, ran
+        assert ran.stdout == ""
+        cells = ran.stderr.rstrip("\n").split("\t")
+        assert cells[0] == "bad_arguments"
+        assert len(cells) == 4

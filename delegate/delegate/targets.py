@@ -1,5 +1,4 @@
 import asyncio
-import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -260,34 +259,6 @@ def orchestrator_caps(owner: Owner | None, harnesses: Harnesses) -> Orchestrator
     return None if harness is None else harness.orchestrator.capabilities(harness.version())
 
 
-def wait_command(task_ids: Sequence[str], caps: OrchestratorCapabilities | None) -> str:
-    """How this orchestrator should wait: in the background, or under its shell's time limit."""
-    ids = shlex.join(task_ids)
-    if caps is None or caps.runs_background_commands or caps.shell_timeout_s is None:
-        command = render(PromptKey.NEXT_WAIT, audience_harness=None, task_ids=ids)
-    else:
-        command = render(
-            PromptKey.NEXT_WAIT_TIMEOUT,
-            audience_harness=None,
-            task_ids=ids,
-            timeout_s=str(max(caps.shell_timeout_s - SHELL_MARGIN_S, 1)),
-        )
-    return command if task_ids else " ".join(command.split())
-
-
-def delivery(
-    owner: Owner | None,
-    harnesses: Harnesses,
-    task_ids: Sequence[str],
-) -> str:
-    """Delivery mode, IDs and wait selection for unsettled tasks."""
-    caps = orchestrator_caps(owner, harnesses)
-    suffix = f" task_ids={','.join(task_ids)}" if task_ids else ""
-    if caps is not None and caps.can_receive_push:
-        return f"delivery=push{suffix}"
-    return f"delivery=pull wait={wait_command((), caps)}{suffix}"
-
-
 def effective_mode(
     target: Target,
     harnesses: Harnesses,
@@ -344,7 +315,6 @@ class DoctorSandbox:
 class TargetReadiness:
     ready: bool
     reason: str | None = None
-    next: str | None = None
 
 
 def probe_route(
@@ -433,17 +403,13 @@ async def probe_targets_readiness(
         mode = policy.effective if policy is not None else item
         route = route_results[target.route]
         reasons: list[str] = []
-        next_hint: str | None = None
         if policy is not None and policy.refusal is not None:
             rendered = render_error(policy.refusal, audience_harness=None)
             reasons.append(rendered.message)
-            next_hint = rendered.next or None
         if route.state != "ok":
             reasons.append(
                 f"route:{route.state}:{route.detail}" if route.detail else f"route:{route.state}"
             )
-            if next_hint is None:
-                next_hint = route.next or None
         elif mode != "full-access" and target.harness in sandbox_tasks:
             sandbox = sandbox_tasks[target.harness].result()
             if sandbox.state == "error":
@@ -454,13 +420,7 @@ async def probe_targets_readiness(
             results[target.name] = TargetReadiness(ready=True)
             continue
         reason = "; ".join(reasons)
-        if next_hint is None and route.state == "ok":
-            next_hint = render(
-                PromptKey.NEXT_DOCTOR_TARGET,
-                audience_harness=None,
-                target=target.name,
-            )
-        results[target.name] = TargetReadiness(ready=False, reason=reason, next=next_hint)
+        results[target.name] = TargetReadiness(ready=False, reason=reason)
     return results
 
 
@@ -483,7 +443,6 @@ class TargetResult(TypedDict):
     can_steer: SteeringAvailability
     ready: bool
     reason: str | None
-    next: str | None
     effort: Effort | None
     accepted_efforts: tuple[Effort, ...] | None
     effort_error: str | None
@@ -551,7 +510,6 @@ async def capabilities_snapshot(
                 ),
                 ready=readiness.ready,
                 reason=readiness.reason,
-                next=readiness.next,
                 effort=candidate.effort,
                 accepted_efforts=accepted,
                 effort_error=issue.detail if issue and accepted is None else None,

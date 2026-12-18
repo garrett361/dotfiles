@@ -247,9 +247,9 @@ def test_a_prime_agent_start_failing_after_its_session_keeps_the_error(
     task = world.settled(task_id)
     assert task.failure == "protocol"
     assert task.result == "not-offered"
-    waited = orchestrator.dg("wait", task_id, json_output=False)
+    waited = orchestrator.dg("wait", task_id)
     assert waited.code == 1
-    assert "not-offered" in waited.stdout
+    assert waited.payload["partial"] == "not-offered"
 
 
 @pytest.mark.parametrize("mode", ["approval-required", "auto-accept-edits", "auto", "full-access"])

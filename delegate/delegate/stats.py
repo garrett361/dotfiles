@@ -30,17 +30,13 @@ class CommandOutput(TypedDict):
     chars: int
     approx_tokens: int
     mean_chars: int
-    spilled_calls: int
-    spilled_known: int
 
 
 class OutputSummary(TypedDict):
-    upper_bound: bool
     calls: int
     chars: int
     approx_tokens: int
     commands: list[CommandOutput]
-    omitted_commands: int
     briefs: OutputBucket
     discovery: OutputBucket
     pushes: OutputBucket
@@ -96,7 +92,6 @@ def aggregate_output(
     *,
     owner: str | None = None,
     session: str | None = None,
-    limit: int | None = None,
 ) -> OutputSummary:
     by_command: dict[tuple[str, str], list[int]] = {}
     kinds = {kind: [0, 0, 0] for kind in OUTPUT_KINDS}
@@ -110,15 +105,10 @@ def aggregate_output(
         bucket[1] += row["chars"]
         bucket[2] += row["approx_tokens"]
         if row["kind"] == "call":
-            cmd = by_command.setdefault((row["surface"], row["command"]), [0, 0, 0, 0, 0])
+            cmd = by_command.setdefault((row["surface"], row["command"]), [0, 0, 0])
             cmd[0] += 1
             cmd[1] += row["chars"]
             cmd[2] += row["approx_tokens"]
-            spilled = row.get("spilled")
-            if spilled is not None:
-                cmd[4] += 1
-                if spilled > 0:
-                    cmd[3] += 1
     all_commands = [
         CommandOutput(
             surface=surface,
@@ -127,21 +117,16 @@ def aggregate_output(
             chars=chars,
             approx_tokens=tokens,
             mean_chars=round(chars / calls),
-            spilled_calls=spilled_calls,
-            spilled_known=spilled_known,
         )
-        for (surface, command), (calls, chars, tokens, spilled_calls, spilled_known) in sorted(
+        for (surface, command), (calls, chars, tokens) in sorted(
             by_command.items(), key=lambda item: (-item[1][1], item[0])
         )
     ]
-    shown = all_commands[:limit]
     return OutputSummary(
-        upper_bound=True,
         calls=kinds["call"][0],
         chars=kinds["call"][1],
         approx_tokens=kinds["call"][2],
-        commands=shown,
-        omitted_commands=len(all_commands) - len(shown),
+        commands=all_commands,
         briefs=_bucket(kinds["brief"]),
         discovery=_bucket(kinds["discovery"]),
         pushes=_bucket(kinds["push"]),

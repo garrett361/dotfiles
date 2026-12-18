@@ -13,8 +13,8 @@ from urllib.parse import unquote
 
 from delegate.config import Config
 from delegate.model import TERMINAL, Task, Thread
-from delegate.store import Store, hostname, write_atomic
-from delegate.types import Message, TaskId, ToolCall, TurnEnded, TurnStarted
+from delegate.store import Store, hostname, storage_errors, write_atomic
+from delegate.types import Message, Refusal, TaskId, ToolCall, TurnEnded, TurnStarted
 from delegate.usage import PriceTable, cost
 
 
@@ -59,6 +59,7 @@ def prune_metrics(
     older_than_s: float,
     *,
     apply: bool = False,
+    errors: list[Refusal] | None = None,
     now: float | None = None,
 ) -> list[str]:
     """List or delete closed local dated metrics files wholly before the cutoff date."""
@@ -77,10 +78,13 @@ def prune_metrics(
                 continue
             if file_day < cutoff:
                 candidates.append(path)
-    if apply:
-        for path in candidates:
-            path.unlink(missing_ok=True)
-    return [str(path) for path in candidates]
+    removed = []
+    for path in candidates:
+        with storage_errors(str(path), errors):
+            if apply:
+                path.unlink(missing_ok=True)
+            removed.append(str(path.absolute()))
+    return removed
 
 
 def record_output(
@@ -95,7 +99,6 @@ def record_output(
     task_id: str | None = None,
     outcome: Literal["ok", "error", "timeout", "refused"] | None = None,
     items: int | None = None,
-    spilled: int | None = None,
     fmt: Literal["text", "json"] | None = None,
 ) -> None:
     row: dict[str, object] = {
@@ -110,7 +113,6 @@ def record_output(
         "approx_tokens": math.ceil(chars / 4),
         "outcome": outcome,
         "items": items,
-        "spilled": spilled,
         "format": fmt,
     }
     try:

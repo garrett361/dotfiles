@@ -1,2 +1,1 @@
-Deny a worker's permission request. For the user only, from their own terminal.
---request R names the request when several are open.
+Reject one permission request from your own terminal. task_id status. Select with --request.

@@ -47,7 +47,21 @@ class Ran:
 
     @property
     def json(self) -> dict:
-        return json.loads(self.stdout)
+        [record] = self.records
+        return record
+
+    @property
+    def records(self) -> list[dict]:
+        return [json.loads(line) for line in self.stdout.split("\n") if line]
+
+    @property
+    def error(self) -> dict:
+        assert self.code in (2, 5), self
+        return json.loads(self.stderr)
+
+    @property
+    def payload(self) -> dict:
+        return json.loads(Path(self.json["path"]).read_bytes())
 
 
 @dataclass(kw_only=True)

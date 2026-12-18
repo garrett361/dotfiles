@@ -20,7 +20,7 @@
 - Separate cancel and close.
 - Wait timeouts versus task deadlines.
 - Non-consuming status and message slices.
-- Field projection and spill files.
+- Field projection and immutable payload files.
 - Measured output cost.
 - No built-in roles.
 - Fail-fast refusals with runnable next steps.

@@ -16,14 +16,12 @@ def test_a_result_is_pushed_once_and_wait_then_shows_a_pointer(world: World) -> 
     task_id = orchestrator.delegate("@say the answer")
     world.settled(task_id)
     [pushed] = pushes(orchestrator.wait_inbox(1))
-    assert pushed.startswith(f"{task_id} [completed] t")
-    assert pushed.endswith("\nthe answer")
+    path = world.store.task_dir(task_id) / "result.txt"
+    assert pushed == f"result\t{task_id}\tcompleted\t\\N\t\\N\t{path}\n"
+    assert path.read_text() == "the answer"
+    for command in ("wait", "status", "wait"):
+        assert orchestrator.dg(command, task_id, json_output=False).stdout == pushed
     assert world.task(task_id).delivery == "pushed"
-    ran = orchestrator.dg("wait", task_id)
-    assert ran.json["text"].endswith(f"(use dg status {task_id})")
-    assert "the answer" not in ran.json["text"]
-    assert ran.json["tasks"][0]["result"] is None
-    assert orchestrator.dg("status", task_id).json["task"]["result"] == "the answer"
 
 
 def test_an_attached_wait_takes_the_result_and_nothing_is_pushed(world: World) -> None:
@@ -34,7 +32,7 @@ def test_an_attached_wait_takes_the_result_and_nothing_is_pushed(world: World) -
     world.gate(task_id)
     [done] = orchestrator.wait_inbox(1)
     envelope = json.loads(done["stdout"])
-    assert envelope["text"].endswith("\nwaited for")
+    assert Path(envelope["path"]).read_text() == "waited for"
     assert world.task(task_id).delivery == "read"
     assert not world.logged(task_id, "Push")
 
@@ -45,11 +43,11 @@ def test_an_approval_is_not_pushed_but_a_question_is(world: World) -> None:
     approval = orchestrator.delegate("@approve deploy")
     question = orchestrator.delegate("@ask ready?")
     [asked] = pushes(orchestrator.wait_inbox(1))
-    assert asked.startswith(f"{question} waiting on question")
+    assert asked.startswith(f"question\t{question}\twaiting\t")
     world.until(lambda: world.task(approval).status == "waiting")
     assert not world.logged(approval, "Push")
     ran = orchestrator.dg("wait", approval)
-    assert f"dg approve {approval.rpartition('.')[0]} --request r1" in ran.json["text"]
+    assert f"dg approve {approval.rpartition('.')[0]} --request=r1" == ran.payload["approve"]
 
 
 def test_a_wait_after_a_push_keeps_the_result_marked_pushed() -> None:
@@ -95,7 +93,7 @@ def test_cancel_preserves_fifo_and_settled_predecessor(world: World) -> None:
     assert world.settled(third).result == "third"
 
 
-def test_large_sibling_spills_independently_to_readable_exact_file(world: World) -> None:
+def test_wait_preserves_selection_order_and_exact_files(world: World) -> None:
     from pathlib import Path
 
     owner = world.orchestrator()
@@ -108,21 +106,14 @@ def test_large_sibling_spills_independently_to_readable_exact_file(world: World)
     world.gate(a)
     world.gate(b)
     [done] = owner.wait_inbox(1)
-    envelope = json.loads(done["stdout"])
-    by_id = {row["id"]: row for row in envelope["tasks"]}
-    assert "usage" not in by_id[a] and "usage" not in by_id[b]
-    assert "result_path" not in by_id[a] and by_id[a]["result"] == small
-    assert Path(by_id[b]["result_path"]).read_text() == large
-    assert "tokens" not in envelope["text"]
-    verbose = owner.dg("status", a, "--verbose")
-    assert "usage" in verbose.json["task"]
+    records = [json.loads(line) for line in done["stdout"].splitlines()]
+    assert [(row["task_id"], Path(row["path"]).read_text()) for row in records] == [
+        (a, small),
+        (b, large),
+    ]
 
 
-def test_single_messages_selection_preserves_stdout_bytes_and_spills_losslessly(
-    world: World,
-) -> None:
-    from delegate.stats import read_output
-
+def test_messages_preserve_large_text_without_claiming_delivery(world: World) -> None:
     owner = world.orchestrator()
     exact = "exact bytes no newline"
     huge = "H" * 2000
@@ -130,16 +121,11 @@ def test_single_messages_selection_preserves_stdout_bytes_and_spills_losslessly(
     world.settled(task_id)
     before = world.task(task_id).delivery
     raw = owner.dg("messages", task_id, "0", json_output=False)
-    assert raw.stdout == exact
+    assert raw.stdout == f"0\t{exact}\n"
     assert world.task(task_id).delivery == before
-    spilled = owner.dg("messages", task_id, "1")
-    assert list(read_output(world.store.root / "metrics"))[-1]["spilled"] == 1
-    assert spilled.json["messages"] == []
-    assert "result_path" in spilled.json
-    assert Path(spilled.json["result_path"]).read_text() == huge
+    assert owner.dg("messages", task_id, "1").json == {"index": 1, "text": huge}
     multi = owner.dg("messages", task_id, "0:2", json_output=False)
-    assert multi.stdout == f"{exact}\n\n{huge}"
-    assert exact in multi.stdout
+    assert multi.stdout == f"0\t{exact}\n1\t{huge}\n"
 
 
 def test_running_limit_names_all_counts_and_waits(world: World) -> None:
@@ -147,12 +133,11 @@ def test_running_limit_names_all_counts_and_waits(world: World) -> None:
     for _ in range(8):
         owner.delegate("@gate")
     result = owner.dg("start", "fake", input="@say unused")
-    assert result.json["error"]["kind"] == "running_limit"
-    message = result.json["error"]["message"]
+    assert result.error["kind"] == "running_limit"
+    message = result.error["message"]
     assert "8 running" in message and "1 requested" in message and "max_running (8)" in message
     assert "0 free" in message
-    assert result.json["error"]["next"] == "delivery=push"
-    assert "dg wait" not in result.json["error"]["next"]
+    assert result.error["next"] == "dg wait"
 
 
 def test_running_limit_for_an_orchestrator_that_pulls_points_to_wait() -> None:
@@ -187,34 +172,13 @@ def test_digest_bounds_long_fields(world: World) -> None:
     world.settled(task)
     result = owner.dg("group", "g", "--fields", "items", json_output=False)
     assert len(result.stdout) < 1000
-    assert "result_path=" in result.stdout
-
-
-def test_push_status_and_capabilities_do_not_advise_wait(world: World) -> None:
-    owner = world.orchestrator()
-    task = owner.delegate("@gate")
-    assert owner.dg("status", task).json["next"] == ""
-    caps = owner.dg("capabilities", "--verbose").json["orchestrator"]
-    assert caps["delivery"] == "push"
-    assert caps["wait_command"] == ""
-
-
-def test_claude_delivery_uses_pull_delivery_facts(tmp_path: Path) -> None:
-    from delegate.harnesses.claude import ClaudeHarness
-    from delegate.model import Owner
-    from delegate.owner import proc_ref
-    from delegate.targets import delivery
-
-    owner = Owner(proc=proc_ref(), harness="claude", session="s", parent_thread=None)
-    line = delivery(owner, {"claude": ClaudeHarness(tmp_path)}, ["abcd"])
-    assert "delivery=pull" in line
-    assert "wait=dg wait" in line
-    assert "task_ids=abcd" in line
+    path = Path(result.stdout.rstrip().split("\t")[-1])
+    assert json.loads(path.read_text()) == {"items": ["value"] * 500}
 
 
 def test_targets_advertise_late_followups(world: World) -> None:
-    result = world.orchestrator().dg("capabilities", "--verbose")
-    assert all(target["can_resume"] for target in result.json["targets"])
+    result = world.orchestrator().dg("capabilities")
+    assert all(target["can_resume"] for target in result.payload["targets"])
 
 
 def test_ended_thread_hint_names_a_fresh_delegation(world: World) -> None:
@@ -224,7 +188,7 @@ def test_ended_thread_hint_names_a_fresh_delegation(world: World) -> None:
     owner.dg("close", task.rpartition(".")[0])
     world.store.save(replace(world.store.thread(world.task(task).thread_id), native_id=None))
     result = owner.dg("queue", task.rpartition(".")[0], input="again")
-    assert result.json["error"]["next"] == "dg start TARGET --title TITLE --brief-file FILE"
+    assert result.error["next"] == "dg capabilities"
 
 
 def test_delegation_reports_effective_depth(world: World) -> None:
@@ -243,9 +207,9 @@ def test_unpriced_usage_has_no_zero_cost_column(world: World) -> None:
     task = owner.delegate("@say done")
     world.settled(task)
     world.store.save(replace(world.task(task), usage=UsageTotals(turns=1, unpriced_turns=1)))
-    result = owner.dg("usage", json_output=False)
-    assert "$0.0000 real" not in result.stdout
-    assert "unpriced real" in result.stdout
+    result = owner.dg("usage")
+    assert result.json["unpriced_turns"] == 1
+    assert result.payload["total"]["unpriced_turns"] == 1
 
 
 def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
@@ -256,14 +220,14 @@ def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
     from delegate.store import proc_adapter, write_atomic
 
     owner = world.orchestrator()
-    first = owner.dg("capabilities", "--verbose").json["orchestrator_scratch"]
-    other = world.orchestrator().dg("capabilities", "--verbose").json["orchestrator_scratch"]
+    first = owner.dg("capabilities").payload["orchestrator_scratch"]
+    other = world.orchestrator().dg("capabilities").payload["orchestrator_scratch"]
     assert first != other
     scratch = Path(first)
     assert scratch.is_dir() and scratch.is_relative_to(world.store.root)
     assert scratch.stat().st_mode & 0o777 == 0o700
     (scratch / "brief.md").write_text("brief")
-    assert owner.dg("capabilities", "--verbose").json["orchestrator_scratch"] == first
+    assert owner.dg("capabilities").payload["orchestrator_scratch"] == first
     collect(world.store, 0, apply=True)
     assert scratch.exists()
     proc_file = scratch.parent / "owner.json"
@@ -276,21 +240,7 @@ def test_orchestrator_scratch_is_private_and_collectible(world: World) -> None:
 def test_multi_delegation_reports_depth_and_delivery(world: World) -> None:
     owner = world.orchestrator()
     result = owner.dg("start", "fake", "rigid", "--max-depth", "2", input="@say done")
-    assert result.json["delivery"].startswith("delivery=push task_ids=")
-    assert result.json["next"] == ""
-    assert all(task["depth"] == 1 and task["max_depth"] == 2 for task in result.json["tasks"])
-
-
-def test_unpriced_result_labels_are_explicit() -> None:
-    from dataclasses import replace
-
-    from test_machine import TURN
-
-    from delegate.prompts.render import render_delivery
-    from delegate.usage import UsageTotals
-
-    task = replace(
-        TURN.task, status="completed", result="done", usage=UsageTotals(unpriced_turns=1)
-    )
-    text = render_delivery([task], budget_bytes=1000, audience_harness=None, verbose=True)
-    assert "unpriced" in text and "$0.0000" not in text
+    assert [
+        (item["target"], item["delivery"], item["depth"], item["max_depth"])
+        for item in result.records
+    ] == [("fake", "push", 1, 2), ("rigid", "push", 1, 2)]

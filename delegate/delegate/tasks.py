@@ -46,7 +46,6 @@ from delegate.store import (
     is_running,
     owner_key,
     provably_dead,
-    task_adapter,
 )
 from delegate.types import (
     Answer,
@@ -184,11 +183,6 @@ def status(store: Store, task_id: str) -> Task | Refusal:
     """The task as recorded, marked lost first if its supervisor provably died here."""
     task = find_task(store, task_id)
     return task if isinstance(task, Refusal) else settle_lost(store, task)
-
-
-def delivered(task: Task) -> Task:
-    """The task as a reader gets it: a result already pushed is a pointer, never sent twice."""
-    return replace(task, result=None, result_json=None) if task.delivery == "pushed" else task
 
 
 def supervisor_alive(store: Store, thread_id: ThreadId) -> bool:
@@ -578,27 +572,6 @@ def pick_request(task: Task, named: str | None) -> Question | Approval | Refusal
     return found
 
 
-def answered(reply: Sent | Task, after: str) -> tuple[dict[str, object], str]:
-    envelope: dict[str, object]
-    if isinstance(reply, Sent):
-        envelope = {
-            "ok": True,
-            "delivery": reply.delivery,
-            "outcome": reply.outcome,
-            "task_id": reply.task_id,
-            "next": after,
-        }
-        text = f"{reply.outcome} {reply.task_id}"
-    else:
-        envelope = {
-            "ok": True,
-            "task": task_adapter().dump_python(reply, mode="json"),
-            "next": after,
-        }
-        text = f"{reply.id} {reply.status}"
-    return envelope, text + (f"\nnext: {after}" if after else "")
-
-
 async def answer(
     store: Store,
     task_id: str,
@@ -666,15 +639,18 @@ async def decide(
 
 async def act_on_tasks(
     services: Services, task_ids: Sequence[str], *, close: bool
-) -> list[Task] | Refusal:
+) -> list[Task | Refusal]:
     operation = close_thread if close else partial(cancel, services=services)
+    if close:
+        workers: dict[str, str] = {}
+        for task_id in task_ids:
+            workers.setdefault(task_id.rpartition(".")[0], task_id)
+        task_ids = tuple(workers.values())
     replies = await asyncio.gather(*(operation(services.store, task_id) for task_id in task_ids))
-    tasks = []
-    for reply in replies:
-        if isinstance(reply, Refusal):
-            return reply
-        tasks.append(reply if isinstance(reply, Task) else services.store.task(reply.task_id))
-    return tasks
+    return [
+        services.store.task(reply.task_id) if isinstance(reply, Sent) else reply
+        for reply in replies
+    ]
 
 
 async def cancel(

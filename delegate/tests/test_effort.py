@@ -60,7 +60,7 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     )
     orchestrator = world.orchestrator()
 
-    caps = orchestrator.dg("capabilities", "--verbose").json["targets"]
+    caps = orchestrator.dg("capabilities").payload["targets"]
     by_name = {target["name"]: target for target in caps}
     assert by_name["smart"]["effort"] == "high"
     assert by_name["smart"]["accepted_efforts"] == ["low", "medium", "high"]
@@ -68,10 +68,6 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
     assert by_name["numeric"]["accepted_efforts"] == [1, 2, 3]
     assert by_name["opaque"]["accepted_efforts"] is None
     assert by_name["noeffort"]["accepted_efforts"] == []
-
-    text_caps = orchestrator.dg("capabilities", "--verbose", json_output=False).stdout
-    assert "effort=high" in text_caps
-    assert "efforts=low,medium,high" in text_caps
 
     default_id = orchestrator.delegate("@effort", target="smart")
     assert world.settled(default_id).result == '"high"'
@@ -90,12 +86,12 @@ def test_cli_effort_default_override_refusal_and_passthrough(world: World) -> No
 
     refused = orchestrator.dg("start", "smart", "--effort", "turbo", input="@effort")
     assert refused.code != 0
-    assert refused.json["error"]["kind"] == "effort_unsupported"
-    assert "low, medium, high" in refused.json["error"]["message"]
+    assert refused.error["kind"] == "effort_unsupported"
+    assert "low, medium, high" in refused.error["message"]
 
     refused_empty = orchestrator.dg("start", "noeffort", "--effort", "low", input="@effort")
     assert refused_empty.code != 0
-    assert refused_empty.json["error"]["kind"] == "effort_unsupported"
+    assert refused_empty.error["kind"] == "effort_unsupported"
 
 
 def test_claude_worker_advertises_sdk_efforts_and_passes_flag(tmp_path: Path) -> None:
@@ -549,7 +545,7 @@ def test_invalid_effort_refuses_fail_fast_with_accepted_in_next_and_no_side_effe
     assert result.kind == "effort_unsupported"
     rendered = render_error(result, audience_harness=None)
     assert "low, medium, high" in rendered.message
-    assert "low, medium, high" in rendered.next
+    assert rendered.next == "dg capabilities"
     assert store.tasks().tasks == ()
     assert list((tmp_path / "state" / "tasks").iterdir()) == []
     assert list((tmp_path / "state" / "threads").iterdir()) == []
@@ -645,8 +641,11 @@ def test_doctor_reports_unaccepted_default_effort(
     buf = io.StringIO()
     monkeypatch.setattr("sys.stdout", buf)
     main(["doctor", "--json"])
-    data = json.loads(buf.getvalue())
-    assert any(issue["where"] == "targets.t.effort" for issue in data["failures"][0]["config"])
+    data = json.loads(buf.getvalue().splitlines()[0])
+    assert any(
+        issue["where"] == "targets.t.effort"
+        for issue in json.loads(Path(data["path"]).read_bytes())["config"]
+    )
 
 
 def test_parse_effort_only_parses_decimal_digits_as_int() -> None:
@@ -683,10 +682,9 @@ def test_doctor_flags_permissions_above_limit(
     monkeypatch.setenv("DG_CONFIG_DIR", str(cfg_dir))
     monkeypatch.setenv("DG_STATE_DIR", str(tmp_path / "state"))
     buf = io.StringIO()
-    monkeypatch.setattr("sys.stdout", buf)
+    monkeypatch.setattr("sys.stderr", buf)
     main(["doctor", "--json"])
-    data = json.loads(buf.getvalue())
-    assert "targets.t.permissions" in data["error"]["message"]
+    assert "targets.t.permissions" in json.loads(buf.getvalue())["message"]
 
 
 def test_config_build_reports_other_issues_alongside_blank_effort(tmp_path: Path) -> None:

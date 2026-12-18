@@ -8,8 +8,6 @@ import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render
 from delegate.store import write_atomic
 
 if TYPE_CHECKING:
@@ -45,7 +43,7 @@ def install(
     destination: Path | None,
     settings: Path | None,
     write: bool,
-) -> str:
+) -> tuple[dict[str, object], ...]:
     source = Path(__file__).resolve().parents[1] / "skills" / "delegate"
     if not source.is_dir():
         source = Path(__file__).parent / "skills" / "delegate"
@@ -101,11 +99,19 @@ def install(
             path.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(path, data)
             path.chmod(mode)
-    return render(
-        PromptKey.SKILLS,
-        audience_harness=None,
-        source=source,
-        destinations="\n".join(str(folder / source.name) for folder in folders),
-        settings="\n".join(str(path) for path in requests),
-        action="installed" if write else "preview",
+    action = "installed" if write else "preview"
+    return (
+        *(
+            {
+                "kind": "link",
+                "action": action,
+                "path": str(folder / source.name),
+                "source": str(source),
+            }
+            for folder in folders
+        ),
+        *(
+            {"kind": "settings", "action": action, "path": str(path), "source": None}
+            for path in requests
+        ),
     )

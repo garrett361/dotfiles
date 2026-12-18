@@ -1,17 +1,13 @@
 """render(): the only path from typed values to text a model reads."""
 
-import json
 import shlex
-import time
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import assert_never
 
 from delegate.config import ConfigIssue
-from delegate.model import TERMINAL, Task
 from delegate.prompts.keys import (
     Command,
     PromptKey,
@@ -21,14 +17,10 @@ from delegate.prompts.keys import (
     next_template,
     template_fields,
 )
-from delegate.types import Approval, NestedNotice, Question, Refusal
+from delegate.types import Refusal
 
 PROMPTS = Path(__file__).parent
 BASE = "base"
-SPILL_CHARS = 1600
-PREVIEW_CHARS = 80
-SEPARATOR = "\n\n"
-NO_CHOICES = "-"
 
 
 class TemplateError(LookupError):
@@ -91,22 +83,14 @@ def render_error(
     refusal: Refusal,
     *,
     audience_harness: str | None,
-    wake: bool = False,
 ) -> ErrorText:
-    """A refusal's message and its next step; wake is whether completion wakes the caller."""
     message = fill(
         error_template(refusal.kind),
         refusal.fields,
         audience_harness=audience_harness,
     )
-    next_command = (
-        "delivery=push"
-        if wake and refusal.kind == "running_limit"
-        else fill(
-            next_template(refusal.kind),
-            refusal.fields,
-            audience_harness=audience_harness,
-        )
+    next_command = fill(
+        next_template(refusal.kind), refusal.fields, audience_harness=audience_harness
     )
     return ErrorText(message=message, next=next_command)
 
@@ -130,265 +114,3 @@ def render_quickstart() -> str:
 
 def render_help(command: Command, *, audience_harness: str | None) -> str:
     return fill(help_template(command), {}, audience_harness=audience_harness)
-
-
-def failure_text(task: Task) -> str:
-    return " ".join(filter(None, (task.failure, task.failure_detail)))
-
-
-def render_results(
-    tasks: Sequence[Task],
-    *,
-    budget_bytes: int,
-    audience_harness: str | None,
-    now: float | None = None,
-    refer: bool = True,
-    fields: Sequence[str] | None = None,
-    empty: Mapping[str, str] | None = None,
-    pointers: Mapping[str, str] | None = None,
-    verbose: bool = False,
-) -> str:
-    """T3's delivery: each result whole within the shared byte budget, spilling the largest first.
-
-    With refer False the pointer is a plain header, for a reader that is dg status itself.
-    With fields, every result is a pointer followed by those fields of its structured result.
-    With empty, a settled task that kept no final message gets a notice in place of the
-    pointer, naming the last activity the caller passed for its id.
-    """
-    now = time.time() if now is None else now
-    labels: list[dict[str, str]] = []
-    candidates: list[tuple[int, int, str]] = []
-    for index, task in enumerate(tasks):
-        label = {
-            "task_id": task.id,
-            "title": task.title,
-            "status": task.status,
-        }
-        labels.append(label)
-        if not (pointers and task.id in pointers) and task.result is not None and fields is None:
-            whole = fill(
-                PromptKey.RESULT,
-                {**label, "result": task.result},
-                audience_harness=audience_harness,
-            )
-            candidates.append((len(whole.encode()), index, whole))
-    wholes: dict[int, str] = {}
-    remaining = budget_bytes
-    for size, index, whole in sorted(candidates):
-        if refer and size > remaining:
-            break
-        remaining -= size
-        wholes[index] = whole
-    parts = []
-    for index, (task, label) in enumerate(zip(tasks, labels, strict=True)):
-        finished = task.finished_at if task.finished_at is not None else now
-        accounting = (
-            [
-                fill(
-                    PromptKey.RESULT_ACCOUNTING,
-                    {
-                        "tokens": str(task.usage.input_tokens + task.usage.output_tokens),
-                        "cost_usd": cost_text(task.usage.cost_usd, task.usage.unpriced_turns > 0),
-                        "wall_s": f"{max(0, finished - task.created):.1f}",
-                    },
-                    audience_harness=audience_harness,
-                )
-            ]
-            if verbose
-            else []
-        )
-        if task.failure:
-            accounting.append(failure_text(task))
-        if pointers and task.id in pointers:
-            header = fill(
-                PromptKey.RESULT_HEADER,
-                label,
-                audience_harness=audience_harness,
-            )
-            parts.append("\n".join([header, pointers[task.id], *accounting]))
-            continue
-        if index in wholes:
-            parts.append("\n".join([wholes[index], *accounting]))
-            continue
-        lost = task.failure == "supervisor_lost"
-        if not lost and fields is None and empty is not None and task.id in empty:
-            line = fill(
-                PromptKey.RESULT_EMPTY,
-                {**label, "activity": empty[task.id]},
-                audience_harness=audience_harness,
-            )
-            parts.append("\n".join([line, *accounting]))
-            continue
-        pointer = fill(
-            PromptKey.RESULT_POINTER if refer and not lost else PromptKey.RESULT_HEADER,
-            label,
-            audience_harness=audience_harness,
-        )
-        selected = (
-            [fields_text(selected_fields(task, fields))]
-            if fields is not None and task.result_json is not None
-            else []
-        )
-        parts.append("\n".join([pointer, *selected, *accounting]))
-    return SEPARATOR.join(parts)
-
-
-def render_request(
-    task_id: str,
-    request: Question | Approval,
-    *,
-    audience_harness: str | None,
-) -> str:
-    """How the orchestrator learns a worker is blocked, and how to unblock it."""
-    match request:
-        case Question():
-            key = PromptKey.QUESTION
-            choices = ", ".join(request.choices) or NO_CHOICES
-            fields = {"task_id": task_id, "question": request.text, "choices": choices}
-        case Approval():
-            key, fields = PromptKey.APPROVAL, {"task_id": task_id, "action": request.action}
-        case _:
-            assert_never(request)
-    fields = {**fields, "request_id": request.request_id}
-    return fill(key, fields, audience_harness=audience_harness)
-
-
-def render_notice(notice: NestedNotice, *, audience_harness: str | None) -> str:
-    """One nested event as the single line a tree wait reports it with."""
-    shared = {
-        "task_id": notice.task_id,
-        "parent_thread": notice.parent_thread,
-        "target": notice.target,
-    }
-    match notice.kind:
-        case "approval":
-            line = fill(
-                PromptKey.NESTED_APPROVAL,
-                {**shared, "request_id": notice.request_id or ""},
-                audience_harness=audience_harness,
-            )
-            return f"{line} result_path={notice.result_path}" if notice.result_path else line
-        case "stall":
-            silent = notice.silent_since if notice.silent_since is not None else time.time()
-            return fill(
-                PromptKey.NESTED_STALL,
-                {**shared, "duration": duration_text(time.time() - silent)},
-                audience_harness=audience_harness,
-            )
-        case _:
-            assert_never(notice.kind)
-
-
-def duration_text(seconds: float) -> str:
-    seconds = int(max(0, seconds))
-    return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m"
-
-
-def waiting_clause(
-    task: Task,
-    waiting: Callable[[Task], Sequence[Task]] | None,
-    *,
-    audience_harness: str | None,
-) -> str:
-    """What the silence notice appends when the worker is blocked on its own delegated tasks."""
-    if waiting is None:
-        return ""
-    running = waiting(task)
-    if not running:
-        return ""
-    names = "; ".join(
-        fill(
-            PromptKey.STALL_WAITING_TASK,
-            {"task_id": child.id, "age": duration_text(time.time() - active_at(child))},
-            audience_harness=audience_harness,
-        )
-        for child in running
-    )
-    return fill(
-        PromptKey.STALL_WAITING,
-        {"tasks": names},
-        audience_harness=audience_harness,
-    )
-
-
-def active_at(task: Task) -> float:
-    return task.last_event_at if task.last_event_at is not None else task.created
-
-
-def render_delivery(
-    tasks: Sequence[Task],
-    *,
-    budget_bytes: int,
-    audience_harness: str | None,
-    refer: bool = True,
-    fields: Sequence[str] | None = None,
-    empty: Mapping[str, str] | None = None,
-    pointers: Mapping[str, str] | None = None,
-    waiting: Callable[[Task], Sequence[Task]] | None = None,
-    verbose: bool = False,
-) -> str:
-    """What dg wait prints and a push sends: settled results within the budget, then requests."""
-    stalls = [
-        fill(
-            PromptKey.STALL,
-            {
-                "task_id": task.id,
-                "duration": duration_text(time.time() - task.last_event_at),
-                "waiting": waiting_clause(
-                    task,
-                    waiting,
-                    audience_harness=audience_harness,
-                ),
-            },
-            audience_harness=audience_harness,
-        )
-        for task in tasks
-        if task.stall_at is not None and task.last_event_at is not None and task.status == "running"
-    ]
-    finished = [task for task in tasks if task.status in TERMINAL]
-    parts = (
-        [
-            render_results(
-                finished,
-                budget_bytes=budget_bytes,
-                audience_harness=audience_harness,
-                refer=refer,
-                fields=fields,
-                empty=empty,
-                pointers=pointers,
-                verbose=verbose,
-            )
-        ]
-        if finished
-        else []
-    )
-    parts += [
-        "\n".join(
-            render_request(
-                task.id,
-                request,
-                audience_harness=audience_harness,
-            )
-            for request in task.pending
-        )
-        for task in tasks
-        if task.pending
-    ]
-    return SEPARATOR.join([*parts, *stalls])
-
-
-def selected_fields(task: Task, keys: Sequence[str]) -> dict[str, object]:
-    """The named top-level fields of the task's structured result, preserving types."""
-    return {key: (task.result_json or {}).get(key) for key in keys}
-
-
-def fields_text(selected: Mapping[str, object]) -> str:
-    return " ".join(
-        f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in selected.items()
-    )
-
-
-def cost_text(value: float, unpriced: bool, digits: int = 4) -> str:
-    if unpriced and value == 0:
-        return "unpriced"
-    return f"${value:.{digits}f}" + ("+unpriced" if unpriced else "")

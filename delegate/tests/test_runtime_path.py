@@ -61,7 +61,7 @@ def test_a_long_runtime_dir_is_refused_before_any_side_effect(
     before = snapshot(world)
     code, result = local_cli(world, ("start", "fake"), monkeypatch, capsys)
     assert code == 5
-    error = result["error"]
+    error = result
     assert error["kind"] == "runtime_path"
     assert str(limit) in error["message"]
     assert "DG_RUNTIME_DIR" in error["message"]

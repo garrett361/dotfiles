@@ -70,7 +70,8 @@ def local_cli(
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "stdin", io.StringIO("@say unused"))
     code = main([*args, "--json"])
-    return code, json.loads(capsys.readouterr().out)
+    streams = capsys.readouterr()
+    return code, json.loads((streams.err if code in (2, 5) else streams.out).splitlines()[0])
 
 
 CLI_GREEN = [
@@ -122,9 +123,9 @@ def test_cli_invalid_input_is_read_only(
     before = snapshot(world)
     code, result = local_cli(world, args, monkeypatch, capsys)
     assert code in (2, 5), result
-    assert result["error"]["kind"] != "internal"
+    assert result["kind"] != "internal"
     assert snapshot(world) == before
-    parses(result["error"]["next"])
+    parses(result["next"])
 
 
 CLI_BUGS = [
@@ -146,9 +147,9 @@ def test_cli_rejects_ignored_inputs(
     before = snapshot(world)
     code, result = local_cli(world, args, monkeypatch, capsys)
     assert code in (2, 5), result
-    assert result["error"]["kind"] != "internal"
+    assert result["kind"] != "internal"
     assert snapshot(world) == before
-    parses(result["error"]["next"])
+    parses(result["next"])
 
 
 def test_refusal_does_not_initialize_state(world: World) -> None:
@@ -167,8 +168,8 @@ def test_invalid_file_encoding_is_refused(world: World, flag: str) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
     result = owner.dg("start", "fake", flag, str(path), input="unused")
-    assert result.json["error"]["kind"] == "bad_arguments"
-    assert str(path) in result.json["error"]["message"]
+    assert result.error["kind"] == "bad_arguments"
+    assert str(path) in result.error["message"]
     assert snapshot(world) == before
 
 
@@ -280,8 +281,8 @@ def test_invalid_reply_does_not_change_task(
     result = owner.dg(command, task.thread_id, *args, input="unused")
     assert result.code in (2, 5)
     assert snapshot(world) == before
-    assert args[-1] in result.json["error"]["message"]
-    parses(result.json["error"]["next"])
+    assert args[-1] in result.error["message"]
+    parses(result.error["next"])
 
 
 @pytest.mark.parametrize(
@@ -337,7 +338,7 @@ def test_invalid_file_contents_are_read_only(world: World, flag: str, content: s
     result = owner.dg("start", "fake", flag, str(path), input="unused")
     assert result.code == 2, result
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    parses(result.error["next"])
 
 
 def test_empty_title_is_refused(world: World) -> None:
@@ -366,7 +367,7 @@ def test_invalid_config_encoding_is_refused(world: World) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
     result = owner.dg("doctor")
-    assert result.json["error"]["kind"] == "config_invalid"
+    assert result.error["kind"] == "config_invalid"
     assert snapshot(world) == before
 
 
@@ -383,7 +384,7 @@ def test_missing_route_credential_is_refused(world: World, kind: str) -> None:
     before = snapshot(world)
     result = owner.dg("start", "fake", input="unused")
     assert result.code in (2, 5), result
-    assert "EXAMPLE_ABSENT_CREDENTIAL" in result.json["error"]["message"]
+    assert "EXAMPLE_ABSENT_CREDENTIAL" in result.error["message"]
     assert snapshot(world) == before
 
 
@@ -412,9 +413,7 @@ def test_wrong_reply_type_is_read_only(world: World, command: str) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
     result = owner.dg(command, task.thread_id, "--request", "q", input="red")
-    assert result.json["error"]["kind"] == (
-        "cannot_approve" if command == "answer" else "request_unknown"
-    )
+    assert result.error["kind"] == ("cannot_approve" if command == "answer" else "request_unknown")
     assert snapshot(world) == before
 
 
@@ -431,10 +430,10 @@ def test_unknown_names_list_choices(
     before = snapshot(world)
     result = owner.dg(*args, input="unused")
     assert result.code in (2, 5)
-    assert "missing" in result.json["error"]["message"]
-    assert all(value in result.json["error"]["message"] for value in accepted)
+    assert "missing" in result.error["message"]
+    assert all(value in result.error["message"] for value in accepted)
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    parses(result.error["next"])
 
 
 @pytest.mark.parametrize(
@@ -458,7 +457,7 @@ def test_boolean_flags_and_missing_values_are_read_only(
     result = owner.dg(*args, input="unused")
     assert result.code == 2, result
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    parses(result.error["next"])
 
 
 @pytest.mark.parametrize("change", ["model", "option"])
@@ -475,9 +474,12 @@ def test_invalid_target_configuration_is_read_only(world: World, change: str) ->
     before = snapshot(world)
     result = owner.dg("start", "fake", input="unused")
     assert result.code in (2, 5), result
-    assert ("model" if change == "model" else "unknown") in result.json["error"]["message"]
+    assert ("model" if change == "model" else "unknown") in result.stderr
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    import json
+
+    for line in result.stderr.splitlines():
+        parses(json.loads(line)["next"])
 
 
 @pytest.mark.parametrize(
@@ -488,9 +490,9 @@ def test_invalid_supervisor_arguments_are_read_only(world: World, args: tuple[st
     before = snapshot(world)
     result = owner.dg("supervise", *args)
     assert result.code == 2, result
-    assert result.json["error"]["kind"] == "bad_arguments"
+    assert result.error["kind"] == "bad_arguments"
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    parses(result.error["next"])
 
 
 def test_invalid_route_kind_lists_choices(world: World) -> None:
@@ -500,10 +502,10 @@ def test_invalid_route_kind_lists_choices(world: World) -> None:
     before = snapshot(world)
     result = owner.dg("doctor")
     assert result.code == 5
-    message = result.json["error"]["message"]
+    message = result.error["message"]
     assert all(value in message for value in ("unknown", "direct", "proxy"))
     assert snapshot(world) == before
-    parses(result.json["error"]["next"])
+    parses(result.error["next"])
 
 
 def test_send_help_explains_busy_thread_queueing(world: World) -> None:
@@ -524,8 +526,8 @@ def test_wrong_id_kind(
     before = snapshot(world)
     code, result = local_cli(world, (command, "abcd" if task else "abcd.1"), monkeypatch, capsys)
     assert code == 2
-    assert ("TASK_ID" if task else "WORKER_ID") in str(result["error"])
-    assert result["error"]["next"] == (f"dg {command} abcd.1" if task else f"dg {command} abcd")
+    assert ("TASK_ID" if task else "WORKER_ID") in str(result)
+    assert result["next"] == (f"dg {command} abcd.1" if task else f"dg {command} abcd")
     assert snapshot(world) == before
 
 
@@ -551,10 +553,10 @@ def test_target_prefix_and_short_paths(world: World) -> None:
         ("cancel", "a.1", task),
     ):
         ran = owner.dg(command, wrong)
-        assert ran.code == 2
-        assert shlex.split(ran.json["error"]["next"]) == ["dg", command, right]
-        assert ran.json["error"]["kind"] == "target_mismatch"
-        assert wrong in ran.json["error"]["message"] and right in ran.json["error"]["message"]
+        assert ran.code == 5
+        assert shlex.split(ran.error["next"]) == ["dg", command, right]
+        assert ran.error["kind"] == "target_mismatch"
+        assert wrong in ran.error["message"] and right in ran.error["message"]
     assert store.task(task) == before
     assert owner.dg("queue", worker, input="more").json["task_id"] == f"{worker}.2"
 
@@ -566,6 +568,6 @@ def test_invalid_target_name_is_read_only(world: World, name: str) -> None:
     owner = world.orchestrator()
     before = snapshot(world)
     ran = owner.dg("start", "rigid", input="unused")
-    assert ran.json["error"]["kind"] == "config_invalid"
-    assert "printable" in ran.json["error"]["message"]
+    assert ran.error["kind"] == "config_invalid"
+    assert "printable" in ran.error["message"]
     assert snapshot(world) == before

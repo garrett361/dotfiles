@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import World
+from conftest import Ran, World
 
 from delegate.harnesses.claude import parse_auth_status
 from delegate.harnesses.codex import parse_login_status
@@ -120,6 +120,14 @@ def write_codex_recording_env(path: Path, seen: Path) -> None:
     path.chmod(0o755)
 
 
+def reports(ran: Ran) -> dict[str, dict]:
+    return {
+        row["target"]: {**row, **json.loads(Path(row["path"]).read_bytes())}
+        for row in ran.records
+        if row["target"] is not None
+    }
+
+
 def test_doctor_reports_every_target_without_printing_values(world: World) -> None:
     sessions = world.root / "sessions"
     bindir = world.root / "bin"
@@ -145,11 +153,9 @@ def test_doctor_reports_every_target_without_printing_values(world: World) -> No
         'key_env = "OPENAI_API_KEY"\n',
     )
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
+    ran = orchestrator.dg("doctor")
     assert ran.code == 1, ran
-    result = ran.json
-    assert result["ok"] is False
-    targets = {target["name"]: target for target in result["targets"]}
+    targets = reports(ran)
     assert targets["fake"]["status"] == "ready"
     assert targets["nobin"]["status"] == "binary"
     assert targets["nobin"]["binary"]["path"] is None
@@ -175,8 +181,8 @@ def test_doctor_reports_every_target_without_printing_values(world: World) -> No
         "passed": False,
         "via": None,
     }
-    text = orchestrator.dg("doctor", "--verbose", json_output=False)
-    combined = ran.stdout + ran.stderr + text.stdout + text.stderr
+    text = orchestrator.dg("doctor", json_output=False)
+    combined = json.dumps(targets) + ran.stdout + ran.stderr + text.stdout + text.stderr
     assert PASSED not in combined
     assert DROPPED not in combined
     assert ROUTE_KEY not in combined
@@ -200,9 +206,9 @@ def test_doctor_reads_codex_login_status_from_stderr(
     world.env["DG_FAKE"] = "codex"
     add_config(world, '[targets.astra]\nharness = "codex"\nmodel = "gpt"\n')
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
+    ran = orchestrator.dg("doctor")
     assert ran.code == (1 if expected == "logged_out" else 0), ran
-    targets = {target["name"]: target for target in ran.json["targets"]}
+    targets = reports(ran)
     assert targets["astra"]["login"] == expected
 
 
@@ -223,8 +229,8 @@ def test_doctor_reports_target_option_variables_as_passed(world: World) -> None:
         f'team_env = "{team_env}" }}\n',
     )
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
-    targets = {target["name"]: target for target in ran.json["targets"]}
+    ran = orchestrator.dg("doctor")
+    targets = reports(ran)
     credentials = {row["name"]: row for row in targets["metered"]["credentials"]}
     assert credentials[PRIME_KEY_ENV] == {
         "name": PRIME_KEY_ENV,
@@ -236,12 +242,10 @@ def test_doctor_reports_target_option_variables_as_passed(world: World) -> None:
         "passed": True,
         "via": "target_option",
     }
-    text = orchestrator.dg("doctor", "--verbose", json_output=False)
-    combined = ran.stdout + ran.stderr + text.stdout + text.stderr
+    text = orchestrator.dg("doctor", json_output=False)
+    combined = json.dumps(targets) + ran.stdout + ran.stderr + text.stdout + text.stderr
     assert key_value not in combined
     assert team_value not in combined
-    assert f"{PRIME_KEY_ENV}=passed:via=target_option" in combined
-    assert f"{team_env}=passed:via=target_option" in combined
 
 
 def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
@@ -254,7 +258,7 @@ def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
     world.env["ORCHESTRATOR_ONLY"] = "dropped"
     add_config(world, '[targets.astra]\nharness = "codex"\nmodel = "gpt"\n')
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
+    ran = orchestrator.dg("doctor")
     assert ran.code == 0, ran
     probe = json.loads(seen.read_text())
     assert probe["DG_STATE_DIR"] == world.env["DG_STATE_DIR"]
@@ -264,9 +268,9 @@ def test_doctor_login_probe_uses_the_worker_allowlist(world: World) -> None:
 def test_doctor_reports_a_missing_fake_binary(world: World) -> None:
     world.env["DG_FAKE_BINARY"] = str(world.root / "missing")
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
+    ran = orchestrator.dg("doctor")
     assert ran.code == 1, ran
-    targets = {target["name"]: target for target in ran.json["targets"]}
+    targets = reports(ran)
     assert targets["fake"]["status"] == "binary"
     assert targets["fake"]["binary"]["state"] == "missing"
 
@@ -277,13 +281,9 @@ def test_doctor_exits_zero_when_every_target_is_ready(world: World) -> None:
     metrics = world.root / "metrics"
     world.env["DG_METRICS_DIR"] = str(metrics)
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
+    ran = orchestrator.dg("doctor")
     assert ran.code == 0, ran
-    assert ran.json["ok"] is True
-    assert ran.json["issues"] == []
-    assert all(target["ready"] for target in ran.json["targets"])
-    assert ran.json["next"].startswith("dg start ")
-    assert not Path(world.env["DG_STATE_DIR"]).exists()
+    assert {row["status"] for row in ran.records} == {"ready"}
     [call] = read_output(metrics)
     assert (call["command"], call["chars"]) == ("doctor", len(ran.stdout))
 
@@ -298,13 +298,12 @@ def test_doctor_reports_a_route_whose_key_variable_is_unset(world: World) -> Non
         f'options = {{ sessions = "{sessions}" }}\n',
     )
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
+    ran = orchestrator.dg("doctor")
     assert ran.code == 1, ran
-    targets = {target["name"]: target for target in ran.json["targets"]}
+    targets = reports(ran)
     assert targets["down"]["status"] == "route"
     assert targets["down"]["route"]["state"] == "missing"
     assert targets["down"]["route"]["detail"] == "EXAMPLE_API_KEY"
-    assert targets["down"]["next"] == ran.json["next"] == "dg doctor --help"
 
 
 def test_doctor_lists_installed_harnesses_without_a_target(world: World) -> None:
@@ -314,10 +313,14 @@ def test_doctor_lists_installed_harnesses_without_a_target(world: World) -> None
     world.env["PATH"] = f"{bindir}:/usr/bin:/bin"
     world.env["DG_FAKE"] = "claude"
     orchestrator = world.orchestrator()
-    ran = orchestrator.dg("doctor", "--verbose")
+    ran = orchestrator.dg("doctor")
     assert ran.code == 0, ran
-    rows = {row["harness"]: row for row in ran.json["harnesses"]}
-    assert rows["claude"]["binary"] == str(bindir / "claude")
+    rows = {
+        row["harness"]: json.loads(Path(row["path"]).read_bytes())["binary"]
+        for row in ran.records
+        if row["status"] == "available" and row["target"] is None
+    }
+    assert rows["claude"]["path"] == str(bindir / "claude")
     assert rows["claude"]["version"] == "9.9.9"
 
 
@@ -335,24 +338,19 @@ def test_failing_sandbox_probe_marks_doctor_and_capabilities_not_ready(world: Wo
         '[targets.unboxed]\nharness = "codex"\nmodel = "gpt"\npermissions = "full-access"\n',
     )
     orchestrator = world.orchestrator()
-    doc = orchestrator.dg("doctor", "--verbose")
+    doc = orchestrator.dg("doctor")
     assert doc.code == 1, doc
-    doc_targets = {target["name"]: target for target in doc.json["targets"]}
-    assert doc_targets["boxed"]["ready"] is False
+    doc_targets = reports(doc)
     assert doc_targets["boxed"]["status"] == "sandbox"
     assert doc_targets["boxed"]["sandbox"]["state"] == "error"
     assert doc_targets["boxed"]["sandbox"]["detail"] == error_line
-    assert doc_targets["boxed"]["next"] != "dg doctor"
-    assert 'targets.boxed.permissions = "full-access"' in doc_targets["boxed"]["next"]
-    assert doc.json["next"] == doc_targets["boxed"]["next"]
-    assert doc_targets["unboxed"]["ready"] is True
+    assert doc_targets["unboxed"]["status"] == "ready"
 
     caps = orchestrator.dg("capabilities")
     assert caps.code == 0, caps
-    caps_targets = {target["name"]: target for target in caps.json["targets"]}
+    caps_targets = {target["name"]: target for target in caps.payload["targets"]}
     assert caps_targets["boxed"]["ready"] is False
     assert error_line in caps_targets["boxed"]["reason"]
-    assert caps_targets["boxed"]["next"] == "dg doctor boxed"
     assert caps_targets["unboxed"]["ready"] is True
     assert caps_targets["unboxed"].get("reason") is None
     assert caps_targets["unboxed"].get("next") is None
@@ -371,7 +369,7 @@ def test_capabilities_reports_an_idle_proxy_as_ready(world: World) -> None:
     orchestrator = world.orchestrator()
     caps = orchestrator.dg("capabilities")
     assert caps.code == 0, caps
-    targets = {target["name"]: target for target in caps.json["targets"]}
+    targets = {target["name"]: target for target in caps.payload["targets"]}
     assert targets["fake"]["ready"] is True
     assert targets["fake"].get("reason") is None
     assert targets["fake"].get("next") is None
@@ -418,7 +416,6 @@ def test_readiness_timeout_reports_timeout_and_doctor_next(world: World) -> None
         cast(Any, worker).sandbox_probe = original_probe
     assert result["slowbox"].ready is False
     assert result["slowbox"].reason == "timeout"
-    assert result["slowbox"].next == "dg doctor slowbox"
 
 
 @pytest.mark.linux
@@ -433,14 +430,14 @@ def test_doctor_uses_caller_mode_for_sandbox_probe(world: World) -> None:
         '[targets.inherited]\nharness = "codex"\nmodel = "gpt"\n',
     )
     orchestrator = world.orchestrator("--mode", "auto")
-    doc = orchestrator.dg("doctor", "inherited", "--verbose")
+    doc = orchestrator.dg("doctor", "inherited")
     assert doc.code == 1, doc
-    assert doc.json["targets"][0]["ready"] is False
-    assert doc.json["targets"][0]["sandbox"]["state"] == "error"
+    assert reports(doc)["inherited"]["status"] == "sandbox"
+    assert reports(doc)["inherited"]["sandbox"]["state"] == "error"
 
     caps = orchestrator.dg("capabilities")
     assert caps.code == 0, caps
-    caps_targets = {target["name"]: target for target in caps.json["targets"]}
+    caps_targets = {target["name"]: target for target in caps.payload["targets"]}
     assert caps_targets["inherited"]["ready"] is False
     assert "bwrap: failed" in caps_targets["inherited"]["reason"]
 
@@ -457,14 +454,14 @@ def test_passing_sandbox_probe_marks_doctor_and_capabilities_ready(world: World)
         '[targets.boxed]\nharness = "codex"\nmodel = "gpt"\npermissions = "auto"\n',
     )
     orchestrator = world.orchestrator()
-    doc = orchestrator.dg("doctor", "boxed", "--verbose")
+    doc = orchestrator.dg("doctor", "boxed")
     assert doc.code == 0, doc
-    assert doc.json["targets"][0]["ready"] is True
-    assert doc.json["targets"][0]["sandbox"]["state"] == "ok"
+    assert reports(doc)["boxed"]["status"] == "ready"
+    assert reports(doc)["boxed"]["sandbox"]["state"] == "ok"
 
     caps = orchestrator.dg("capabilities")
     assert caps.code == 0, caps
-    caps_targets = {target["name"]: target for target in caps.json["targets"]}
+    caps_targets = {target["name"]: target for target in caps.payload["targets"]}
     assert caps_targets["boxed"]["ready"] is True
     assert caps_targets["boxed"].get("reason") is None
     assert caps_targets["boxed"].get("next") is None
@@ -473,9 +470,7 @@ def test_passing_sandbox_probe_marks_doctor_and_capabilities_ready(world: World)
 def test_doctor_reports_config_issues_before_targets(world: World) -> None:
     add_config(world, '[routes.off]\nkind = "direct"\nupstream = "$DG_MISSING_URL"\n')
     shell = world.shell()
-    report = shell.dg("doctor", "--verbose", json_output=False).stdout
-    assert report.index("routes.off") < report.index("fake")
-    assert shell.dg("doctor").json["issues"][0]["where"] == "routes.off"
+    assert reports(shell.dg("doctor"))["fake"]["config"][0]["where"] == "routes.off"
 
 
 def test_doctor_times_out_effort_discovery(
@@ -494,6 +489,6 @@ def test_doctor_times_out_effort_discovery(
     monkeypatch.setattr("delegate.targets.DOCTOR_PROBE_TIMEOUT_S", 0.05)
     code, report = local_cli(world, ("doctor", "rigid"), monkeypatch, capsys)
     assert code == 1
-    [issue] = report["failures"][0]["config"]
+    [issue] = json.loads(Path(report["path"]).read_bytes())["config"]
     assert issue["where"] == "targets.rigid.effort"
     assert "timeout" in issue["message"]

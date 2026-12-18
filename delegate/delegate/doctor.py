@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from delegate.harnesses.base import Harness, WorkerRole
     from delegate.model import Owner
     from delegate.routes.base import Route
-    from delegate.targets import DoctorRoute, DoctorSandbox
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -55,7 +54,6 @@ def diagnose(
 
     from delegate.config import NATIVE_ROUTE, ConfigIssue
     from delegate.env import probe_env
-    from delegate.prompts.render import render
     from delegate.routes.base import RouteDown, RouteEnv
     from delegate.targets import (
         DOCTOR_PROBE_TIMEOUT_S,
@@ -91,7 +89,6 @@ def diagnose(
     else:
         selected = known
     routes = build_routes(ctx.config, ctx.environ)
-    next_config = render(PromptKey.DOCTOR_HELP, audience_harness=None)
 
     def target_issues(name: str) -> tuple[ConfigIssue, ...]:
         prefix = f"targets.{name}"
@@ -149,11 +146,10 @@ def diagnose(
         target: Target | None,
         configured: RouteConfig | None,
         route_env: RouteEnv,
-    ) -> tuple[tuple[DoctorCredential, ...], str]:
+    ) -> tuple[DoctorCredential, ...]:
         rows: list[DoctorCredential] = []
-        parts: list[str] = []
         if worker is None:
-            return (), "-"
+            return ()
         named = worker.passed_env_names(target) if target is not None else ()
         for variable in dict.fromkeys((*worker.credential_names, *named)):
             if variable not in ctx.environ:
@@ -169,95 +165,31 @@ def diagnose(
             else:
                 via = None
             rows.append(DoctorCredential(name=variable, passed=via is not None, via=via))
-            parts.append(
-                f"{variable}=passed:via={via}" if via is not None else f"{variable}=dropped"
-            )
-        return tuple(rows), ", ".join(parts) or "-"
+        return tuple(rows)
 
-    def binary_text(binary: DoctorBinary) -> str:
-        if not binary.name:
-            return "-"
-        return (
-            f"{binary.name} path={binary.path or '-'} "
-            f"version={binary.version or '-'} state={binary.state}"
-        )
-
-    def route_text(route: DoctorRoute) -> str:
-        text = f"{route.name or '-'} state={route.state}"
-        return f"{text} detail={route.detail}" if route.detail else text
-
-    def sandbox_text(sandbox: DoctorSandbox) -> str:
-        text = f"state={sandbox.state}"
-        return f"{text} detail={sandbox.detail}" if sandbox.detail else text
-
-    def target_row(
-        name: str,
-        target: Target | None,
-        harness: Harness | None,
-        binary: DoctorBinary,
-        login: str,
-        route: DoctorRoute,
-        sandbox: DoctorSandbox,
-        credentials: tuple[DoctorCredential, ...],
-        credentials_text: str,
-        found: tuple[ConfigIssue, ...],
-    ) -> tuple[dict[str, object], dict[str, object]]:
-        rendered = [describe(issue) for issue in found]
-        problems: list[str] = []
-        if found:
-            problems.append("config")
-        if target is not None and harness is not None:
-            if binary.state == "missing":
-                problems.append("binary")
-            if route.state != "ok":
-                problems.append("route")
-            if sandbox.state == "error":
-                problems.append("sandbox")
-            if login == "logged_out" and target.route == NATIVE_ROUTE:
-                problems.append("login")
-        status = problems[0] if problems else "ready"
-        ready = not problems
-        if route.next:
-            next_hint = route.next
-        elif problems == ["sandbox"]:
-            next_hint = render(
-                PromptKey.DOCTOR_SANDBOX_REMEDY,
-                audience_harness=None,
-                target=name,
-            )
-        else:
-            next_hint = "" if ready else next_config
-        harness_name = target.harness if target is not None else None
-        row = {
-            "name": name,
-            "harness": harness_name,
-            "model": target.model if target is not None else None,
-            "ready": ready,
-            "status": status,
-            "config": rendered,
-            "binary": asdict(binary),
-            "login": login,
-            "route": asdict(route),
-            "sandbox": asdict(sandbox),
-            "credentials": [asdict(credential) for credential in credentials],
-            "next": next_hint,
+    def report(
+        name: str | None, harness: str | None, status: str, binary: DoctorBinary, **checks: object
+    ) -> dict[str, object]:
+        data = {
+            "model": None,
+            "config": [],
+            "binary": {**asdict(binary), "version": binary.version or None}
+            if binary.name
+            else None,
+            "login": None,
+            "route": None,
+            "sandbox": None,
+            "credentials": [],
+            **checks,
         }
-        fields = {
+        return {
             "target": name,
-            "harness": harness_name or "-",
+            "harness": harness,
             "status": status,
-            "config": "; ".join(str(issue["message"]) for issue in rendered) or "-",
-            "binary": binary_text(binary),
-            "login": login,
-            "route": route_text(route),
-            "sandbox": sandbox_text(sandbox),
-            "credentials": credentials_text,
+            "path": ctx.store.report("doctor", data),
         }
-        return row, fields
 
-    async def probe_target(
-        name: str, target: Target | None
-    ) -> tuple[dict[str, object], dict[str, object]]:
+    async def probe_target(name: str, target: Target | None) -> dict[str, object]:
         harness = ctx.harnesses.get(target.harness) if target is not None else None
         route_name = target.route if target is not None else ""
         route = routes.get(route_name) if target is not None else None
@@ -316,29 +248,45 @@ def diagnose(
             PromptKey.DOCTOR_HELP,
         )
         sandbox = sandbox_task.result()
-        credentials, credentials_text = credential_rows(worker, target, configured, route_env)
-        return target_row(
+        problems = (
+            ("config", bool(found) or target is None or harness is None),
+            ("binary", binary.state == "missing"),
+            ("route", route_result.state != "ok"),
+            ("sandbox", sandbox.state == "error"),
+            (
+                "login",
+                login == "logged_out" and target is not None and target.route == NATIVE_ROUTE,
+            ),
+        )
+        status = next((key for key, failed in problems if failed), "ready")
+        return report(
             name,
-            target,
-            harness,
+            target.harness if target else None,
+            status,
             binary,
-            login,
-            route_result,
-            sandbox,
-            credentials,
-            credentials_text,
-            found,
+            model=target.model if target else None,
+            config=[*general, *(describe(issue) for issue in found)],
+            login=login if harness else None,
+            route={
+                "name": route_result.name,
+                "state": route_result.state,
+                "detail": route_result.detail,
+            }
+            if target
+            else None,
+            sandbox=asdict(sandbox) if harness else None,
+            credentials=[
+                asdict(item) for item in credential_rows(worker, target, configured, route_env)
+            ],
         )
 
     async def harness_probe(harness: Harness) -> dict[str, object] | None:
         binary = await binary_probe(harness)
         if binary.path is None:
             return None
-        return {"harness": harness.name, "binary": binary.path, "version": binary.version}
+        return report(None, harness.name, "available", binary)
 
-    async def probe_all() -> tuple[
-        list[tuple[dict[str, object], dict[str, object]]], list[dict[str, object]]
-    ]:
+    async def probe_all() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         used = {target.harness for target in ctx.config.targets.values()}
         async with asyncio.TaskGroup() as group:
             target_tasks = {
@@ -359,69 +307,7 @@ def diagnose(
         return rows, harness_rows
 
     rows, harness_rows = run(probe_all())
-    targets = [row for row, _ in rows]
-    verbose = args.verbose
-    displayed = rows if verbose else [(row, fields) for row, fields in rows if not row["ready"]]
-    ready = [str(row["name"]) for row in targets if row["ready"]]
-    ok = len(ready) == len(targets)
-    lines = [issue["message"] for issue in general]
-    lines += (
-        [] if verbose else [f"doctor: passed={len(ready)}/{len(targets)} failed={len(displayed)}"]
+    return Outcome(
+        records=tuple(rows + harness_rows),
+        code=EXIT_FAILED if any(row["status"] != "ready" for row in rows) else EXIT_OK,
     )
-    lines += [
-        render(PromptKey.DOCTOR_ROW, audience_harness=None, **fields) for _, fields in displayed
-    ]
-    if verbose:
-        lines += [
-            render(
-                PromptKey.DOCTOR_HARNESS,
-                audience_harness=None,
-                harness=row["harness"],
-                path=row["binary"],
-                version=row["version"],
-            )
-            for row in harness_rows
-        ]
-    problem_next = next(
-        (
-            str(row["next"])
-            for row in targets
-            if row["status"] in ("route", "sandbox") and row["next"]
-        ),
-        "",
-    )
-    if problem_next:
-        after = problem_next
-    elif not ok:
-        after = next_config
-    elif ready:
-        after = render(
-            PromptKey.NEXT_DOCTOR,
-            audience_harness=None,
-            target=ready[0],
-        )
-    else:
-        after = next_config
-    if after:
-        lines.append(render(PromptKey.DOCTOR_NEXT, audience_harness=None, next=after))
-    code = EXIT_OK if ok else EXIT_FAILED
-    if verbose:
-        envelope: dict[str, object] = {
-            "ok": ok,
-            "targets": targets,
-            "harnesses": harness_rows,
-            "next": after,
-        }
-    else:
-        failures = [row for row, _ in displayed]
-        envelope = {
-            "ok": ok,
-            "passed": len(ready),
-            "failed": len(failures),
-            "total": len(targets),
-            "next": after,
-        }
-        if failures:
-            envelope["failures"] = failures
-    envelope = {"issues": general, **envelope}
-    return Outcome(envelope=envelope, text="\n".join(lines), code=code)

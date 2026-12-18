@@ -527,8 +527,13 @@ async def serve_worker(worker: FakeWorkerProcess) -> int:
 
 
 def report_background(process: "subprocess.Popen[str]", text: str | None, inbox: Path) -> None:
-    stdout, _ = process.communicate(text)
-    line = {"background": process.pid, "code": process.returncode, "stdout": stdout}
+    stdout, stderr = process.communicate(text)
+    line = {
+        "background": process.pid,
+        "code": process.returncode,
+        "stdout": stdout,
+        "stderr": stderr,
+    }
     append(inbox, json.dumps(line) + "\n")
 
 
@@ -543,6 +548,7 @@ def serve_orchestrator(args: argparse.Namespace) -> int:
                 request["argv"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
             )
             reporter = threading.Thread(

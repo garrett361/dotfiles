@@ -1,5 +1,7 @@
 import asyncio
 import importlib
+import json
+from pathlib import Path
 
 import pytest
 from conftest import World
@@ -7,42 +9,41 @@ from support import idle_out, in_process, until
 
 
 @pytest.mark.parametrize(
-    ("selection", "expected"),
+    ("selection", "indices"),
     [
-        ("-1:", ["third"]),
-        ("-3:", ["second", "third", "third"]),
-        (":", ["first", "second", "third", "third"]),
-        ("0", ["first"]),
-        ("::2", ["first", "third"]),
+        ("-1:", [3]),
+        ("-3:", [1, 2, 3]),
+        (":", [0, 1, 2, 3]),
+        ("0", [0]),
+        ("::-2", [3, 1]),
+        ("4", []),
     ],
 )
 @pytest.mark.slow
-def test_status_message_slice(world: World, selection: str, expected: list[str]) -> None:
+def test_status_message_slice(world: World, selection: str, indices: list[int]) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first\n@say second\n@say third")
     world.settled(task_id)
     result = orchestrator.dg("messages", task_id, selection)
     assert result.code == 0, result
-    assert result.json["messages"] == expected
-    assert result.json["task_id"] == task_id
+    texts = ["first", "second", "third", "third"]
+    assert result.stdout == "".join(
+        json.dumps({"index": i, "text": texts[i]}, separators=(",", ":")) + "\n" for i in indices
+    )
     text = orchestrator.dg("messages", task_id, selection, json_output=False)
-    for message in expected:
-        assert message in text.stdout
+    assert text.stdout == "".join(f"{i}\t{texts[i]}\n" for i in indices)
     follow = orchestrator.dg("queue", task_id.rpartition(".")[0], input="@say fourth").json[
         "task_id"
     ]
     world.settled(follow)
-    assert orchestrator.dg("messages", follow, ":").json["messages"] == [
-        "fourth",
-        "fourth",
-    ]
+    assert orchestrator.dg("messages", follow, "0").json == {"index": 0, "text": "fourth"}
 
 
 def test_status_rejects_invalid_slice(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say done")
     result = orchestrator.dg("messages", task_id, "::0")
-    assert result.json["error"]["kind"] == "bad_arguments"
+    assert result.error["kind"] == "bad_arguments"
 
 
 @pytest.mark.slow
@@ -54,9 +55,7 @@ def test_wait_without_ids_returns_next_owned_event(world: World) -> None:
     second = orchestrator.delegate("@ask ready?")
     result = orchestrator.dg("wait", "--timeout", "3")
     assert result.code == 3, result
-    assert any(
-        task["id"] == second and task["status"] == "waiting" for task in result.json["tasks"]
-    )
+    assert any(task["task_id"] == second and task["status"] == "waiting" for task in result.records)
     assert world.task(first).status == "running"
 
 
@@ -80,11 +79,10 @@ def test_status_shows_recent_activity_while_running(world: World) -> None:
     task_id = orchestrator.delegate("@say inspecting files\n@gate")
     world.until(lambda: "inspecting files" in world.thread_file(task_id, "events.jsonl"))
     result = orchestrator.dg("status", task_id)
-    assert result.json["activity"]["text"] == "inspecting files"
-    assert 0 <= result.json["activity"]["age_s"] < 5
+    assert result.payload["activity"]["text"] == "inspecting files"
+    assert 0 <= result.payload["activity"]["age_s"] < 5
     text = orchestrator.dg("status", task_id, json_output=False)
-    assert "inspecting files" in text.stdout
-    assert "ago" in text.stdout
+    assert text.stdout.startswith(f"state\t{task_id}\t")
 
     from delegate.types import ToolCall
 
@@ -92,7 +90,7 @@ def test_status_shows_recent_activity_while_running(world: World) -> None:
     world.store.append_event(
         task.thread_id, ToolCall(turn_id="test", name="read", summary="source.py"), task.id
     )
-    assert orchestrator.dg("status", task_id).json["activity"]["text"] == "read: source.py"
+    assert orchestrator.dg("status", task_id).payload["activity"]["text"] == "read: source.py"
 
 
 @pytest.mark.slow
@@ -106,24 +104,21 @@ def test_send_adopts_only_after_owner_exits(world: World, close: bool) -> None:
     if close:
         assert first.dg("close", worker).code == 0
     refused = second.dg("queue", worker, input="@say stolen")
-    assert refused.json["error"]["kind"] == "owner_alive"
+    assert refused.error["kind"] == "owner_alive"
     first.kill()
     assert world.all_gone()
-    listing = second.dg("ls", "--all", "--verbose").json["tasks"]
-    assert next(task for task in listing if task["task_id"] == task_id)["owner_gone"]
     before = world.store.thread(worker)
+    listing = second.dg("ls", "--all", "--fields", "owner_gone").payload
+    assert listing[task_id]["owner_gone"]
     refused = second.dg("queue", worker, input="continue")
-    assert refused.json["error"]["next"] == f"dg queue {worker} --adopt"
+    assert refused.error["next"] == f"dg status {task_id}"
     assert world.store.thread(before.id) == before and world.all_gone()
     sent = second.dg("queue", worker, "--adopt", input="continue")
     assert sent.code == 0, sent
     assert world.settled(sent.json["task_id"]).result == "turns=2"
     assert world.store.thread(worker).owner.proc.pid == second.proc.pid
-    assert not next(
-        task
-        for task in second.dg("ls", "--all", "--verbose").json["tasks"]
-        if task["task_id"] == task_id
-    )["owner_gone"]
+    rows = second.dg("ls", "--all", "--fields", "owner_gone").records
+    assert not json.loads(Path(rows[0]["path"]).read_bytes())[task_id]["owner_gone"]
 
 
 @pytest.mark.slow
@@ -140,7 +135,7 @@ def test_send_adopts_a_thread_whose_owner_died_with_its_supervisor_alive(world: 
 
     second = world.orchestrator()
     refused = second.dg("steer", task_id.rpartition(".")[0], input="also check")
-    assert refused.json["error"]["kind"] == "no_running_turn"
+    assert refused.error["kind"] == "no_running_turn"
     assert store.thread(thread.id).owner.proc.pid == dead.pid
     sent = second.dg("queue", task_id.rpartition(".")[0], "--adopt", input="@say also check")
     assert sent.code == 0, sent
@@ -190,11 +185,11 @@ def test_answer_option_is_case_insensitive(world: World) -> None:
     answer = orchestrator.dg("answer", task_id.rpartition(".")[0], "--option", "yEs")
     assert answer.code == 0, answer
     assert world.settled(task_id).result == "answer=Yes"
-    assert "answered" not in orchestrator.dg("status", task_id).json["task"]
+    assert "answered" not in orchestrator.dg("status", task_id).json
 
 
 def test_capabilities_flags_approval_capable_workers(world: World) -> None:
-    targets = world.orchestrator().dg("capabilities", "--verbose").json["targets"]
+    targets = world.orchestrator().dg("capabilities").payload["targets"]
     assert not any(target["may_request_approval"] for target in targets)
 
 
@@ -206,19 +201,7 @@ def test_unknown_route_kind_is_a_config_issue(world: World) -> None:
         config.write('\n[routes.invalid]\nkind = "unknown"\n')
     result = world.orchestrator().dg("doctor")
     assert result.code != 0, result
-    assert "routes.invalid.kind" in result.json["error"]["message"]
-
-
-def test_reply_rendering_is_shared() -> None:
-    from delegate.machine import Sent
-    from delegate.tasks import answered
-    from delegate.types import TaskId
-
-    envelope, text = answered(
-        Sent(delivery="queue", outcome="queued", task_id=TaskId("abcd")), "dg wait abcd"
-    )
-    assert envelope["task_id"] == "abcd"
-    assert text == "queued abcd\nnext: dg wait abcd"
+    assert "routes.invalid.kind" in result.error["message"]
 
 
 @pytest.mark.slow
@@ -341,7 +324,7 @@ def test_send_replays_once(world: World, delivery: str) -> None:
     assert owner.dg("close", worker).code == 0
     retry = owner.dg(*args, input="again").json
     assert (retry["task_id"], retry["outcome"]) == (first["task_id"], first["outcome"])
-    assert owner.dg(*args, input="changed").json["error"]["kind"] == "request_conflict"
+    assert owner.dg(*args, input="changed").error["kind"] == "request_conflict"
     events = world.store.thread_events(worker)
     assert [event["text"] for event in events if event["type"] == "Send"] == ["again"]
 
@@ -491,7 +474,10 @@ def test_close_with_a_queue_resumes_without_replaying_it(world: World, case: str
         world.until(lambda: not is_running(task.supervisor))
     elif case == "unlinked":
         socket_path(world.store.root, task.thread_id, world.env).unlink()
-    assert owner.dg("close", task.thread_id).json["task"]["id"] == first
+    assert owner.dg("close", task.thread_id).json == {
+        "worker_id": task.thread_id,
+        "outcome": "closed",
+    }
     if case in ("killed", "unlinked"):
         assert world.task(first).failure == world.task(queued).failure == "supervisor_lost"
     else:
@@ -543,7 +529,10 @@ def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -
     adopter = world.orchestrator()
     adopted = adopter.dg("queue", last.rpartition(".")[0], "--adopt", input="@say adopted")
     assert world.settled(adopted.json["task_id"]).supervisor == recovered.supervisor
-    assert adopter.dg("close", task.thread_id).json["task"]["id"] == adopted.json["task_id"]
+    assert adopter.dg("close", task.thread_id).json == {
+        "worker_id": task.thread_id,
+        "outcome": "closed",
+    }
     assert world.all_gone()
 
 
@@ -555,7 +544,12 @@ def test_implicit_wait_reports_requests_once(world: World, directive: str) -> No
     world.until(lambda: world.task(task_id).status == "waiting")
     assert owner.dg("wait", "--timeout", "0.2").code == 3
     repeated = owner.dg("wait", "--all", "--timeout", "0.2")
-    assert repeated.code == 4, repeated
+    assert repeated.code == 3, repeated
+    assert [row["kind"] for row in repeated.records] == [
+        ("question" if directive.startswith("@ask") else "approval"),
+        "timeout",
+    ]
+    assert owner.dg("wait", "--timeout", "0.2").code == 4
 
 
 def test_wait_timeout_detaches_from_machine(world: World) -> None:
@@ -635,7 +629,7 @@ def test_negative_float_argument_reaches_validation() -> None:
 
 
 def test_empty_message_activity_stays_empty(world: World) -> None:
-    from delegate.listing import activity
+    from delegate.output import activity
     from delegate.types import Message
 
     owner = world.orchestrator()
@@ -643,9 +637,9 @@ def test_empty_message_activity_stays_empty(world: World) -> None:
     world.started(task_id)
     task = world.task(task_id)
     world.store.append_event(task.thread_id, Message(turn_id="one", text=""), task.id)
-    result = activity(world.store.task_events(task), task)
+    result = activity(world.store.task_events(task))
     assert result is not None
-    assert result.text == ""
+    assert result["text"] == ""
 
 
 def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
@@ -847,12 +841,12 @@ def test_concurrent_adoptions_cannot_exceed_running_limit(world: World) -> None:
     }
     world.until(lambda: sum(row.get("background") in calls for row in second.inbox()) == 2)
     results = [
-        json.loads(row["stdout"]) for row in second.inbox() if row.get("background") in calls
+        json.loads(row["stdout"] or row["stderr"])
+        for row in second.inbox()
+        if row.get("background") in calls
     ]
     assert sum(result.get("outcome") == "started" for result in results) == 1, results
-    assert sum(result.get("error", {}).get("kind") == "running_limit" for result in results) == 1, (
-        results
-    )
+    assert sum(result.get("kind") == "running_limit" for result in results) == 1, results
 
 
 def test_dg_status_of_a_failed_task_has_no_result_pointer_to_itself(world: World) -> None:
@@ -868,17 +862,13 @@ def test_dg_status_of_a_failed_task_has_no_result_pointer_to_itself(world: World
 def test_a_missing_group_and_an_unstructured_group_say_what_is_wrong(world: World) -> None:
     owner = world.orchestrator()
     missing = owner.dg("group", "notes")
-    error = missing.json["error"]
+    error = missing.error
     assert (missing.code, error["kind"]) == (2, "group_unknown")
     assert "notes" in error["message"] and error["next"] == "dg ls"
     task = owner.dg("start", "fake", "--group", "notes", input="@say done").json["task_id"]
     world.settled(task)
     bare = owner.dg("group", "notes", "--fields", "verdict,findings")
-    error = bare.json["error"]
-    assert (bare.code, error["kind"]) == (2, "fields_unknown")
-    assert "--fields findings, verdict names no field" in error["message"]
-    assert "accepted: none" in error["message"]
-    assert error["next"] == "dg group notes"
+    assert bare.payload == {"verdict": None, "findings": None}
 
 
 def test_the_guide_names_the_brief_locations(world: World) -> None:
@@ -889,7 +879,7 @@ def test_the_guide_names_the_brief_locations(world: World) -> None:
     assert "dg stores each brief with its task." in guide
 
     owner = world.orchestrator()
-    assert owner.dg("capabilities", "--verbose").json["orchestrator_scratch"]
+    assert owner.dg("capabilities").payload["orchestrator_scratch"]
     task_id = owner.delegate("@say stored brief")
     assert (world.store.task_dir(task_id) / "brief.md").read_text().strip() == "@say stored brief"
 
@@ -899,8 +889,7 @@ def test_status_returns_final_payload_without_earlier_report_notice(world: World
     task_id = owner.delegate("@say " + "report " * 60 + "\n@shell true\n@say ok")
     world.settled(task_id)
     shown = owner.dg("status", task_id)
-    assert shown.json["task"]["result"] == "ok"
-    assert shown.json["next"] == ""
+    assert Path(shown.json["path"]).read_text() == "ok"
 
 
 @pytest.mark.slow
@@ -917,45 +906,5 @@ def test_wait_and_status_explain_a_task_that_settled_without_a_final_message(
         done.thread_id, ToolCall(turn_id="t1", name="search", summary="scanning"), task_id
     )
     for args in [("wait", task_id), ("status", task_id)]:
-        shown = owner.dg(*args, json_output=False).stdout
-        assert "no final message" in shown
-        assert "last activity: search: scanning" in shown
-        assert "use dg status" not in shown
-        assert f"dg messages {task_id} -3:" in shown
-    assert owner.dg("wait", task_id).json["next"] == f"dg messages {task_id} -3:"
-    assert owner.dg("status", task_id).json["next"] == f"dg messages {task_id} -3:"
-
-
-@pytest.mark.slow
-def test_an_empty_result_names_only_the_last_message_or_tool_call(world: World) -> None:
-    from test_live_usage import report
-
-    from delegate.types import ToolCall, UsageUpdated
-
-    owner = world.orchestrator()
-    task_id = owner.delegate("@quiet")
-    done = world.settled(task_id)
-    world.store.append_event(
-        done.thread_id, ToolCall(turn_id="t1", name="search", summary="scanning"), task_id
-    )
-    world.store.append_event(done.thread_id, UsageUpdated(turn_id="t1", usage=report(5)), task_id)
-    for args in [("wait", task_id), ("status", task_id)]:
-        shown = owner.dg(*args, json_output=False).stdout
-        assert "last activity: search: scanning" in shown
-        assert "last activity: usage" not in shown
-
-
-def test_wait_command_strips_trailing_and_duplicate_spaces() -> None:
-    from delegate.harnesses.base import OrchestratorCapabilities
-    from delegate.targets import wait_command
-
-    assert wait_command([], None) == "dg wait"
-    capped = OrchestratorCapabilities(
-        can_receive_push=False,
-        runs_background_commands=False,
-        sandboxed_shell=False,
-        shell_timeout_s=120,
-    )
-    assert wait_command([], capped) == "dg wait --timeout 110"
-    assert wait_command(["a1"], capped) == "dg wait a1 --timeout 110"
-    assert wait_command(["two  words.a.1"], capped) == "dg wait 'two  words.a.1' --timeout 110"
+        shown = owner.dg(*args)
+        assert Path(shown.json["path"]).read_bytes() == b""

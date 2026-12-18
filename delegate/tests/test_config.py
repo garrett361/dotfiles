@@ -475,7 +475,7 @@ def test_bad_local_config_reports_against_local_file(tmp_path: Path) -> None:
     local.write_text('[targets.astra]\nmode = "bogus"\n')
     refused = cli.context({CONFIG_DIR_ENV: str(tmp_path)})
     assert isinstance(refused, cli.Outcome)
-    assert "config.toml + config.local.toml" in refused.text
+    assert refused.refusals[0]["subject"] == "targets.astra.mode"
 
 
 def test_local_config_overlay_reaches_nested_delegation(tmp_path: Path) -> None:

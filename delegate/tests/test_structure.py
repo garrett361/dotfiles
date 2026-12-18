@@ -52,7 +52,7 @@ RANK = {
     "listing": 6,
     "waiting": 7,
     "delegate": 7,
-    "output": 8,
+    "output": 4,
     "doctor": 9,
     "supervisor": 5,
     "harnesses.agy": 5,

@@ -117,21 +117,13 @@ def upgraded(world: World, task_id: str, old: ProcRef, timeout_s: float = SETTLE
 
 def refusal(ran: Ran) -> dict:
     assert ran.code == 5, ran
-    envelope = ran.json
-    assert envelope["ok"] is False, envelope
-    found = envelope["error"]
-    assert isinstance(found, dict)
-    return found
+    return ran.error
 
 
 def supervised(build: Build) -> bool:
     if not build.marker.exists():
         return False
     return any("supervise" in line for line in build.marker.read_text().splitlines())
-
-
-def starts_new_task(error: dict) -> bool:
-    return "start" in str(error["next"]).lower()
 
 
 @pytest.mark.slow
@@ -182,7 +174,7 @@ def test_idle_thread_that_cannot_resume_is_refused_with_a_new_task(world: World)
     message = str(error["message"]).lower()
     assert "build" in message
     assert "resume" in message
-    assert starts_new_task(error)
+    assert error["next"] == "dg capabilities"
     assert len(world.store.tasks().tasks) == count
     assert world.task(task_id).status == "completed"
     assert is_running(previous)

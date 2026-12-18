@@ -9,9 +9,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from delegate.control import WaitRequest
-from delegate.listing import readable_tasks, spill_payload
+from delegate.listing import readable_tasks
 from delegate.machine import lost, unseen
 from delegate.model import TERMINAL, Owner, Task, Thread
+from delegate.output import request_path, stall_path
 from delegate.store import TASK_ID, Corrupt, NotFound, Store, owner_key, storage_key, write_atomic
 from delegate.tasks import (
     RETRY_S,
@@ -40,6 +41,7 @@ RECEIPTS_FILE = "tree-receipts.json"
 class WaitResult:
     tasks: tuple[Task, ...]
     timed_out: bool
+    refusals: tuple[Refusal, ...] = ()
     notices: tuple[NestedNotice, ...] | None = None
 
 
@@ -273,18 +275,21 @@ def claim_notices(
         if not fresh:
             return ()
         active = []
-        for notice in sorted(fresh, key=lambda item: item.kind != "approval"):
+        for notice in sorted(fresh, key=lambda item: item.task_id):
             try:
                 task = store.task(notice.task_id)
                 current = task_notices(store, task, store.thread(task.thread_id))
             except (NotFound, Corrupt):
                 continue
             if receipt_key(notice) in {receipt_key(found) for found in current}:
-                pointer = spill_payload(store, task.id, notice.action, None, None)
-                if pointer:
-                    path, preview = pointer
-                    notice = replace(notice, action=preview, result_path=path)
-                active.append(notice)
+                if notice.kind == "approval":
+                    request = next(
+                        req for req in task.pending if req.request_id == notice.request_id
+                    )
+                    path = request_path(store, task, request)
+                else:
+                    path = stall_path(store, task)
+                active.append(replace(notice, result_path=path))
         if not active:
             return ()
         folder = store.orchestrator_folder(observer)
@@ -310,7 +315,9 @@ def drainable(
 def outstanding(store: Store, owner: Owner) -> tuple[str, ...]:
     return tuple(
         task.id
-        for task, thread in readable_tasks(store)[0]
+        for task, thread in sorted(
+            readable_tasks(store)[0], key=lambda pair: (pair[0].created, pair[0].id)
+        )
         if TASK_ID.fullmatch(task.id)
         and owner_key(thread.owner) == owner_key(owner)
         and is_outstanding(task)
@@ -331,7 +338,7 @@ async def wait(
     if timeout_s is not None and (not math.isfinite(timeout_s) or timeout_s < 0):
         return Refusal(kind="bad_arguments", fields={"detail": str(timeout_s)})
     ids = []
-    for task_id in task_ids:
+    for task_id in dict.fromkeys(task_ids):
         try:
             found = store.task(TaskId(task_id))
             store.thread(found.thread_id)
@@ -443,11 +450,15 @@ async def wait(
         for unfinished in pending:
             unfinished.cancel()
     results: list[Task] = []
+    refusals = []
     for task_id, waited in zip(ids, waits, strict=True):
-        if (caller is not None or (any_ and not timed_out)) and waited not in done:
+        if any_ and waited not in done:
             continue
         found = waited.result() if waited in done else store.task(task_id)
         if isinstance(found, Refusal):
-            return found
-        results.append(found)
-    return WaitResult(tasks=tuple(results), timed_out=timed_out, notices=notices)
+            refusals.append(found)
+        else:
+            results.append(found)
+    return WaitResult(
+        tasks=tuple(results), timed_out=timed_out, notices=notices, refusals=tuple(refusals)
+    )

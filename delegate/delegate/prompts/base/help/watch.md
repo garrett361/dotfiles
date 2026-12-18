@@ -1,5 +1,3 @@
-Follow the active or last `task` without collecting results. Print recent and new events until the `task` settles or its supervisor dies, then show the final status. Ctrl-C exits quietly.
+Follow the active or latest task. kind task_id status? at? path? offset? Events point to JSONL byte offsets. Only results have status and a text or JSON payload. Lost tasks have no path.
 
-Watch reads only recorded state, never contacts the supervisor or changes delivery or read state, and works from any shell.
-
---json prints one object per line for the header, events and final status.
+Show the last 20 events and new ones without collecting delivery. Ctrl-C exits quietly.

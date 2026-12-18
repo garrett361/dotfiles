@@ -326,21 +326,19 @@ def test_a_nested_approval_wakes_a_tree_wait_once(world: World) -> None:
     before = (world.store.task_dir(TaskId(child)) / "task.json").read_bytes()
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_WAITING
-    [notice] = ran.json["notices"]
-    assert len(ran.json["text"].splitlines()) == 1
+    notice = ran.json
     assert notice["task_id"] == child
-    assert notice["thread_id"] == world.task(child).thread_id
-    assert notice["parent_thread"] == world.task(direct).thread_id
-    assert (notice["kind"], notice["action"], notice["request_id"]) == ("approval", "deploy", "r1")
-    assert notice["target"] == "fake"
-    assert f"dg approve {child.rpartition('.')[0]} --request r1" in ran.json["text"]
-    assert f"under worker {world.task(direct).thread_id}" in ran.json["text"]
-    assert ran.json["tasks"] == []
-    assert ran.json["next"] == f"dg status {child}"
+    assert notice["parent_worker_id"] == world.task(direct).thread_id
+    assert (notice["kind"], ran.payload["action"], notice["request_id"]) == (
+        "approval",
+        "deploy",
+        "r1",
+    )
+    assert ran.payload["approve"] == f"dg approve {child.rpartition('.')[0]} --request=r1"
     assert (world.store.task_dir(TaskId(child)) / "task.json").read_bytes() == before
     assert world.task(child).seen_requests == ()
     again = orchestrator.dg("wait", direct, "--tree", "--timeout", "0.5")
-    assert (again.code, again.json["notices"], again.json["timed_out"]) == (EXIT_TIMEOUT, [], True)
+    assert (again.code, again.json["kind"]) == (EXIT_TIMEOUT, "timeout")
 
 
 @pytest.mark.slow
@@ -355,12 +353,10 @@ def test_a_nested_stall_wakes_a_tree_wait_with_the_stall_exit_code(world: World)
     stalled = next(task for task in tasks_below(world, direct) if task.stall_at is not None)
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_OK
-    [notice] = ran.json["notices"]
-    assert len(ran.json["text"].splitlines()) == 1
+    notice = ran.json
     assert (notice["kind"], notice["task_id"]) == ("stall", stalled.id)
-    assert notice["stall_at"] == stalled.stall_at
-    assert notice["silent_since"] == stalled.last_event_at
-    assert "has been silent" in ran.json["text"]
+    assert ran.payload["silent_s"] >= 0
+    assert ran.payload["waiting_on"] == []
     assert world.task(direct).stall_at is None
 
 
@@ -379,14 +375,15 @@ def test_a_new_stall_interval_is_a_new_notice(world: World) -> None:
     world.until(lambda: world.task(child).stall_at is not None)
     first = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert first.code == EXIT_OK
-    [first_notice] = first.json["notices"]
+    assert first.json["task_id"] == child
+    first_stall = world.task(child).stall_at
     world.gate(child)
-    world.until(lambda: world.task(child).stall_at not in (None, first_notice["stall_at"]))
+    world.until(lambda: world.task(child).stall_at not in (None, first_stall))
     second = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert second.code == EXIT_OK
-    [second_notice] = second.json["notices"]
+    second_notice = second.json
     assert second_notice["task_id"] == child
-    assert second_notice["stall_at"] != first_notice["stall_at"]
+    assert world.task(child).stall_at != first_stall
 
 
 @pytest.mark.slow
@@ -409,7 +406,7 @@ def test_a_stalled_overseer_with_running_children_is_noticed_only_through_them(
     )
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_OK
-    [notice] = ran.json["notices"]
+    notice = ran.json
     assert (notice["kind"], notice["task_id"]) == ("stall", grand)
 
 
@@ -425,8 +422,8 @@ def test_a_settled_middle_thread_still_leads_to_its_grandchild(world: World) -> 
     assert world.settled(middle.id).status == "completed"
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_WAITING
-    [notice] = ran.json["notices"]
-    assert (notice["task_id"], notice["parent_thread"]) == (grand, middle.thread_id)
+    notice = ran.json
+    assert (notice["task_id"], notice["parent_worker_id"]) == (grand, middle.thread_id)
 
 
 @pytest.mark.slow
@@ -445,8 +442,7 @@ def test_a_descendant_created_during_the_wait_is_noticed(world: World) -> None:
         time.sleep(0.02)
     [answer] = [row for row in orchestrator.inbox() if row.get("background") == pid]
     envelope = json.loads(answer["stdout"])
-    assert envelope["ok"] is True
-    assert [notice["task_id"] for notice in envelope["notices"]] == [child]
+    assert (envelope["kind"], envelope["task_id"]) == ("approval", child)
 
 
 @pytest.mark.slow
@@ -459,9 +455,9 @@ def test_all_tree_waits_wake_on_a_nested_approval(world: World) -> None:
     child = waiting_child(world, direct).id
     ran = orchestrator.dg("wait", "--all", "--tree", direct, other, "--timeout", "10")
     assert ran.code == EXIT_WAITING
-    assert {task["id"] for task in ran.json["tasks"]} == {direct, other}
-    assert all(task["status"] in ("starting", "running") for task in ran.json["tasks"])
-    assert [notice["task_id"] for notice in ran.json["notices"]] == [child]
+    assert {task["task_id"] for task in ran.records[:-1]} == {direct, other}
+    assert all(task["status"] in ("starting", "running") for task in ran.records[:-1])
+    assert [notice["task_id"] for notice in ran.records if notice["parent_worker_id"]] == [child]
 
 
 @pytest.mark.slow
@@ -477,8 +473,7 @@ def test_a_group_tree_wait_wakes_on_a_nested_approval(world: World) -> None:
     child = waiting_child(world, direct).id
     ran = orchestrator.dg("wait", "--group", "crew", "--tree", "--timeout", "10")
     assert ran.code == EXIT_WAITING
-    assert ran.json["tasks"] == []
-    assert [notice["task_id"] for notice in ran.json["notices"]] == [child]
+    assert [notice["task_id"] for notice in ran.records if notice["parent_worker_id"]] == [child]
 
 
 @pytest.mark.slow
@@ -486,7 +481,7 @@ def test_a_tree_wait_times_out_like_a_plain_wait(world: World) -> None:
     orchestrator = world.orchestrator()
     direct = orchestrator.delegate("@gate")
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "0.5")
-    assert (ran.code, ran.json["timed_out"], ran.json["notices"]) == (EXIT_TIMEOUT, True, [])
+    assert (ran.code, ran.json["kind"]) == (EXIT_TIMEOUT, "timeout")
 
 
 def test_a_tree_wait_does_not_notice_a_directly_selected_task(
@@ -560,10 +555,9 @@ def test_repeated_tree_waits_still_return_a_waiting_direct_task(world: World) ->
     for _ in range(2):
         ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "10")
         assert ran.code == EXIT_WAITING
-        assert [task["id"] for task in ran.json["tasks"]] == [direct]
-        assert ran.json["tasks"][0]["status"] == "waiting"
-        assert ran.json["notices"] == []
-        assert ran.json["next"] == ""
+        assert [task["task_id"] for task in ran.records] == [direct]
+        assert ran.records[0]["status"] == "waiting"
+        assert ran.json["parent_worker_id"] is None
 
 
 @pytest.mark.slow
@@ -579,7 +573,7 @@ def test_an_approval_answered_before_the_wait_is_not_noticed(world: World) -> No
     assert code == 0, output
     world.settled(child)
     ran = orchestrator.dg("wait", direct, "--tree", "--timeout", "0.5")
-    assert (ran.code, ran.json["notices"]) == (EXIT_TIMEOUT, [])
+    assert (ran.code, ran.json["kind"]) == (EXIT_TIMEOUT, "timeout")
 
 
 @pytest.mark.slow
@@ -591,10 +585,10 @@ def test_two_observers_each_get_a_nested_notice_once(world: World) -> None:
     a = one.dg("wait", direct, "--tree", "--timeout", "10")
     b = two.dg("wait", direct, "--tree", "--timeout", "10")
     assert (a.code, b.code) == (EXIT_WAITING, EXIT_WAITING)
-    assert [notice["task_id"] for notice in a.json["notices"]] == [child]
-    assert [notice["task_id"] for notice in b.json["notices"]] == [child]
+    assert [notice["task_id"] for notice in a.records if notice["parent_worker_id"]] == [child]
+    assert [notice["task_id"] for notice in b.records if notice["parent_worker_id"]] == [child]
     again = one.dg("wait", direct, "--tree", "--timeout", "0.5")
-    assert (again.code, again.json["notices"]) == (EXIT_TIMEOUT, [])
+    assert (again.code, again.json["kind"]) == (EXIT_TIMEOUT, "timeout")
     folders = sorted((world.store.root / "orchestrators").iterdir())
     assert len(folders) == 2
     assert all((folder / RECEIPTS_FILE).is_file() for folder in folders)
@@ -616,9 +610,9 @@ def test_concurrent_tree_waits_deliver_a_nested_notice_once(world: World) -> Non
         assert time.monotonic() < deadline, found
         time.sleep(0.02)
     envelopes = [json.loads(row["stdout"]) for row in found]
-    with_notices = [envelope for envelope in envelopes if envelope["notices"]]
+    with_notices = [envelope for envelope in envelopes if envelope["parent_worker_id"]]
     assert len(with_notices) == 1
-    assert [notice["task_id"] for notice in with_notices[0]["notices"]] == [child]
+    assert with_notices[0]["task_id"] == child
 
 
 @pytest.mark.slow
@@ -627,8 +621,8 @@ def test_tree_without_an_owner_is_refused_before_side_effects(world: World) -> N
     direct = orchestrator.delegate("@gate")
     ran = world.shell().dg("wait", direct, "--tree", "--timeout", "1")
     assert ran.code == EXIT_REFUSED
-    assert ran.json["error"]["kind"] == "tree_owner_required"
-    assert ran.json["error"]["next"] == "dg wait"
+    assert ran.error["kind"] == "tree_owner_required"
+    assert ran.error["next"] == "dg wait"
     assert not (world.store.root / "orchestrators").exists()
 
 
@@ -881,7 +875,7 @@ def test_all_tree_wait_exits_waiting_for_a_nested_approval_beside_a_read_result(
     world.until(lambda: world.logged(done, "input=WaitCmd"))
     world.gate(done)
     [finished] = orchestrator.wait_inbox(1)
-    settled = json.loads(finished["stdout"])["tasks"][0]
+    settled = json.loads(finished["stdout"])
     assert (settled["status"], finished["code"]) == (status, code)
     assert world.task(done).delivery == "read"
     direct = orchestrator.delegate(
@@ -890,8 +884,8 @@ def test_all_tree_wait_exits_waiting_for_a_nested_approval_beside_a_read_result(
     child = waiting_child(world, direct).id
     ran = orchestrator.dg("wait", "--all", done, direct, "--tree", "--timeout", "10")
     assert ran.code == EXIT_WAITING
-    assert [notice["task_id"] for notice in ran.json["notices"]] == [child]
-    assert [task["id"] for task in ran.json["tasks"]] == [done, direct]
+    assert [notice["task_id"] for notice in ran.records if notice["parent_worker_id"]] == [child]
+    assert [task["task_id"] for task in ran.records[:-1]] == [done, direct]
 
 
 def test_a_warm_tree_scan_reads_only_watched_task_records(

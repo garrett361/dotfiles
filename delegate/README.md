@@ -23,7 +23,15 @@ dg close WORKER_ID       # stop the worker and cancel running and queued tasks
 
 `dg gc threads` protects incomplete `task` folders for 60 seconds. Proxy startup contention returns `route_starting`.
 
+Commands write headerless TSV or JSON Lines. Read each command's ordered fields in its help. Receipts and observations go to stdout, refusals to stderr. Pushes use the same TSV as `dg wait`. Read results and reports at the returned paths. Only `dg messages` prints message text inline.
+
 ## Examples
+
+A completed `task` in the default state directory might return this record from `dg wait` or `dg status`:
+
+```text
+result	neon.b.1	completed	\N	\N	/home/user/.local/state/delegate/tasks/b.1/result.txt
+```
 
 Watch a `worker` in a new tmux pane:
 

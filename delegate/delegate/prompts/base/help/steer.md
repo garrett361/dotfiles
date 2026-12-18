@@ -1,3 +1,3 @@
-Add input to dg's running task from stdin or --brief-file FILE. outcome reports how the harness took it: steered into the open turn, or prompt while the task is held for background work.
+Send one update to a running worker. task_id outcome (steered into the turn or prompt during background work).
 
 Repeat --brief-file to join files with a blank line. Reuse --request-id ID on this worker to recover the original outcome.

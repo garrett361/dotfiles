@@ -7,3 +7,5 @@ Delegate work to other coding agents.
 5. `dg ls` / `dg status TASK_ID` / `dg cancel TASK_ID` - inspect or stop tasks.
 
 Use `dg --help --verbose` for the guide or `dg CMD --help --verbose` for full command help.
+
+Records are TSV or --json JSON Lines. ? marks nullable fields. TSV escapes backslash, tab, CR and LF as `\\`, `\t`, `\r`, `\n`; raw `\N` means null. Read payloads from path. Exit 0 unless stated. Refusals on stderr carry kind subject? message next and exit 2 for usage or 5 otherwise.

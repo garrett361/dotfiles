@@ -81,6 +81,7 @@ from delegate.machine import (
 )
 from delegate.metrics import Recorder, metrics_dir
 from delegate.model import TERMINAL, Task, Thread
+from delegate.output import push_text
 from delegate.owner import gone, may_decide
 from delegate.procs import (
     descendants,
@@ -92,7 +93,7 @@ from delegate.procs import (
     stop_private,
 )
 from delegate.prompts.keys import PromptKey
-from delegate.prompts.render import render, render_delivery
+from delegate.prompts.render import render
 from delegate.routes.base import Route
 from delegate.store import Store, is_running, owner_key, proc_ref, provably_dead, write_atomic
 from delegate.types import (
@@ -678,17 +679,9 @@ class Supervisor:
         if harness.orchestrator.batch_completions and task.status in TERMINAL:
             await self.push_batch(task)
             return
-        text = render_delivery(
-            [task],
-            budget_bytes=self.thread.limits.result_budget_bytes,
-            audience_harness=owner.harness,
-            waiting=self.waiting_on,
-        )
+        text = push_text(self.store, [task])
         await harness.orchestrator.push(owner, text)
         self.metrics.record_push(len(text), items=1, task_id=task.id)
-
-    def waiting_on(self, task: Task) -> tuple[Task, ...]:
-        return self.store.delegated_running(task.thread_id)
 
     async def push_batch(self, task: Task) -> None:
         owner = self.thread.owner
@@ -711,11 +704,7 @@ class Supervisor:
             ]
             if not tasks:
                 return
-            text = render_delivery(
-                tasks,
-                budget_bytes=min(self.thread.limits.result_budget_bytes, 16000),
-                audience_harness=owner.harness,
-            )
+            text = push_text(self.store, tasks)
             await self.deps.harnesses[owner.harness or ""].orchestrator.push(owner, text)
             self.metrics.record_push(len(text), items=len(tasks))
             for candidate in tasks:

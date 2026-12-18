@@ -25,17 +25,6 @@ Status = Literal[
 TERMINAL: frozenset[Status] = frozenset({"completed", "failed", "cancelled", "interrupted"})
 Delivery = Literal["pending", "pushed", "read"]
 Failure = FailureKind | Literal["supervisor_lost", "output_invalid", "deadline"]
-WatchKind = Literal[
-    "turn_started",
-    "turn_ended",
-    "tool",
-    "message",
-    "steer",
-    "followup",
-    "question",
-    "approval",
-    "failed",
-]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -76,14 +65,6 @@ class Thread:
     usage_model: str | None = None
     limits: Limits = field(default_factory=Limits)
     config_dir: Path | None = None
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class WatchItem:
-    at: float
-    kind: WatchKind
-    name: str = ""
-    text: str = ""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

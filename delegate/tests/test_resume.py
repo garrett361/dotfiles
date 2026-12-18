@@ -31,7 +31,10 @@ def test_send_resumes_a_stopped_session(world: World, stop: str) -> None:
     assert sent["outcome"] == "started"
     assert world.settled(sent["task_id"]).result == "turns=2"
     if stop == "stale":
-        assert owner.dg("close", first.rpartition(".")[0]).json["task"]["id"] == sent["task_id"]
+        assert owner.dg("close", first.rpartition(".")[0]).json == {
+            "worker_id": settled.thread_id,
+            "outcome": "closed",
+        }
         assert world.all_gone()
         assert world.thread_file(first, "supervisor.log").count(" ready pid=") == 2
 

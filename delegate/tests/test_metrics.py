@@ -201,8 +201,7 @@ def test_stream_preserves_provider_model_identity() -> None:
 
 def test_mixed_reasoning_cost_text_agrees_with_json() -> None:
 
-    from delegate.listing import Bucket
-    from delegate.output import bucket_json, usage_row
+    from delegate.listing import Bucket, bucket_json
     from delegate.usage import UsageTotals
 
     bucket = Bucket(
@@ -217,6 +216,5 @@ def test_mixed_reasoning_cost_text_agrees_with_json() -> None:
             unpriced_reasoning_turns=1,
         ),
     )
-    text = usage_row("mixed", bucket)
     assert bucket_json(bucket)["reasoning_cost_usd"] is None
-    assert "unknown reasoning-cost" in text
+    assert bucket_json(bucket)["reasoning_tokens"] is None

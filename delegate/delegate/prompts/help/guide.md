@@ -1,6 +1,6 @@
 A `worker` (WORKER_ID `neon.b`) has numbered `task`s (TASK_ID `neon.b.1`, `neon.b.2`, ...). Letters are unique across `target`s in the store.
 
-`dg capabilities` lists targets, limits, delivery and orchestrator_scratch for brief files. Verbose output includes config paths.
+`dg capabilities` lists targets, limits, delivery and orchestrator_scratch for brief files.
 
 `dg start TARGET` starts a worker with the brief from stdin or a file and no parent history. dg stores each brief with its task. Multiple targets start one worker each in a group.
 
@@ -9,3 +9,5 @@ A `worker` (WORKER_ID `neon.b`) has numbered `task`s (TASK_ID `neon.b.1`, `neon.
 `dg answer WORKER_ID` replies to a question. Approvals require a user terminal. `dg queue WORKER_ID` queues a follow-up; `dg steer WORKER_ID` adds input to a running task. `dg cancel TASK_ID` stops one task. `dg close WORKER_ID` stops the worker and cancels running and queued tasks.
 
 Workers receive DG_TARGET, DG_HARNESS, DG_MODEL, DG_THREAD_ID, DG_TASK_ID and DG_SCRATCH. Group scratch folders share a parent per orchestrator and group.
+
+Records are TSV or --json JSON Lines. ? marks nullable fields. TSV escapes backslash, tab, CR and LF as `\\`, `\t`, `\r`, `\n`; raw `\N` means null. Read payloads from path. Exit 0 unless stated. Refusals on stderr carry kind subject? message next and exit 2 for usage or 5 otherwise.

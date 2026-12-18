@@ -111,12 +111,12 @@ ErrorKind = Literal[
     "running_limit",
     "remote_host",
     "internal",
+    "storage_failed",
     "lineage_mismatch",
     "no_request",
     "invalid_choice",
     "unresumable",
     "group_unknown",
-    "fields_unknown",
     "runtime_path",
 ]
 
@@ -161,12 +161,12 @@ ERROR_FIELDS: Mapping[ErrorKind, frozenset[str]] = {
     "running_limit": frozenset({"running", "requested", "limit", "free"}),
     "remote_host": frozenset({"task_id", "host"}),
     "internal": frozenset({"error"}),
+    "storage_failed": frozenset({"subject", "error"}),
     "lineage_mismatch": frozenset({"thread_id"}),
     "no_request": frozenset({"task_id"}),
     "invalid_choice": frozenset({"task_id", "request_id", "choice", "choices"}),
     "unresumable": frozenset({"thread_id", "task_id"}),
     "group_unknown": frozenset({"group"}),
-    "fields_unknown": frozenset({"group", "fields", "accepted"}),
     "runtime_path": frozenset({"length", "limit", "runtime_dir", "folder"}),
 }
 

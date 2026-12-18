@@ -1,16 +1,5 @@
-Launch workers without waiting. Supply the brief on stdin or with --brief-file. No parent history.
-TARGET is a name from dg capabilities.
---title names the task; --cwd is its working folder (default here).
---permissions narrows the target permissions; --effort VALUE overrides the target's reasoning effort; --max-depth counts the orchestrator as depth 0: the default 1 allows workers without sub-workers; 2 lets workers delegate once. The result reports the effective depth and maximum.
---output-schema FILE makes it end with JSON matching that JSON Schema.
---request-id ID makes a re-run return the same task instead of starting another.
+Launch one worker per target. task_id target status delivery depth max_depth. Exit 3 for input, 1 for failure.
 
-Use --group NAME to join an owner-scoped group.
+Supply the brief on stdin or repeat --brief-file to join files with a blank line. No parent history. --cwd defaults here. --title takes 1 to 128 characters and names a fan-out group unless --group overrides it. The default title takes the first 60 characters of the first stripped brief line.
 
-Name several targets to validate them all before starting a task per target. One --effort applies to every target and must be accepted by each. They join --group NAME, or a group named after --title.
-
-Repeat --brief-file to join files in argument order, separated by a blank line.
-
-Set a task deadline with --deadline DURATION (seconds, or s/m/h/d suffix). It cancels the task when its lifetime reaches the limit.
-
-orchestrator_scratch from dg capabilities lives under the state directory and dg gc threads --apply removes it after the orchestrator exits and the age cutoff passes.
+--permissions narrows target permissions. --effort must suit every target. --max-depth counts from orchestrator depth zero. --deadline accepts seconds or s/m/h/d. --output-schema takes a JSON Schema file. Repeat --request-id to replay a launch.

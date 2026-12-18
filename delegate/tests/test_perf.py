@@ -177,7 +177,7 @@ def test_ls_with_many_running_tasks_and_long_logs(world: World) -> None:
         check=True,
     )
     elapsed = time.perf_counter() - start
-    assert {row["task_id"] for row in json.loads(ran.stdout)["tasks"]} == set(ids)
+    assert {row["task_id"] for row in map(json.loads, ran.stdout.splitlines())} == set(ids)
     report(
         "ls_long_logs",
         tasks=len(ids),

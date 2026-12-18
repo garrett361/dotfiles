@@ -106,8 +106,7 @@ def assert_found_lost_and_worker_stopped(
 ) -> None:
     ran = orchestrator.dg("status", task_id)
     assert ran.code == 1
-    lost = ran.json["task"]
-    assert (lost["status"], lost["failure"]) == ("failed", "supervisor_lost")
+    assert (ran.json["status"], ran.payload["failure"]) == ("failed", "supervisor_lost")
     assert not is_running(worker)
     orchestrator.kill()
     assert world.all_gone()
@@ -255,7 +254,7 @@ def test_a_rejected_steer_creates_no_task_or_send_event(world: World) -> None:
     task_id = orchestrator.delegate("@nosteer\n@gate\n@say first")
     world.started(task_id)
     ran = orchestrator.dg("steer", task_id.rpartition(".")[0], input="@say second")
-    assert ran.json["error"]["kind"] == "steer_rejected"
+    assert ran.error["kind"] == "steer_rejected"
     assert [task.id for task in world.store.tasks().tasks] == [task_id]
     assert not any(e["type"] == "Send" for e in world.store.task_events(world.task(task_id)))
     world.gate(task_id)
@@ -1080,9 +1079,13 @@ def test_usage_skips_unreadable_threads(
         args = build_parser().parse_args(command)
         result = (usage_command if command[0] == "usage" else ls_command)(args, ctx)
         assert isinstance(result, Outcome)
-        assert broken.id in result.envelope["unreadable"]
         if command[0] == "usage":
-            assert result.envelope["total"]["input_tokens"] == 100
+            assert (
+                broken.id in json.loads(Path(result.records[0]["path"]).read_bytes())["unreadable"]
+            )
+            assert result.records[0]["input_tokens"] == 100
+        else:
+            assert broken.id not in [row["task_id"] for row in result.records]
 
 
 def test_ls_skips_terminal_event_history(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1101,9 +1104,11 @@ def test_ls_skips_terminal_event_history(world: World, monkeypatch: pytest.Monke
     monkeypatch.setattr(Store, "task_events", unexpected)
     ctx = context(world.env)
     assert isinstance(ctx, Context)
-    result = ls_command(build_parser().parse_args(["ls", "--all", "--verbose"]), ctx)
+    result = ls_command(build_parser().parse_args(["ls", "--all", "--fields", "activity"]), ctx)
     assert isinstance(result, Outcome)
-    assert result.envelope["tasks"][0]["activity"] is None
+    assert list(json.loads(Path(result.records[0]["path"]).read_bytes()).values()) == [
+        {"activity": None}
+    ]
 
 
 def test_active_event_history_reads_only_tail(

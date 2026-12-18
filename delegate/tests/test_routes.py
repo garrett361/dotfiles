@@ -77,8 +77,8 @@ def test_proxy_start_failure_refuses_with_the_cause(world: World) -> None:
     key = Path(world.env["DG_STATE_DIR"]) / "routes/gt.key"
     key.mkdir(parents=True)
     ran = owner.dg("start", "translated", "--request-id", "retry", input="@say hi")
-    assert ran.json["error"]["kind"] == "proxy_failed"
-    assert str(key) in ran.json["error"]["message"]
+    assert ran.error["kind"] == "proxy_failed"
+    assert str(key) in ran.error["message"]
     assert not list(world.store.requests_dir.glob("*/retry"))
     assert not world.store.tasks().tasks
 
@@ -539,8 +539,8 @@ def test_proxy_credential_change_refuses_reuse(world: World) -> None:
     task = owner.delegate("@gate", target="translated")
     other = world.orchestrator(env={"EXAMPLE_API_KEY": "changed"})
     ran = other.dg("start", "translated", input="@say hi")
-    assert ran.json["error"]["kind"] == "route_busy"
-    assert task.rpartition(".")[0] in ran.json["error"]["message"]
+    assert ran.error["kind"] == "route_busy"
+    assert task.rpartition(".")[0] in ran.error["message"]
 
 
 def test_shared_translator_is_pruned_from_descendants(world: World) -> None:

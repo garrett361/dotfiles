@@ -17,8 +17,8 @@ def run_main(
     argv: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> tuple[int, dict]:
     code = main([*argv, "--json"])
-    out = capsys.readouterr().out
-    return code, json.loads(out)
+    streams = capsys.readouterr()
+    return code, json.loads(streams.err if code in (2, 5) else streams.out)
 
 
 @pytest.fixture
@@ -31,13 +31,12 @@ def plain_shell(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
 
 def test_delegate_without_an_agent_owner_is_refused(world: World) -> None:
     ran = world.shell().dg("start", "fake", input="@say hi")
-    code, envelope = ran.code, ran.json
+    code, envelope = ran.code, ran.error
     assert code == 5
-    assert envelope["ok"] is False
-    assert envelope["error"]["kind"] == "owner_not_found"
-    message = envelope["error"]["message"]
+    assert envelope["kind"] == "owner_not_found"
+    message = envelope["message"]
     assert all(word in message for word in ("sandbox", "Codex", "--brief-file", "heredoc"))
-    assert envelope["error"]["next"] == "dg capabilities"
+    assert envelope["next"] == "dg capabilities"
 
 
 def test_read_commands_work_from_a_plain_shell(
@@ -46,9 +45,9 @@ def test_read_commands_work_from_a_plain_shell(
     task_id = plain_shell.orchestrator().delegate("@say listed")
     plain_shell.settled(task_id)
     code, listing = run_main(["ls"], capsys, monkeypatch)
-    assert (code, [row["task_id"] for row in listing["tasks"]]) == (0, [task_id])
+    assert (code, listing["task_id"]) == (0, task_id)
     code, status = run_main(["status", task_id], capsys, monkeypatch)
-    assert (code, status["task"]["id"], status["task"]["result"]) == (0, task_id, "listed")
+    assert (code, status["task_id"], Path(status["path"]).read_text()) == (0, task_id, "listed")
 
 
 def test_an_unknown_task_is_refused_with_its_kind_and_next(
@@ -56,8 +55,8 @@ def test_an_unknown_task_is_refused_with_its_kind_and_next(
 ) -> None:
     code, envelope = run_main(["status", "ffff.1"], capsys, monkeypatch)
     assert code == 5
-    assert envelope["error"]["kind"] == "unknown_task"
-    assert envelope["error"]["next"] == "dg ls --all --verbose"
+    assert envelope["kind"] == "unknown_task"
+    assert envelope["next"] == "dg ls --all"
 
 
 def test_bad_arguments_exit_two_with_an_envelope(
@@ -65,8 +64,8 @@ def test_bad_arguments_exit_two_with_an_envelope(
 ) -> None:
     code, envelope = run_main(["queue", "a41c", "--delivery", "sideways"], capsys, monkeypatch)
     assert code == 2
-    assert envelope["error"]["kind"] == "bad_arguments"
-    assert envelope["error"]["next"] == "dg --help"
+    assert envelope["kind"] == "bad_arguments"
+    assert envelope["next"] == "dg --help"
 
 
 def test_text_from_a_terminal_is_refused_rather_than_awaited(
@@ -79,7 +78,7 @@ def test_text_from_a_terminal_is_refused_rather_than_awaited(
     monkeypatch.setattr(sys, "stdin", terminal)
     code, envelope = run_main(["queue", task_id.rpartition(".")[0]], capsys, monkeypatch)
     assert code == 2
-    assert envelope["error"]["kind"] == "input_required"
+    assert envelope["kind"] == "input_required"
 
 
 def test_an_invalid_config_is_refused_with_its_issues(
@@ -89,9 +88,9 @@ def test_an_invalid_config_is_refused_with_its_issues(
     config.write_text("[limits]\nmax_running = 'many'\n")
     code, envelope = run_main(["doctor"], capsys, monkeypatch)
     assert code == 5
-    assert envelope["error"]["kind"] == "config_invalid"
-    assert [issue["where"] for issue in envelope["issues"]] == ["limits.max_running"]
-    assert envelope["error"]["next"] == "dg doctor --help"
+    assert envelope["kind"] == "config_invalid"
+    assert envelope["subject"] == "limits.max_running"
+    assert envelope["next"] == "dg doctor --help"
 
 
 EXITS = {
@@ -107,8 +106,8 @@ def test_wait_exits_by_the_task_status(world: World, brief: str, code: int, stat
     task_id = orchestrator.delegate(brief)
     ran = orchestrator.dg("wait", task_id, "--timeout", "10")
     assert ran.code == code
-    assert ran.json["tasks"][0]["id"] == task_id
-    assert ran.json["tasks"][0]["status"] == status
+    assert ran.json["task_id"] == task_id
+    assert ran.json["status"] == status
 
 
 @pytest.mark.slow
@@ -117,8 +116,14 @@ def test_push_wait_timeout_exits_four_without_pull_advice(world: World) -> None:
     task_id = orchestrator.delegate("@sleep 30")
     ran = orchestrator.dg("wait", task_id, "--timeout", "0.01s")
     assert ran.code == 4
-    assert ran.json["timed_out"] is True
-    assert ran.json["next"] == ""
+    assert ran.json == {
+        "kind": "timeout",
+        "task_id": None,
+        "status": None,
+        "parent_worker_id": None,
+        "request_id": None,
+        "path": None,
+    }
 
 
 @pytest.mark.slow
@@ -129,13 +134,16 @@ def test_a_question_is_answered_by_option_and_an_approval_only_from_a_terminal(
     task_id = orchestrator.delegate(f"{QUESTION}\n@approve rm -r build")
     worker = task_id.rpartition(".")[0]
     assert orchestrator.dg("wait", task_id, "--timeout", "10").code == 3
-    assert orchestrator.dg("answer", worker, "--option", "dev").json["ok"] is True
+    assert orchestrator.dg("answer", worker, "--option", "dev").json == {
+        "task_id": task_id,
+        "status": "running",
+    }
     world.until(lambda: any(r.request_id == "r2" for r in world.task(task_id).pending))
     assert orchestrator.dg("answer", worker, "--request", "r1", "--option", "dev").code == 0
     refused = orchestrator.dg("answer", worker, "--request", "r2", input="yes")
-    assert refused.json["error"]["kind"] == "cannot_approve"
+    assert refused.error["kind"] == "cannot_approve"
     from_agent = orchestrator.dg("approve", worker)
-    assert from_agent.json["error"]["kind"] == "cannot_approve"
+    assert from_agent.error["kind"] == "cannot_approve"
     code, output = in_terminal(world, ["approve", worker, "--json"])
     assert code == 0, output
     assert world.settled(task_id).result == "verdict=allow_once"
@@ -153,9 +161,9 @@ def test_cancel_stops_the_task_and_reports_it(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@sleep 30")
     ran = orchestrator.dg("cancel", task_id)
-    assert (ran.code, ran.json["task"]["status"]) == (0, "cancelled")
+    assert (ran.code, ran.json["status"]) == (0, "cancelled")
     again = orchestrator.dg("cancel", task_id)
-    assert (again.code, again.json["task"]["status"]) == (0, "cancelled")
+    assert (again.code, again.json["status"]) == (0, "cancelled")
     assert orchestrator.dg("close", task_id.rpartition(".")[0]).code == 0
     assert world.all_gone()
 
@@ -174,9 +182,8 @@ def test_negative_message_slice_separated_from_option(
 ) -> None:
     task_id = plain_shell.orchestrator().delegate("@say first\n@say second")
     plain_shell.settled(task_id)
-    code, envelope = run_main(["messages", task_id, "-3:"], capsys, monkeypatch)
-    assert code == 0
-    assert envelope["messages"] == ["first", "second", "second"]
+    assert main(["messages", task_id, "-3:"]) == 0
+    assert capsys.readouterr().out == "0\tfirst\n1\tsecond\n2\tsecond\n"
 
 
 @pytest.mark.slow
@@ -190,39 +197,10 @@ def test_a_question_is_answered_from_a_file(world: World, tmp_path: Path) -> Non
         "answer", task_id.rpartition(".")[0], "--option", "dev", "--brief-file", str(reply)
     )
     assert both.code == 2
-    assert (
-        orchestrator.dg("answer", task_id.rpartition(".")[0], "--brief-file", str(reply)).json["ok"]
-        is True
-    )
+    assert orchestrator.dg(
+        "answer", task_id.rpartition(".")[0], "--brief-file", str(reply)
+    ).json == {"task_id": task_id, "status": "running"}
     assert world.settled(task_id).result == "answer=the dev branch"
-
-
-def test_claude_send_uses_no_id_wait(tmp_path: Path) -> None:
-    from delegate.config import Config
-    from delegate.harnesses.claude import ClaudeHarness
-    from delegate.machine import Sent
-    from delegate.model import Owner
-    from delegate.output import Context, reply_outcome
-    from delegate.owner import proc_ref
-    from delegate.store import Store
-    from delegate.types import TaskId
-
-    owner = Owner(proc=proc_ref(), harness="claude", session="s", parent_thread=None)
-    ctx = Context(
-        environ={},
-        config=Config(),
-        store=Store(tmp_path),
-        harnesses={"claude": ClaudeHarness(tmp_path)},
-    )
-    result = reply_outcome(
-        ctx, owner, Sent(delivery="steer", outcome="steered", task_id=TaskId("abcd"))
-    )
-    assert result.envelope["next"].strip() == "dg wait"
-
-
-def test_group_help_explains_spilled_results(world: World) -> None:
-    result = world.orchestrator().dg("group", "--help", "--verbose", json_output=False)
-    assert "Read large results from the file at result_path" in result.stdout
 
 
 def test_mixed_usage_total_keeps_priced_spend(world: World) -> None:
@@ -238,10 +216,8 @@ def test_mixed_usage_total_keeps_priced_spend(world: World) -> None:
         task_id = owner.delegate("@say done")
         task = world.settled(task_id)
         world.store.save(replace(task, usage=usage))
-    text = owner.dg("usage", json_output=False).stdout
-    total = next(line for line in text.splitlines() if line.startswith("total"))
-    assert "$0.0050+unpriced real" in total
-    assert "$0.0100+unpriced notional" in total
+    total = owner.dg("usage").json
+    assert (total["cost_usd"], total["notional_usd"], total["unpriced_turns"]) == (0.005, 0.01, 1)
 
 
 def test_fake_process_does_not_load_unselected_harnesses() -> None:
@@ -277,3 +253,66 @@ def test_messages_parser_handles_negative_slices_and_flags() -> None:
         assert parsed.task_id == "a41c"
         assert parsed.slice == expected_slice
         assert parsed.json is expected_json
+
+
+def test_record_streams(world: World) -> None:
+    owner = world.orchestrator()
+    start = owner.dg("start", "fake", input="@gate")
+    task = start.json["task_id"]
+    worker = task.rpartition(".")[0]
+    assert start.json["status"] in ("starting", "running")
+    assert start.stdout == (
+        f'{{"task_id":"{task}","target":"fake","status":"{start.json["status"]}",'
+        '"delivery":"push","depth":1,"max_depth":1}\n'
+    )
+    assert start.stderr == ""
+    assert owner.dg("queue", worker, input="@gate", json_output=False).stdout == (
+        f"{worker}.2\tqueued\n"
+    )
+    assert owner.dg("cancel", task).json == {"task_id": task, "status": "cancelled"}
+    assert owner.dg("close", worker, json_output=False).stdout == f"{worker}\tclosed\n"
+
+
+def test_usage_refusal_encoding(world: World) -> None:
+    shell = world.shell()
+    for args, as_json in [
+        (("--json", "bad"), True),
+        (("--json=x",), False),
+        (("--", "--json"), False),
+    ]:
+        result = shell.dg("status", *args, json_output=False)
+        assert (result.code, result.stdout) == (2, "")
+        if as_json:
+            assert list(json.loads(result.stderr)) == ["kind", "subject", "message", "next"]
+        else:
+            assert result.stderr.split("\t")[0] == "bad_arguments"
+
+
+def test_gc_reports_only_successful_removals(
+    plain_shell: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from test_store import created
+
+    store = plain_shell.store
+    first, second = (replace(created(store), status="completed") for _ in range(2))
+    for task in (first, second):
+        store.save(task)
+        (store.scratch(task.id) / "data").touch()
+    import shutil
+
+    remove = shutil.rmtree
+
+    def selective(path: Path, **kwargs: object) -> None:
+        if path == store.scratch(first.id):
+            raise PermissionError
+        remove(path, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", selective)
+    assert main(["gc", "scratch", "--apply", "--json"]) == 5
+    output = capsys.readouterr()
+    assert json.loads(output.err)["subject"] == first.id
+    assert json.loads(output.out) == {"task_id": second.id, "dry_run": False}
+    assert (store.scratch(first.id) / "data").exists()
+    assert not (store.scratch(second.id) / "data").exists()

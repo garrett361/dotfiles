@@ -1,3 +1,3 @@
-Show a digest for one named group of tasks you started.
+List members in group order. task_id status elapsed_s folder path? Shared scratch folder and terminal text or JSON result only.
 
-Rows show the first result line or the top-level structured result keys selected by --fields a,b. Read large results from the file at result_path.
+--fields a,b projects structured results to a JSON file.

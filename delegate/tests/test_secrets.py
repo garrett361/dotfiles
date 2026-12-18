@@ -41,7 +41,7 @@ def test_a_canary_key_reaches_only_the_worker_that_needs_it_and_is_never_written
         orchestrator.dg(*command)
         for command in (("status", needs), ("ls",), ("wait", other), ("status", "ffff"))
     ]
-    assert outputs[-1].json["ok"] is False
+    assert outputs[-1].error["kind"] == "bad_arguments"
     texts = [ran.stdout + ran.stderr for ran in outputs]
     texts += [
         path.read_bytes().decode(errors="replace") for path in files(world.root, world.runtime)

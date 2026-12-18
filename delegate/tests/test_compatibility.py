@@ -62,13 +62,13 @@ def test_ls_includes_old_bare_task_ids(world: World) -> None:
     del record["next_task"]
     path.write_text(json.dumps(record))
 
-    listing = world.shell().dg("ls").json
-    assert "a1b2" in [row["task_id"] for row in listing["tasks"]]
+    listing = world.shell().dg("ls").records
+    assert "a1b2" in [row["task_id"] for row in listing]
 
     assert task.id not in outstanding(store, worker.owner)
     with store.lock(worker.owner):
         store.join_group(worker.owner, "old", task.id)
-    assert owner.dg("cancel", "--group", "old").json["tasks"] == []
+    assert owner.dg("cancel", "--group", "old").records == []
 
 
 @pytest.mark.parametrize("record", ["task", "thread"])
@@ -83,14 +83,13 @@ def test_unreadable_history_is_skipped(world: World, record: str) -> None:
         else world.store.thread_dir(task.thread_id)
     )
     (folder / f"{record}.json").write_text("{")
-    listing = owner.dg("ls").json
-    assert [row["task_id"] for row in listing["tasks"]] == [good]
-    assert listing["unreadable"] == [bad]
+    listing = owner.dg("ls").records
+    assert [row["task_id"] for row in listing] == [good]
     wrong = owner.dg("cancel", bad.replace("fake.", "wrong."))
-    assert wrong.json["error"]["next"] == f"dg cancel {bad}"
-    assert [row["id"] for row in owner.dg("wait", good, bad, "--all").json["tasks"]] == [good]
-    assert owner.dg("status", bad).json["error"]["kind"] == "unknown_task"
-    assert owner.dg("wait", "--all").json["tasks"] == []
+    assert wrong.error["next"] == f"dg cancel {bad}"
+    assert [row["task_id"] for row in owner.dg("wait", good, bad, "--all").records] == [good]
+    assert owner.dg("status", bad).error["kind"] == "unknown_task"
+    assert owner.dg("wait", "--all").records == []
 
 
 def test_gc_removes_unreadable_tasks_and_their_threads(world: World) -> None:
@@ -169,7 +168,7 @@ def test_hex_worker_keeps_numbered_tasks(world: World) -> None:
     store.thread_dir(worker.id).mkdir()
     task = fresh_task(store.new_task_id(worker.id), worker.id)
     store.create(worker, task, "old", "old")
-    assert world.shell().dg("status", "a1b2.1").json["task"]["id"] == task.id
+    assert world.shell().dg("status", "a1b2.1").json["task_id"] == task.id
     assert store.current("a1b2") == "a1b2.1"
     with pytest.raises(NotFound):
         store.task(TaskId("wrong.a1b2.1"))
