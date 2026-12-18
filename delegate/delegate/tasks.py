@@ -466,6 +466,8 @@ def start_route(services: Services, target: Target) -> Refusal | None:
     try:
         route.start()
     except RouteBusy as error:
+        if not error.threads:
+            return Refusal(kind="route_starting", fields={"route": name})
         return Refusal(
             kind="route_busy", fields={"route": name, "threads": ", ".join(error.threads)}
         )

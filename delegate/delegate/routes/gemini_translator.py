@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 Json = dict[str, Any]
 
 KIND = "proxy"
+LEGACY_SOURCE = "ae4aa457e16ec67fdf828ec9e00749d869d2406f24b2cbbc4ccb6fab7d683d9d"
 MODULE = "delegate.routes.gemini_translator"
 HOST = "127.0.0.1"
 ORIGIN = "http://127.0.0.1"
@@ -122,7 +123,7 @@ def any_free_port() -> int:
 def fingerprint(config: RouteConfig, environ: Mapping[str, str]) -> str:
     """A digest of the configuration served by the translator."""
     shape = {
-        "source": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "source": LEGACY_SOURCE,
         "upstream": config.upstream,
         "key_env": config.key_env,
         "credential": environ.get(config.key_env) if config.key_env else None,

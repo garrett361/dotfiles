@@ -44,6 +44,7 @@ REQUEST = re.compile(r"[A-Za-z0-9._-]{1,64}")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 BRIEF_FILE = "brief.md"
 TASK_FILE = "task.json"
+CREATION_GRACE_S = 60
 BUILD_FILE = "build.json"
 RESULT_FILE = "result.md"
 PROMPT_FILE = "prompt.md"
@@ -563,7 +564,11 @@ class Store:
                 continue
             task_id = TaskId(folder.name)
             if TASK_KEY.fullmatch(task_id) and not self.exists(task_id):
-                active.add(ThreadId(task_id.partition(".")[0]))
+                key = ThreadId(task_id.partition(".")[0])
+                if time.time() - folder.stat().st_mtime < CREATION_GRACE_S:
+                    active.add(key)
+                else:
+                    tasks[task_id] = key
                 continue
             tasks[task_id] = None
             try:

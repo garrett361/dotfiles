@@ -21,6 +21,8 @@ dg cancel TASK_ID        # cancel one task, keeping queued follow-ups
 dg close WORKER_ID       # stop the worker and cancel running and queued tasks
 ```
 
+`dg gc threads` protects incomplete `task` folders for 60 seconds. Proxy startup contention returns `route_starting`.
+
 ## Examples
 
 Watch a `worker` in a new tmux pane:

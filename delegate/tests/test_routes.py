@@ -278,6 +278,19 @@ def test_header_value_changes_invalidate_the_route_fingerprint() -> None:
     assert fingerprint(config, {}) != fingerprint(replace(config, headers={"X-Team": "two"}), {})
 
 
+def test_proxy_survives_source_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from delegate.routes import gemini_translator as gt
+
+    route = GeminiTranslatorRoute(RouteConfig(name="r", kind=KIND), tmp_path)
+    identity = gt.fingerprint(route.config, route.environ)
+    record = gt.Record(pid=123, port=1234, fingerprint=identity)
+    monkeypatch.setattr(route, "running", lambda: record)
+    monkeypatch.setattr(route, "active_threads", lambda: ("neon.b",))
+    monkeypatch.setattr(gt, "__file__", __file__)
+    route.start_locked()
+    assert route.running() == record
+
+
 def test_stop_escalates_and_keeps_the_record_when_the_process_survives(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -557,18 +570,21 @@ def test_shared_translator_is_pruned_from_descendants(world: World) -> None:
 
 def test_unpublished_proxy_client_prevents_restart(world: World) -> None:
     from delegate.config import load_config
-    from delegate.routes.base import RouteBusy
+    from delegate.registry import deps
+    from delegate.tasks import start_route
 
-    add_config(world, TRANSLATED)
+    add_config(world, TRANSLATED + TRANSLATED_TARGET)
     env = {**world.env, "EXAMPLE_API_KEY": CANARY}
     config = load_config(environ=env).routes["gt"]
     state = Path(env["DG_STATE_DIR"])
     route = GeminiTranslatorRoute(config, state, environ=env)
     route.start()
     try:
-        other = GeminiTranslatorRoute(config, state, environ={**env, "EXAMPLE_API_KEY": "changed"})
-        with pytest.raises(RouteBusy):
-            other.start()
+        changed = {**env, "EXAMPLE_API_KEY": "changed"}
+        services = deps(changed, load_config(environ=changed))
+        refusal = start_route(services, services.config.targets["translated"])
+        assert refusal.kind == "route_starting"
+        assert refusal.fields == {"route": "gt"}
     finally:
         route.client.close()
         with route.locked():

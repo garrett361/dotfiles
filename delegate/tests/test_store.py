@@ -499,6 +499,17 @@ def test_gc_skips_creation(store: Store) -> None:
     assert store.task(task.id) == task
 
 
+def test_gc_collects_abandoned_creation(store: Store) -> None:
+    from delegate.listing import collect
+
+    worker = thread(store)
+    folder = store.task_dir(store.new_task_id(worker.id))
+    store.save(worker)
+    os.utime(folder, (1, 1))
+    assert collect(store, 0, apply=True) == [worker.id]
+    assert not folder.exists()
+
+
 def test_gc_skips_changed_membership(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     from delegate.listing import collect
 

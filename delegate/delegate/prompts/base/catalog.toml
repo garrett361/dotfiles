@@ -115,6 +115,8 @@
 "errors/request_unknown.next" = "dg status {task_id}"
 "errors/route_busy" = "Route {route} cannot restart while these live workers use it: {threads}. Close those workers and retry."
 "errors/route_busy.next" = "dg ls --all --verbose"
+"errors/route_starting" = "Another caller is starting route {route}. Retry when it finishes."
+"errors/route_starting.next" = "dg doctor"
 "errors/proxy_failed" = "Could not start proxy {route}: {detail}."
 "errors/proxy_failed.next" = "dg doctor"
 "errors/running_limit" = "{running} running plus {requested} requested exceeds limits.max_running ({limit}); {free} free. No tasks were started; wait for capacity, then start again."
