@@ -97,6 +97,7 @@ def test_the_example_config_loads_with_its_variable_set() -> None:
         upstream="https://llm.example.com/v1",
         key_env="EXAMPLE_API_KEY",
         headers={"X-Example-Team": "team-7"},
+        models={"gemini-4-neon": "example-org/gemini-4-neon"},
         prices="upstream",
     )
     assert config.targets["astra"].name == "astra"

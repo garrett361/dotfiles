@@ -8,6 +8,7 @@ kind = "proxy"
 upstream = "https://llm.example.com/v1"
 key_env = "EXAMPLE_API_KEY"
 headers = { "X-Example-Team" = "$EXAMPLE_TEAM_ID" }
+models = { "gemini-4-neon" = "example-org/gemini-4-neon" }
 prices = "upstream"
 
 [targets.opus]
