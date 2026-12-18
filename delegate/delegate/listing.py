@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -284,7 +285,10 @@ def collect(store: Store, older_than_s: float, *, apply: bool = False) -> list[T
         removed = set()
         for thread_id in threads:
             folder = store.thread_dir(thread_id)
-            with exclusive(folder / LOCK_FILE) as held:
+            with (
+                suppress(FileNotFoundError, NotFound, Corrupt),
+                exclusive(folder / LOCK_FILE) as held,
+            ):
                 if not held:
                     continue
                 if thread_id in latest:

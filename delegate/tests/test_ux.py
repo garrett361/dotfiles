@@ -267,6 +267,22 @@ def test_gc_skips_a_thread_resumed_after_selection(
     assert any(is_running(worker) for worker in workers)
 
 
+def test_gc_skips_a_thread_already_collected(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from test_store import created
+
+    from delegate.listing import collect
+
+    store = world.store
+    task = created(store)
+    store.save(replace(task, status="completed"))
+    selected = store.tasks()
+    assert collect(store, 1, apply=True) == [task.thread_id]
+    monkeypatch.setattr(store, "tasks", lambda: selected)
+    assert collect(store, 1, apply=True) == []
+
+
 @pytest.mark.slow
 def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
     import asyncio
