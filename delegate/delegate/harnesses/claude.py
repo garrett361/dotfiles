@@ -98,6 +98,7 @@ BYPASS = "bypassPermissions"
 LIVE_MODES: Mapping[str, RuntimeMode] = {
     "default": "approval-required",
     "manual": "approval-required",
+    "plan": "approval-required",
     "dontAsk": "approval-required",
     "acceptEdits": "auto-accept-edits",
     "auto": "auto",
@@ -1284,8 +1285,7 @@ class ClaudeOrchestrator(OrchestratorRole):
         path = self.record(session) if isinstance(session, str) else None
         if event != PRE_TOOL_USE or path is None or not isinstance(mode, str):
             return
-        if mode != "plan":
-            write_record(path, {"runtime": LIVE_MODES.get(mode)})
+        write_record(path, {"runtime": LIVE_MODES.get(mode)})
 
 
 def parse_auth_status(text: str) -> LoginState:

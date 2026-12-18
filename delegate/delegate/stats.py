@@ -101,8 +101,6 @@ def aggregate_output(
     by_command: dict[tuple[str, str], list[int]] = {}
     kinds = {kind: [0, 0, 0] for kind in OUTPUT_KINDS}
     for row in records:
-        if row["command"] == "hook" and row["chars"] == 0:
-            continue
         if owner is not None and row.get("owner") != owner:
             continue
         if session is not None and row.get("session") != session:

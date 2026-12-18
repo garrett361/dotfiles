@@ -1029,7 +1029,7 @@ class CodexWorker(WorkerRole):
     @override
     def capabilities(self, version: str) -> WorkerCapabilities:
         return WorkerCapabilities(
-            can_ask_questions=True,
+            can_ask_questions=False,
             can_request_approval=True,
             can_resume=True,
             modes=RUNTIME_MODES,

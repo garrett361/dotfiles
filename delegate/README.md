@@ -29,7 +29,7 @@ Watch a `worker` in a new tmux pane:
 tmux split-window -h "dg watch WORKER_ID; read"
 ```
 
-Start a task, steer it while it runs, and answer its question:
+Start a task, steer it while it runs, and answer its question (Codex `worker`s cannot ask structured questions by default):
 
 ```sh
 dg start coder --title "fix retry backoff" <<'EOF'
@@ -65,6 +65,8 @@ Preview with `dg skills`, then install the bundled Agent Skill ([skills/delegate
 dg skills --install
 ```
 
+To allow simple `dg` commands outside the Codex sandbox, add `prefix_rule(pattern=["dg"], decision="allow")` under `~/.codex/rules/`. Managed policy can still restrict them.
+
 ## Configure
 
 `target`s, `route`s, and limits live in `~/.config/delegate/config.toml` (override with `DG_CONFIG_DIR`, `--config-dir`, or a per-host `config.local.toml`).
@@ -91,7 +93,7 @@ note = "reviews and second opinions"
 
 By default a `target` reaches its model through the harness's own login. A `route` sends it somewhere else, and a `target` names one with `route = "NAME"`. A `direct` `route` points codex or claude at another endpoint that speaks their API (Responses or Messages), with its own key and headers. A `proxy` `route` translates agy's Gemini requests to OpenAI chat completions. dg shares it only across matching configurations and credentials, starts it on demand and stops it when the last `worker` closes.
 
-Use `$NAME` or `key_env` instead of raw secrets. Check config, binaries, logins, `route`s, and sandboxes with `dg doctor`.
+Use `$NAME` or `key_env` instead of raw secrets. Check config, binaries, logins, `route`s, and sandboxes with `dg doctor`. Its verbose help covers pricing, timeouts and private metrics.
 
 ## Links
 

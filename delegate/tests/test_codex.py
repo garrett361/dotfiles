@@ -87,7 +87,7 @@ def test_capabilities_match_the_probes() -> None:
     harness = CodexHarness()
     worker = harness.worker.capabilities("0.154.0")
     assert (worker.can_ask_questions, worker.can_request_approval, worker.can_resume) == (
-        True,
+        False,
         True,
         True,
     )

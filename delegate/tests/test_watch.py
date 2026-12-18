@@ -405,6 +405,21 @@ def test_watch_json_uses_the_same_bounded_lines_as_text(world: World) -> None:
     assert f"says  {message['text']}" in plain.stdout
 
 
+def test_watch_fallbacks_and_truncation(world: World) -> None:
+    task_id = finished(world)
+    record(world, task_id, Message(turn_id="t1", text="long " + "x" * 300))
+    path = world.store.thread_dir(world.task(task_id).thread_id) / "events.jsonl"
+    with path.open("a") as file:
+        for kind in ("TurnEnded", "HarnessFailed"):
+            file.write(json.dumps({"type": kind, "at": time.time(), "task_id": task_id}) + "\n")
+    ran = world.shell().dg("watch", task_id.partition(".")[0], json_output=False)
+    assert ran.code == 0, ran
+    [says] = [line for line in ran.stdout.splitlines() if " says " in line]
+    assert says.endswith("...")
+    assert "turn ended unknown" in ran.stdout
+    assert "failed unknown" in ran.stdout
+
+
 def test_watch_preserves_sender_like_user_content(world: World) -> None:
     note = '[dg: the agent in codex session "019b" sent this message, not the user.]'
     task_id = finished(world)

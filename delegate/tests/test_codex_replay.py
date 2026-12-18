@@ -23,7 +23,6 @@ from delegate.harnesses.base import Session, SessionSpec
 from delegate.harnesses.codex import RECORD_ENV, CodexSession, CodexWorker
 from delegate.routes.base import RouteEnv
 from delegate.types import (
-    Answer,
     Approval,
     Decision,
     Event,
@@ -31,7 +30,6 @@ from delegate.types import (
     HarnessFailed,
     Message,
     NativeSessionId,
-    Question,
     RequestId,
     RuntimeMode,
     TurnEnded,
@@ -118,8 +116,6 @@ async def crash(session: Session, event: Event) -> None:
 async def decide(session: Session, event: Event) -> None:
     if isinstance(event, Approval):
         await session.respond(Decision(request_id=event.request_id, verdict="allow_once"))
-    elif isinstance(event, Question):
-        await session.respond(Answer(request_id=event.request_id, choice=event.choices[-1]))
 
 
 VERDICT = {
@@ -143,16 +139,6 @@ SCENARIOS: Mapping[str, Scenario] = {
             Act(
                 text="Create a file named approved.txt containing the word yes, "
                 "then reply with exactly the word DONE.",
-                hook=decide,
-            ),
-        ),
-    ),
-    "question": Scenario(
-        acts=(
-            Act(
-                text="Before anything else, use the request_user_input tool to ask me which "
-                "color I prefer, with exactly two options: red and blue. After I answer, reply "
-                "with only the color I chose.",
                 hook=decide,
             ),
         ),
@@ -590,14 +576,6 @@ def test_an_approved_change_lets_the_turn_finish(tmp_path: Path) -> None:
     assert messages(outcome)[-1] == "DONE"
 
 
-def test_a_question_is_answered_with_its_choice(tmp_path: Path) -> None:
-    outcome = replayed("question", tmp_path).outcome
-    (question,) = [event for event in outcome.events if isinstance(event, Question)]
-    assert {choice.lower() for choice in question.choices} == {"red", "blue"}
-    assert ended(outcome).outcome == "completed"
-    assert "blue" in messages(outcome)[-1].lower()
-
-
 def test_resume_continues_the_recorded_thread(tmp_path: Path) -> None:
     outcome = replayed("resume", tmp_path).outcome
     assert outcome.counted_turns == 0
@@ -663,31 +641,6 @@ def test_a_server_request_dg_does_not_answer_gets_an_error(tmp_path: Path) -> No
         {"type": "expect_outbound", "frame": refused},
     ]
     outcome = replayed("start", tmp_path, transcript).outcome
-    assert ended(outcome).outcome == "completed"
-
-
-def test_each_of_several_questions_is_asked_and_answered_together(tmp_path: Path) -> None:
-    transcript = fixture("question")
-    size = {
-        "id": "size",
-        "header": "Size",
-        "question": "Which size?",
-        "isOther": False,
-        "isSecret": False,
-        "options": [{"label": "Small", "description": ""}, {"label": "Large", "description": ""}],
-    }
-    for entry in transcript["entries"]:
-        frame = entry.get("frame", {})
-        if frame.get("method") == "item/tool/requestUserInput":
-            frame["params"]["questions"].append(size)
-        elif "answers" in frame.get("result", {}):
-            frame["result"]["answers"]["size"] = {"answers": ["Large"]}
-    outcome = replayed("question", tmp_path, transcript).outcome
-    asked = [event for event in outcome.events if isinstance(event, Question)]
-    assert [(event.request_id, event.text) for event in asked] == [
-        ("q0.1", "Which color do you prefer?"),
-        ("q0.2", "Which size?"),
-    ]
     assert ended(outcome).outcome == "completed"
 
 

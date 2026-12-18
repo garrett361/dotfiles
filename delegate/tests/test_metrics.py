@@ -31,6 +31,7 @@ def test_concurrent_append_preserves_complete_private_lines(tmp_path: Path) -> N
     path = next((tmp_path / "tasks").glob("*.jsonl"))
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert sorted(row["output_tokens"] for row in rows) == list(range(80))
+    assert {row["schema_version"] for row in rows} == {1}
     assert path.stat().st_mode & 0o777 == 0o600
 
 

@@ -351,10 +351,11 @@ def probe_route(
     route: Route | None,
     configured: RouteConfig | None,
     environ: Mapping[str, str],
+    remedy: PromptKey = PromptKey.DOCTOR,
 ) -> DoctorRoute:
     if route is None:
         return DoctorRoute(name=name, state="unknown", detail="", next="")
-    next_config = render(PromptKey.DOCTOR, audience_harness=None)
+    next_config = render(remedy, audience_harness=None)
     key_env = configured.key_env if configured is not None else None
     if configured is not None and configured.kind == "proxy" and key_env is None:
         return DoctorRoute(name=name, state="missing", detail="key_env", next=next_config)

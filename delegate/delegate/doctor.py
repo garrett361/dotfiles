@@ -53,7 +53,7 @@ def diagnose(
     import asyncio
     import shutil
 
-    from delegate.config import NATIVE_ROUTE
+    from delegate.config import NATIVE_ROUTE, ConfigIssue
     from delegate.env import probe_env
     from delegate.prompts.render import render
     from delegate.routes.base import RouteDown, RouteEnv
@@ -91,7 +91,7 @@ def diagnose(
     else:
         selected = known
     routes = build_routes(ctx.config, ctx.environ)
-    next_config = render(PromptKey.DOCTOR, audience_harness=None)
+    next_config = render(PromptKey.DOCTOR_HELP, audience_harness=None)
 
     def target_issues(name: str) -> tuple[ConfigIssue, ...]:
         prefix = f"targets.{name}"
@@ -200,12 +200,8 @@ def diagnose(
         sandbox: DoctorSandbox,
         credentials: tuple[DoctorCredential, ...],
         credentials_text: str,
+        found: tuple[ConfigIssue, ...],
     ) -> tuple[dict[str, object], dict[str, object]]:
-        found = target_issues(name)
-        if target is not None and harness is not None and target.effort is not None:
-            _, issue = discover_target_efforts(target, ctx.harnesses, routes)
-            if issue:
-                found = (*found, issue)
         rendered = [describe(issue) for issue in found]
         problems: list[str] = []
         if found:
@@ -297,6 +293,19 @@ def diagnose(
                     else None,
                 )
             )
+            found = target_issues(name)
+            if target is not None and harness is not None and target.effort is not None:
+                try:
+                    _, issue = await asyncio.wait_for(
+                        asyncio.to_thread(discover_target_efforts, target, ctx.harnesses, routes),
+                        DOCTOR_PROBE_TIMEOUT_S,
+                    )
+                except TimeoutError:
+                    issue = ConfigIssue(
+                        kind="invalid_value", where=f"targets.{name}.effort", detail="timeout"
+                    )
+                if issue:
+                    found = (*found, issue)
         binary = binary_task.result()
         login = login_task.result()
         route_result = probe_route(
@@ -304,6 +313,7 @@ def diagnose(
             route,
             configured,
             ctx.environ,
+            PromptKey.DOCTOR_HELP,
         )
         sandbox = sandbox_task.result()
         credentials, credentials_text = credential_rows(worker, target, configured, route_env)
@@ -317,6 +327,7 @@ def diagnose(
             sandbox,
             credentials,
             credentials_text,
+            found,
         )
 
     async def harness_probe(harness: Harness) -> dict[str, object] | None:
@@ -412,6 +423,5 @@ def diagnose(
         }
         if failures:
             envelope["failures"] = failures
-    if general:
-        envelope = {"issues": general, **envelope}
+    envelope = {"issues": general, **envelope}
     return Outcome(envelope=envelope, text="\n".join(lines), code=code)

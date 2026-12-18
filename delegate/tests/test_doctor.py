@@ -280,6 +280,7 @@ def test_doctor_exits_zero_when_every_target_is_ready(world: World) -> None:
     ran = orchestrator.dg("doctor", "--verbose")
     assert ran.code == 0, ran
     assert ran.json["ok"] is True
+    assert ran.json["issues"] == []
     assert all(target["ready"] for target in ran.json["targets"])
     assert ran.json["next"].startswith("dg start ")
     assert not Path(world.env["DG_STATE_DIR"]).exists()
@@ -303,7 +304,7 @@ def test_doctor_reports_a_route_whose_key_variable_is_unset(world: World) -> Non
     assert targets["down"]["status"] == "route"
     assert targets["down"]["route"]["state"] == "missing"
     assert targets["down"]["route"]["detail"] == "EXAMPLE_API_KEY"
-    assert targets["down"]["next"] == "dg doctor"
+    assert targets["down"]["next"] == ran.json["next"] == "dg doctor --help"
 
 
 def test_doctor_lists_installed_harnesses_without_a_target(world: World) -> None:
@@ -475,3 +476,24 @@ def test_doctor_reports_config_issues_before_targets(world: World) -> None:
     report = shell.dg("doctor", "--verbose", json_output=False).stdout
     assert report.index("routes.off") < report.index("fake")
     assert shell.dg("doctor").json["issues"][0]["where"] == "routes.off"
+
+
+def test_doctor_times_out_effort_discovery(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import time
+
+    from test_failfast import local_cli
+
+    def slow_efforts(*args: object) -> tuple[None, None]:
+        time.sleep(0.1)
+        return None, None
+
+    add_config(world, 'effort = "high"\n')
+    monkeypatch.setattr("delegate.targets.discover_target_efforts", slow_efforts)
+    monkeypatch.setattr("delegate.targets.DOCTOR_PROBE_TIMEOUT_S", 0.05)
+    code, report = local_cli(world, ("doctor", "rigid"), monkeypatch, capsys)
+    assert code == 1
+    [issue] = report["failures"][0]["config"]
+    assert issue["where"] == "targets.rigid.effort"
+    assert "timeout" in issue["message"]

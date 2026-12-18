@@ -502,7 +502,7 @@ def test_the_orchestrator_is_a_process_whose_argv0_is_claude_or_claude_pid(
     assert role.is_me(proc(12, "node", "cli.js"))
 
 
-def test_the_hook_records_live_modes_by_session_and_keeps_the_last_runtime(
+def test_the_hook_records_live_modes_by_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     role = ClaudeOrchestrator(tmp_path / "claude")
@@ -515,7 +515,7 @@ def test_the_hook_records_live_modes_by_session_and_keeps_the_last_runtime(
     assert role.modes(me, session) == "auto-accept-edits"
     assert role.modes(me, None) is None
     role.on_hook(hook, {"session_id": session, "permission_mode": "plan"})
-    assert role.modes(me, session) == "auto-accept-edits"
+    assert role.modes(me, session) == "approval-required"
     role.on_hook(hook, {"session_id": session, "permission_mode": "bypassPermissions"})
     assert role.modes(me, session) == "full-access"
     role.on_hook(hook, {"session_id": "../escape", "permission_mode": "default"})
