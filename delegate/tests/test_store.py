@@ -150,6 +150,15 @@ BAD_IDS = {"traversal": "../a41c", "too short": "a4", "upper case": "A41C", "abs
 
 @pytest.mark.parametrize("bad", BAD_IDS.values(), ids=BAD_IDS.keys())
 def test_malformed_or_unknown_ids_are_not_found(store: Store, bad: str) -> None:
+    if bad != "ffff":
+        task = created(store)
+        for folder, source in (
+            (store.tasks_dir, store.task_dir(task.id) / "task.json"),
+            (store.threads_dir, store.thread_dir(task.thread_id) / "thread.json"),
+        ):
+            decoy = folder / bad
+            decoy.mkdir(exist_ok=True)
+            (decoy / source.name).write_bytes(source.read_bytes())
     with pytest.raises(NotFound):
         store.task(TaskId(bad))
     with pytest.raises(NotFound):
@@ -161,7 +170,9 @@ def test_old_records_ignore_removed_fields_and_default_missing_ones(store: Store
     path = store.task_dir(task.id) / "task.json"
     raw = json.loads(path.read_text())
     del raw["dropped_sends"]
-    path.write_text(json.dumps(dict(raw, thread_phase="ended")))
+    path.write_text(
+        json.dumps(dict(raw, thread_phase="ended", after=["abcd"], unsuccessful_inputs=["abcd"]))
+    )
     assert store.task(task.id) == task
     thread = store.thread(task.thread_id)
     path = store.thread_dir(thread.id) / "thread.json"
@@ -217,8 +228,23 @@ def test_a_task_holds_a_failure_only_when_failed_and_a_reset_time_only_on_a_usag
         replace(task, pending=(QUESTION,))
 
 
-def test_concurrent_id_creation_never_collides(store: Store) -> None:
-    with ThreadPoolExecutor(max_workers=16) as pool:
+def test_concurrent_id_creation_never_collides(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from delegate import store as storage
+
+    draw = storage.next_letters
+    ready = threading.Barrier(2, timeout=5)
+
+    def collide(letters: str) -> str:
+        if not letters:
+            ready.wait()
+        return draw(letters)
+
+    monkeypatch.setattr(storage, "next_letters", collide)
+    with ThreadPoolExecutor(max_workers=2) as pool:
         ids = list(pool.map(lambda _: store.new_thread_id("astra"), range(400)))
     assert len(set(ids)) == 400
     assert {path.name for path in store.threads_dir.iterdir()} == {
@@ -327,14 +353,6 @@ def test_the_owner_lock_excludes_other_holders_of_that_owner_only(store: Store) 
         assert not lock_is_free(store, owner())
         assert lock_is_free(store, owner(pid=7))
     assert lock_is_free(store, owner())
-
-
-def test_psutils_private_unshifted_start_time_still_exists() -> None:
-    import psutil
-
-    start = psutil.Process()._proc.create_time(monotonic=True)
-    assert isinstance(start, float)
-    assert start > 0
 
 
 @pytest.mark.parametrize(

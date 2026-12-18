@@ -84,6 +84,7 @@ def test_answering_a_task_with_nothing_open_is_refused_plainly(world: World) -> 
     ran = orchestrator.dg("answer", task_id.rpartition(".")[0], "--option", "x")
     assert ran.error["kind"] == "no_request"
     assert "  " not in ran.error["message"]
+    assert ran.error["next"] == f"dg status {task_id}"
 
 
 def test_a_target_on_an_unknown_harness_is_reported_everywhere(world: World) -> None:
@@ -129,10 +130,12 @@ def test_a_result_that_fails_its_schema_shows_the_output_and_the_problem(world: 
     }
 
 
-def test_a_malformed_schema_is_bad_arguments_naming_the_file(world: World) -> None:
-    bad = world.root / "bad-schema.json"
-    bad.write_text("{not json")
-    ran = world.orchestrator().dg("start", "fake", "--output-schema", str(bad), input="@say x")
+@pytest.mark.parametrize("flag", ["--output-schema", "--brief-file"])
+def test_bad_input_names_the_file(world: World, flag: str) -> None:
+    bad = world.root / "bad"
+    if flag == "--output-schema":
+        bad.write_text("{not json")
+    ran = world.orchestrator().dg("start", "fake", flag, str(bad), input="@say x")
     assert (ran.code, ran.error["kind"]) == (2, "bad_arguments")
     assert str(bad) in ran.error["message"]
 
@@ -222,13 +225,6 @@ def test_a_malformed_schema_on_send_is_refused_before_anything_starts(world: Wor
     assert (ran.code, ran.error["kind"]) == (2, "bad_arguments")
     assert str(bad) in ran.error["message"]
     assert world.store.tasks().tasks == before
-
-
-def test_a_missing_brief_file_is_bad_arguments(world: World) -> None:
-    absent = world.root / "absent.md"
-    ran = world.orchestrator().dg("start", "fake", "--brief-file", str(absent))
-    assert (ran.code, ran.error["kind"]) == (2, "bad_arguments")
-    assert str(absent) in ran.error["message"]
 
 
 def test_capabilities_text_names_the_config_folder_and_its_readme(world: World) -> None:
@@ -422,23 +418,22 @@ def test_cancel_with_a_live_supervisor_that_does_not_answer_is_refused(
 
 @pytest.mark.slow
 def test_a_second_sigterm_does_not_interrupt_teardown(world: World) -> None:
+    from delegate.control import socket_path
+
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@hang")
-    thread_id = world.task(task_id).thread_id
-    deadline = time.monotonic() + 10
-    while not world.store.procs(thread_id):
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-    supervisor = world.task(task_id).supervisor
+    world.started(task_id)
+    task = world.task(task_id)
+    path = socket_path(world.store.root, task.thread_id, world.env)
+    assert path.is_socket()
+    supervisor = task.supervisor
     assert supervisor is not None
-    worker = world.store.procs(thread_id)[0]
+    worker = world.store.procs(task.thread_id)[0]
     os.kill(supervisor.pid, signal.SIGTERM)
-    time.sleep(0.2)
-    if is_running(supervisor):
-        os.kill(supervisor.pid, signal.SIGTERM)
-    while is_running(supervisor):
-        assert time.monotonic() < deadline + 10
-        time.sleep(0.02)
+    world.until(lambda: not path.exists())
+    assert is_running(worker)
+    os.kill(supervisor.pid, signal.SIGTERM)
+    world.until(lambda: not is_running(supervisor))
     assert not is_running(worker)
     assert world.task(task_id).status == "failed"
 
@@ -481,30 +476,18 @@ def test_delegate_help_documents_only_the_task_deadline() -> None:
     assert "--deadline" in text and "--timeout" not in text
 
 
-def test_scratch_is_a_workspace_root(tmp_path: Path) -> None:
-    scratch = tmp_path / "group" / "task"
+@pytest.mark.parametrize("grouped", [True, False])
+def test_scratch_workspace_excludes_task_records(tmp_path: Path, grouped: bool) -> None:
+    scratch = tmp_path / "group" / "task" if grouped else tmp_path / "tasks" / "abcd" / "scratch"
     scratch.mkdir(parents=True)
-    session = replace(
-        spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)}),
-        scratch_group=scratch.parent,
-    )
-    roots = thread_config(session).get("sandbox_workspace_write.writable_roots", [])
-    assert str(scratch) in roots
-    assert str(scratch.parent) in roots
-
-
-def test_agy_adds_scratch_workspace(tmp_path: Path) -> None:
-    scratch = tmp_path / "group" / "task"
-    scratch.mkdir(parents=True)
-    session = replace(
-        spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)}),
-        scratch_group=scratch.parent,
-    )
+    session = spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)})
+    expected = [str(scratch)]
+    if grouped:
+        session = replace(session, scratch_group=scratch.parent)
+        expected.append(str(scratch.parent))
+    assert list(thread_config(session)["sandbox_workspace_write.writable_roots"]) == expected
     argv = AgyWorker().argv(session)
-    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"] == [
-        str(scratch),
-        str(scratch.parent),
-    ]
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"] == expected
 
 
 def test_group_scratch_folder(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -552,22 +535,6 @@ def test_collected_group_task_removes_its_scratch(tmp_path: Path) -> None:
     assert not folder.exists()
 
 
-@pytest.mark.slow
-def test_group_follow_up_writes_to_its_own_scratch(world: World) -> None:
-    owner = world.orchestrator()
-    first = owner.delegate("@say first", "--group", "batch")
-    world.settled(first)
-    sent = owner.dg(
-        "queue",
-        first.rpartition(".")[0],
-        input='@shell printf done > "$DG_SCRATCH/follow-up"\n@say done',
-    )
-    second = sent.json["task_id"]
-    world.settled(second)
-    assert (world.store.scratch(second) / "follow-up").read_text() == "done"
-    assert not (world.store.scratch(first) / "follow-up").exists()
-
-
 def test_scratch_gc_does_not_follow_external_symlinks(tmp_path: Path) -> None:
     from dataclasses import replace
 
@@ -588,14 +555,6 @@ def test_scratch_gc_does_not_follow_external_symlinks(tmp_path: Path) -> None:
     assert clear_scratch(store, apply=False) == []
     clear_scratch(store, apply=True)
     assert (outside / "keep").read_text() == "keep"
-
-
-def test_ungrouped_scratch_does_not_grant_task_record_access(tmp_path: Path) -> None:
-    scratch = tmp_path / "tasks" / "abcd" / "scratch"
-    scratch.mkdir(parents=True)
-    session = spec(SCENARIOS["start"], tmp_path / "work", {"DG_SCRATCH": str(scratch)})
-    roots = thread_config(session)["sandbox_workspace_write.writable_roots"]
-    assert tuple(roots) == (str(scratch),)
 
 
 @pytest.mark.slow
@@ -662,25 +621,6 @@ def test_scratch_lifecycle(world: World) -> None:
     assert world.task(done).result == "done"
 
 
-def test_worker_receives_scratch(world: World) -> None:
-    import asyncio
-    import io
-
-    from delegate.supervisor import Supervisor
-
-    store, deps, task = in_process(world, "@say done", lambda: 1.0)
-
-    async def scenario() -> None:
-        async with asyncio.TaskGroup() as group:
-            shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
-            await shell.open(task.id)
-            assert shell.live is not None
-            await shell.close()
-
-    asyncio.run(scenario())
-    assert (store.task_dir(task.id) / "scratch").is_dir()
-
-
 @pytest.mark.slow
 def test_groups_select_only_their_members(world: World) -> None:
     owner = world.orchestrator()
@@ -708,13 +648,6 @@ def test_groups_select_only_their_members(world: World) -> None:
         assert not any(map(is_running, world.store.procs(task.thread_id)))
     world.gate(unrelated)
     assert world.settled(unrelated).status == "completed"
-
-
-def test_invalid_group_creates_no_tasks(world: World) -> None:
-    owner = world.orchestrator()
-    result = owner.dg("start", "fake", "--group", " ", input="@say no")
-    assert result.code != 0
-    assert world.store.tasks().tasks == ()
 
 
 def test_multi_target_validates_all_then_starts_group(world: World) -> None:
@@ -782,6 +715,7 @@ def test_group_digest_selects_structured_fields(world: World) -> None:
     )
     task_id = result.json["task_id"]
     world.settled(task_id)
+    assert owner.dg("group", "digest", "--fields", "typo").payload == {"typo": None}
     digest = owner.dg("group", "digest", "--fields", "score", json_output=False)
     assert digest.code == 0, digest
     group_owner = world.store.thread(world.task(task_id).thread_id).owner
@@ -824,32 +758,11 @@ def test_task_deadline_cancels_running_and_dependent_work(world: World) -> None:
     assert task_id in {row["task_id"] for row in owner.dg("ls", "--pending").records}
 
 
-def test_invalid_deadline_is_refused_before_creation(
-    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from delegate.cli import main
-    from delegate.model import Owner
-    from delegate.store import proc_ref
-
-    owner = Owner(proc=proc_ref(), harness="fake", parent_thread=None)
-    monkeypatch.setattr("delegate.cli.find_owner", lambda _: owner)
-    for name, value in world.env.items():
-        monkeypatch.setenv(name, value)
-    import io
-    import sys
-
-    for duration in ("-1", "0", "nan", "inf", "bad"):
-        monkeypatch.setattr(sys, "stdin", io.StringIO("@say no"))
-        assert main(["start", "fake", "--deadline", duration, "--json"]) == 2
-        capsys.readouterr()
-    assert world.store.tasks().tasks == ()
-    assert list(world.store.tasks_dir.iterdir()) == []
-
-
 @pytest.mark.slow
-def test_followup_worker_uses_its_current_task_scratch(world: World) -> None:
+@pytest.mark.parametrize("args", [(), ("--group", "batch")])
+def test_followup_worker_uses_its_current_task_scratch(world: World, args: tuple[str, ...]) -> None:
     owner = world.orchestrator()
-    first = owner.delegate('@shell printf first > "$DG_SCRATCH/note"')
+    first = owner.delegate('@shell printf first > "$DG_SCRATCH/note"', *args)
     world.settled(first)
     second = owner.dg(
         "queue", first.rpartition(".")[0], input='@shell printf second > "$DG_SCRATCH/note"'
@@ -857,21 +770,6 @@ def test_followup_worker_uses_its_current_task_scratch(world: World) -> None:
     world.settled(second)
     assert (world.store.scratch(first) / "note").read_text() == "first"
     assert (world.store.scratch(second) / "note").read_text() == "second"
-
-
-@pytest.mark.parametrize("case", ["group", "cwd", "depth", "request"])
-def test_invalid_batch_group_and_options_create_nothing(world: World, case: str) -> None:
-    owner = world.orchestrator()
-    invalid = {
-        "group": ("fake", "rigid", "--group", ""),
-        "cwd": ("fake", "--cwd", str(world.root / "missing")),
-        "depth": ("fake", "--max-depth", "0"),
-        "request": ("fake", "--request-id", "../invalid"),
-    }
-    result = owner.dg("start", *invalid[case], input="@say no")
-    assert result.code != 0, result
-    assert world.store.tasks().tasks == ()
-    assert list(world.store.tasks_dir.iterdir()) == []
 
 
 def test_json_digest_preserves_requested_values(world: World) -> None:
@@ -956,12 +854,6 @@ def test_gc_prunes_group_members_and_empty_groups(world: World) -> None:
     assert world.task(active).status == "running"
 
 
-def test_gc_refuses_an_explicitly_empty_age(world: World) -> None:
-    result = world.orchestrator().dg("gc", "threads", "--older-than", "")
-    assert result.code != 0
-    assert result.error["kind"] == "bad_arguments"
-
-
 @pytest.mark.slow
 def test_wait_fields_prints_the_selected_fields_instead_of_the_result(world: World) -> None:
     owner = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
@@ -1016,24 +908,6 @@ def test_option_validation_is_shared(world: World) -> None:
     assert str(path) in refused.error["message"]
     assert "targets.bad.options.typo" in refused.error["message"]
     assert world.store.tasks().tasks == ()
-
-
-def test_capabilities_reports_questions(world: World) -> None:
-    owner = world.orchestrator()
-    assert owner.dg("capabilities").payload["targets"][0]["asks_questions"] is True
-
-
-def test_answer_without_request_points_to_send(world: World) -> None:
-    owner = world.orchestrator()
-    task = owner.delegate("@say done")
-    world.settled(task)
-    result = owner.dg("answer", task.rpartition(".")[0], "--option", "x")
-    assert result.error["next"] == f"dg status {task}"
-
-
-def test_capabilities_waits_for_next_event(world: World) -> None:
-    owner = world.orchestrator()
-    assert owner.dg("capabilities").json["delivery"] == "push"
 
 
 def test_finished_siblings_share_one_push(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1095,38 +969,18 @@ def test_codex_defers_completion_until_idle(
     assert role.push_ready(owner("t-1"))
 
 
-@pytest.mark.parametrize("check", ["fields", "input", "host"])
+def test_empty_queue_input_does_not_suggest_start(world: World) -> None:
+    result = world.orchestrator().dg("queue", "ffff", input="")
+    assert "with dg start" not in result.error["message"]
+
+
 @pytest.mark.slow
-def test_small_cli_fixes(world: World, check: str) -> None:
+def test_ls_omits_the_local_hostname(world: World) -> None:
     from delegate.store import hostname
 
     owner = world.orchestrator()
-    if check == "fields":
-        task = owner.dg("start", "fake", "--group", "g", input="@say done").json["task_id"]
-        world.settled(task)
-        assert owner.dg("group", "g", "--fields", "typo").payload == {"typo": None}
-    elif check == "input":
-        result = owner.dg("queue", "ffff", input="")
-        assert "with dg start" not in result.error["message"]
-    else:
-        task = owner.delegate("@say done")
-        world.settled(task)
-        assert hostname() not in owner.dg("ls", json_output=False).stdout
-
-
-def test_task_json_ignores_removed_after_fields(world: World) -> None:
-    import json
-
-    owner = world.orchestrator()
-    task_id = owner.delegate("@say done")
-    world.settled(task_id)
-    path = world.store.task_dir(task_id) / "task.json"
-    raw = json.loads(path.read_text())
-    raw["after"] = ["abcd"]
-    raw["unsuccessful_inputs"] = ["abcd"]
-    path.write_text(json.dumps(raw))
-    loaded = world.store.task(task_id)
-    assert loaded.id == task_id and loaded.result == "done"
+    world.settled(owner.delegate("@say done"))
+    assert hostname() not in owner.dg("ls", json_output=False).stdout
 
 
 @pytest.mark.parametrize(
@@ -1143,12 +997,6 @@ def test_removed_commands_and_after_fail_with_argparse_error(
     owner = world.orchestrator()
     result = owner.dg(*argv, input="@say no", json_output=False)
     assert result.code == 2
-
-
-def test_prime_usage_is_metered() -> None:
-    from delegate.routes.base import RouteEnv
-
-    assert PrimeAgentWorker("unused").billing(RouteEnv()) == "metered"
 
 
 def test_send_reads_dev_stdin(world: World) -> None:

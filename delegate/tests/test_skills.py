@@ -6,9 +6,9 @@ import pytest
 
 from delegate.cli import BadArguments, build_parser, main
 
-SKILL = Path(__file__).resolve().parents[1] / "skills" / "delegate"
-MAX_WORDS = 500
-GUIDE = SKILL.parents[1] / "delegate" / "prompts" / "help" / "guide.md"
+PROJECT = Path(__file__).resolve().parents[1]
+SKILL = PROJECT / "skills" / "delegate"
+GUIDE = PROJECT / "delegate" / "prompts" / "help" / "guide.md"
 DOCUMENTS = [GUIDE, SKILL / "SKILL.md"]
 INLINE = re.compile(r"`dg ([^`\n]+)`")
 
@@ -34,13 +34,11 @@ def invocations(path: Path) -> list[list[str]]:
 
 
 def test_the_skill_names_itself_and_says_when_to_use_it() -> None:
-    fields = frontmatter(SKILL / "SKILL.md")
+    path = SKILL / "SKILL.md"
+    assert len(path.read_text().split()) <= 500
+    fields = frontmatter(path)
     assert fields["name"] == "delegate"
     assert fields["description"].startswith("Hand part of a task")
-
-
-def test_the_skill_stays_short() -> None:
-    assert len((SKILL / "SKILL.md").read_text().split()) <= MAX_WORDS
 
 
 def test_installed_skill_opens_the_full_guide(
@@ -50,7 +48,8 @@ def test_installed_skill_opens_the_full_guide(
     monkeypatch.delenv("DG_FAKE", raising=False)
     assert main(["skills", "--install"]) == 0
     capsys.readouterr()
-    (command,) = invocations(tmp_path / ".agents/skills/delegate/SKILL.md")
+    command = ["--help", "--verbose"]
+    assert command in invocations(tmp_path / ".agents/skills/delegate/SKILL.md")
     with pytest.raises(SystemExit) as exit_info:
         main(command)
     assert exit_info.value.code == 0
@@ -65,8 +64,6 @@ def test_installed_skill_opens_the_full_guide(
 def test_every_documented_command_parses(path: Path) -> None:
     parser = build_parser()
     for argv in invocations(path):
-        if len(argv) == 1 and argv[0] not in ("capabilities", "ls", "--help"):
-            continue
         try:
             parser.parse_args(argv)
         except SystemExit as error:

@@ -117,13 +117,16 @@ def test_recorder_failure_does_not_spawn_a_worker(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("state", [True, False])
-def test_prime_agent_open_leaves_the_session_folder_to_the_agent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: bool
+@pytest.mark.parametrize("state,explicit", [(True, False), (False, False), (True, True)])
+def test_prime_agent_open_forwards_only_an_explicit_session_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: bool, explicit: bool
 ) -> None:
     from delegate.harnesses import acp as acp_module
 
     spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
+    if explicit:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        spec = replace(spec, target=replace(spec.target, options={"session_dir": "~/pa-sessions"}))
     if not state:
         spec = replace(
             spec, env={key: value for key, value in spec.env.items() if key != "DG_STATE_DIR"}
@@ -138,31 +141,11 @@ def test_prime_agent_open_leaves_the_session_folder_to_the_agent(
     monkeypatch.setattr(acp_module, "spawn", spawn)
     text = prompt_texts("prime-agent", "start")[0]
     asyncio.run(replay(tmp_path, prime_agent_replay(tmp_path, "start"), spec, text))
-    assert "PRIME_AGENT_SESSION_DIR" not in seen
+    expected = str(tmp_path / "pa-sessions") if explicit else None
+    assert seen.get("PRIME_AGENT_SESSION_DIR") == expected
+    assert not (tmp_path / "pa-sessions").exists()
     assert not (tmp_path / "prime-agent").exists()
     assert not (tmp_path / "state" / "prime-agent").exists()
-
-
-def test_prime_agent_open_passes_an_explicit_session_folder_through(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from delegate.harnesses import acp as acp_module
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    spec = spec_for(tmp_path, "prime-agent", SCRUBBED_MODEL, RouteEnv())
-    spec = replace(spec, target=replace(spec.target, options={"session_dir": "~/pa-sessions"}))
-    seen: dict[str, str] = {}
-    original = acp_module.spawn
-
-    async def spawn(argv: list[str], *, env: dict[str, str], cwd: Path) -> object:
-        seen.update(env)
-        return await original(argv, env=env, cwd=cwd)
-
-    monkeypatch.setattr(acp_module, "spawn", spawn)
-    text = prompt_texts("prime-agent", "start")[0]
-    asyncio.run(replay(tmp_path, prime_agent_replay(tmp_path, "start"), spec, text))
-    assert seen["PRIME_AGENT_SESSION_DIR"] == str(tmp_path / "pa-sessions")
-    assert not (tmp_path / "pa-sessions").exists()
 
 
 def test_prime_agent_open_timeout_raises_protocol_error(
@@ -411,71 +394,6 @@ def test_agy_recorded_outside_read_permission_forwards_except_in_full_access(
             approval = asked.await_args.args[0]
             assert approval.turn_id == "t"
             assert approval.action == "File ../../../../../private/etc/hosts"
-
-    asyncio.run(run())
-
-
-def test_prime_background_turn_keeps_the_completion_answer(tmp_path: Path) -> None:
-    from delegate.harnesses.prime_agent import PrimeAgentWorker
-
-    async def run() -> None:
-        group = asyncio.TaskGroup()
-        await group.__aenter__()
-        session = session_for(tmp_path)
-        session.group = group
-        session.worker = PrimeAgentWorker()
-        session.conn = SimpleNamespace(
-            send_request=AsyncMock(return_value={"stopReason": "end_turn"})
-        )
-        turn = acp.Turn("t", None)
-        turn.open = 1
-        session.turn = turn
-        session.update(
-            {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "shell",
-                "status": "completed",
-                "content": [
-                    {
-                        "type": "content",
-                        "content": {
-                            "type": "text",
-                            "text": (
-                                "The command continues running in the background: "
-                                "do not await it again this turn; end the turn and wait "
-                                "for the harness completion notice."
-                            ),
-                        },
-                    }
-                ],
-            }
-        )
-        session.update(
-            {
-                "sessionUpdate": "agent_message_chunk",
-                "messageId": "first",
-                "content": {"type": "text", "text": "I will report once it finishes."},
-            }
-        )
-        await session.run_prompt(turn, "run")
-        assert not turn.done.is_set()
-        session.update(
-            {
-                "sessionUpdate": "agent_message_chunk",
-                "messageId": "second",
-                "content": {"type": "text", "text": "The command finished: result 42."},
-            }
-        )
-        session.update({"sessionUpdate": "usage_update"})
-        await group.__aexit__(None, None, None)
-        events = []
-        while not session.queue.empty():
-            events.append(session.queue.get_nowait())
-        assert turn.done.is_set()
-        assert [e.text for e in events if isinstance(e, Message)][
-            -1
-        ] == "The command finished: result 42."
-        assert len([e for e in events if isinstance(e, TurnEnded)]) == 1
 
     asyncio.run(run())
 

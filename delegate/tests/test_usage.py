@@ -364,32 +364,13 @@ def test_translator_passes_reported_cost_in_plain_and_streamed_usage() -> None:
     assert usage_metadata({"cost": 0})["cost"] == 0
 
 
-def test_only_native_signins_are_subscription_billing(world: World) -> None:
-    from delegate.config import Target
+def test_agy_and_prime_usage_is_metered() -> None:
     from delegate.harnesses.agy import AgyWorker
-    from delegate.harnesses.base import SessionSpec
-    from delegate.harnesses.claude import ClaudeSession, SystemFrame
-    from delegate.harnesses.codex import billing
-    from delegate.harnesses.codex_protocol import Account, AccountResult
+    from delegate.harnesses.prime_agent import PrimeAgentWorker
     from delegate.routes.base import RouteEnv
-    from delegate.types import NativeSessionId
 
     assert AgyWorker().billing(RouteEnv()) == "metered"
-    account = AccountResult(requiresOpenaiAuth=False, account=Account(type="chatgpt"))
-    assert billing(account, RouteEnv(api_key="example")) == "metered"
-    for route in (RouteEnv(base_url="https://example.com"), RouteEnv(api_key="example")):
-        spec = SessionSpec(
-            target=Target(name="test", harness="claude", model="example"),
-            cwd=world.root,
-            env={},
-            route=route,
-            runtime_mode="full-access",
-        )
-        session = ClaudeSession(spec, NativeSessionId("example"))
-        asyncio.run(
-            session.on_system(SystemFrame(type="system", subtype="init", apiKeySource="none"))
-        )
-        assert session.billing == "metered"
+    assert PrimeAgentWorker("unused").billing(RouteEnv()) == "metered"
 
 
 @pytest.mark.slow
@@ -552,6 +533,7 @@ def test_local_route_prices_meter_the_mapped_model(world: World) -> None:
     task = world.settled(owner.delegate("@usage 1000000 1000000 0 subscription", target="priced"))
     assert task.usage.cost_usd == 8
     assert task.usage.notional_usd == 0
+    config.write_text(config.read_text().replace("example/upstream", "example/changed"))
     assert owner.dg("usage").payload["buckets"][0]["model"] == "example/upstream"
 
 

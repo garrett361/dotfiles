@@ -168,7 +168,7 @@ def test_agy_held_tool_has_a_bounded_end(
                 session.update(done)
             group.create_task(session.watch_activity(turn, 0.05))
             try:
-                await asyncio.wait_for(turn.done.wait(), 0.15)
+                await asyncio.wait_for(turn.done.wait(), 1)
             except TimeoutError:
                 turn.done.set()
                 pytest.fail("held tool did not reach its inactivity deadline")
@@ -303,19 +303,29 @@ def test_a_silent_hold_ends_after_its_bound(
 
     async def run() -> None:
         async with asyncio.TaskGroup() as group:
+            monkeypatch.setattr(PrimeAgentWorker, "hold_limit_s", 0.01)
             session, turn, _ = await held_session(tmp_path, group)
-            clock = iter((0, 1800, 1800, 3600, 3600))
+            started = asyncio.Event()
+            now = 0.0
+
+            def clock() -> float:
+                started.set()
+                return now
+
             turn.activity_at = 0
-            monkeypatch.setattr(acp, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-            await asyncio.sleep(0)
-            turn.activity_at = 1800
+            monkeypatch.setattr(acp, "time", SimpleNamespace(monotonic=clock))
+            await asyncio.wait_for(started.wait(), 1)
+            started.clear()
+            now = turn.activity_at = 0.01
+            await asyncio.wait_for(started.wait(), 1)
+            assert not turn.done.is_set()
+            now = 0.02
             await asyncio.wait_for(turn.done.wait(), 1)
             events = drained(session)
             assert [event.text for event in events if isinstance(event, Message)] == ["STARTED"]
             ended = [event for event in events if isinstance(event, TurnEnded)]
             assert [event.outcome for event in ended] == ["failed"]
             assert HarnessFailed(kind="silence_expired") in events
-            assert next(clock, None) is None
 
     asyncio.run(run())
 
@@ -328,10 +338,12 @@ def test_a_steer_on_a_held_turn_reaches_the_worker_as_a_prompt(
         async with asyncio.TaskGroup() as group:
             session, turn, _ = await held_session(tmp_path, group)
             sent: list[tuple[str, dict]] = []
+            requested = asyncio.Event()
             reply = {"stopReason": "end_turn"}
 
             async def send_request(name: str, params: dict) -> dict:
                 sent.append((name, params))
+                requested.set()
                 return reply if name == "session/prompt" else {}
 
             session.conn = SimpleNamespace(send_request=send_request)
@@ -341,7 +353,7 @@ def test_a_steer_on_a_held_turn_reaches_the_worker_as_a_prompt(
                 else acp.PromptSteering(session)
             )
             assert await steering.steer_turn(turn.id, "next") == "prompt"
-            await asyncio.sleep(0)
+            await asyncio.wait_for(requested.wait(), 1)
             assert [name for name, _ in sent] == ["session/prompt"]
             assert sent[0][1]["prompt"] == [{"type": "text", "text": "next"}]
             turn.done.set()

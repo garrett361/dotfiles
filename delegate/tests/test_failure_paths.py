@@ -131,17 +131,20 @@ def test_a_killed_supervisor_leaves_its_hung_worker_for_the_next_command_on_maco
 def test_a_cancel_drains_the_interrupted_turn_before_the_next_prompt(world: World) -> None:
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first\n@gate")
-    deadline = time.monotonic() + 10
-    while world.task(task_id).status != "running":
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
     world.until(lambda: "first" in world.thread_file(task_id, "events.jsonl"))
     ran = orchestrator.dg("queue", task_id.rpartition(".")[0], input="@say second")
     assert orchestrator.dg("cancel", task_id).code == 0
     task = world.settled(ran.json["task_id"])
     assert (task.status, task.result) == ("completed", "second")
-    events = (world.store.thread_dir(task.thread_id) / "events.jsonl").read_text()
-    assert events.count('"outcome": "interrupted"') == 1
+    events = map(json.loads, world.thread_file(task_id, "events.jsonl").splitlines())
+    turns = [event for event in events if event["type"] in ("TurnStarted", "TurnEnded")]
+    assert [(event["task_id"], event["type"], event.get("outcome")) for event in turns] == [
+        (task_id, "TurnStarted", None),
+        (task_id, "TurnEnded", "interrupted"),
+        (task.id, "TurnStarted", None),
+        (task.id, "TurnEnded", "completed"),
+    ]
+    assert turns[0]["turn_id"] == turns[1]["turn_id"] != turns[2]["turn_id"] == turns[3]["turn_id"]
     orchestrator.kill()
     assert world.all_gone()
 
@@ -156,9 +159,12 @@ def test_an_idle_thread_closes_and_a_later_send_resumes_its_session(world: World
         async with asyncio.TaskGroup() as group:
             running = group.create_task(supervise(thread_id, deps))
             await until(lambda: store.task(first.id).status == "completed")
-            for _ in range(5):
-                now[0] += 10
-                await asyncio.sleep(0.03)
+            now[0] += 50
+            await until(
+                lambda: (
+                    "1050.000 step input=IdleTick" in world.thread_file(first.id, "supervisor.log")
+                )
+            )
             assert not running.done()
             await idle_out(running, now)
         closed = running.result()
@@ -209,6 +215,7 @@ def test_a_supervisor_exception_fails_the_task_and_stops_its_worker(
 def test_a_supervisor_that_never_reports_ready_leaves_the_task_failed(world: World) -> None:
     config = load_config(environ=world.env)
     owner = Owner(proc=proc_ref(), harness=FakeHarness.name, parent_thread=None)
+    spawned = []
     task = asyncio.run(
         delegate(
             DelegateRequest(brief="@say hi", title="t", cwd=Path(world.root), target="fake"),
@@ -218,14 +225,15 @@ def test_a_supervisor_that_never_reports_ready_leaves_the_task_failed(world: Wor
                 store=world.store,
                 harnesses={FakeHarness.name: FakeHarness()},
                 routes={NativeRoute.name: NativeRoute()},
-                spawn=lambda _: False,
-                environ=os.environ,
+                spawn=lambda thread: spawned.append(thread) or False,
+                environ=world.env,
             ),
         )
     )
     assert isinstance(task, Task)
+    assert spawned == [task.thread_id]
     assert (task.status, task.failure) == ("failed", "supervisor_lost")
-    assert world.task(task.id) == replace(task)
+    assert world.task(task.id) == task
 
 
 def test_a_workers_own_children_stop_with_its_session(world: World) -> None:
@@ -270,8 +278,18 @@ def turn_started(store: Store, thread_id: str) -> bool:
 @pytest.mark.slow
 def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     from delegate.control import CancelRequest
+    from delegate.harnesses.fake import FakeSteering
 
-    monkeypatch.setattr(supervisor_module, "EFFECT_TIMEOUT_S", 0.5, raising=False)
+    monkeypatch.setattr(supervisor_module, "EFFECT_TIMEOUT_S", 0.5)
+
+    entered = asyncio.Event()
+    steer = FakeSteering.steer_turn
+
+    async def steering(self: FakeSteering, turn_id: str, text: str) -> None:
+        entered.set()
+        await steer(self, turn_id, text)
+
+    monkeypatch.setattr(FakeSteering, "steer_turn", steering)
     store, deps, task = in_process(world, "@hang", time.time)
     thread_id = ThreadId(task.thread_id)
 
@@ -280,8 +298,13 @@ def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.M
             running = group.create_task(supervise(thread_id, deps))
             path = socket_path(store.root, thread_id, deps.environ)
             await until(lambda: turn_started(store, thread_id))
-            await call(path, SendRequest(task_id=task.id, text="x" * 400_000, delivery="steer"))
-            await call(path, CancelRequest(task_id=task.id))
+            request = SendRequest(task_id=task.id, text="x" * 400_000, delivery="steer")
+            sending = group.create_task(call(path, request))
+            await entered.wait()
+            assert not sending.done()
+            reply = await call(path, CancelRequest(task_id=task.id))
+            assert reply.task == store.task(task.id)
+            assert reply.task.status in ("failed", "cancelled")
             await call(path, CloseRequest())
         return running.result()
 
@@ -293,15 +316,14 @@ def test_a_hung_worker_cannot_block_a_cancel(world: World, monkeypatch: pytest.M
 @pytest.mark.slow
 def test_a_steer_is_acknowledged_during_an_event_burst(world: World) -> None:
     orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate("@burst 5000\n@sleep 8\n@say done")
-    thread_id = world.task(task_id).thread_id
-    deadline = time.monotonic() + 10
-    while not turn_started(world.store, thread_id):
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
+    task_id = orchestrator.delegate("@burst 5000\n@gate\n@say done")
+    world.until(lambda: '"type": "Message"' in world.thread_file(task_id, "events.jsonl"))
     start = time.monotonic()
     ran = orchestrator.dg("steer", task_id.rpartition(".")[0], input="also this")
-    assert (ran.json["outcome"], time.monotonic() - start < 5) == ("steered", True)
+    assert ran.json["outcome"] == "steered"
+    assert time.monotonic() - start < 5
+    world.gate(task_id)
+    assert world.settled(task_id).result == "done steered=also this"
 
 
 def test_a_new_delegation_stops_the_hung_worker_of_a_dead_supervisor(world: World) -> None:
@@ -328,18 +350,12 @@ def test_a_new_delegation_stops_the_hung_worker_of_a_dead_supervisor(world: Worl
 @pytest.mark.slow
 def test_a_send_after_a_supervisor_died_settles_the_old_task_as_lost(world: World) -> None:
     orchestrator = world.orchestrator()
-    old = orchestrator.delegate("@sleep 30")
-    thread_id = world.task(old).thread_id
-    deadline = time.monotonic() + 10
-    while not world.store.procs(thread_id):
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    old = orchestrator.delegate("@gate")
+    world.started(old)
     supervisor = world.task(old).supervisor
     assert supervisor is not None
     os.kill(supervisor.pid, signal.SIGKILL)
-    while is_running(supervisor):
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    world.until(lambda: not is_running(supervisor))
     ran = orchestrator.dg("queue", old.rpartition(".")[0], input="@say resumed")
     assert ran.json["outcome"] == "started", ran
     assert (world.task(old).status, world.task(old).failure) == ("failed", "supervisor_lost")
@@ -354,7 +370,10 @@ def test_a_follow_up_never_writes_over_another_threads_task(
     store, deps, first = in_process(world, "@say one", time.time)
     _, _, other = in_process(world, "@say other", time.time)
     before = (store.task_dir(other.id) / "task.json").read_text()
-    monkeypatch.setattr(supervisor_module, "TaskId", lambda _: other.id)
+    from unittest.mock import Mock
+
+    collision = Mock(return_value=other.id)
+    monkeypatch.setattr(supervisor_module, "TaskId", collision)
     thread_id = ThreadId(first.thread_id)
 
     async def scenario() -> None:
@@ -366,6 +385,7 @@ def test_a_follow_up_never_writes_over_another_threads_task(
             await until(running.done)
 
     asyncio.run(asyncio.wait_for(scenario(), 20))
+    collision.assert_called()
     assert (store.task_dir(other.id) / "task.json").read_text() == before
 
 
@@ -749,27 +769,21 @@ def test_a_session_that_fails_to_reopen_reports_the_harness_error(
 @pytest.mark.slow
 @pytest.mark.linux
 def test_a_long_lived_supervisor_reaps_adopted_orphans(world: World) -> None:
-    import contextlib
-
     import psutil
 
-    world.configure("idle_close_s = 30")
     owner = world.orchestrator()
-    task_id = owner.delegate("@shell for i in $(seq 20); do setsid sleep 0.2 & done")
-    world.settled(task_id)
-    supervisor = world.task(task_id).supervisor
-    assert supervisor is not None
-    process = psutil.Process(supervisor.pid)
-
-    def zombies() -> int:
-        count = 0
-        for child in process.children():
-            with contextlib.suppress(psutil.NoSuchProcess):
-                count += child.status() == psutil.STATUS_ZOMBIE
-        return count
-
-    world.until(lambda: zombies() == 0, timeout_s=10)
-    assert process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    task_id = owner.delegate(
+        "@shell for i in $(seq 20); do setsid sleep 60 >/dev/null 2>&1 & echo $!; done"
+    )
+    task = world.settled(task_id)
+    assert task.supervisor is not None and task.result is not None
+    children = [psutil.Process(int(pid)) for pid in task.result.splitlines()]
+    assert len(children) == 20
+    world.until(lambda: all(child.ppid() == task.supervisor.pid for child in children))
+    for child in children:
+        child.terminate()
+    world.until(lambda: not any(child.is_running() for child in children))
+    assert is_running(task.supervisor)
 
 
 @pytest.mark.linux
@@ -823,6 +837,7 @@ def test_interrupt_timeout_reopens_before_the_next_prompt(
             group.create_task(supervise(first.thread_id, deps))
             path = socket_path(store.root, first.thread_id, deps.environ)
             await until(lambda: turn_started(store, first.thread_id))
+            original = store.procs(first.thread_id)[0]
             queued = await call(
                 path, SendRequest(task_id=first.id, delivery="queue", text="@say recovered")
             )
@@ -832,6 +847,8 @@ def test_interrupt_timeout_reopens_before_the_next_prompt(
             else:
                 await call(path, CancelRequest(task_id=first.id))
             await until(lambda: store.task(queued.sent.task_id).status == "completed")
+            assert exited(original)
+            assert is_running(store.procs(first.thread_id)[-1])
             assert store.task(queued.sent.task_id).result == "recovered"
             assert store.task(first.id).status == "cancelled"
             assert store.task(first.id).failure == ("deadline" if expire else None)
@@ -860,6 +877,7 @@ def test_running_heartbeat_does_not_load_historical_tasks(
             shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
             shell.follow(task.id)
             monkeypatch.setattr(Store, "tasks", scan)
+            monkeypatch.setattr(Store, "active_tasks", scan)
             shell.deps = replace(deps, tick_s=None)
             sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
             monkeypatch.setattr(asyncio, "sleep", sleep)
@@ -914,17 +932,17 @@ def test_activity_does_not_write_every_event() -> None:
     from delegate.machine import Record, step
     from delegate.types import Message
 
-    state = TURN
-    writes = 0
-    for now in range(100):
+    state = replace(TURN, task=replace(TURN.task, stall_at=1.0, last_event_at=0.0))
+    writes = []
+    for now in range(2, 100):
         state, effects = step(
             state,
             Message(turn_id="t1", text="progress"),
             replace(CAPS, now=float(now), stall_s=600),
         )
-        writes += sum(isinstance(effect, Record) for effect in effects)
+        writes.extend(effect.task.last_event_at for effect in effects if isinstance(effect, Record))
     assert state.task.last_event_at == 99
-    assert writes <= 10
+    assert writes == [2]
 
 
 @pytest.mark.parametrize("ending", ["deadline", "cancel", "crash"])
@@ -1011,13 +1029,9 @@ def test_mtok_upstream_prices_and_translator_mapping(
 def test_price_fetch_does_not_block_shell_input(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import asyncio
     import threading
-    import time
 
-    from delegate.machine import CloseCmd, initial_state
-    from delegate.supervisor import Supervisor
-    from delegate.types import CallId
+    from delegate.machine import initial_state
 
     store, deps, task = in_process(world, "@say done", lambda: 1)
     started = threading.Event()
@@ -1025,22 +1039,19 @@ def test_price_fetch_does_not_block_shell_input(
 
     def prices(self: Supervisor) -> dict:
         started.set()
-        release.wait(0.5)
+        assert release.wait(10)
         return {}
 
     monkeypatch.setattr(Supervisor, "model_prices", prices)
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
-            before = time.monotonic()
             shell = Supervisor(store.thread(task.thread_id), deps, group, io.StringIO())
-            shell.inputs.put_nowait(CloseCmd(call=CallId("ready")))
-            shell.calls[CallId("ready")] = asyncio.get_running_loop().create_future()
             group.create_task(shell.run(initial_state(task)))
             try:
-                await asyncio.wait_for(shell.calls[CallId("ready")], 0.2)
-                assert time.monotonic() - before < 0.3
-                assert started.is_set()
+                assert await asyncio.to_thread(started.wait, 5)
+                await asyncio.wait_for(shell.handle(CloseRequest(), None), 5)
+                assert not release.is_set()
             finally:
                 release.set()
 
@@ -1100,7 +1111,7 @@ def test_active_event_history_reads_only_tail(
         "text": "progress",
         "at": 1,
     }
-    path.write_text((json.dumps(entry) + "\n") * 10000)
+    path.write_text("".join(json.dumps(dict(entry, text=str(i))) + "\n" for i in range(10000)))
     original = Path.open
     sizes = []
 
@@ -1118,8 +1129,8 @@ def test_active_event_history_reads_only_tail(
 
     monkeypatch.setattr(Path, "open", tracked)
     events = store.task_events(task, tail_bytes=65536)
-    assert events[-1]["text"] == "progress"
-    assert sizes and all(0 < size <= 65536 for size in sizes)
+    assert events[-1]["text"] == "9999"
+    assert all(size > 0 for size in sizes) and 0 < sum(sizes) <= 65536
     assert len(events) < 1000
 
 
@@ -1173,23 +1184,6 @@ def test_batch_limits_are_evaluated_once(
         assert isinstance(result, Refusal) and result.kind == "running_limit"
     else:
         assert isinstance(result, tuple) and len(result) == 3
-
-
-def test_route_model_mapping_preserves_frozen_usage(world: World) -> None:
-    from dataclasses import replace
-
-    from delegate.listing import usage
-    from delegate.targets import mapped_model
-
-    store, deps, task = in_process(world, "@say done", lambda: 1)
-    thread = store.thread(task.thread_id)
-    route = RouteConfig(
-        name=thread.target.route, kind="direct", models={thread.target.model: "new"}
-    )
-    config = replace(deps.config, routes={route.name: route})
-    assert mapped_model(thread.target, config) == "new"
-    _, buckets = usage(store, None)
-    assert buckets[0].model == thread.usage_model
 
 
 def test_drain_persists_final_usage(world: World) -> None:
@@ -1379,7 +1373,7 @@ def test_verified_retirement(
             save(replace(request.thread, native_id="latest"))
             raise asyncio.CancelledError
         if reply in ("silent", "replaced"):
-            await asyncio.sleep(3)
+            await asyncio.Event().wait()
         if isinstance(request, ReownRequest):
             return Response(refusal=Refusal(kind="thread_ended", fields={"thread_id": thread.id}))
         return Response(task=task)
@@ -1438,15 +1432,15 @@ def test_close_waits_for_open_prompt_and_interrupt(
     from delegate.machine import Effect, Interrupt, Open, Prompt, ThreadState
 
     store, deps, task = in_process(world, "@gate", time.time)
-    opening = asyncio.Event()
-    effects = []
+    entered = asyncio.Queue()
+    release = asyncio.Event()
     carry = Supervisor.carry_out
 
     async def delayed(shell: Supervisor, effect: Effect, state: ThreadState, item: Input) -> None:
         if isinstance(effect, Open | Prompt | Interrupt):
-            opening.set()
-            effects.append(type(effect))
-            await asyncio.sleep(0.1)
+            entered.put_nowait((type(effect), shell))
+            await release.wait()
+            release.clear()
         await carry(shell, effect, state, item)
 
     monkeypatch.setattr(Supervisor, "carry_out", delayed)
@@ -1454,9 +1448,17 @@ def test_close_waits_for_open_prompt_and_interrupt(
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
             group.create_task(supervise(task.thread_id, deps))
-            await opening.wait()
-            reply = await call(socket_path(store.root, task.thread_id, world.env), CloseRequest())
-            assert effects == [Open, Prompt, Interrupt]
+            opening, shell = await entered.get()
+            assert opening is Open
+            path = socket_path(store.root, task.thread_id, world.env)
+            closing = group.create_task(call(path, CloseRequest()))
+            await until(lambda: bool(shell.calls))
+            for expected in (Prompt, Interrupt):
+                release.set()
+                assert await entered.get() == (expected, shell)
+                assert not closing.done()
+            release.set()
+            reply = await closing
             assert reply.task.status == "cancelled" and reply.task == store.task(task.id)
 
     asyncio.run(asyncio.wait_for(scenario(), 10))

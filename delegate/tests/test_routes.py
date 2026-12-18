@@ -182,6 +182,7 @@ def proxy(world: World, explicit_config: bool = False) -> int:
 @pytest.mark.parametrize("explicit_config", [False, True])
 @pytest.mark.slow
 def test_proxy_maps_names_and_forwards_headers(world: World, explicit_config: bool) -> None:
+    Upstream.seen.clear()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -321,17 +322,17 @@ def test_stop_escalates_and_keeps_the_record_when_the_process_survives(
     assert route.record_path.exists()
 
 
-@pytest.mark.parametrize("body", [b"{", b"[]", b'{"contents": null}'])
-def test_translator_returns_gemini_errors_for_malformed_input(world: World, body: bytes) -> None:
+def test_translator_returns_gemini_errors_for_malformed_input(world: World) -> None:
     add_config(world, TRANSLATED)
     port = proxy(world)
     key = (Path(world.env["DG_STATE_DIR"]) / "routes/gt.key").read_text().strip()
     url = f"{ORIGIN}:{port}/v1beta/models/gemini-x:generateContent"
-    request = urllib.request.Request(url, data=body, headers={"x-goog-api-key": key})
-    with pytest.raises(urllib.error.HTTPError) as error:
-        urllib.request.urlopen(request, timeout=5)
-    assert error.value.code == 400
-    assert json.load(error.value)["error"]["status"] == "INVALID_ARGUMENT"
+    for body in (b"{", b"[]", b'{"contents": null}'):
+        request = urllib.request.Request(url, data=body, headers={"x-goog-api-key": key})
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=5)
+        assert error.value.code == 400
+        assert json.load(error.value)["error"]["status"] == "INVALID_ARGUMENT"
 
 
 @pytest.mark.parametrize(
@@ -401,7 +402,6 @@ def test_stop_waits_for_the_process_even_when_health_disappears(
 
 
 def test_start_serializes_process_creation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import time
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
 
@@ -409,17 +409,31 @@ def test_start_serializes_process_creation(tmp_path: Path, monkeypatch: pytest.M
 
     route = GeminiTranslatorRoute(RouteConfig(name="r", kind=KIND), tmp_path)
     spawned = []
+    spawning = threading.Event()
+    contending = threading.Event()
+    locked = route.locked
+
+    def lock() -> object:
+        if spawning.is_set():
+            contending.set()
+        return locked()
 
     def spawn(*args: object, **kwargs: object) -> SimpleNamespace:
         spawned.append(123)
-        time.sleep(0.05)
+        spawning.set()
+        assert contending.wait(5)
         return SimpleNamespace(pid=123, poll=lambda: None)
 
     monkeypatch.setattr(gt.subprocess, "Popen", spawn)
     monkeypatch.setattr(gt, "read_health", lambda _: {"pid": 123, "route": "r"})
     monkeypatch.setattr(gt, "free", lambda _: True)
+
+    monkeypatch.setattr(route, "locked", lock)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(lambda _: route.start(), range(2)))
+        first = pool.submit(route.start)
+        assert spawning.wait(5)
+        route.start()
+        first.result()
     assert spawned == [123]
 
 

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from conftest import World
@@ -16,7 +17,7 @@ from delegate.control import (
 from delegate.delegate import start_supervisor
 from delegate.model import Task
 from delegate.store import Store, is_running
-from delegate.tasks import Upgrader, ask
+from delegate.tasks import Spawner, Upgrader, ask
 from delegate.types import ProcRef, Refusal, TaskId
 from delegate.waiting import wait_one
 
@@ -90,15 +91,6 @@ def test_build_id_ignores_bytecode_and_stray_files(tmp_path: Path) -> None:
     assert build_id(package) == first
 
 
-def test_a_new_supervisor_records_its_build_id(world: World) -> None:
-    owner = world.orchestrator()
-    task_id = owner.delegate("@say done")
-    settled = world.settled(task_id)
-    supervisor = settled.supervisor
-    assert supervisor is not None
-    assert world.store.build_of(settled.thread_id, supervisor) == build_id()
-
-
 def test_an_idle_thread_moves_to_the_installed_build(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -136,8 +128,19 @@ def test_two_callers_upgrading_one_thread_start_one_supervisor(
     stale_supervisor(world, task_id)
     before = world.thread_file(task_id, "supervisor.log").count(" ready pid=")
 
+    ready = Barrier(2, timeout=10)
+
     def send() -> Response:
         spawn = partial(start_supervisor, environ=world.env)
+
+        first = True
+
+        def upgrade() -> Spawner:
+            nonlocal first
+            if first:
+                ready.wait()
+                first = False
+            return spawn
 
         async def one() -> Response:
             reply = await ask(
@@ -145,7 +148,7 @@ def test_two_callers_upgrading_one_thread_start_one_supervisor(
                 world.task(task_id),
                 SendRequest(task_id=TaskId(task_id), text="@say again", delivery="queue"),
                 resume=spawn,
-                upgrade=lambda: spawn,
+                upgrade=upgrade,
             )
             assert isinstance(reply, Response) and reply.sent is not None
             return reply
@@ -156,12 +159,13 @@ def test_two_callers_upgrading_one_thread_start_one_supervisor(
         replies = list(pool.map(lambda _: send(), range(2)))
     after = world.thread_file(task_id, "supervisor.log").count(" ready pid=")
     assert after - before == 1
+    assert len({reply.sent.task_id for reply in replies}) == 2
     replacements = {world.task(reply.sent.task_id).supervisor for reply in replies}
     assert len(replacements) == 1
     found = next(iter(replacements))
     assert world.store.build_of(world.task(task_id).thread_id, found) == build_id()
     for reply in replies:
-        world.settled(reply.sent.task_id)
+        assert world.settled(reply.sent.task_id).result == "again"
 
 
 def test_wait_uses_an_old_supervisor_that_speaks_the_same_protocol(
@@ -208,8 +212,9 @@ def test_an_idle_thread_that_cannot_resume_is_refused(
     assert isinstance(waited, Task) and waited.result == "done"
 
 
+@pytest.mark.parametrize("resumable", [True, False])
 def test_a_running_task_keeps_its_stale_supervisor(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, resumable: bool
 ) -> None:
     monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
     owner = world.orchestrator()
@@ -217,6 +222,9 @@ def test_a_running_task_keeps_its_stale_supervisor(
     world.started(task_id)
     task = world.task(task_id)
     old = stale_supervisor(world, task_id)
+    if not resumable:
+        thread = world.store.thread(task.thread_id)
+        world.store.save(replace(thread, native_id=None))
 
     async def scenario() -> Response:
         return await ask(
@@ -233,33 +241,7 @@ def test_a_running_task_keeps_its_stale_supervisor(
     assert queued.supervisor.pid == old.pid
     assert is_running(old)
     world.gate(task_id)
-    world.settled(reply.sent.task_id)
-
-
-def test_a_running_task_on_a_thread_that_cannot_resume_keeps_working(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("DG_RUNTIME_DIR", str(world.runtime))
-    owner = world.orchestrator()
-    task_id = owner.delegate("@gate")
-    world.started(task_id)
-    task = world.task(task_id)
-    stale_supervisor(world, task_id)
-    thread = world.store.thread(task.thread_id)
-    world.store.save(replace(thread, native_id=None))
-
-    async def scenario() -> Response:
-        return await ask(
-            world.store,
-            task,
-            SendRequest(task_id=TaskId(task_id), text="@say done", delivery="queue"),
-            upgrade=lambda: None,
-        )
-
-    reply = asyncio.run(scenario())
-    assert isinstance(reply, Response) and reply.sent is not None
-    world.gate(task_id)
-    world.settled(reply.sent.task_id)
+    assert world.settled(reply.sent.task_id).result == "done"
 
 
 @pytest.mark.parametrize(
@@ -294,7 +276,10 @@ def test_owner_change_before_lock_acquisition(
                 store.record_build(thread.id, old, OLD_BUILD)
         return lock(owner)
 
+    stopped = []
+
     def stop(procs: object) -> list[ProcRef]:
+        stopped.append(procs)
         assert action not in ("recovered", "unpublished")
         store.require_lock(new.owner)
         return []
@@ -322,11 +307,14 @@ def test_owner_change_before_lock_acquisition(
         with store.lock(new.owner):
             assert asyncio.run(tasks.close_thread(store, task.id)) == store.task(task.id)
     else:
+        started = []
 
         async def run(shell: Supervisor, state: object) -> object:
-            assert shell.thread == new
+            started.append(shell.thread)
             return state
 
         monkeypatch.setattr(Supervisor, "run", run)
 
         asyncio.run(shell_up(thread.id, deps, lambda: None))
+        assert started == [new]
+    assert bool(stopped) == (action in ("upgrade", "loss", "close"))

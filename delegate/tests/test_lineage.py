@@ -17,7 +17,9 @@ DETACH = (
     "    while not os.path.exists(out + '.done'): time.sleep(0.02)\n"
     "    print(open(out).read()); sys.exit()\n"
     "os.setsid()\n"
+    "parent = os.getpid()\n"
     "if os.fork(): os._exit(0)\n"
+    "while os.getppid() == parent: time.sleep(0.01)\n"
     "with open(out, 'w') as f: subprocess.run(sys.argv[2], shell=True, stdout=f)\n"
     "open(out + '.done', 'w').close()\n"
 )
@@ -62,35 +64,37 @@ def test_a_worker_naming_a_deeper_thread_in_its_environment_meets_its_own_limit(
     world: World,
 ) -> None:
     orchestrator = world.orchestrator()
-    deep = recorded(world, orchestrator.delegate("@sleep 30", "--max-depth", "3"))
+    deep = recorded(world, orchestrator.delegate("@gate", "--max-depth", "3"))
     shallow = orchestrator.delegate(f"@shell {nested(f'DG_THREAD_ID={deep} DG_MAX_DEPTH=3')}")
     assert refusal(world, shallow) == "depth_limit"
 
 
 @pytest.mark.slow
-def test_a_worker_raising_its_depth_limit_in_its_environment_meets_it(world: World) -> None:
-    orchestrator = world.orchestrator()
-    task_id = orchestrator.delegate(f"@shell {nested('DG_MAX_DEPTH=9 DG_DEPTH=0')}")
+@pytest.mark.parametrize(
+    "env", ["DG_MAX_DEPTH=9 DG_DEPTH=0", "env -u DG_THREAD_ID -u DG_DEPTH -u DG_MAX_DEPTH"]
+)
+def test_a_worker_changing_its_environment_still_meets_its_depth_limit(
+    world: World, env: str
+) -> None:
+    task_id = world.orchestrator().delegate(f"@shell {nested(env)}")
     assert refusal(world, task_id) == "depth_limit"
 
 
 @pytest.mark.slow
-def test_a_worker_that_unsets_its_variables_still_meets_its_depth_limit(world: World) -> None:
-    orchestrator = world.orchestrator()
-    unset = "env -u DG_THREAD_ID -u DG_DEPTH -u DG_MAX_DEPTH"
-    task_id = orchestrator.delegate(f"@shell {nested(unset)}")
-    assert refusal(world, task_id) == "depth_limit"
-
-
-@pytest.mark.slow
-def test_an_orchestrator_started_inside_a_worker_stays_within_its_lineage(world: World) -> None:
+@pytest.mark.parametrize("fresh", [False, True])
+def test_an_orchestrator_started_inside_a_worker_stays_within_its_lineage(
+    world: World, fresh: bool
+) -> None:
     orchestrator = world.orchestrator()
     inner = f"{PYTHON} -m delegate.harnesses.fake orchestrator --inbox $TMPDIR/inner.jsonl"
     request = json.dumps({"argv": shlex.split(DG), "input": "@say nested"})
-    command = f"echo {shlex.quote(request)} | env -u DG_THREAD_ID {inner}"
+    env = "env -u DG_THREAD_ID"
+    if fresh:
+        env += f" -u DG_DEPTH -u DG_MAX_DEPTH DG_STATE_DIR={world.root / 'fresh-state'}"
+    command = f"echo {shlex.quote(request)} | {env} {inner}"
     task_id = orchestrator.delegate(f"@shell {command}", "--max-depth", "1")
     ran = json.loads(output(world, task_id))
-    assert json.loads(ran["stderr"])["kind"] == "depth_limit"
+    assert json.loads(ran["stderr"])["kind"] == ("lineage_mismatch" if fresh else "depth_limit")
 
 
 @pytest.mark.slow
@@ -135,23 +139,10 @@ def test_a_worker_pointing_at_a_laxer_config_meets_the_roots_limits(world: World
     world.configure("max_running = 2")
     orchestrator = world.orchestrator()
     lax = lax_config(world)
-    nested_long = f"echo '@sleep 30' | DG_CONFIG_DIR={lax} {DG}"
+    nested_long = f"echo '@gate' | DG_CONFIG_DIR={lax} {DG}"
     twice = f"{nested_long} > /dev/null; {nested_long}"
     task_id = orchestrator.delegate(f"@shell {twice}", "--max-depth", "2")
     assert refusal(world, task_id) == "running_limit"
-
-
-@pytest.mark.slow
-def test_a_worker_switching_its_state_folder_is_refused(world: World) -> None:
-    orchestrator = world.orchestrator()
-    fresh = world.root / "fresh-state"
-    inner = f"{PYTHON} -m delegate.harnesses.fake orchestrator --inbox $TMPDIR/inner.jsonl"
-    request = json.dumps({"argv": shlex.split(DG), "input": "@say nested"})
-    unset = "env -u DG_THREAD_ID -u DG_DEPTH -u DG_MAX_DEPTH"
-    command = f"echo {shlex.quote(request)} | {unset} DG_STATE_DIR={fresh} {inner}"
-    task_id = orchestrator.delegate(f"@shell {command}")
-    ran = json.loads(output(world, task_id))
-    assert json.loads(ran["stderr"])["kind"] == "lineage_mismatch"
 
 
 @pytest.mark.slow

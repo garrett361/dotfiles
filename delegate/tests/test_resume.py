@@ -1,4 +1,6 @@
 import asyncio
+import os
+import signal
 
 import pytest
 from conftest import World
@@ -68,20 +70,6 @@ def test_a_send_racing_an_idle_close_resumes_the_session(world: World) -> None:
 
 
 @pytest.mark.slow
-def test_queued_sends_keep_separate_results(world: World) -> None:
-    orchestrator = world.orchestrator()
-    first = orchestrator.delegate("@gate\n@say first")
-    world.started(first)
-    queued = orchestrator.dg("queue", first.rpartition(".")[0], input="@say second")
-    second = queued.json["task_id"]
-    assert second != first
-    assert world.task(second).status == "starting"
-    world.gate(first)
-    assert world.settled(first).result == "first"
-    assert world.settled(second).result == "second"
-
-
-@pytest.mark.slow
 def test_send_after_close_acknowledgement_survives(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -94,7 +82,9 @@ def test_send_after_close_acknowledgement_survives(
     async def close(*args: object) -> object:
         nonlocal second
         reply = await call(*args)
-        second = owner.dg("queue", first.rpartition(".")[0], input="@gate").json["task_id"]
+        second = owner.dg("queue", first.rpartition(".")[0], input="@gate\n@say survived").json[
+            "task_id"
+        ]
         world.until(lambda: world.task(second).status == "running")
         return reply
 
@@ -102,4 +92,6 @@ def test_send_after_close_acknowledgement_survives(
     monkeypatch.setattr(tasks, "call", close)
     assert asyncio.run(tasks.close_thread(world.store, first)).status == "cancelled"
     assert is_running(world.task(second).supervisor)
-    assert is_running(world.store.procs(world.task(second).thread_id)[-1])
+    worker = world.store.procs(world.task(second).thread_id)[-1]
+    os.kill(worker.pid, signal.SIGUSR1)
+    assert world.settled(second).result == "survived"

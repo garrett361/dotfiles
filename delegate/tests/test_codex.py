@@ -297,9 +297,13 @@ def session_spec(route: RouteEnv, tmp_path: Path) -> SessionSpec:
     )
 
 
-def test_the_native_route_starts_a_plain_app_server(tmp_path: Path) -> None:
-    argv, env = launch(session_spec(RouteEnv(), tmp_path), ("codex",))
-    assert (argv, env) == (["codex", "app-server"], {"PATH": "/bin"})
+@pytest.mark.parametrize("api_key", [None, "synthetic"])
+def test_the_native_route_starts_a_plain_app_server(tmp_path: Path, api_key: str | None) -> None:
+    argv, env = launch(session_spec(RouteEnv(api_key=api_key), tmp_path), ("codex",))
+    expected = {"PATH": "/bin"}
+    if api_key:
+        expected[KEY_ENV] = api_key
+    assert (argv, env) == (["codex", "app-server"], expected)
 
 
 def test_a_routed_endpoint_becomes_a_provider_whose_key_stays_off_the_command_line(
@@ -381,14 +385,6 @@ def test_a_native_worker_does_not_inherit_the_orchestrators_openai_key(tmp_path:
         CodexHarness().worker, RouteEnv(), native_thread(tmp_path), TaskId("task"), shell
     )
     assert KEY_ENV not in env
-    _, launched = launch(session_spec(RouteEnv(), tmp_path), ("codex",))
-    assert KEY_ENV not in launched
-
-
-def test_a_route_key_env_opts_a_native_codex_worker_into_a_key(tmp_path: Path) -> None:
-    canary = "synthetic"
-    _, env = launch(session_spec(RouteEnv(api_key=canary), tmp_path), ("codex",))
-    assert env[KEY_ENV] == canary
 
 
 @needs_codex

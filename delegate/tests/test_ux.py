@@ -24,6 +24,7 @@ def test_status_message_slice(world: World, selection: str, indices: list[int]) 
     orchestrator = world.orchestrator()
     task_id = orchestrator.delegate("@say first\n@say second\n@say third")
     world.settled(task_id)
+    world.until(lambda: world.task(task_id).delivery == "pushed")
     result = orchestrator.dg("messages", task_id, selection)
     assert result.code == 0, result
     texts = ["first", "second", "third", "third"]
@@ -32,6 +33,14 @@ def test_status_message_slice(world: World, selection: str, indices: list[int]) 
     )
     text = orchestrator.dg("messages", task_id, selection, json_output=False)
     assert text.stdout == "".join(f"{i}\t{texts[i]}\n" for i in indices)
+    assert world.task(task_id).delivery == "pushed"
+
+
+@pytest.mark.slow
+def test_followup_messages_start_at_zero(world: World) -> None:
+    orchestrator = world.orchestrator()
+    task_id = orchestrator.delegate("@say first")
+    world.settled(task_id)
     follow = orchestrator.dg("queue", task_id.rpartition(".")[0], input="@say fourth").json[
         "task_id"
     ]
@@ -49,13 +58,13 @@ def test_status_rejects_invalid_slice(world: World) -> None:
 @pytest.mark.slow
 def test_wait_without_ids_returns_next_owned_event(world: World) -> None:
     orchestrator = world.orchestrator()
-    other = world.orchestrator()
-    other.delegate("@say unrelated")
+    other = world.orchestrator(env={"DG_FAKE_NO_PUSH": "1"})
+    assert world.settled(other.delegate("@say unrelated")).delivery == "pending"
     first = orchestrator.delegate("@gate")
     second = orchestrator.delegate("@ask ready?")
     result = orchestrator.dg("wait", "--timeout", "3")
     assert result.code == 3, result
-    assert any(task["task_id"] == second and task["status"] == "waiting" for task in result.records)
+    assert [(row["task_id"], row["status"]) for row in result.records] == [(second, "waiting")]
     assert world.task(first).status == "running"
 
 
@@ -71,6 +80,12 @@ def test_wait_all_returns_early_on_approval(world: World) -> None:
         lambda: any(entry.get("background") == waiting for entry in orchestrator.inbox()),
         timeout_s=3,
     )
+    (reply,) = (row for row in orchestrator.inbox() if row.get("background") == waiting)
+    assert reply["code"] == 3
+    assert [
+        (row["task_id"], row["kind"]) for row in map(json.loads, reply["stdout"].splitlines())
+    ] == [(first, "state"), (second, "approval")]
+    assert world.task(first).status == "running"
 
 
 @pytest.mark.slow
@@ -183,9 +198,17 @@ def test_answer_option_is_case_insensitive(world: World) -> None:
     assert world.settled(task_id).result == "answer=Yes"
 
 
-def test_capabilities_flags_approval_capable_workers(world: World) -> None:
-    targets = world.orchestrator().dg("capabilities").payload["targets"]
-    assert not any(target["may_request_approval"] for target in targets)
+def test_capabilities_report_limits_delivery_and_target_permissions(world: World) -> None:
+    result = world.orchestrator().dg("capabilities")
+    assert result.json["delivery"] == "push"
+    assert result.json["max_running"] == 8
+    targets = result.payload["targets"]
+    assert all(target["can_resume"] for target in targets)
+    assert {target["name"]: target["may_request_approval"] for target in targets} == {
+        "fake": False,
+        "rigid": False,
+    }
+    assert next(target for target in targets if target["name"] == "fake")["asks_questions"] is True
 
 
 def test_unknown_route_kind_is_a_config_issue(world: World) -> None:
@@ -269,9 +292,10 @@ def test_gc_skips_a_thread_already_collected(
 
 
 @pytest.mark.slow
-def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
-    import asyncio
-    import importlib
+def test_concurrent_adoptions_share_the_new_owner(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Barrier
 
     operations = importlib.import_module("delegate.tasks")
     first = world.orchestrator()
@@ -286,6 +310,15 @@ def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
     world.until(lambda: not operations.supervisor_alive(world.store, thread.id))
     store = world.store
 
+    ready = Barrier(2, timeout=5)
+    adopt = operations.adopt_locked
+
+    def together(*args: object) -> object:
+        ready.wait()
+        return adopt(*args)
+
+    monkeypatch.setattr(operations, "adopt_locked", together)
+
     async def scenario() -> list:
         return await asyncio.gather(
             operations.adopt(store, thread, owner), operations.adopt(store, thread, owner)
@@ -293,6 +326,7 @@ def test_concurrent_adoptions_share_the_new_owner(world: World) -> None:
 
     adopted = asyncio.run(scenario())
     assert all(result.owner == owner for result in adopted)
+    assert store.thread(thread.id).owner == owner
 
 
 @pytest.mark.slow
@@ -332,10 +366,14 @@ def test_queued_wait_attaches_once(world: World) -> None:
     queued = owner.dg("queue", first.rpartition(".")[0], input="@say second").json["task_id"]
     assert first == f"{world.task(first).thread_id}.1"
     assert queued == f"{world.task(first).thread_id}.2"
+    assert world.task(queued).status == "starting"
     waiting = owner.background("wait", queued, "--timeout", "0.6")
     world.until(lambda: any(row.get("background") == waiting for row in owner.inbox()))
-    assert world.thread_file(first, "supervisor.log").count("input=WaitCmd") <= 1
+    (reply,) = (row for row in owner.inbox() if row.get("background") == waiting)
+    assert reply["code"] == 4
+    assert world.thread_file(first, "supervisor.log").count("input=WaitCmd") == 1
     world.gate(first)
+    assert world.settled(first).result == "first"
     assert world.settled(queued).result == "second"
 
 
@@ -409,7 +447,8 @@ def test_two_waits_claim_a_pending_result_only_once(world: World) -> None:
         return await asyncio.gather(wait_one(store, task_id), wait_one(store, task_id))
 
     results = asyncio.run(scenario())
-    assert sum(task.result == "unique" for task in results) == 1
+    assert {task.result for task in results} == {"unique", None}
+    assert store.task(task_id).delivery == "read"
 
 
 def test_claim_across_adoption_returns_the_payload_once(
@@ -419,7 +458,6 @@ def test_claim_across_adoption_returns_the_payload_once(
 
     from test_store import created, owner
 
-    from delegate.store import owner_key
     from delegate.waiting import claim_dead
 
     store = world.store
@@ -427,25 +465,21 @@ def test_claim_across_adoption_returns_the_payload_once(
     store.save(replace(task, status="completed", delivery="pending", result="unique"))
     thread = store.thread(task.thread_id)
     lock, save = store.lock, store.save
-    results = []
 
     def adopt(previous: object) -> object:
         save(replace(thread, owner=owner(12345)))
         monkeypatch.setattr(store, "lock", lock)
         return lock(previous)
 
-    def race(record: object) -> None:
-        monkeypatch.setattr(store, "save", save)
-        if owner_key(thread.owner) in store.held:
-            results.append(claim_dead(store, task.id))
+    def checked_save(record: object) -> None:
+        store.require_lock(store.thread(task.thread_id).owner)
         save(record)
 
     monkeypatch.setattr(store, "lock", adopt)
-    monkeypatch.setattr(store, "save", race)
-    results.append(claim_dead(store, task.id))
-    if len(results) == 1:
-        results.append(claim_dead(store, task.id))
-    assert sum(result.result == "unique" for result in results) == 1
+    monkeypatch.setattr(store, "save", checked_save)
+    results = [claim_dead(store, task.id), claim_dead(store, task.id)]
+    assert {result.result for result in results} == {"unique", None}
+    assert store.task(task.id).delivery == "read"
 
 
 @pytest.mark.slow
@@ -497,10 +531,13 @@ def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -
     first = owner.delegate("@gate")
     world.started(first)
     args = ("queue", first.rpartition(".")[0], "--request-id", "retry")
-    owner.background(*args, input="@say queued")
-    world.until(lambda: '"type": "Send"' in world.thread_file(first, "events.jsonl"))
-    task = world.store.latest(world.task(first).thread_id)
-    queued = task.id
+    pid = owner.background(*args, input="@say queued")
+    world.until(lambda: any(row.get("background") == pid for row in owner.inbox()))
+    (reply,) = (row for row in owner.inbox() if row.get("background") == pid)
+    assert reply["code"] == 0
+    queued = json.loads(reply["stdout"])["task_id"]
+    task = world.task(queued)
+    assert task.status == "starting"
     assert world.store.prompt(task.id).endswith("@say queued")
     last = owner.dg("queue", first.rpartition(".")[0], input="@say skipped").json["task_id"]
     assert owner.dg("cancel", last).code == 0
@@ -513,7 +550,9 @@ def test_queued_prompt_survives_supervisor_restart(world: World, manual: bool) -
     recovered = world.settled(queued)
     assert recovered.result == "queued"
     assert sent.json["task_id"] == f"{task.thread_id}.4"
-    assert world.settled(sent.json["task_id"]).supervisor == recovered.supervisor
+    later = world.settled(sent.json["task_id"])
+    assert (later.result, later.supervisor) == ("later", recovered.supervisor)
+    assert world.task(last).status == "cancelled"
     retry = owner.dg(*args, input="@say queued").json
     assert (retry["task_id"], retry["outcome"]) == (queued, "queued")
     if not manual:
@@ -551,7 +590,9 @@ def test_wait_timeout_detaches_from_machine(world: World) -> None:
     owner = world.orchestrator()
     task_id = owner.delegate("@gate")
     assert owner.dg("wait", task_id, "--timeout", "0.2").code == 4
-    world.until(lambda: world.logged(task_id, "input=WaitGone"), timeout_s=1)
+    world.until(lambda: world.logged(task_id, "input=WaitGone"))
+    log = world.thread_file(task_id, "supervisor.log")
+    assert log.index("input=WaitCmd") < log.index("input=WaitGone")
 
 
 def test_disconnected_peer_is_unreachable(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -637,7 +678,9 @@ def test_empty_message_activity_stays_empty(world: World) -> None:
     assert result["text"] == ""
 
 
-def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
+def test_idle_parent_remains_open_while_child_runs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from dataclasses import replace
 
     from delegate.machine import new_task
@@ -657,16 +700,24 @@ def test_idle_parent_remains_open_while_child_runs(world: World) -> None:
         created=1001,
     )
     store.create(child_thread, child, "@gate", "@gate", None)
+    scanned = asyncio.Event()
+    active = store.active_tasks
+
+    def scan() -> object:
+        scanned.set()
+        return active()
+
+    monkeypatch.setattr(store, "active_tasks", scan)
 
     async def scenario() -> None:
         async with asyncio.TaskGroup() as group:
             running = group.create_task(supervise(parent.id, deps))
             await until(lambda: store.task(first.id).status == "completed")
-            now[0] += 1000
-            await asyncio.sleep(0.1)
-            now[0] += 1000
-            await asyncio.sleep(0.1)
-            assert not running.done()
+            for _ in range(2):
+                now[0] += 1000
+                scanned.clear()
+                await asyncio.wait_for(scanned.wait(), 5)
+                assert not running.done()
             store.save(replace(child, status="cancelled"))
             await idle_out(running, now)
 
@@ -874,7 +925,9 @@ def test_the_guide_names_the_brief_locations(world: World) -> None:
     assert "dg stores each brief with its task." in guide
 
     owner = world.orchestrator()
-    assert owner.dg("capabilities").payload["orchestrator_scratch"]
+    scratch = Path(owner.dg("capabilities").payload["orchestrator_scratch"]) / "brief"
+    scratch.write_text("stored")
+    assert scratch.read_text() == "stored"
     task_id = owner.delegate("@say stored brief")
     assert (world.store.task_dir(task_id) / "brief.md").read_text().strip() == "@say stored brief"
 

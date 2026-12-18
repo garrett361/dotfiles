@@ -31,7 +31,7 @@ def kinds(envelopes: list[dict]) -> Counter[str]:
 def test_parallel_delegations_respect_max_running(world: World) -> None:
     world.configure("max_running = 3")
     orchestrator = world.orchestrator()
-    envelopes = parallel(orchestrator, ["@sleep 30"] * 6)
+    envelopes = parallel(orchestrator, ["@gate"] * 6)
     assert kinds(envelopes) == Counter({"ok": 3, "running_limit": 3})
 
 
@@ -49,11 +49,13 @@ def test_parallel_delegations_respect_the_spend_limit(world: World) -> None:
 def test_parallel_delegations_never_collide_on_ids(world: World) -> None:
     world.configure("max_running = 32")
     orchestrator = world.orchestrator()
-    envelopes = parallel(orchestrator, ["@say mine"] * 12)
+    envelopes = parallel(orchestrator, [f"@say {i}" for i in range(12)])
     assert kinds(envelopes) == Counter({"ok": 12})
     assert len({found["task_id"] for found in envelopes}) == 12
     assert len({found["task_id"].rpartition(".")[0] for found in envelopes}) == 12
-    assert {world.settled(found["task_id"]).result for found in envelopes} == {"mine"}
+    assert {world.settled(found["task_id"]).result for found in envelopes} == {
+        str(i) for i in range(12)
+    }
 
 
 @pytest.mark.slow

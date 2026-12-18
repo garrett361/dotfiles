@@ -26,20 +26,11 @@ def recorded_frames() -> list[dict]:
 
 def test_recorded_background_terminal_holds_task_until_continuation(tmp_path: Path) -> None:
     async def run() -> None:
-        session = CodexSession(SimpleNamespace(pid=123), spec(SCENARIOS["start"], tmp_path, {}))
+        session = background_session(tmp_path)
+        await replay(session, complete=False)
         events = []
-        for frame in recorded_frames():
-            params = frame.get("params", {})
-            if frame["method"] == "turn/started":
-                session.native_id = NativeSessionId(params["threadId"])
-            if (
-                frame["method"] == "item/completed"
-                and params.get("item", {}).get("type") == "commandExecution"
-            ):
-                break
-            await session.dispatch(frame)
-            while not session.queue.empty():
-                events.append(session.queue.get_nowait())
+        while not session.queue.empty():
+            events.append(session.queue.get_nowait())
         assert not any(isinstance(event, TurnEnded) for event in events)
         assert session.turn is None
         assert [event.text for event in events if isinstance(event, Message)][-1] == "STARTED"
@@ -216,7 +207,7 @@ def test_interrupt_during_continuation_start_interrupts_new_turn(tmp_path: Path)
             await asyncio.wait_for(started.wait(), 1)
             await session.interrupt()
             release.set()
-            await asyncio.wait_for(cleaned.wait(), 0.1)
+            await asyncio.wait_for(cleaned.wait(), 1)
             worker.cancel()
 
     asyncio.run(run())

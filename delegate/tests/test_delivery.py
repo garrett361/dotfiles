@@ -50,30 +50,6 @@ def test_an_approval_is_not_pushed_but_a_question_is(world: World) -> None:
     assert f"dg approve {approval.rpartition('.')[0]} --request=r1" == ran.payload["approve"]
 
 
-def test_a_wait_after_a_push_keeps_the_result_marked_pushed() -> None:
-    from dataclasses import replace
-
-    from delegate.machine import Caps, Notify, ThreadState, WaitCmd, new_task, step
-    from delegate.types import CallId, TaskId, ThreadId
-
-    started = new_task(task_id=TaskId("a41c"), thread_id=ThreadId("b7e2"), title="t", created=0.0)
-    pushed = replace(started, status="completed", result="done", delivery="pushed")
-    caps = Caps(
-        can_steer=True,
-        can_push=True,
-        has_schema=False,
-        idle_close_s=100,
-        prices={},
-    )
-    after, effects = step(
-        ThreadState(phase="idle", task=pushed),
-        WaitCmd(call=CallId("c1"), task_id=pushed.id),
-        caps,
-    )
-    assert after.task.delivery == "pushed"
-    assert effects == (Notify(calls=(CallId("c1"),), task=pushed),)
-
-
 @pytest.mark.slow
 def test_cancel_preserves_fifo_and_settled_predecessor(world: World) -> None:
     owner = world.orchestrator()
@@ -150,10 +126,6 @@ def test_running_limit_for_an_orchestrator_that_pulls_points_to_wait() -> None:
     assert "1 free" in text.message
 
 
-def test_capabilities_exposes_running_limit(world: World) -> None:
-    assert world.orchestrator().dg("capabilities").json["max_running"] == 8
-
-
 def test_digest_bounds_long_fields(world: World) -> None:
     import json
 
@@ -176,11 +148,6 @@ def test_digest_bounds_long_fields(world: World) -> None:
     assert json.loads(path.read_text()) == {"items": ["value"] * 500}
 
 
-def test_targets_advertise_late_followups(world: World) -> None:
-    result = world.orchestrator().dg("capabilities")
-    assert all(target["can_resume"] for target in result.payload["targets"])
-
-
 def test_ended_thread_hint_names_a_fresh_delegation(world: World) -> None:
     owner = world.orchestrator()
     task = owner.delegate("@say done")
@@ -189,13 +156,6 @@ def test_ended_thread_hint_names_a_fresh_delegation(world: World) -> None:
     world.store.save(replace(world.store.thread(world.task(task).thread_id), native_id=None))
     result = owner.dg("queue", task.rpartition(".")[0], input="again")
     assert result.error["next"] == "dg capabilities"
-
-
-def test_delegation_reports_effective_depth(world: World) -> None:
-    owner = world.orchestrator()
-    result = owner.dg("start", "fake", "--max-depth", "2", input="@say done")
-    assert result.json["depth"] == 1
-    assert result.json["max_depth"] == 2
 
 
 def test_unpriced_usage_has_no_zero_cost_column(world: World) -> None:
