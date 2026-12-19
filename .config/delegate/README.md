@@ -13,6 +13,7 @@ When editing this file or any of these personal delegation notes, describe inten
 - `glm` and `flash`: free for us (dg still prices them at upstream rates, so its cost totals overstate them). Use them freely for narrow work: numbered claim checks with path:line evidence (very reliable), code maps, implementing a narrow plan, re-checks. On sprawling analysis they are slow and read a lot (one took 28 minutes); split such work or give it a sharper brief. As reviewers they find real defects, but their approval is a weak signal. flash, asked to shorten text, can cut too much: name what must stay.
 - `glm54`: an external GLM, paid but cheap: careful reading and extraction (book chapters with page citations held up well; about one point in seven needed correction by a stronger merger), scoped implementation, a second review pass.
 - `mini` and `small`: Inkling 2 mini and small (fast), very cheap: extracting facts, summarizing long logs (mini); tracing code paths and checking a diff against a plan (small).
+- The untracked local config can add more free targets whose model names should stay private; `dg capabilities` lists every target with its note.
 - When the user names none of these, choose from these notes; when the user's words are ambiguous, ask.
 
 ## Roles
