@@ -23,6 +23,8 @@ git config --local core.hooksPath .githooks || exit 1
 mkdir -p ~/.claude
 mkdir -p ~/.codex
 mkdir -p ~/.prime/agent
+mkdir -p ~/.gemini/antigravity-cli
+mkdir -p ~/.gemini/config
 
 # Clear the destination and link to an exact path; handing ln a destination directory is not
 # portable. Real directories are left alone: they belong to other installers.
@@ -101,6 +103,10 @@ link_entry "$(readlink -f codex_global/AGENTS.md)" "${HOME}/.codex/AGENTS.md"
 # Linked per file, never the directory: ~/.prime/agent is also prime-agent's runtime state
 # (auth.json, sessions/) and this repo is public.
 link_entry "$(readlink -f prime_agent_global/AGENTS.md)" "${HOME}/.prime/agent/AGENTS.md"
+
+# Link repo-managed Antigravity (agy) globals
+link_entry "$(readlink -f agy_global/settings.json)" "${HOME}/.gemini/antigravity-cli/settings.json"
+link_entry "$(readlink -f agy_global/config.json)" "${HOME}/.gemini/config/config.json"
 
 # ~/.agents/skills is the cross-tool location (Codex, prime-agent), hence agents_global rather
 # than a Codex-specific name: nothing under it is Codex-only.
