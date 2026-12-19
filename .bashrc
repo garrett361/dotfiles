@@ -24,8 +24,8 @@ if [[ $- == *i* ]]; then
 	bind '"\C-x\C-e": edit-and-execute-command'
 fi
 
-# starship (guard against arch mismatch in containers)
-if command -v starship &>/dev/null && starship --version &>/dev/null; then
+# starship (guard against arch mismatch in containers, and dumb terminals such as agent shells)
+if [ "$TERM" != dumb ] && command -v starship &>/dev/null && starship --version &>/dev/null; then
     eval "$(starship init bash)"
 fi
 PROMPT_COMMAND="history -a; history -n; ${PROMPT_COMMAND}"
