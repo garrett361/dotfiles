@@ -37,6 +37,6 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 - If the user will be away, use targets with full access; a worker waiting for an approval only the user can give just stalls.
 - Keep exactly one background wait for results running at a time: its exit wakes you on the next event, and a second one only duplicates results. A forgotten second wait hands you an old event later, which is easy to misread as a new one.
 - Check a task's status before closing its worker: closing cancels whatever it is still running.
-- A worker can start its own workers only if you allow a deeper tree when you start it; its children count toward the same running limit as everything else in your tree.
+- A worker can start its own workers only if you allow a deeper tree when you start it; its children count toward the same running limit as everything else in your tree. Permission alone is rarely used: say in the brief how to split the work. An overseer that split four questions across free children and re-read their citations itself worked well.
 - To watch a `worker` live, open a tmux pane with `tmux split-window -h "dg watch WORKER_ID; read"`.
 - Read-only work (reviews, audits): dg enforces no read-only level, so give the worker full access and say in the brief that it must not edit anything; a level that asks for approval stalls it at its first shell command.
