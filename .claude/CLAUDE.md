@@ -63,7 +63,9 @@ needs no registration, only a worktree and `branch.main.remote`.
 no Google account. `agy` speaks only Gemini's `generateContent` API, so the launcher first runs
 `gemini_shim.py ensure`, which keeps a localhost translator to Prime's OpenAI-format API running and
 restarts it when its source, Prime key, team or `AGY_PRIME_DUMP_DIR` changes. `modelProvider` goes
-to `agy` through `--settings`, which is never saved. Key and log: `~/.local/state/agy-prime/`.
+to `agy` through `--settings`, which is never saved. `agy` also gets
+`--dangerously-skip-permissions`, matching dg's full-access agy targets: API-key sessions offer no
+auto mode, so every tool call would otherwise prompt. Key and log: `~/.local/state/agy-prime/`.
 
 ## Skills
 
