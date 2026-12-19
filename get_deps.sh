@@ -17,7 +17,7 @@ gt_dir="$(cd "$(dirname "$0")/.." && pwd)/git_tree"
 
 # delegate: the dg CLI, its own repo cloned parallel to dotfiles, same rules as git_tree.
 dg_dir="$(cd "$(dirname "$0")/.." && pwd)/delegate"
-[ -d "$dg_dir/.git" ] || git clone git@github.com:garrett361/delegate.git "$dg_dir"
+[ -d "$dg_dir/.git" ] || git clone git@github.com:PrimeIntellect-ai/delegate.git "$dg_dir"
 
 # Arch-specific bin dir so x86 and ARM installs don't collide on a shared home
 bin_dir=$HOME/.local/bin/$arch

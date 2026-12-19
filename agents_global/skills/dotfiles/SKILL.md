@@ -5,7 +5,7 @@ description: Sync this machine with the dotfiles repo and its sibling repos git_
 
 # Dotfiles
 
-Three public repos sit side by side in `~/github/garrett361/`: `dotfiles`, `git_tree` and `delegate`. `dotfiles/install.sh` installs the last two as editable uv tools (`git tree`, `dg`), and `dotfiles/.config/delegate` must match dg's config format. Do only what the user asked for, a pull, a push, or both (pull first); if the request doesn't say, ask.
+Three repos sit side by side in `~/github/garrett361/`: the public `dotfiles` and `git_tree`, and `delegate`, private in the PrimeIntellect-ai org. `dotfiles/install.sh` installs the last two as editable uv tools (`git tree`, `dg`), and `dotfiles/.config/delegate` must match dg's config format. Do only what the user asked for, a pull, a push, or both (pull first); if the request doesn't say, ask.
 
 ## Pull
 
@@ -21,5 +21,5 @@ Three public repos sit side by side in `~/github/garrett361/`: `dotfiles`, `git_
 
 1. Per repo, list unpushed commits (`git log --oneline @{u}..`) and uncommitted changes. Never commit uncommitted work unasked; `settings.json` churn is usually Claude Code's.
 2. Push a breaking `delegate` change together with its `dotfiles` config commit, `delegate` first.
-3. Only dotfiles has private-strings hooks. Before pushing `git_tree` or `delegate`, read `git diff @{u}..` for keys, emails, hostnames and machine paths.
+3. Only dotfiles has private-strings hooks. Before pushing `git_tree`, read `git diff @{u}..` for keys, emails, hostnames and machine paths; for `delegate`, check only for keys.
 4. Ask before each push, naming the repo and its commits. Approval for one repo does not cover another.

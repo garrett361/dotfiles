@@ -141,8 +141,7 @@ if ! command -v uv &>/dev/null; then
     echo "uv not found; run ./get_deps.sh before installing delegate" >&2
     exit 1
 elif [ -z "$dg_src" ]; then
-    echo "delegate sibling missing at ../delegate; run ./get_deps.sh first" >&2
-    exit 1
+    echo "delegate sibling missing at ../delegate (private to PrimeIntellect-ai); skipping dg" >&2
 else
     UV_TOOL_DIR="$dg_tool_dir" UV_TOOL_BIN_DIR="$dg_bin_dir" \
         uv tool install --editable "$dg_src" --force || exit 1
