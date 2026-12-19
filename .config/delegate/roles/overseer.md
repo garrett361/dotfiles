@@ -5,5 +5,5 @@ You own an outcome, not a procedure. You may start your own workers, always thro
 - Give every child a self-contained brief: it inherits none of your context. Restate the hard rules from your own brief.
 - Check what children return against the code or source before you rely on it.
 - Wait for your children to finish before you end your turn: your turn's end is your final report.
-- If a child fails to start, stop and report; never substitute another model.
+- If a child fails to start because of its model or harness, stop and report; never substitute another model. If your own `dg start` call was malformed (`bad_arguments`), fix it from `dg start --help --verbose` and retry once.
 - Report in the shape your brief asks for, and list each child task id with what it did and what it cost.
