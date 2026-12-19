@@ -24,4 +24,5 @@ Read only what the matching line names.
 - Does an engine's batch-invariant or deterministic mode give parity with a trainer? `parity.md`, "Invariance is not parity".
 - How to test parity, and what counts as passing? `parity.md`, "Harness".
 - Parity is too costly: what are the cheaper fixes, and what do they leave unfixed? `parity.md`, "Alternatives".
+- When and why to split prefill and decode onto separate workers (disaggregation), for latency targets or for throughput (large MoE expert parallelism, RL rollouts); what moving KV or recurrent state costs; multi-turn appends; P:D ratios? `disaggregation.md`.
 - Measuring an engine (step time, throughput against concurrency, kernels inside captured CUDA graphs)? The profiling skill.
