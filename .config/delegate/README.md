@@ -39,6 +39,7 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 - Keep exactly one background wait for results running at a time: its exit wakes you on the next event (`dg wait A B` returns when the first of them is ready, so re-arm it for the rest), and a second one only duplicates results. A forgotten second wait hands you an old event later, which is easy to misread as a new one.
 - Delegate operations too (environment setup, long jobs on an allocation, debugging their failures), with the `ops` role; keep decisions and the overall view for yourself, and read results, not generated files.
 - Tell overseers to cancel a child that shows no progress for about 30 minutes and do the piece themselves: free-model children have hung for over an hour without a result while the parent waited.
+- Check that `config.local.toml` still parses (and `dg doctor` passes) right after editing it: an invalid local config makes every dg call fail, including running workers' calls to their children.
 - Check a task's status before closing its worker: closing cancels whatever it is still running.
 - A worker can start its own workers only if you allow a deeper tree when you start it; its children count toward the same running limit as everything else in your tree. Permission alone is rarely used: say in the brief how to split the work. An overseer that split four questions across free children and re-read their citations itself worked well.
 - To watch a `worker` live, open a tmux pane with `tmux split-window -h "dg watch WORKER_ID; read"`.
