@@ -26,7 +26,7 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 - Code changes: prefer a capable model to plan and review and a free one to implement a narrow plan, and review the result yourself as well.
 - Follow-ups and fixes: send them to the same worker's thread, so it keeps its context.
 - Give workers a snapshot or worktree of their own, never a worktree another agent is editing; one writer per branch at any time.
-- Put every instruction in the brief; do not queue extra notes onto a running task.
+- Put every instruction in the brief; do not queue extra notes onto a running task. A decision that changes the task while it runs can go in with `dg steer`; that has worked on agy workers.
 - Briefs are self-contained: restate the repository rules, resource limits, done criteria and attribution that apply; the worker inherits none of your context.
 - Answer a worker's question yourself only when the user's instructions settle it; otherwise ask the user. When the right model or effort is unclear, ask, and say when you substituted a value.
 - Verify results against the code before relying on them, and report outcomes briefly with task ids.
@@ -36,7 +36,8 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 - Claude workers (such as haiku) sometimes refuse a follow-up or steer as an instruction that did not come from the user. Put everything in the first brief; if a follow-up is refused, start a new task with the full brief instead of rephrasing the steer.
 - Have a large or fast implementation batch reviewed independently before building on it, and ask for tests built from recorded output of the real program whenever the code matches on another tool's messages: tests built on invented messages have passed while the fix never ran.
 - If the user will be away, use targets with full access; a worker waiting for an approval only the user can give just stalls.
-- Keep exactly one background wait for results running at a time: its exit wakes you on the next event, and a second one only duplicates results. A forgotten second wait hands you an old event later, which is easy to misread as a new one.
+- Keep exactly one background wait for results running at a time: its exit wakes you on the next event (`dg wait A B` returns when the first of them is ready, so re-arm it for the rest), and a second one only duplicates results. A forgotten second wait hands you an old event later, which is easy to misread as a new one.
+- Delegate operations too (environment setup, long jobs on an allocation, debugging their failures), with the `ops` role; keep decisions and the overall view for yourself, and read results, not generated files.
 - Check a task's status before closing its worker: closing cancels whatever it is still running.
 - A worker can start its own workers only if you allow a deeper tree when you start it; its children count toward the same running limit as everything else in your tree. Permission alone is rarely used: say in the brief how to split the work. An overseer that split four questions across free children and re-read their citations itself worked well.
 - To watch a `worker` live, open a tmux pane with `tmux split-window -h "dg watch WORKER_ID; read"`.
