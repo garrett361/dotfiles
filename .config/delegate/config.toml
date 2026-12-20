@@ -27,16 +27,18 @@ headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 "gemini-4-argon" = "thinkingmachines/inkling-2-small-flex"
 
 [routes.pi-responses]
+kind = "metered"
 prices = "upstream"
 upstream = "$DG_PI_URL"
 api_key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 
 [routes.pi-messages]
+kind = "metered"
 upstream = "$DG_PI_URL/.."
 api_key_env = "PRIME_API_KEY"
 headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
-prices = "upstream"
+prices = "$DG_PI_URL/models"
 
 [targets.astra]
 harness = "codex"
