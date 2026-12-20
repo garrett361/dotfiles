@@ -24,6 +24,7 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 
 - Reviews: prefer capable reviewers from a model family other than the implementer's; add a free model for extra recall if wanted, without treating its approval as clearance. Read a merged fix list, not every raw review.
 - Code changes: prefer a capable model to plan and review and a free one to implement a narrow plan, and review the result yourself as well.
+- After each fix round, have a fresh cheap claim checker mark every review finding fixed or not against the new commit instead of trusting the implementer's report: in one project about half of the fix rounds came back partial or added a new defect. If the same code needs a third round, move it to a stronger implementer.
 - Follow-ups and fixes: send them to the same worker's thread, so it keeps its context.
 - Give workers a snapshot or worktree of their own, never a worktree another agent is editing; one writer per branch at any time.
 - Put every instruction in the brief; do not queue extra notes onto a running task. A decision that changes the task while it runs can go in with `dg steer`; that has worked on agy workers.
