@@ -29,6 +29,7 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 - Give workers a snapshot or worktree of their own, never a worktree another agent is editing; one writer per branch at any time.
 - Put every instruction in the brief; do not queue extra notes onto a running task. A decision that changes the task while it runs can go in with `dg steer`; that has worked on agy workers.
 - Briefs are self-contained: restate the repository rules, resource limits, done criteria and attribution that apply; the worker inherits none of your context.
+- Set `effort` on every target you rely on for hard work. A target without one inherits its harness's default, which can be the lowest level (codex reads `model_reasoning_effort` from its own config, agy sends low), and `dg capabilities` then shows `null`. For claude-harness targets the accepted list is Claude Code's enum, not what the routed model honors.
 - Answer a worker's question yourself only when the user's instructions settle it; otherwise ask the user. When the right model or effort is unclear, ask, and say when you substituted a value.
 - Verify results against the code before relying on them, and report outcomes briefly with task ids.
 - Check a worker's numbers yourself: reports have claimed results the code did not show.
