@@ -18,7 +18,7 @@ When editing this file or any of these personal delegation notes, describe inten
 
 ## Roles
 
-dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer, implementer, integrator, reviewer, distributed-robustness reviewer, claim checker, auditor, source reader, report keeper, record keeper): start a worker with the role file followed by the task. Read `roles/README.md`. Add or sharpen a role when using one teaches something.
+dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer, plan reviewer, implementer, integrator, reviewer, distributed-robustness reviewer, claim checker, auditor, source reader, report keeper, record keeper): start a worker with the role file followed by the task. Read `roles/README.md`. Add or sharpen a role when using one teaches something.
 
 ## Patterns that worked
 
