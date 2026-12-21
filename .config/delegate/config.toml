@@ -47,7 +47,7 @@ model = "gpt-6.3-astra"
 note = "smart, on your ChatGPT plan: implementation and correctness reviews; runs tests and commits in a worktree"
 
 [targets.neon]
-effort = "xhigh"
+effort = "high"
 permissions = "full-access"
 harness = "agy"
 route = "pi"
