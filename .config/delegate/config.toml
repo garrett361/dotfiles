@@ -41,6 +41,7 @@ headers = { "$DG_PI_TEAM_HEADER" = "$PRIME_TEAM_ID" }
 prices = "$DG_PI_URL/models"
 
 [targets.astra]
+effort = "high"
 harness = "codex"
 model = "gpt-6.3-astra"
 note = "smart, on your ChatGPT plan: implementation and correctness reviews; runs tests and commits in a worktree"
@@ -125,6 +126,7 @@ note = "paid: prime-agent dogfooding only"
 options = { provider = "prime-inference", key_env = "PRIME_API_KEY", team_env = "PRIME_TEAM_ID" }
 
 [targets.pi-astra]
+effort = "high"
 harness = "codex"
 route = "pi-responses"
 model = "openai/gpt-6-astra"
