@@ -23,6 +23,7 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 ## Patterns that worked
 
 - Reviews: prefer capable reviewers from a model family other than the implementer's; add a free model for extra recall if wanted, without treating its approval as clearance. Read a merged fix list, not every raw review.
+- Give the review that gates the top reasoning setting. In one blind-judged comparison of reviews of the same diff, `astra` at its highest bounded setting and `neon` at its highest both caught the two high-severity defects, and `astra` at the highest was the cleanest; a free GLM reviewer at its highest caught one or none across two identical runs, and at its lowest also added false findings.
 - Code changes: prefer a capable model to plan and review and a free one to implement a narrow plan, and review the result yourself as well.
 - After each fix round, have a fresh cheap claim checker mark every review finding fixed or not against the new commit instead of trusting the implementer's report: in one project about half of the fix rounds came back partial or added a new defect. If the same code needs a third round, move it to a stronger implementer.
 - Follow-ups and fixes: send them to the same worker's thread, so it keeps its context.
