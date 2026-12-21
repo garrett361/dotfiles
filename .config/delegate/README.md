@@ -6,7 +6,7 @@ When editing this file or any of these personal delegation notes, describe inten
 
 ## Which target for what
 
-- `astra`: implementation (runs the tests, commits in a worktree you give it) and correctness reviews. A strong all-round worker, on the ChatGPT plan; its weekly quota can run out (check capabilities).
+- `astra`: implementation (runs the tests, commits in a worktree you give it) and correctness reviews. A strong all-round worker, on the ChatGPT plan; its weekly quota can run out (check capabilities). The user prefers `neon` where either would do, because `neon` costs less per task; choose `astra` when the work needs a second model family beside a `neon` author or reviewer.
 - `pi-astra`: the same family through Prime, billed per token at roughly ten times neon's cost per review. Very thorough, with dense evidence; use it for the reviews that matter most, or when astra's quota is out.
 - `neon`: design and structural-safety reviews, and drafting prose. Fast (minutes) and cheap per task, with strong, contrarian findings. It runs shell commands unattended only when the task has full access. Its harness had no GitHub login, so give GitHub reading to another target or paste the text in.
 - `opus`: not used by default, to keep Anthropic spend to the orchestrator itself. Design reviews and second opinions through Prime, cheap per review. It inherits the orchestrator's permission ceiling: from an approval-required session it stalls, so use the session's own subagents there.
