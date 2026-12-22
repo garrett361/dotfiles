@@ -104,8 +104,9 @@ before weighing in on the user's points, and do not fold their views into it.
 
 ## Walkthrough and pending inline comments
 
-Once the review file is written and the user's comments are answered, go through the findings with the user one
-item at a time, with a recommendation. For each, the user decides: edit it, keep it in the top-level review, move or
+After writing the review file, report it in one short message and wait: ask no questions and start no walkthrough until
+the user has sent their own comments on the PR. Then go through the findings with the user one item at a time, with a
+recommendation. For each, the user decides: edit it, keep it in the top-level review, move or
 copy it into an inline code comment, or drop it.
 
 - **Short top-level items:** often one sentence, with a hyperlink to the exact upstream line that proves the claim,
