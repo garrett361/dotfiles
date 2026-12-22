@@ -11,7 +11,8 @@ them. `power.draw` is averaged over about a second, so short bursts (under ~0.5 
 reach 200 W: lower `--busy-watts` (e.g. 100) for those. Per log (and per GPU with `--per-gpu`) it prints sample counts, busy GPU-seconds (busy samples times the median
 sampling interval), the SM clock median, p20 and p80, the median power, the maximum temperature, and the share of
 busy samples with each active throttle reason bit (e.g. 0x4 SW power cap). With a `memory.used` column it also prints
-the maximum device memory in use over all samples, which counts allocations outside PyTorch's allocator.
+the maximum device memory in use over all samples, which counts allocations outside PyTorch's allocator. A log
+without the SM clock or power column (for example a memory-only log) still gives that maximum, with `-` for the rest.
 
 `--start`/`--end` (HH:MM:SS on the log's clock, or a full `YYYY/MM/DD HH:MM:SS` timestamp) keep only samples inside a
 window. `--with-reason BIT` (e.g. 0x80, HW power brake) adds a row per log or GPU over every sample with that reason
@@ -94,8 +95,8 @@ def read_log(path):
                     if cols["time"] is not None
                     else None,
                     "gpu": r[cols["gpu"]].strip() if cols["gpu"] is not None else "all",
-                    "sm": number(r[cols["sm"]]),
-                    "power": number(r[cols["power"]]),
+                    "sm": number(r[cols["sm"]]) if cols["sm"] is not None else None,
+                    "power": number(r[cols["power"]]) if cols["power"] is not None else None,
                     "temp": number(r[cols["temp"]]) if cols["temp"] is not None else None,
                     "reasons": int(r[cols["reasons"]].strip(), 16) if cols["reasons"] is not None else 0,
                     "mem": number(r[cols["mem"]]) if cols["mem"] is not None else None,
@@ -168,13 +169,14 @@ def interval_s(samples):
 
 
 def summarize(label, samples, busy_watts, decimals):
-    busy = [s for s in samples if s["power"] > busy_watts]
+    busy = [s for s in samples if s["sm"] is not None and (s["power"] or 0.0) > busy_watts]
     row = [label, str(len(samples)), str(len(busy))]
     mems = [s["mem"] for s in samples if s["mem"] is not None]
     max_mem = f"{max(mems):.0f}" if mems else "-"
     if not busy:
         return row + [f"{len(busy) * interval_s(samples):.1f}"] + ["-"] * 6 + [max_mem]
     sm = [s["sm"] for s in busy]
+    powers = [s["power"] for s in busy if s["power"] is not None]
     temps = [s["temp"] for s in busy if s["temp"] is not None]
     bits = {}
     for s in busy:
@@ -188,7 +190,7 @@ def summarize(label, samples, busy_watts, decimals):
         fmt.format(statistics.median(sm)),
         fmt.format(quantile(sm, 0.2)),
         fmt.format(quantile(sm, 0.8)),
-        fmt.format(statistics.median(s["power"] for s in busy)),
+        fmt.format(statistics.median(powers)) if powers else "-",
         fmt.format(max(temps)) if temps else "-",
         reasons or "none",
         max_mem,
