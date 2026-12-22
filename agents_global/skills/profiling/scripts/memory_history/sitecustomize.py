@@ -2,7 +2,8 @@
 exit, without editing the project: put this directory on PYTHONPATH. Read the dump with `memory_peak.py`.
 
 Enabled only when MEMORY_HISTORY_OUT is set, the process command line contains MEMORY_HISTORY_MATCH (default
-"prime_rl"), and $RANK (set by torchrun; set it by hand for a single process) is in MEMORY_HISTORY_RANKS (default "0").
+"prime_rl"), and $RANK (set by torchrun; set it by hand for a single process; processes without it, such as the
+torchrun parent, are skipped) is in MEMORY_HISTORY_RANKS (default "0").
 Recording starts at the MEMORY_HISTORY_START_CALL-th call (default 1) of MEMORY_HISTORY_HOOK (default
 "torch.cuda.reset_peak_memory_stats", which training loops and benches call where they start measuring a peak), so
 CUDA is initialized and the window matches the peak the run reports; MEMORY_HISTORY_MAX_ENTRIES (default 2000000)
@@ -25,7 +26,7 @@ import sys
 if (
     os.environ.get("MEMORY_HISTORY_OUT")
     and os.environ.get("MEMORY_HISTORY_MATCH", "prime_rl") in " ".join(getattr(sys, "orig_argv", sys.argv))
-    and os.environ.get("RANK", "0") in os.environ.get("MEMORY_HISTORY_RANKS", "0").split(",")
+    and os.environ.get("RANK") in os.environ.get("MEMORY_HISTORY_RANKS", "0").split(",")
 ):
     import atexit
     import importlib

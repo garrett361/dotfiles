@@ -704,12 +704,14 @@ def pair_results(by_kind, expect):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--out", help="JSONL results file (rank 0 writes it)")
+    parser.add_argument("--out", help="JSONL results file (rank 0 writes it); required unless --summarize")
     parser.add_argument("--checks", default="gpu,p2p,comm,health")
     parser.add_argument("--sustain-s", type=float, default=15.0,
                         help="seconds of continuous GEMMs for bf16_sustained and the clocks (120+ for timing nodes)")
     parser.add_argument("--summarize", nargs="+", metavar="FILE", help="print the fleet table over result files")
     args = parser.parse_args()
+    if not args.summarize and not args.out:
+        parser.error("--out is required unless --summarize is given")
     if args.summarize:
         records = [json.loads(line) for path in args.summarize for line in open(path) if line.strip()]
         summarize(records)

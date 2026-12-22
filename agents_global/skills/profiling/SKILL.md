@@ -45,8 +45,8 @@ Op level:
   also covers one clock log per arm in one process, and fused arms that intrinsically run at lower clocks).
 - Is this node or node pair healthy, can I trust its timings or put it in a multi-node job (GEMM TFLOP/s short and
   sustained, HBM, NVLink and InfiniBand bandwidth, all-reduce/all-gather/all-to-all busbw, ECC, row remaps, IB port
-  state), judged against per-GPU-model bands and the fleet median? `scripts/node_check.py` under torchrun, then
-  `--summarize` over every node's and pair's results.
+  state), judged against per-GPU-model bands and the fleet median? `scripts/node_check.py --out <file>.jsonl` under
+  torchrun, then `--summarize` over every node's and pair's results.
 - A node failed a check or ran hot or slow in a run: how do I confirm it and report it with a reproducer anyone on the
   cluster can run? `reporting/bad-nodes.md`.
 - A node's power brake fires in training but its short and sustained GEMM checks pass? `scripts/power_swing_check.py`
