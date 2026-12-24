@@ -17,7 +17,7 @@ Open with a two-column table (setting, value) instead of a prose paragraph: hard
 
 ## Main body, one figure or table per finding
 
-Lead each section with a heading that states the finding with its number, not a topic ("Removing X cuts a step from 10 s to 7 s", not "X analysis"). Use the figures below in this order when they apply; skip any that do not.
+Give each section a short topic heading and state its finding in the lead sentence, with the number that carries it (heading "Removing X", lead "Removing X cuts a step from 10 s to 7 s"). Use the figures below in this order when they apply; skip any that do not.
 
 1. **Time breakdown by configuration.** Horizontal stacked bars, one per configuration (today first, then the proposed ones), split into the components the model separates: compute, communication not hidden by compute, the cause's share, serial parts. Overlay measured values from production as thin markers, so model and measurement sit on one axis. Label each bar's total.
 2. **Utilization against work size.** Utilization (MFU or throughput) on the y axis against work per device on a log x axis, one curve per configuration, horizontal ceilings for the compute limit with today's kernels and with kernels at their roofline, and today's and the proposed operating points as dots with an arrow for the move. Label the point where communication hides behind compute in plain words ("hidden from ~35k tokens per GPU"), not as a knee or ridge.
