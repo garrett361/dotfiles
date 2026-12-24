@@ -1,5 +1,7 @@
 # Fusion patterns for GEMM kernels
 
+Covers when and how to fuse NVLink peer communication and elementwise ops into persistent grouped GEMMs, plus CUDA-graph synchronization and shape guards; read before designing or modifying a fused GEMM.
+
 Applies to Hopper (H200, NV18 NVLink) with Triton 3.8.0 and torch 2.14.1+cu130, for fusing communication and elementwise ops into a persistent Triton grouped GEMM for mixture-of-experts (MoE) expert parallelism. The rules are general; the numbers are illustrative measurements from that kernel.
 
 Notation: the GEMM computes `out[m, n] = A[m, k] B[k, n]` in output tiles of `BLOCK_M x BLOCK_N`. Each `BLOCK_M` slice of A is read by `N / BLOCK_N` output tiles (the "N tiles"), so anything fused into the A loads runs once per N tile, while anything fused into the epilogue runs once per output element. Count how many times each fused load or computation repeats before writing the kernel. Symmetric memory means buffers allocated identically on every rank, so a kernel can load from or store to a peer GPU's copy directly over NVLink (a peer load or store).
@@ -22,13 +24,21 @@ Notation: the GEMM computes `out[m, n] = A[m, k] B[k, n]` in output tiles of `BL
 
 The design that won: one persistent launch in which a few programs gather rows into a local buffer and publish per-tile flags, while the rest run GEMM tiles that wait on the flags and then load A locally. Systems that fuse dispatch into the expert GEMM on Hopper (ThunderKittens' MoE dispatch GEMM, Triton-distributed's fused all-to-all, PyTorch's `_async_input_mm`) share this shape: gather once, signal per chunk, read locally.
 
+### Roles, units, flags and forward progress
+
 - Roles: grid `P = min(num_sms, G + max_tiles)`. Programs `pid < G` are gather programs; programs `pid >= G` run the GEMM's tiles unchanged over `P - G` programs. Keep the GEMM mainloop and epilogue identical to the unfused kernel, so outputs stay bitwise equal; the only addition is a wait before each tile's K loop.
 - Units and flags: a unit is `SUB` consecutive rows of one group (e.g. one expert), with `BLOCK_M % SUB == 0`. Number units in the GEMM's tile order, so the first tiles' rows arrive first. Keep one int32 flag per (group, M tile); a tile proceeds once its flag reaches `cdiv(rows_in_tile, SUB)`. Zero the flags per launch (`torch.zeros`, a memset node under CUDA graph capture). Map a unit index to its group with a vectorized cumsum over per-group unit counts, not a loop of scalar loads.
 - Ticket claiming: every producer claims its next unit with a relaxed `atomic_add` on one global ticket, until the ticket passes the unit count. Static unit assignment would tie a tile's progress to one specific program being resident.
 - Self-help, for forward progress: before each tile, a GEMM program loops: if the flag is complete, proceed; else if the ticket has not passed the tile's last unit, claim the next unit and gather it exactly like a gather program; else spin, because every missing unit is held by a running program. Only running programs claim and gathering never waits, so the loop cannot deadlock, and the kernel stays correct with `G = 0` (self-help only) or if gather programs exit early (a test-only constexpr that makes them exit exercises self-help deterministically).
 - Flag recipes, the CTA-uniform spin exit, and the trap watchdog in Triton: `triton/hopper.md`, "Cross-CTA flags, claims and spin loops".
+
+### Placement and tile order
+
 - Do not split producer and consumer across two streams when the consumer grid fills the GPU. A side-stream gather kernel plus a flag-waiting GEMM on all 132 SMs deadlocked when a gather CTA (183 registers x 128 threads) could not fit beside a GEMM CTA: the GEMM CTAs spun on flags nothing could set. With the GEMM shrunk to 116 programs it worked (2.79 to 2.82 ms at 2 ranks, about the same as the single-launch role split). A side-stream producer that does work is in "Side-stream producer on the SMs the GEMM leaves" below.
 - Keep the GEMM's tile order. Ordering tiles by when their rows become available mixed experts within each `GROUP_M` band and lost L2 reuse of the weights: the same GEMM took 3.349 ms in availability order vs 2.926 ms in natural order (+15%).
+
+### Evidence, power cap and registers
+
 - Evidence, 8x H200, 32 local experts x 1536 rows (M = 49152), K = N = 4096, BF16, every A row from a random peer, median over ranks: separate gather kernel then GEMM 3.459 ms, role split with `G = 16` and `SUB = 32` 2.713 ms, GEMM on a local operand 2.201 ms, all bitwise equal. In production per-launch timing (power-capped sustained loops, 8 ranks) the role split gained 1.14x on the forward gate and up projection (3.495 to 3.072 ms at `G = 12`) and 1.34x on the down projection's input gradient (N = 2048; 2.303 to 1.719 ms at `G = 24`). The best `G` differs per GEMM, so sweep and store it per mode; `G = 0` still gained 1.03x.
 - What limits it is the power cap, not the flags: in-kernel clocks (`%clock64` against `%globaltimer`) showed the overlapped kernel at 1314 to 1394 MHz vs about 1540 MHz for the GEMM alone at the 700 W cap, and scaling the GEMM-alone time by that clock ratio predicted the overlapped time within 1%. Flag waits cost 45 to 55 us per GEMM program. Under the concurrent GEMM the gather's per-SM pull rate halved (27.5 to 13 to 14 GB/s), so a 1.24 ms gather took about 2.0 ms.
 - Under the power cap the fused arm cannot match the separate arm's clock, so fix the decision metric before timing (raw ms, same node and session, ABBA order; clock-normalized only as a ceiling): `../profiling/tools/do-bench.md`, "Power cap and clocks". End-to-end time also cannot say how much communication a design hides or where the rest goes; time the per-launch decomposition in `../profiling/tools/exposed-comm.md` (communication alone, GEMM alone on all SMs and on the SMs left, in-kernel waits, residual). Here it showed that the residual exposure of a 3 ms forward launch was mostly the first tile's wait (about 60 us per GEMM program), not steady-state flag waits (0.5 us).
@@ -68,11 +78,6 @@ A variant of the role split: the producer is a separate kernel on a side stream,
 - Counters that are never reset survive graph replay if every slot gets a constant number of credits per epoch: the sources add the rows they wrote, and the receiver adds credits for the rest (rows it zero-fills, unused slots), so the wait is `counter - epoch * CREDITS >= 0` even when the routing changes between replays. Keep the epoch in device memory, since a host-side epoch argument is frozen into the graph. When releasing per-segment counts per unit, count the unit's last lane as a segment end. Verified by replaying one captured graph across 5 routing configurations, forward then reverse, with eager runs interleaved.
 - SM-free flag writes from a stream are graph-capturable: `torch.ops.symm_mem.stream_write_value32_` (it needs a flat `uint32` tensor, so pass `int32_tensor.view(torch.uint32)`) and cuda-python `cuStreamWriteValue32` both replayed correctly.
 
-## Shape guards on fused kernels
-
-- Before deleting a shape guard on a fused kernel, check every dimension it could protect (tile masks, TMA stride alignment, pointer fallbacks), then add a bitwise test against the unfused path at the formerly rejected shape, rather than only deleting the rejection test.
-- Before adding a guard for a claimed aliasing hazard in an allocator that packs aligned buffers, read the dimension validation and the planned offsets: validation often forces sizes to multiples of the alignment, which makes the unaligned case unreachable. Verify any hazard claim from a plan with an independent reproduction before coding the guard: a claimed overlap between two planned buffers turned out unreachable through the public configuration (hidden size must be a multiple of 64, so the BF16 buffer sizes are already 128-byte aligned); a mirror of the planner overlapped only for rejected sizes, and 10 real configurations, 7 of them with the claimed unaligned size, planned 0 overlapping bytes and changed 0 bytes of the protected buffer.
-
 ## Peer scatters: fuse into the epilogue
 
 - Storing each output token (one index along M) straight to its destination on a peer works well, because the epilogue writes each element exactly once.
@@ -97,3 +102,8 @@ SwiGLU computes `silu(gate) * up`, where the GEMM's output features `[0, F)` are
 
 - An elementwise producer fused into a GEMM's A loads (the prologue) is recomputed once per N tile. On a 49152 x 4096 operand with 16 N tiles that is about 3.2e9 sigmoid evaluations. Not measured: at roughly 25 instructions per IEEE sigmoid on 132 SMs, that is an estimated 2 to 3 ms, against a possible saving of 0.2 to 0.6 ms from skipping the separate kernel.
 - Prefer fusing the producer into the epilogue of the GEMM that writes the operand, where each element is computed once. If a buffer's lifetime blocks that (the buffer the epilogue would write is still in use), reorder independent launches to free it first.
+
+## Shape guards on fused kernels
+
+- Before deleting a shape guard on a fused kernel, check every dimension it could protect (tile masks, TMA stride alignment, pointer fallbacks), then add a bitwise test against the unfused path at the formerly rejected shape, rather than only deleting the rejection test.
+- Before adding a guard for a claimed aliasing hazard in an allocator that packs aligned buffers, read the dimension validation and the planned offsets: validation often forces sizes to multiples of the alignment, which makes the unaligned case unreachable. Verify any hazard claim from a plan with an independent reproduction before coding the guard: a claimed overlap between two planned buffers turned out unreachable through the public configuration (hidden size must be a multiple of 64, so the BF16 buffer sizes are already 128-byte aligned); a mirror of the planner overlapped only for rejected sizes, and 10 real configurations, 7 of them with the claimed unaligned size, planned 0 overlapping bytes and changed 0 bytes of the protected buffer.
