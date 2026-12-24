@@ -1,6 +1,6 @@
 # Intra-kernel tracing (IKET for CuTe DSL)
 
-Applies to Hopper (`sm90`) with `nvidia-cutlass-dsl` 4.7.1+, whose wheel ships IKET and `run-iket`.
+Covers per-warp intra-kernel tracing (IKET for CuTe DSL, hand-rolled CUDA C++ phase timers, Triton event recording) and interval analysis; read this when you need to know when warp roles issue, wait and finish inside a kernel. Applies to Hopper (`sm90`) with `nvidia-cutlass-dsl` 4.7.1+, whose wheel ships IKET and `run-iket`.
 
 Intra-kernel tracing records timestamps from inside a running kernel, per warp: when each warp role issued
 a load, started and finished each wait, entered the epilogue. It answers "what was this warp doing, and
@@ -39,17 +39,11 @@ which is what timing questions about latency, ordering and synchronization need.
 
 ## Gotchas hit
 
-- `run-iket` runs the whole workload twice: a sizing pass, then the profiled pass. Keep the workload to a
-  few launches (one cold launch plus two warm ones worked well) and analyze the warm ones
-  (`intra_kernel_events.py --launches 1 2`). Any output file the script writes is written twice.
+- `run-iket` runs the whole workload twice: a sizing pass, then the profiled pass. Keep the workload to a few launches (one cold launch plus two warm ones worked well) and analyze the warm ones (`scripts/intra_kernel_events.py --launches 1 2`). Any output file the script writes is written twice.
 - Volume: a 16384-CTA grid with about 14 marks per warp produced 1.5 to 2.8M events per launch, a 550 to
   780 MB JSON and a 390 to 570 MB `.pftrace` for 3 launches, and took about 6 minutes, most of it
   postprocessing (single-threaded CPU). Run the postprocess and the analysis on the compute node.
-- CUPTI cannot run under `run-iket` (`CUPTI_ERROR_MULTIPLE_SUBSCRIBERS_NOT_SUPPORTED`), so torch.profiler
-  records no kernels there. Time traced runs with CUDA events, or take the span from the trace
-  (`intra_kernel_intervals.py --spans`). Events around a call
-  under `run-iket` include IKET's entry and exit work and were 16 to 28% longer than the untraced kernel time,
-  while the traced warp-lifetime span was 1.3 to 6.7% longer: use the span.
+- CUPTI cannot run under `run-iket` (`CUPTI_ERROR_MULTIPLE_SUBSCRIBERS_NOT_SUPPORTED`), so torch.profiler records no kernels there. Time traced runs with CUDA events, or take the span from the trace (`scripts/intra_kernel_intervals.py --spans`). Events around a call under `run-iket` include IKET's entry and exit work and were 16 to 28% longer than the untraced kernel time, while the traced warp-lifetime span was 1.3 to 6.7% longer: use the span.
 - Event counts per warp must match between the two passes. With identical inputs they did (identical
   per-name counts over every launch), including marks inside data-dependent `if pair == 0:` branches.
 - A `sentinel_token` range assigned inside a warp-uniform branch (`if warp == 0:`) and closed in a later
@@ -59,8 +53,7 @@ which is what timing questions about latency, ordering and synchronization need.
   instead. To time when a global load's value arrives, give the mark that value as its payload: the mark
   then waits on the load's scoreboard. Put such a value-forcing mark where the code consumes the value
   anyway, or it moves the stall.
-- Launch indices count the launches of every instrumented kernel in the process. When it ran more than
-  one, `intra_kernel_events.py` warns and lists them; pick one with `--kernel`.
+- Launch indices count the launches of every instrumented kernel in the process. When it ran more than one, `scripts/intra_kernel_events.py` warns and lists them; pick one with `--kernel`.
 - Capturing an instrumented kernel in a CUDA graph aborted `run-iket`'s sizing pass in one try
   (`OnGraphLaunchEnd: No LaunchBufferRecord found`). Trace eager launches.
 - The first launch of a process runs cold (JIT, descriptor and cache warmup): it was about 75% slower than
@@ -89,7 +82,7 @@ Do not explain a timing difference with a trace until every row holds. Report th
 | stripped build = original | SASS diff shows 0 differing instructions, untraced timing ratio 1.00 |
 | overhead measured | traced span over untraced time per variant, and the IKET-enabled but unprofiled build's timing |
 | effect direction and size preserved | the traced span difference between arms matches the untraced one |
-| no new spills | `STACK 0`, `LOCAL 0` in the enabled build (`sass_inventory.py`) |
+| no new spills | `STACK 0`, `LOCAL 0` in the enabled build (`scripts/sass_inventory.py`) |
 | outputs unchanged | bitwise equal outputs across original, stripped, enabled and traced runs |
 | distributions | every interval over all CTAs and iterations, median with p20 and p80, never one CTA |
 | first iteration apart | persistent CTAs' first item reported separately from steady state |
@@ -100,8 +93,7 @@ example a 1.3% advantage reversed sign under tracing, while a 10% one was preser
 
 ## Pipeline
 
-One `intra_kernel_events.py` run per trace, then every analysis reads the tables together (example marker names
-for a warp-specialized attention kernel with consumer warpgroups on warps 0-7 and a producer on warps 8-11):
+One `scripts/intra_kernel_events.py` run per trace, then every analysis reads the tables together (example marker names for a warp-specialized attention kernel with consumer warpgroups on warps 0-7 and a producer on warps 8-11):
 
 ```
 S=<skill>/scripts
@@ -116,12 +108,7 @@ uv run --script $S/intra_kernel_ab_figure.py timeline ev/np_tma.csv.gz ev/np_tma
     --span "Q wait=c_wait_q:c_q_ready:#d55e00" --span "K wait=c_wait_k:c_k_ready:#e69f00"
 ```
 
-"Which wait gates the next step" is `--gate`: list the waits before that step as intervals, and the table
-gives the share of samples each one was the longest. Keep the investigation's full interval set in its
-`commands.sh` (or a wrapper script beside it) so every table regenerates. A trace that
-`intra_kernel_events.py` cannot read only needs a converter to the same table: a Triton kernel storing
-`%globaltimer` and `%smid` per program through `tl.inline_asm_elementwise` ran through
-`intra_kernel_intervals.py` and `intra_kernel_ab_figure.py` unchanged.
+"Which wait gates the next step" is `--gate`: list the waits before that step as intervals, and the table gives the share of samples each one was the longest. Keep the investigation's full interval set in its `commands.sh` (or a wrapper script beside it) so every table regenerates. A trace that `scripts/intra_kernel_events.py` cannot read only needs a converter to the same table: a Triton kernel storing `%globaltimer` and `%smid` per program through `tl.inline_asm_elementwise` ran through `scripts/intra_kernel_intervals.py` and `scripts/intra_kernel_ab_figure.py` unchanged.
 
 ## Traces explain, variants decide
 
@@ -165,11 +152,7 @@ Pitfalls hit:
 
 ## Other languages
 
-- Triton: Proton (`triton.profiler`) has intra-kernel instrumentation. Not yet verified here.
-  `scripts/triton_event_recorder.py` (copied into the project) is a verified constexpr-gated recorder that writes
-  this table directly (overhead and placement: `tools/exposed-comm.md`). Its probe: `tl.inline_asm_elementwise("mov.u64 $0, %globaltimer;", "=l", [], dtype=tl.int64,
-  is_pure=False, pack=1)` returns the timer (and `"mov.u32 $0, %smid;"` with `"=r"`, `tl.int32` the SM), stored
-  to a global buffer and written out as `intra_kernel_events.py`'s table.
+- Triton: Proton (`triton.profiler`) has intra-kernel instrumentation. Not yet verified here. `scripts/triton_event_recorder.py` (copied into the project) is a verified constexpr-gated recorder that writes this table directly (overhead and placement: `tools/exposed-comm.md`). Its probe: `tl.inline_asm_elementwise("mov.u64 $0, %globaltimer;", "=l", [], dtype=tl.int64, is_pure=False, pack=1)` returns the timer (and `"mov.u32 $0, %smid;"` with `"=r"`, `tl.int32` the SM), stored to a global buffer and written out as `scripts/intra_kernel_events.py`'s table.
 - TileLang: IKET support landed upstream (TileLang PR #2515, merged 2026-07-12). prime-rl pins 0.1.12,
   which predates it.
 - CUDA C++: per-warp `clock64` phase timers printed once per launch, verified above ("CUDA C++: hand-rolled phase

@@ -1,6 +1,6 @@
 # Nsight Systems (nsys)
 
-Recipes require `nsys` 2025.3.2 or newer (checked with torch 2.13+).
+Covers capturing and exporting Nsight Systems (nsys) timelines for whole-step CPU/CUDA/NCCL attribution with no code change; read this when you need multi-process timelines, low-overhead host/GPU gaps or stream overlap outside `torch.profiler`. Recipes require `nsys` 2025.3.2 or newer (checked with torch 2.13+).
 
 ## When to use
 
@@ -63,11 +63,7 @@ report with both ranks. Both showed `ncclDevKernel_AllReduce_Sum_bf16_RING_LL` i
   `out.sqlite` next to the report on first use). Add `-f csv` for CSV, `-q` to drop the progress lines.
   `osrt_sum` gives OS runtime call totals.
 - `$N export --type sqlite --force-overwrite true -o out.sqlite out.nsys-rep` for scripted analysis.
-- Kernel totals from the sqlite, per device and per step: `scripts/nsys_kernels.py <out>.sqlite --device 0
-  --step-boundary <regex of the kernels that end a step>` (see `analysis/top-kernels.md`). `--group short`
-  groups by `shortName`, which merges templated kernels (GELU and mul both become
-  `vectorized_elementwise_kernel`). It counts kernels only, not the memcpys and memsets that `top_kernels.py`
-  includes. `--device` takes the CUDA ordinal the process saw (0 under `CUDA_VISIBLE_DEVICES=4`).
+- Kernel totals from the sqlite, per device and per step: `scripts/nsys_kernels.py <out>.sqlite --device 0 --step-boundary <regex of the kernels that end a step>` (see `analysis/top-kernels.md`). `--group short` groups by `shortName`, which merges templated kernels (GELU and mul both become `vectorized_elementwise_kernel`). It counts kernels only, not the memcpys and memsets that `scripts/top_kernels.py` includes. `--device` takes the CUDA ordinal the process saw (0 under `CUDA_VISIBLE_DEVICES=4`).
 
 - Compute-stream waits on side-stream transfers (copy engines, NCCL's stream) without torch.profiler's host overhead:
   `scripts/stream_stalls.py <out>.sqlite --device 0 --tail-ms <window>`. A `cuMemcpyBatchAsync` call is one

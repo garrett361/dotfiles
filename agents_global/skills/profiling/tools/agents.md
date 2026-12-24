@@ -1,6 +1,6 @@
 # Running a perf investigation with subagents
 
-Lessons for coordinating implementation, correctness, tuning and timing subagents on a shared GPU cluster. Read this before fanning out work that both edits code and measures it. For the general loop (work streams, terminal states, verification, authority), see the orchestrate skill; this file covers the performance-specific parts.
+Covers coordinating implementation, correctness, tuning and timing subagents on a shared GPU cluster; read this before fanning out a perf investigation that both edits code and measures it. For the general loop (work streams, terminal states, verification, authority), see the orchestrate skill; this file covers the performance-specific parts.
 
 ## Before any agent starts
 

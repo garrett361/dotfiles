@@ -1,7 +1,6 @@
 # Nsight Compute (ncu)
 
-Recipes cover `ncu` 2025.3.1+ (and 2026.4.1+ where noted) on Hopper (`sm90`) and Blackwell (`sm100`+).
-Performance counters require non-admin profiling permissions on the driver (see "Counter permissions and versions" below).
+Covers collecting and reading Nsight Compute (ncu) hardware counters, source-line stall attribution (`scripts/ncu_source_lines.py`) and counter permissions for single kernels; read this when an op is slow and you need to know whether it is bandwidth-, latency- or occupancy-bound. Recipes cover `ncu` 2025.3.1+ (and 2026.4.1+ where noted) on Hopper (`sm90`) and Blackwell (`sm100`+). Performance counters require non-admin profiling permissions on the driver (see "Counter permissions and versions" below).
 
 ## When to use
 
@@ -104,7 +103,7 @@ Recipes below require counter access (`ncu` 2025.3.1+):
   completion, but ncu exits with code 1, so the script's own success output does not mean profiling worked.
 - `--launch-skip` counts only launches that match the `--kernel-name` filter;
   `--launch-skip-before-match` counts all launches (from `ncu --help`).
-- Cross-rank kernels are unreliable under ncu (Hopper, NVLink): with one `ncu --target-processes all` wrapping torchrun, profiling two ranks whose kernels read each other's memory failed with `==ERROR== UnknownError` for the NVLink (`nvlrx__*`) and peer-aperture L2 (`lts__t_sectors_srcunit_tex_aperture_peer*`) metrics; basic metrics on one rank sometimes succeeded. Fall back to timing (`tools/do-bench.md`, `bench_ops.py --distributed`).
+- Cross-rank kernels are unreliable under ncu (Hopper, NVLink): with one `ncu --target-processes all` wrapping torchrun, profiling two ranks whose kernels read each other's memory failed with `==ERROR== UnknownError` for the NVLink (`nvlrx__*`) and peer-aperture L2 (`lts__t_sectors_srcunit_tex_aperture_peer*`) metrics; basic metrics on one rank sometimes succeeded. Fall back to timing (`tools/do-bench.md`, `scripts/bench_ops.py --distributed`).
 
 ## Counter permissions and versions
 

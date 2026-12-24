@@ -1,20 +1,13 @@
 # triton do_bench (op-level timing)
 
-Status: checked against triton 3.7.1 source and measured on one H200 (torch 2.13). Numbers below are from that GPU.
+Covers isolated single-GPU and distributed op benchmarking (`scripts/bench_ops.py`), power-cap clock checks, in-code CUDA-event timers (`scripts/cuda_timer.py`) and correctness gates; read this before timing an op or building a cases file. For which kernels inside the op changed, see `tools/torch-profiler.md`.
 
-Use to answer "is this op faster, and by how much" in isolation, quickly, before any end-to-end run. For which
-kernels inside the op changed, see `tools/torch-profiler.md`.
+Status: checked against triton 3.7.1 source and measured on one H200 (torch 2.13). Numbers below are from that GPU.
 
 ## Comparing implementations: `scripts/bench_ops.py`
 
-1. Write `inputs/cases.py` in the investigation, with the reference implementation as the first label of every case.
-   Use the model's real shapes and dtypes (a trace's `Input Dims`, captured with `record_shapes=True`, lists them).
-   For data-dependent ops (routing, top-k, gathers), also use real values: replay inputs captured from a real step
-   (record-and-replay recipe below) rather than random or balanced ones (`SKILL.md`, A/B hygiene).
-   The script's docstring has an example that times forward and backward together; do that when the change
-   touches autograd, since a faster forward can hide a slower backward.
-2. Run it with the project's interpreter from the investigation root, e.g.
-   `uv run --no-sync python <skill>/scripts/bench_ops.py inputs/cases.py --check --memory --csv derived/op_bench.csv`.
+1. Write `inputs/cases.py` in the investigation, with the reference implementation as the first label of every case. Use the model's real shapes and dtypes (a trace's `Input Dims`, captured with `record_shapes=True`, lists them). For data-dependent ops (routing, top-k, gathers), also use real values: replay inputs captured from a real step (record-and-replay recipe below) rather than random or balanced ones (`analysis/ab-hygiene.md`). The script's docstring has an example that times forward and backward together; do that when the change touches autograd, since a faster forward can hide a slower backward.
+2. Run it with the project's interpreter from the investigation root, e.g. `uv run --no-sync python scripts/bench_ops.py inputs/cases.py --check --memory --csv derived/op_bench.csv`.
 3. Read the table. `check vs first label` must say `ok` (or the change is not a pure speedup). `first label /
    this` is the speedup over the reference (median over median; above 1x is faster). Trust it only when the two
    rows' p20 to p80 ranges do not overlap.
@@ -50,15 +43,13 @@ Observed on H200 (700 W power cap) with Triton 3.8 and torch 2.14 (and H100 wher
   ranking at the cap need not hold end to end.
 - Times also moved 5 to 10% with data values (random vs zeros change power draw): give every arm the same realistic
   random inputs.
-- `bench_ops.py` times labels one after another. For 1 to 5% effects, check order: rerun with the labels reversed
-  (compare with `scripts/bench_compare.py`), or run `bench_ops.py --warmup 4000 --rounds 6`, which alternates arm
-  order over rounds of `do_bench` and takes the median of round medians (1 to 5% spread).
+- `scripts/bench_ops.py` times labels one after another. For 1 to 5% effects, check order: rerun with the labels reversed (compare with `scripts/bench_compare.py`), or run `scripts/bench_ops.py --warmup 4000 --rounds 6`, which alternates arm order over rounds of `do_bench` and takes the median of round medians (1 to 5% spread).
 - Log clocks during every timing run whose arms might sit at different power states: start
   `nvidia-smi --query-gpu=timestamp,index,clocks.sm,power.draw,temperature.gpu,clocks_event_reasons.active
   --format=csv -lms 100 > derived/<run>_clocks.csv &` before the run, kill it after, then
   `scripts/gpu_clocks.py ARM=<log> ...` compares busy-sample clocks and throttle reasons. Locking clocks needs admin
   rights.
-- One clock log per arm inside a multi-arm `bench_ops.py` process: in the cases file, wrap each callable so that its first call after the label changes stops the running `nvidia-smi` and starts a new one writing `<prefix>_<label>.csv` (one rank per node starts it, e.g. local rank 0). `bench_ops.py` calls each label contiguously (warmup, then timed calls), so each file covers exactly one arm and needs no timestamp join; feed the files to `gpu_clocks.py LABEL=<file> ...`. Stop the last logger in `teardown()`.
+- One clock log per arm inside a multi-arm `scripts/bench_ops.py` process: in the cases file, wrap each callable so that its first call after the label changes stops the running `nvidia-smi` and starts a new one writing `<prefix>_<label>.csv` (one rank per node starts it, e.g. local rank 0). `scripts/bench_ops.py` calls each label contiguously (warmup, then timed calls), so each file covers exactly one arm and needs no timestamp join; feed the files to `scripts/gpu_clocks.py LABEL=<file> ...`. Stop the last logger in `teardown()`.
 - Per-op loops sit deeper in the cap than the same kernels in a real step: on H100, single-GEMM ops in sustained `bench_ops` loops ran at about 1,420 MHz while a whole training layer's median clock was 1,845 to 1,880 MHz, because the layer's other work lets the clock recover; summed per-op times then overstated one dtype's saving against another (33% of a 2x saving per-op against 21% in the layer). Before using per-op sums to predict a layer, rerun them with an idle gap after each call (e.g. a 1 ms sleep kernel) and check each op lands within a few percent of its time in a trace of the real step; headline the trace.
 - Arms that cannot share a clock (decide the metric before measuring): on H200, a GEMM with a peer gather overlapped inside it ran at 1450 to 1550 MHz at the power cap, against 1695 MHz for the unfused gather then GEMM (input-gradient GEMM: 1500 to 1730 vs 1972 MHz), because the unfused sequence's memory-bound gather phase lets the clock recover. Lower clocks are a cost of the fused design, not noise, so matching clocks is impossible. Decide on raw ms with both arms in the same session and power state (sustained loops), and report clock-normalized ms (`ms x arm MHz / reference MHz`) only as a ceiling on what the fusion would give without the cap (here 1.14x raw vs 1.31x normalized). Fix that rule (raw ms, same node, same session, ABBA arm order) before the first timing run; deciding it after seeing both numbers invites picking the flattering one.
 - Run-to-run noise of an end-to-end case: a 16 ms 8-rank forward plus backward had p20 to p80 spanning about 5% within one run, while the medians of 4 repeated runs (`--warmup 1000 --rep 2000`, identical clocks) spread only 0.17 to 0.47%. Compare full-run medians, never a single run's percentiles, and compare arms on the same node in the same session: another node of the same type read 1% slower.
@@ -66,14 +57,9 @@ Observed on H200 (700 W power cap) with Triton 3.8 and torch 2.14 (and H100 wher
 
 ## Collectives and multi-rank ops: `--distributed`
 
-Plain `do_bench` hangs on callables that run collectives: each rank picks its own call count from its own time
-estimate, so ranks issue different numbers of collectives. `bench_ops.py --distributed` uses the slowest rank's
-estimate for every rank, adds barriers around each phase, and reports the maximum over ranks in every cell (its
-docstring has the details; `--cudagraph` is not supported).
+Plain `do_bench` hangs on callables that run collectives: each rank picks its own call count from its own time estimate, so ranks issue different numbers of collectives. `scripts/bench_ops.py --distributed` uses the slowest rank's estimate for every rank, adds barriers around each phase, and reports the maximum over ranks in every cell (its docstring has the details; `--cudagraph` is not supported).
 
-- Launch with the project's torchrun, e.g. `.venv/bin/torchrun --standalone --local-addr=127.0.0.1
-  --nproc-per-node=8 <skill>/scripts/bench_ops.py inputs/cases.py --distributed --check --warmup 1000 --rep 2000
-  --csv derived/<run>.csv`; inside a Slurm allocation, wrap it in `srun --jobid=<job> --overlap -N1 bash -c '...'`.
+- Launch with the project's torchrun, e.g. `.venv/bin/torchrun --standalone --local-addr=127.0.0.1 --nproc-per-node=8 scripts/bench_ops.py inputs/cases.py --distributed --check --warmup 1000 --rep 2000 --csv derived/<run>.csv`; inside a Slurm allocation, wrap it in `srun --jobid=<job> --overlap -N1 bash -c '...'`.
 - A callable that raises on only some ranks leaves the others waiting in a collective: wrap the run in `timeout`.
 - `--trace` writes one trace per rank; `tools/torch-profiler.md` covers analyzing them.
 - Peer-to-peer baseline over NVLink: a symmetric-memory peer view is an ordinary tensor
@@ -110,9 +96,7 @@ docstring has the details; `--cudagraph` is not supported).
 - If `fn` runs a backward, pass `grad_to_none=[...]` or set `.grad = None` inside `fn`; otherwise every call also
   accumulates into `.grad` (160 us against 109 us measured).
 
-`do_bench_cudagraph(fn, rep=20, quantiles=None, return_mode="mean")` captures `rep / estimate` calls into one CUDA
-graph, replays it 10 times, and returns per-call times: no L2 flush, no per-call event or launch overhead, and
-`fn` must be capturable (no host syncs). `bench_ops.py --cudagraph` uses it.
+`do_bench_cudagraph(fn, rep=20, quantiles=None, return_mode="mean")` captures `rep / estimate` calls into one CUDA graph, replays it 10 times, and returns per-call times: no L2 flush, no per-call event or launch overhead, and `fn` must be capturable (no host syncs). `scripts/bench_ops.py --cudagraph` uses it.
 
 ## Timing regions of a script or project: `scripts/cuda_timer.py`
 
@@ -125,9 +109,7 @@ graph, replays it 10 times, and returns per-call times: no L2 flush, no per-call
 
 ## Correctness first
 
-- `bench_ops.py --check` compares each output with the first label's under `torch.testing.assert_close`'s
-  default tolerances (bf16: rtol 1.6e-2, atol 1e-5). When the change should be exact, compare outputs and
-  gradients with `torch.equal` (it accepts float8 in torch 2.13).
+- `scripts/bench_ops.py --check` compares each output with the first label's under `torch.testing.assert_close`'s default tolerances (bf16: rtol 1.6e-2, atol 1e-5). When the change should be exact, compare outputs and gradients with `torch.equal` (it accepts float8 in torch 2.13).
 - Two correct BF16 implementations with different accumulation order fail those defaults on near-zero elements
   (the atol of 1e-5 is far below one BF16 rounding step of the larger elements). Gate such A/Bs with a
   scale-relative error, `max |got - ref| / max |ref|`, against an FP32 or FP64 evaluation of the same inputs, in

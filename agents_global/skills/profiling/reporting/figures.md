@@ -1,15 +1,13 @@
 # Trace figures for PRs
 
-A figure is worth adding when the mechanism is visual: a removed compute gap, new overlap, fewer or shorter
-kernels in a region.
+Covers generating, laying out, captioning and embedding before/after trace figures for PRs (`scripts/timeline_figure.py`); read this when a perf mechanism is visual (a removed compute gap, new overlap, fewer or shorter kernels in a region).
 
 ## Timeline figure recipe
 
 Models: prime-rl PR #3638's reduce-scatter overlap figure, and PR #3645's RoPE figure (the preferred layout:
 two left-aligned timelines plus a per-category delta panel).
 - One panel per arm, stacked, sharing a time axis in milliseconds.
-- Rows per stream of interest: `timeline_figure.py` draws the main compute stream, plus a communication row
-  with `--comm-kernel REGEX`.
+- Rows per stream of interest: `scripts/timeline_figure.py` draws the main compute stream, plus a communication row with `--comm-kernel REGEX`.
 - The communication row defaults to FSDP's backward reduce-scatters; for the forward all-gathers pass `--comm-kernel nccl --comm-step-marker forward --launch-annotation '^FSDP::all_gather \(' --comm-row-label all-gather`.
 - Align both arms at the start of the region that changed, at t = 0, and mark where the region ends in each
   arm (see "What reads well").
@@ -31,10 +29,7 @@ two left-aligned timelines plus a per-category delta panel).
 - Title states model, scale, and the setting shared by both arms; each panel's subtitle states the arm and
   its headline metric.
 - The x-axis label names the anchor, rank, and step.
-- For host stalls lasting seconds (JIT recompiles, syncs): align at the step start (`timeline_figure.py`
-  without `--anchor`; `--step-index` picks a step that stalls in one arm only), window the whole step, and
-  shade idle gaps with `--annotate-gaps`, which names the CPU op the host was inside. Back the cause with
-  evidence outside the trace (e.g. compile-cache file mtimes vs step end times).
+- For host stalls lasting seconds (JIT recompiles, syncs): align at the step start (`scripts/timeline_figure.py` without `--anchor`; `--step-index` picks a step that stalls in one arm only), window the whole step, and shade idle gaps with `--annotate-gaps`, which names the CPU op the host was inside. Back the cause with evidence outside the trace (e.g. compile-cache file mtimes vs step end times).
 
 ## What reads well
 

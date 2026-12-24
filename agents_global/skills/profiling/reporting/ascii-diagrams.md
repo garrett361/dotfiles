@@ -1,7 +1,6 @@
 # ASCII A/B diagrams
 
-A results table says how much an A/B changed. A diagram says what is different between the arms, which is
-what a reader learning the system needs. Draw one for every A/B whose mechanism you can state.
+Covers drawing structure and timeline ASCII diagrams that show what differs between A/B arms; read this whenever reporting an A/B result whose mechanism you can state. A results table says how much an A/B changed, while a diagram says what is different between the arms, which is what a reader learning the system needs.
 
 ## Where it goes
 

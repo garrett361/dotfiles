@@ -1,9 +1,8 @@
 # Viewing a remote trace in a local browser
 
-Status: CORS file-server path and optional native `trace_processor` path work end to end from a remote host to a
-Chromium-based browser on the local machine over an ssh tunnel (checked with Perfetto UI v58.3). A last-step-trimmed
-trace (2 MB gzipped, 34 MB JSON) loads by URL in about 4 s; an untrimmed 5-step trace (20 MB gzipped, 405 MB JSON)
-loads too, but takes tens of seconds (single-threaded in-browser JSON parsing, roughly 8 to 9 MB/s).
+Covers trimming, merging and serving remote traces to the user's local Perfetto UI over an ssh tunnel (`scripts/serve_cors.py`, `scripts/serve_trace_processor.py`); read this when the user wants to view a remote trace locally.
+
+Status: CORS file-server path and optional native `trace_processor` path work end to end from a remote host to a Chromium-based browser on the local machine over an ssh tunnel (checked with Perfetto UI v58.3). A last-step-trimmed trace (2 MB gzipped, 34 MB JSON) loads by URL in about 4 s; an untrimmed 5-step trace (20 MB gzipped, 405 MB JSON) loads too, but takes tens of seconds (single-threaded in-browser JSON parsing, roughly 8 to 9 MB/s).
 
 ## Setting
 
@@ -19,20 +18,13 @@ forward maps laptop 9001 to it.
 
 ## Recipe (verified): serve a trimmed trace with CORS
 
-0. Trim first. In-browser parsing runs at roughly 8 to 9 MB of JSON per second, so keep only the step being
-   analyzed:
-   `uv run --script <skill dir>/scripts/trim_last_step.py trace_0.json.gz trace_0_laststep.json.gz`
-   (gzipped output loads fine by URL; no need to decompress). With K micro-batches per step (prime-rl), add
-   `--annotation-span K` to keep the whole step. To compare arms side by side, trim each arm (merging untrimmed
-   75 MB traces took 5.5 min), then serve one file merged from the trimmed ones by `scripts/merge_traces.py`,
-   e.g. `--anchor cpu:forward --anchor-index -1` to align the step starts.
+0. Trim first. In-browser parsing runs at roughly 8 to 9 MB of JSON per second, so keep only the step being analyzed: `uv run --script scripts/trim_last_step.py trace_0.json.gz trace_0_laststep.json.gz` (gzipped output loads fine by URL; no need to decompress). With K micro-batches per step (prime-rl), add `--annotation-span K` to keep the whole step. To compare arms side by side, trim each arm (merging untrimmed 75 MB traces took 5.5 min), then serve one file merged from the trimmed ones by `scripts/merge_traces.py`, e.g. `--anchor cpu:forward --anchor-index -1` to align the step starts.
 
 1. The server is `scripts/serve_cors.py` (stdlib only). Set `INV=~/tmp/profiling/<investigation>` and put
    symlinks to the files to view in `$INV/serve/`. It is a static file server bound to `127.0.0.1`
    that adds `Access-Control-Allow-Origin: https://ui.perfetto.dev` to every response.
 
-2. Pick a remote port (prefer 9001). `serve_cors.py` exits at once with an `Address already in use` traceback
-   if the port is taken on the shared login node; pick another remote port then.
+2. Pick a remote port (prefer 9001). `scripts/serve_cors.py` exits at once with an `Address already in use` traceback if the port is taken on the shared login node; pick another remote port then.
 
 3. Start it in the background next to the trace directory, recording the PID:
 

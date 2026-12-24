@@ -1,7 +1,6 @@
 # dist_moe (`meta-pytorch/dist_moe`)
 
-Applies to Blackwell (`sm_103a`), `nvidia-cutlass-dsl` 4.8.0, torch 2.14.1+cu130, Triton 3.8.0, as of
-dist_moe `caf454c`.
+Covers benchmarking, kernel naming, compile caching, profiler annotations and artifact checks for `meta-pytorch/dist_moe`; read this before profiling or A/B testing changes in that repo. Applies to Blackwell (`sm_103a`), `nvidia-cutlass-dsl` 4.8.0, torch 2.14.1+cu130, Triton 3.8.0, as of dist_moe `caf454c`.
 
 ## Setup
 

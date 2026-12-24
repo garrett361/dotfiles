@@ -1,8 +1,6 @@
 # Finding CUDA host syncs
 
-Goal: every point in a steady-state step where the host blocks on the GPU, each with an op, a Python file:line,
-a count per step, and a cost. Applies to PyTorch 2.13+ (`torch.profiler` chrome traces and
-`set_sync_debug_mode("warn")` / CUDA trace callbacks).
+Covers finding every point in a steady-state step where the host blocks on the GPU (op, Python file:line, count and cost); read this when checking a code path for host syncs or attributing host-bound GPU idle. Applies to PyTorch 2.13+ (`torch.profiler` chrome traces and `set_sync_debug_mode("warn")` / CUDA trace callbacks). Starting on a code path's speed, especially a new or ported one under `torch.compile` or across ranks: before tuning kernels, check it for host syncs and host-bound gaps (`scripts/find_syncs.py`, `scripts/host_ops.py`); a blocking copy or a per-item `.item()`/`.tolist()` per layer can cost more than the kernels being tuned.
 
 ## Which method answers what
 
@@ -10,7 +8,7 @@ a count per step, and a cost. Applies to PyTorch 2.13+ (`torch.profiler` chrome 
 |---|---|---|
 | Trace pass: `scripts/find_syncs.py` | Every blocking CUDA call, host blocked time, GPU idle, op chain | Python lines |
 | Stack pass: `scripts/sync_stacks/` | Python stack per sync, per step, per thread | Costs; syncs outside torch |
-| `find_syncs.py --stacks` on the hooked run | Python site per trace sync point | Hook overhead inflates costs |
+| `scripts/find_syncs.py --stacks` on the hooked run | Python site per trace sync point | Hook overhead inflates costs |
 | `scripts/join_sync_dumps.py` | Python sites (hooked run) on costs (unhooked trace) | Needs identical sequences |
 | `scripts/nsys_syncs.py` | Blocking calls, pageable copies per rank, every thread | Python lines |
 
@@ -133,9 +131,7 @@ uv run --script scripts/find_syncs.py $T/$U/trace_0.json.gz --steps M --dump unh
 uv run --script scripts/join_sync_dumps.py unhooked.json hooked.json
 ```
 
-`sync_stacks_report.py` numbers steps by step-hook calls (step 1 is the first training step), counts per training
-step, and by default skips steps 1, 2 and the last. `find_syncs.py` counts per `forward` interval, so multiply its
-counts by M to compare with a training step.
+`scripts/sync_stacks_report.py` numbers steps by step-hook calls (step 1 is the first training step), counts per training step, and by default skips steps 1, 2 and the last. `scripts/find_syncs.py` counts per `forward` interval, so multiply its counts by M to compare with a training step.
 
 `--stacks` matches records to trace sync points on the same thread (record wall time minus the trace's
 `baseTimeNanoseconds`): a callback record to the next sync point, a warn record to the latest one that returned
@@ -151,8 +147,4 @@ reports op chain mismatches.
 - Two `.tolist()` in a row: only the first waits (tens to hundreds of ms of host time), the second takes about
   20 us, yet the second often has more exposed idle, because the host then has to refill an empty queue.
 - If the process crashes, loguru-style tracebacks that print tensor values add thousands of syncs to the record.
-- Under `torch.compile`, `.tolist()` or `int()` on a tensor inside a compiled region becomes one `aten::item` per
-  element (about 3 us each) in the compiled host timeline, where an eager profile shows a single call: look for runs
-  of `aten::item` (`trace_events.py --min-us 0`). Seen as 64 item calls (about 0.2 ms) per MoE dispatch. When only a size is
-  needed, reduce on the tensor first (`int(t.sum())`, one item): a 256-element `.tolist()` right after a sync cost
-  about 1 ms per call of GPU idle in an FP8 MoE dispatcher.
+- Under `torch.compile`, `.tolist()` or `int()` on a tensor inside a compiled region becomes one `aten::item` per element (about 3 us each) in the compiled host timeline, where an eager profile shows a single call: look for runs of `aten::item` (`scripts/trace_events.py --min-us 0`). Seen as 64 item calls (about 0.2 ms) per MoE dispatch. When only a size is needed, reduce on the tensor first (`int(t.sum())`, one item): a 256-element `.tolist()` right after a sync cost about 1 ms per call of GPU idle in an FP8 MoE dispatcher.

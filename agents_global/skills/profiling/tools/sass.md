@@ -1,7 +1,6 @@
 # Comparing kernels at the SASS level
 
-Whether two kernels from different compilers (TileLang, CuTe DSL, Triton, CUDA) share a design: MMA flavor,
-async copies, barriers, registers and spills. Applies to Hopper (`sm90a`) and Blackwell (`sm100`+).
+Covers inspecting cubins and diffing compiled PTX/TTIR/SASS across compilers or arms (`scripts/sass_inventory.py`, `scripts/artifact_diff.py`); read this when checking whether two kernels (TileLang, CuTe DSL, Triton, CUDA) share a design (MMA flavor, async copies, barriers, registers and spills) or whether a change altered generated code. Applies to Hopper (`sm90a`) and Blackwell (`sm100`+).
 
 ## Getting the cubin
 

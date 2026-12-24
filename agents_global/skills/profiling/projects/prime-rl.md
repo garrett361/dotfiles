@@ -1,5 +1,7 @@
 # prime-rl
 
+Covers trace capture, compile dumps, logprob A/Bs, proxy sizing, Slurm launches, startup timing and per-arm compile caches for prime-rl; read this before launching any profiling or timing run in that repo.
+
 ## Capturing traces in SFT
 
 - `uv run sft @ <config> --trace-path ~/tmp/profiling/<investigation>/traces/<run> --max-steps 5` wraps the whole training loop in
@@ -8,16 +10,12 @@
 - The trace includes compile-heavy step 1. Analyze the last step only. The loop wraps each micro-batch's forward
   in `record_function("forward")`, so a step has K CPU-side `forward` annotations (`cat == "user_annotation"`,
   each also projected onto the GPU stream), where K = `data.batch_size * model.cp / (world size *
-  data.micro_batch_size)`. `scripts/trim_last_step.py` and `top_kernels.py`'s default window start at the last
-  one, which is the last step only when K = 1; otherwise `top_kernels.py --annotation-index -K --annotation-span K`
+  data.micro_batch_size)`. `scripts/trim_last_step.py` and `scripts/top_kernels.py`'s default window start at the last
+  one, which is the last step only when K = 1; otherwise `scripts/top_kernels.py --annotation-index -K --annotation-span K`
   covers the last whole step (with K = 2, a 720 ms window for a logged `time/step` of 0.72 s).
 - Per layer type and pass: `scripts/layer_inventory.py --annotation-index -K` (K as above; the window ends at `Optimizer.step#...`), `--layer-type` regexes on FSDP2 module names (`model\.layers\.0$`, `embed_tokens`, `lm_head`), and FSDP2's own copies as a class the totals skip: `--class 'fsdp/weights:(^| > )(fsdp::|FSDP::|RegisterPostBackward|aten::_foreach_copy_)' --total-skip nccl,fsdp/weights` (a custom grad-clamp module: `--class 'grad clamp:(^| > )<ClampModule>'`). For its recompute split, run `scripts/inductor_kernels.py --recompute-json` on the backward graphs, each labeled with its layer type. With the FP8 MoE path, the backward calls of DeepGEMM's `fp8_fp4_gemm_nt` and `m_grouped_fp8_fp4_gemm_nt_contiguous` land in the recompute row, since their op names do not match `--backward-op`; read their per-layer size from a non-checkpointed layer's recompute row.
-- Compile dumps: `TORCH_LOGS=output_code,fusion,graph_breaks,recompiles TORCH_TRACE=<dir> TORCH_COMPILE_DEBUG=1 TORCH_COMPILE_DEBUG_DIR=<dir>` all reach the trainer (torch 2.13) and left steady-state step time unchanged on an 8-GPU run. `inductor_kernels.py` needs only `TORCH_COMPILE_DEBUG=1`: each rank writes a `torch_compile_debug/run_*-pid_<pid>` directory, and the pid in that rank's `TORCH_LOGS` lines in `trainer.log` (after the timestamp) names it. Graphs `model__<n>_{forward,backward}_*` follow compile order, e.g. one per distinct layer class.
-- Per-step timing without the profiler: `<run dir>/monitors/file/metrics.jsonl`, merge records by `step`,
-  take the median `time/step` (and `perf/peak_memory`, GiB) over steady-state steps; `scripts/run_metrics.py
-  --summarize` does this per run. In RL run dirs the orchestrator (`producer` "orch") also logs `time/step` under the
-  same step index with a different value (e.g. 249.8 s vs the trainer's 199.4 s), so pass `--prefer
-  producer=trainer` to `run_metrics.py` and `--row-filter producer=trainer` to `compile_events.py`.
+- Compile dumps: `TORCH_LOGS=output_code,fusion,graph_breaks,recompiles TORCH_TRACE=<dir> TORCH_COMPILE_DEBUG=1 TORCH_COMPILE_DEBUG_DIR=<dir>` all reach the trainer (torch 2.13) and left steady-state step time unchanged on an 8-GPU run. `scripts/inductor_kernels.py` needs only `TORCH_COMPILE_DEBUG=1`: each rank writes a `torch_compile_debug/run_*-pid_<pid>` directory, and the pid in that rank's `TORCH_LOGS` lines in `trainer.log` (after the timestamp) names it. Graphs `model__<n>_{forward,backward}_*` follow compile order, e.g. one per distinct layer class.
+- Per-step timing without the profiler: `<run dir>/monitors/file/metrics.jsonl`, merge records by `step`, take the median `time/step` (and `perf/peak_memory`, GiB) over steady-state steps; `scripts/run_metrics.py --summarize` does this per run. In RL run dirs the orchestrator (`producer` "orch") also logs `time/step` under the same step index with a different value (e.g. 249.8 s vs the trainer's 199.4 s), so pass `--prefer producer=trainer` to `scripts/run_metrics.py` and `--row-filter producer=trainer` to `scripts/compile_events.py`.
 - Trainer logs of the ranks in `log.ranks_filter` (default `[0]`), lines prefixed `[trainer<rank>]:`, are in
   `<run dir>/logs/attempt_<N>/trainer.log`; every rank's own stdout/stderr is under `trainer/torchrun/` there. The
   launch environment reaches the trainer, so `TORCH_LOGS=recompiles uv run sft ...` works with
@@ -28,9 +26,7 @@
   -mindepth 1 -maxdepth 1 -printf "%T@ %f\n"`; DeepGEMM's `DG_JIT_PRINT_COMPILER_COMMAND=1` lines carry no time).
   Write a Triton listing too (command in the script's docstring). Hand-written Triton kernels respecialize when an
   int argument such as a token count first becomes divisible by 16, which shows up only there.
-- Throughput across arms that pad differently: `perf/throughput` and `perf/mfu` count pad tokens. Use real tokens from
-  an arm without padding on the same samples: `run_metrics.py --summarize "tok_s_gpu=delta(progress/num_tokens)@<arm A>
-  / time/step * <1/GPUs>"`.
+- Throughput across arms that pad differently: `perf/throughput` and `perf/mfu` count pad tokens. Use real tokens from an arm without padding on the same samples: `scripts/run_metrics.py --summarize "tok_s_gpu=delta(progress/num_tokens)@<arm A> / time/step * <1/GPUs>"`.
 - Without `[slurm]`, `uv run sft` runs single-node locally under torchrun, so it can run inside an `srun`/`sbatch`
   allocation. To inject code into the trainer processes without editing the repo (e.g. the sync-stack hooks), put
   a `sitecustomize.py` directory on `PYTHONPATH`; `analysis/cuda-syncs.md` has the tested recipe.
@@ -84,7 +80,7 @@ dir>` gives per-rank min, median, max and merged-clock spans with no project edi
 - A trainer that disables automatic GC just before the training loop and freezes after the first optimizer step runs step 1 onward without automatic collections, while imports, model build and checkpoint load before it pay automatic gen2 collections (17 per rank, 4.6-5.4 s, on a 4-rank proxy); see `analysis/startup.md`.
 - The first optimizer step is about 80% Dynamo tracing of the foreach AdamW update, one call per AdamW group (187 tensors on a 6-layer proxy, 1,160 on a full-size model). Its gradient inputs are `as_strided` views into FSDP's shared reduce-scatter buffers (nonzero offsets, aliased), so a warm-up on scratch tensors would have to reproduce those layouts before the first backward.
 - The compile-cache bundle key includes the run directory and the node venv path, so every new run directory compiles cold once: time warm starts on a run directory that already filled its bundle. The venv cache key hashes the installed packages' `RECORD` files, so a reinstall by a different uv version changes it (a repack and re-extract) even with `uv.lock` unchanged.
-- Inductor's FX and AOT caches miss on any change under `src/`, by design (`torch.compiler.config.cache_key_tag` is the source fingerprint), so a bitwise A/B of two source arms cannot share a compile cache as `SKILL.md` section 3 suggests; run both arms with deterministic compile and backward settings instead.
+- Inductor's FX and AOT caches miss on any change under `src/`, by design (`torch.compiler.config.cache_key_tag` is the source fingerprint), so a bitwise A/B of two source arms cannot share a compile cache as `analysis/ab-hygiene.md` suggests; run both arms with deterministic compile and backward settings instead.
 - The checkpoint load template (`AppState.state_dict` in `trainer/ckpt.py`) splits packed DTensors (fused qkv, dense gate_up) along their FSDP-sharded dimension, which redistributes them (all-to-all or all-gather): 0.05 s on 4 ranks without HSDP, 0.4-1.0 s at HSDP 2x2, 3.6-4.5 s at HSDP 2x8 over 2 nodes. An uninitialized template only moves that cost into the join.
 - To make a test run save step N and exit cleanly, set `PRIME_RL_ADMIN_TOKEN` yourself (the launcher otherwise keeps its own operator token) and POST `/v1/actions` with `{"type": "pause", "step": N}` and the token in the `X-Prime-Admin-Token` header. The control port collides between runs that share a node, so give each run its own.
 

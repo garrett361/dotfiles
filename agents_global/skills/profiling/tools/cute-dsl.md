@@ -1,8 +1,6 @@
 # CuTe DSL kernels (`cutlass.cute`): compile vs launch
 
-Applies to Hopper (`sm90a`) with `nvidia-cutlass-dsl` 4.7.1+ (version noted where 4.8.0 differs). Read the
-CUTLASS docs at the installed version tag (`git -C <cutlass-checkout> show v<version>:media/docs/pythonDSL/...`);
-working-tree docs may describe a newer release.
+Covers compile vs launch cost, executor caching, TVM-FFI host overhead and cross-process `.o` caching for CuTe DSL kernels; read this before timing any CuTe DSL op. Applies to Hopper (`sm90a`) with `nvidia-cutlass-dsl` 4.7.1+ (version noted where 4.8.0 differs). Read the CUTLASS docs at the installed version tag (`git -C <cutlass-checkout> show v<version>:media/docs/pythonDSL/...`); working-tree docs may describe a newer release.
 
 ## Time compile and launch separately
 

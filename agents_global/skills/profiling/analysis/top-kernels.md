@@ -1,9 +1,6 @@
 # Most expensive kernels
 
-Answers "where should I optimize?": which kernels take the step's time (rank by total), which single launches
-are expensive (rank by time per call), and which op launched each kernel. Templated names such as
-`elementwise_kernel<128, 4, MulFunctor<float>>` hide their caller, so attribute them to call sites before
-drawing conclusions.
+Covers ranking kernels by total and per-call time and attributing templated kernels to their launching ops from `torch.profiler` or `nsys` captures; read this when answering "where should I optimize?". Templated names such as `elementwise_kernel<128, 4, MulFunctor<float>>` hide their caller, so attribute them to call sites before drawing conclusions.
 
 ## torch.profiler route: `scripts/top_kernels.py`
 
@@ -52,7 +49,7 @@ plus the tensor dims (`prime_rl_collectives::all_to_all_single [196608,4096]`).
   real cost.
 - A site can launch several kernels, so its mean and median mix them; use `--by both` for per-kernel rows.
 - Conversely, one kernel name can serve several modes (e.g. one Triton GEMM for forward and for the input gradient). Name-only `--category` regexes cannot split it; `--by both` splits it by launching op, and `--category-context` matches the regexes against the launching host stack and dims as well as the name.
-- Kernel names can mislead. The profiler can report a custom op's hand-written Triton kernel under an Inductor kernel's name (e.g. `triton_poi_fused_ones_like_scatter_add_view_zeros_12`), so a name-only `^triton_` rule misattributes custom-op time as Inductor's. Classify by launching op: `--category-context` (also in `step_accounting.py`), `--by both`, or `scripts/layer_inventory.py`'s classes.
+- Kernel names can mislead. The profiler can report a custom op's hand-written Triton kernel under an Inductor kernel's name (e.g. `triton_poi_fused_ones_like_scatter_add_view_zeros_12`), so a name-only `^triton_` rule misattributes custom-op time as Inductor's. Classify by launching op: `--category-context` (also in `scripts/step_accounting.py`), `--by both`, or `scripts/layer_inventory.py`'s classes.
 - `--minmax` adds min and max per row. A minimum near 1 us on a heavy kernel means some launches exit at once
   (work predicated off on the device), e.g. a recompute that is launched but skipped; check call counts before
   reading the mean.
