@@ -1,6 +1,6 @@
 # CuTe DSL kernels (`cutlass.cute`): dumps, registers, copies
 
-Status: verified 2026-10-10 on an H200 (sm90a) with `nvidia-cutlass-dsl` 4.7.1 (prime-rl venv), SLURM job 3569, except where a section gives its own date. Read the docs at the installed version: `git -C ~/github/NVIDIA/cutlass show v4.7.1:media/docs/pythonDSL/...`. The working-tree docs may describe a newer release. Compile vs launch cost, executor caching and host overhead per call are measurement topics: `../profiling/tools/cute-dsl.md`.
+Applies to Hopper (`sm90a`) with `nvidia-cutlass-dsl` 4.7.1, except where a section specifies a newer arch or DSL version. Read the CUTLASS docs at the installed version tag (`git -C <cutlass-checkout> show v<version>:media/docs/pythonDSL/...`); working-tree docs may describe a newer release. Compile vs launch cost, executor caching and host overhead per call are measurement topics: `../profiling/tools/cute-dsl.md`.
 
 ## Dumps and line info
 
@@ -14,13 +14,13 @@ Status: verified 2026-10-10 on an H200 (sm90a) with `nvidia-cutlass-dsl` 4.7.1 (
 - Register count: `cuobjdump --dump-resource-usage <cubin>` (`REG:`, `STACK:`, `LOCAL:`), or ncu Launch Statistics (the same count, but never below 16). The DSL does not print it.
 - `CUTE_DSL_COMPILER_OPT='remarks{ptx}'` (or `options="remarks{ptx}"`) prints "ptxas detected register spills" or "ptxas detected local memory usage" with the Python source frame, and nothing for a clean kernel. Spill byte counts are in `cuobjdump`'s `STACK:` (8376 bytes for a forced spill).
 - Register cap: `options="--ptxas-options '--maxrregcount=N --override-directive-values'"` in `cute.compile`. Without `--override-directive-values` the cap was silently ignored. `ptxas` flags in `CUTE_DSL_COMPILER_OPT` failed with an internal compiler error.
-- The spill remark's source frame marks a register-pressure region, not the spilling instructions: on the warp-specialized DSv4 forward it pointed at a prologue line while every `LDL`/`STL` was on the producer's copy lines. `../profiling/scripts/sass_inventory.py <cubin> --by-line LDL STL` lists the real lines (needs `CUTE_DSL_LINEINFO=1`).
+- The spill remark's source frame marks a register-pressure region, not the spilling instructions: on a warp-specialized forward kernel it pointed at a prologue line while every `LDL`/`STL` was on the producer's copy lines. `../profiling/scripts/sass_inventory.py <cubin> --by-line LDL STL` lists the real lines (needs `CUTE_DSL_LINEINFO=1`).
 - Warp-specialized kernels: `cute.arch.setmaxregister_decrease(n)` / `setmaxregister_increase(n)` appear in SASS as `USETMAXREG.DEALLOC.CTAPOOL` / `USETMAXREG.TRY_ALLOC.CTAPOOL`. `cuobjdump`'s `REG:` (and ncu's Registers Per Thread) stays at the launch-time count, `65536 / threads` rounded down to a multiple of 8 (168 at 384 threads), so judge each role's pressure by spills, not `REG:`.
 - `CUTE_DSL_DUMP_DIR` must exist: with a missing directory and `CUTE_DSL_KEEP=...,sass` the compile died with an internal error, "Cannot dump SASS: CUBIN file does not exist".
 
 ## Blackwell and DSL 4.8
 
-Verified 2026-10-21 on B300 SXM6 (sm_103a) with `nvidia-cutlass-dsl` 4.8.0, torch 2.14.1+cu130, SLURM jobs 2755 and 2757, against the installed DSL source (`base_dsl/env_manager.py`, `cache_helpers.py`, `dsl.py`).
+Applies to Blackwell (`sm_103a`) with `nvidia-cutlass-dsl` 4.8.0 and torch 2.14.1+cu130 (checked against `base_dsl/env_manager.py`, `cache_helpers.py`, `dsl.py`).
 
 - SASS dumps need `nvdisasm` at least as new as the CUDA the DSL was built with (13.4 for 4.8.0); an older one is a hard error at compile time ("nvdisasm ... reports version 12.9, which is not supported for SASS dumping"). The error suggests `pip install nvidia-cutlass-dsl[sass]`, but the 4.8.0 wheel declares no `sass` extra (only `cu13` and `qnx`): `uv pip install nvidia-cuda-nvdisasm` (13.4.92) works. The DSL probes that wheel first, then `CUDA_HOME` / `CUDA_PATH` / `nvcc` on `PATH` / `/usr/local/cuda*`; Triton's bundled `nvdisasm` is never used.
 - Dumps are named `cutlass___call___<module><Class>_object_at__<argument types>`, truncated to 180 characters with object addresses removed (`dsl.py`). Two specializations of one kernel class with the same argument types get the same name, and the later compile overwrites the earlier dump: a dist_moe run with ten pipelines left 15 `.sass` files. Dump each configuration of interest into its own `CUTE_DSL_DUMP_DIR`.
@@ -31,7 +31,7 @@ Verified 2026-10-21 on B300 SXM6 (sm_103a) with `nvidia-cutlass-dsl` 4.8.0, torc
 
 ## Warp-specialized SM90 GEMM pitfalls
 
-Verified 2026-11-17 on H100 SXM (sm90a) with `nvidia-cutlass-dsl` 4.8.0 while writing a persistent blockwise FP8 grouped GEMM (one TMA producer warp, two math warpgroups, DeepGEMM's promotion per 128 K) with a fused epilogue.
+Applies to Hopper (`sm90a`) with `nvidia-cutlass-dsl` 4.8.0, in warp-specialized persistent blockwise FP8 grouped GEMMs (one TMA producer warp, two math warpgroups, DeepGEMM's promotion per 128 K, with a fused epilogue).
 
 - A DSL value built in the `@cute.jit` host function (a `TiledMma`, a layout) and stored on `self` fails IR verification in the kernel ("op using value defined outside the region"). Pass it to the `@cute.kernel` as an argument.
 - Read a pipeline stage's shared memory (per-stage scales, for example) right after `consumer_wait` and before the WGMMAs, not between `wait_group` and `consumer_release`: there the load was scheduled after the release's mbarrier arrive, the producer refilled the stage, and results changed with the stage count. DeepGEMM reads its scales at the same point for the same reason.
@@ -44,7 +44,7 @@ Verified 2026-11-17 on H100 SXM (sm90a) with `nvidia-cutlass-dsl` 4.8.0 while wr
 - `stmatrix.sync.aligned.m8n8.x4.trans.shared.b16` writes a WGMMA accumulator fragment, packed as BF16 pairs, transposed: each 8 x 8 block lands as 8 rows of 16 bytes, one per output column, holding 8 consecutive rows of the tile, and lane `L` supplies the address of row `L % 8` of matrix `L / 8`. That is the staging layout a per-column (128x1) cast needs, in one instruction per four 8 x 8 blocks instead of a 2-byte store per value.
 - SASS of a DSL 4.8 kernel without a 13.4 `nvdisasm`: keep only the cubin (`CUTE_DSL_KEEP=ptx,cubin`) and run a local CUDA 13.0 `nvdisasm -c` on it.
 
-## Copies and swizzled shared memory (verified on the DSv4 port)
+## Copies and swizzled shared memory
 
 - A swizzle from `layout.inner` passed to `allocate_tensor(..., swizzle=...)` lives in the pointer type and is applied on dereference. Turning that pointer into a raw address (`tensor.iterator` into `cute.arch.cp_async_shared_global`, `.toint()`, `recast_ptr(p, None, ...)`) drops it: a 128-byte-swizzled tile came out with chunk `c` of row 1 at chunk `c ^ 1`. `cute.crd2idx(coord, composed_layout)` returns the unswizzled offset too. Copy through tensors (`cute.copy`, `autovec_copy`, indexing) instead.
 - `cute.copy(CopyG2SOp atom, src, dst, pred=p)` with `p = cute.make_fragment_like(src, Boolean)` lowers a false predicate to `cp.async.cg.shared.global [d], [s], 16, %r` with source size 0, which zero-fills the destination (SASS `LDGSTS.E.BYPASS.128`). The predicate must have the source's full shape; a `(1,)` predicate fails IR verification.
@@ -54,7 +54,7 @@ Verified 2026-11-17 on H100 SXM (sm90a) with `nvidia-cutlass-dsl` 4.8.0 while wr
 
 ## Bulk copies from raw addresses (sm90, DSL 4.8)
 
-Verified 2026-10-22 on H200 (sm90a) with `nvidia-cutlass-dsl` 4.8.0, from the kept PTX, for a row gather from peer GPUs (pointer table of absolute addresses) into a local buffer.
+Applies to Hopper (`sm90a`) with `nvidia-cutlass-dsl` 4.8.0 (checked in PTX), for a row gather from peer GPUs (pointer table of absolute addresses) into a local buffer.
 
 - `cute.copy` with `CopyBulkG2SOp` and `CopyBulkS2GOp` atoms (`num_bits_per_copy` set to the row size in bits) on tensors built from raw addresses with `cute.make_ptr` lowers to exactly one `cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes` and one `cp.async.bulk.global.shared::cta.bulk_group` per row, with no implicit `elect.sync` (unlike the TMA tensor copies above). A one-warp producer of this kind used 25 registers and 0 spills. Since TMA gather4 is sm_100+ only, this is the Hopper bulk path for rows at arbitrary addresses.
 - Publishing rows written by the async proxy to a consumer that polls a global flag: `cp.async.bulk.wait_group 0`, then `fence.proxy.async.global`, then `bar.warp.sync`, then a `.release.gpu` atomic add on the flag. The design and its pitfalls (co-residence, lazy-load deadlock, read-wait lag) are in `fusion.md`, "Side-stream producer on the SMs the GEMM leaves".

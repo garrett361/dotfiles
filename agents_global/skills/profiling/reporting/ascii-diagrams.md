@@ -46,7 +46,7 @@ Boxes are units that hold data or do work (GPU, rank, SM, CTA, host, buffer). Ar
 dependency, labeled with what moves and how much. Keep arrows going one way (left to right or top to
 bottom) where possible.
 
-Example, the grid shape of the DSv4 CuTe forward (`tools/intra-kernel.md`), with measured numbers:
+Example, the grid shape of a CuTe forward kernel (`tools/intra-kernel.md`), with measured numbers:
 
 ```
 A: non-persistent, one CTA per query (16384 CTAs, 124 per SM, one after the other)
@@ -94,7 +94,7 @@ on a shared time axis.
 Example, the tile-count fix in the same kernel:
 
 ```
-NP TMA forward, sliding16k (to scale, 1 char = 0.1 µs, medians over every CTA, 0 = init done)
+NP TMA forward (to scale, 1 char = 0.1 µs, medians over every CTA, 0 = init done)
 warp 0: Q issue, wait to Q ready (first |), wait to K ready (second |), then the first GEMM
 
 np_tma (CTA lifetime 8.67 µs)

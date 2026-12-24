@@ -1,14 +1,14 @@
 # dist_moe (`meta-pytorch/dist_moe`)
 
-Verified 2026-10-21 on B300 SXM6 (sm_103a), `nvidia-cutlass-dsl` 4.8.0, torch 2.14.1+cu130, Triton 3.8.0, at
-dist_moe `caf454c` plus the `feat/swiglu-beta` branch.
+Applies to Blackwell (`sm_103a`), `nvidia-cutlass-dsl` 4.8.0, torch 2.14.1+cu130, Triton 3.8.0, as of
+dist_moe `caf454c`.
 
 ## Setup
 
 - No in-repo benchmark scripts. Time `dist_moe.routed_experts` forward plus backward through `scripts/bench_ops.py`
   with a cases file; a fake single-rank group (`dist.init_process_group(backend="fake", store=dist.HashStore(),
   rank=0, world_size=1)` after `import torch.testing._internal.distributed.fake_pg`) runs every pipeline (BF16,
-  MXFP8 staged and Mega, NVFP4 inference) on one GPU. Example: `~/tmp/profiling/dist-moe-swiglu-beta/inputs/cases.py`.
+  MXFP8 staged and Mega, NVFP4 inference) on one GPU.
 - Venv: `uv venv --python 3.12 && uv pip install --torch-backend=cu130 -e . pytest ruff`. For SASS dumps also
   `uv pip install nvidia-cuda-nvdisasm` (`../kernels/cute-dsl/authoring.md`).
 - Two-rank tests (`DistMoeTwoRankTest`) need two GPUs visible; `pytest -k` selects them as usual.

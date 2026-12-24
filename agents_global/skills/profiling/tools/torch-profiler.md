@@ -14,7 +14,7 @@ truncates kernel names, so templated elementwise kernels all look alike there.
 ### Several ranks (`bench_ops.py --distributed --trace`)
 
 Each rank writes `DIR/<case>__<label>__rank<r>.json.gz`, one file per arm and rank, with `--trace-iters` calls each.
-Per-category accounting over all ranks treats each call as a step (verified 2026-10-22 on 8x H200):
+Per-category accounting over all ranks treats each call as a step:
 
 - `step_accounting.py --trace "A=DIR/<case>__A__rank*.json.gz" --trace "B=DIR/<case>__B__rank*.json.gz"
   --step-boundary "<A's per-call kernel>|<B's per-call kernel>"`: pick a kernel each arm launches exactly once per
@@ -26,8 +26,8 @@ Per-category accounting over all ranks treats each call as a step (verified 2026
 - `--per-rank` must show one window fewer than `--trace-iters` on every rank (10 calls gave 9); fewer means the
   boundary regex or the cluster gap is wrong.
 - Only the first label traced in a process is clean: later labels ran 12 to 25% slower in their traces, and their
-  timing up to 14% slower on a 3.4 ms step (verified 2026-10-22, 8x H200, by reversing the label order: the slowdown
-  followed the position). Trace each arm first in its own process and account each arm from that trace.
+  timing up to 14% slower on a 3.4 ms step (reversing the label order moves the slowdown with the position, not the
+  arm). Trace each arm first in its own process and account each arm from that trace.
 
 ## Capture
 
@@ -43,7 +43,7 @@ Per-category accounting over all ranks treats each call as a step (verified 2026
 - `record_shapes` puts `Input Dims` on CPU ops, which identifies call sites and shapes. `with_stack=True` adds
   Python frames, for `trace_events.py --include-python`.
 - For a step-time reconciliation (`step_accounting.py --untraced`) of a host-bound path, capture without
-  `record_shapes` and average 6 or more steps. On a copy-engine MoE layer with host syncs (8x H100, one layer, 44 to
+  `record_shapes` and average 6 or more steps. On a copy-engine MoE layer with host syncs (one layer, 44 to
   49 ms steps), shapes and 3 averaged steps left traced-minus-untraced residuals of -1.0 to +1.4 ms per arm pair;
   without shapes and 7 steps, -0.05 ms. Without shapes the `--category-context` text has no `[dims]`, so write
   regexes as `op( \[[^:]*)? : kernel` to match either capture.
@@ -75,7 +75,7 @@ step time.
 
 ## Transfers the compute stream waits for (copy engines, peer copies, collectives on side streams)
 
-Verified 2026-11-13 on 8x H100 (torch 2.14, prime-pt's copy-engine all-to-all, `scripts/stream_stalls.py`).
+Applies to torch 2.14+ with `scripts/stream_stalls.py` (copy-engine all-to-all, peer copies, and side-stream collectives).
 
 - A `cuMemcpyBatchAsync` call shows up as one `gpu_memcpy` event, `Memcpy PtoP (Device -> Device)`, on the issuing stream, with the call's total `bytes` and the first copy's `fromDevice`, not one event per copy. The driver call itself is not recorded, so its `correlation` joins no launch; `args["External id"]` names the cpu_op that issued it.
 - Stream memory operations (`cuStreamBatchMemOp` waits and writes) and `cudaStreamWaitEvent` leave no GPU event. A wait shows only as a gap on the waiting stream that ends when the awaited copy ends; a transfer that waits for its peers shows as a delay between its producer kernel's end and the copy's start.

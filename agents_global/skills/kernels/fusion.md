@@ -1,6 +1,6 @@
 # Fusion patterns for GEMM kernels
 
-Verified 2026-10-22 on 8x H200 (NV18 NVLink between every GPU pair) with Triton 3.8.0 and torch 2.14.1+cu130, while fusing communication and elementwise ops into a persistent Triton grouped GEMM for mixture-of-experts (MoE) expert parallelism. The rules are general; the numbers are evidence from that kernel.
+Applies to Hopper (H200, NV18 NVLink) with Triton 3.8.0 and torch 2.14.1+cu130, for fusing communication and elementwise ops into a persistent Triton grouped GEMM for mixture-of-experts (MoE) expert parallelism. The rules are general; the numbers are illustrative measurements from that kernel.
 
 Notation: the GEMM computes `out[m, n] = A[m, k] B[k, n]` in output tiles of `BLOCK_M x BLOCK_N`. Each `BLOCK_M` slice of A is read by `N / BLOCK_N` output tiles (the "N tiles"), so anything fused into the A loads runs once per N tile, while anything fused into the epilogue runs once per output element. Count how many times each fused load or computation repeats before writing the kernel. Symmetric memory means buffers allocated identically on every rank, so a kernel can load from or store to a peer GPU's copy directly over NVLink (a peer load or store).
 
@@ -36,7 +36,7 @@ The design that won: one persistent launch in which a few programs gather rows i
 
 ## Choosing the gather producer: pull, push, copy engine, multicast
 
-Do the arithmetic floor before building any producer: bytes over the link rate, the per-SM rate times the SMs you can spare, and the co-resident SMs left for the GEMM. Then measure the producer's load path alone, without the GEMM. That settled the multicast design below as a no-go in about an hour. Measured 2026-10-22 on 8x H200 (NV18), with every A row remote.
+Do the arithmetic floor before building any producer: bytes over the link rate, the per-SM rate times the SMs you can spare, and the co-resident SMs left for the GEMM. Then measure the producer's load path alone, without the GEMM. That settled the multicast design below as a no-go before building the full kernel. Reference measurements on 8x H200 (NV18), with every A row remote:
 
 | Producer | Per-SM or per-GPU rate at 8 ranks | Outcome vs register pull |
 |---|---|---|
@@ -54,7 +54,7 @@ Do the arithmetic floor before building any producer: bytes over the link rate, 
 
 ## Side-stream producer on the SMs the GEMM leaves
 
-A variant of the role split: the producer is a separate kernel on a side stream, sized to the SMs the GEMM leaves free, and the GEMM keeps the role-split consumer (flag wait plus self-help, with `G = 0` gather programs and grid `num_sms - side_sms`). Measured 2026-10-22/23 on 8x H200 with a CuTe DSL 4.8 producer that copies each row with one `cp.async.bulk` global to shared and one shared to global (`cute-dsl/authoring.md`, "Bulk copies from raw addresses"); outputs bitwise equal to the separate gather path.
+A variant of the role split: the producer is a separate kernel on a side stream, sized to the SMs the GEMM leaves free, and the GEMM keeps the role-split consumer (flag wait plus self-help, with `G = 0` gather programs and grid `num_sms - side_sms`). On Hopper (H200) with a CuTe DSL 4.8 producer that copies each row with one `cp.async.bulk` global to shared and one shared to global (`cute-dsl/authoring.md`, "Bulk copies from raw addresses"), outputs stay bitwise equal to the separate gather path.
 
 - Placement: the producer CTAs never shared an SM with the full-SM persistent GEMM CTAs (241 registers x 256 threads and 147 KB of shared memory per GEMM CTA), so they run only on the `num_sms - P` free SMs. With more single-warp producer CTAs than free SMs, the order in which the two streams dispatch decided placement: producer CTAs landed on would-be GEMM SMs and whole timing windows went from about 2.9 to 3.6 ms. Launch exactly one CTA per free SM with 2 to 4 independent producer warps (each with its own stages, mbarriers and ticket claims); the result then no longer depends on launch order. With no free SMs and no self-help it deadlocks (the two-stream bullet above); with self-help it stays correct but nothing overlaps.
 - Lazy module loading can deadlock: when the producer kernel's first-ever launch happened while the flag-waiting GEMM was already spinning, the host blocked inside the launch and the node hung (reproduced twice; `CUDA_MODULE_LOADING=EAGER` did not help). Launch the producer once with zero work before any concurrent use or graph capture, and raise if the first launch would happen under capture.

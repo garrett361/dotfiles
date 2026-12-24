@@ -1,15 +1,14 @@
 # Viewing a remote trace in a local browser
 
-Status: CORS file-server path verified end to end on 2026-09-24 (Slurm login node, Perfetto UI stable
-v58.3-11fbaed83, user on macOS with Vivaldi over Tailscale ssh). A last-step-trimmed trace (2 MB gzipped,
-34 MB JSON) loads by URL in about 4 s; the untrimmed 5-step trace (20 MB gzipped, 405 MB JSON) loads too,
-but takes tens of seconds (single-threaded in-browser JSON parsing, roughly 8 to 9 MB/s). The optional
-native trace processor path was verified on 2026-10-06 (see its section).
+Status: CORS file-server path and optional native `trace_processor` path work end to end from a remote host to a
+Chromium-based browser on the local machine over an ssh tunnel (checked with Perfetto UI v58.3). A last-step-trimmed
+trace (2 MB gzipped, 34 MB JSON) loads by URL in about 4 s; an untrimmed 5-step trace (20 MB gzipped, 405 MB JSON)
+loads too, but takes tens of seconds (single-threaded in-browser JSON parsing, roughly 8 to 9 MB/s).
 
 ## Setting
 
-The agent runs on a remote machine; the user is on a laptop that reaches it with plain `ssh` (over
-Tailscale). The user runs one ssh command and opens one URL; no file transfer.
+The agent runs on a remote machine; the user is on a local machine that reaches it over `ssh`. The user runs one ssh
+command and opens one URL; no file transfer.
 
 ## Constraint that shapes everything: the UI's CSP
 
@@ -60,8 +59,7 @@ forward maps laptop 9001 to it.
 
 The CORS recipe above is the default. Switch to Perfetto's native trace processor only when a trace is too
 big for the in-browser parser (e.g. a full multi-step or full-model trace; a 405 MB JSON trace took tens of
-seconds in the browser). It parses on the remote machine and the UI queries it over RPC. Verified end to end
-on 2026-10-06 (Slurm login node, Vivaldi on macOS over Tailscale ssh).
+seconds in the browser). It parses on the remote machine and the UI queries it over RPC.
 
 1. Start it with `scripts/serve_trace_processor.py` (runs in an ephemeral `uv` env; the `perfetto` package
    downloads the matching `trace_processor_shell` binary on first use):
@@ -90,9 +88,8 @@ Notes:
 
 ## Gotchas
 
-- The ssh host: on the verified node `hostname -f` returned only a short name (`prime`) and there is no
-  `tailscale` CLI, so the user's Tailscale name or ssh alias is not discoverable from the remote side.
-  Print `<host>` as a placeholder and ask for it.
+- The ssh host: `hostname -f` on a remote host often returns only a short internal name, so the user's ssh
+  hostname or alias is not discoverable from the remote side. Print `<host>` as a placeholder and ask for it.
 - Start the server on the host the user's ssh lands on (the login node), not inside an `srun` step: it binds
   `127.0.0.1`, which the forward resolves on the ssh host.
 - Bind to `127.0.0.1` only (verified unreachable via the node's LAN IP). On a shared login node, other
@@ -103,7 +100,7 @@ Notes:
   appears on its own command line. Stop by saved PID.
 - Debug from the server log first: it shows whether the browser's requests arrive at all. If `curl` on the
   laptop gets 200 through the tunnel but the log shows no browser GET, the browser is blocking the fetch.
-- Chromium browsers (verified: Vivaldi) apply Local Network Access to an https page fetching `127.0.0.1`.
+- Chromium-based browsers apply Local Network Access to an https page fetching `127.0.0.1`.
   DevTools reports the UI's `status` probe as blocked; that is harmless for this path, since the trace GETs
   still go through.
 - Each load does GET, `POST /status` (501), then GET again; the first GET may end in a `BrokenPipeError`
@@ -128,6 +125,6 @@ Notes:
 
 ## Not yet verified
 
-- Safari and Firefox on the laptop side.
-- trace_processor memory use and load time on full-model (43-layer, 8-node) traces.
+- Safari and Firefox on the local machine.
+- trace_processor memory use and load time on full-model multi-node traces.
 - The size limit for the in-browser path: 405 MB of JSON loaded in tens of seconds; larger is untested.

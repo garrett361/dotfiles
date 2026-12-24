@@ -21,6 +21,8 @@ documented in the script's usage docstring, never hardcoded to one model, run, o
 knowledge goes in arguments or `projects/<repo>.md`. Capture harnesses that run inside a project (e.g. a
 `sitecustomize.py` hook) also live in `scripts/`.
 
+When adding to this skill, write only general advice that holds on any machine: state a fact by the condition it depends on (GPU architecture, driver setting, tool or library version, symptom). Never record hostnames or node names, job ids, machine-specific install paths, paths to one investigation's files, private repo or workload names, the user's personal setup, or dated session notes.
+
 This skill directory is a symlink into the dotfiles git repo (`readlink -f` on it shows where). Commit each extension that meets the bar above there right away, with a conventional commit such as `feat(profiling): ...`, staging only the files you changed, because other sessions may hold uncommitted edits in the same repo. Git is the backup, so keep no `.orig` copies.
 
 ## 1. Pick the tool by the question
@@ -120,7 +122,7 @@ Runs, host and compiler:
 - Where does the host block on the GPU (syncs), from which Python line? `scripts/find_syncs.py` (costs), then
   `scripts/sync_stacks/`, `sync_stacks_report.py` (file:line) and `join_sync_dumps.py`; syncs outside torch (NCCL, ctypes
   launches) and pageable copies per rank from nsys: `scripts/nsys_syncs.py`; `analysis/cuda-syncs.md`.
-- What is allocated at a run's peak, by allocation site, and which buffers differ between two arms' peaks? Record with `scripts/memory_history/` on PYTHONPATH (no project edit), or in prime-pt with its in-tree recorder (`PRL_MEMORY_RECORD=<dir>`, `PRL_MEMORY_SNAPSHOT_STEP=<n>`), whose pickled snapshot `scripts/memory_peak.py` reads directly; then `scripts/memory_peak.py` (`--diff`, `--blocks`).
+- What is allocated at a run's peak, by allocation site, and which buffers differ between two arms' peaks? Record with `scripts/memory_history/` on PYTHONPATH (no project edit), or pass a pickled `torch.cuda.memory._snapshot()` directly (which `scripts/memory_peak.py` reads without conversion); then `scripts/memory_peak.py` (`--diff`, `--blocks`).
 - Did a slow step retry allocations or call cudaMalloc? `scripts/alloc_stats/` on PYTHONPATH (per-rank, per-step allocator counters, no project edit), then `run_metrics.py --step-table "delta(alloc/num_alloc_retries)@<out>/alloc_rank<R>.jsonl"` beside the run's step time.
 - How much host RAM did a run or one phase of it take (pinned buffers, offloaded tensors, page cache), against the
   node's idle level? Log `/proc/meminfo` during the run, then `scripts/host_memory.py` (logger in its docstring).
@@ -188,7 +190,7 @@ names each step `ProfilerStep#<n>`, which the scripts match as `ProfilerStep`; f
 
 ## Where artifacts go
 
-One root per investigation, `~/tmp/profiling/<investigation>/` (e.g. `ds-v4-rope`):
+One root per investigation, `~/tmp/profiling/<investigation>/` (e.g. `rope-fusion`):
 
 | Path | Contents |
 |---|---|
@@ -277,12 +279,12 @@ An op-level win that disappears end to end is a finding, not noise: go to layer 
   thermal slowdown (`0x20`) in the steady window is a confound to rule out: rerun without its node, or report the
   slowest GPU's clock next to the result. In collective-heavy runs every rank waits for the slowest GPU: one GPU at
   1,450-1,560 MHz against a 1,650-1,700 MHz median made context-parallel attention overhead read 2 to 4 times its real size.
-- Compare memory between runs on the allocator's allocated peak (`max_memory_allocated()`), not on reserved-based peaks (`max_memory_reserved()`, `perf/peak_memory`): those carry the reserved high-water mark and memory outside the allocator, which vary run to run. A 3.4 GiB gap between two L12 runs was a one-step transient that raised the reserved high-water mark plus 0.8 GiB of outside-allocator memory; their allocated peaks differed by 11 MiB. NCCL communicators hold outside-allocator memory too: `scripts/nccl_comms.py` counts each rank's communicators and their sizes from `NCCL_DEBUG=INFO` logs, so arms or ranks that create different ones show up.
+- Compare memory between runs on the allocator's allocated peak (`max_memory_allocated()`), not on reserved-based peaks (`max_memory_reserved()`, `perf/peak_memory`): those carry the reserved high-water mark and memory outside the allocator, which vary run to run. A 3.4 GiB gap between two runs of the same config was a one-step transient that raised the reserved high-water mark plus 0.8 GiB of outside-allocator memory; their allocated peaks differed by 11 MiB. NCCL communicators hold outside-allocator memory too: `scripts/nccl_comms.py` counts each rank's communicators and their sizes from `NCCL_DEBUG=INFO` logs, so arms or ranks that create different ones show up.
 - Host CPU clocks bias arms with different host waits. Under the `powersave` cpufreq governor
   (`/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`), a thread that sleeps in a blocking wait wakes on a slow or
   sleeping core, and a host-bound forward then launches late. A host sync on the autograd thread (e.g. `torch.tensor(list,
   device="cuda")`, a pageable copy) parks the main thread in `backward()` instead of spinning in the end-of-step sync.
-  Measured 2026-11-24 on 8x H100: replacing one such copy with a pinned `non_blocking` copy cut a 2.0 ms gap
+  For example, replacing one such pageable copy with a pinned `non_blocking` copy cut a 2.0 ms gap
   to 0.4 ms. Test the mechanism by removing the sync, not with a pre-step host spin: the spin also idles the GPUs and
   lowers power-cap throttling, so it moves the control arm too.
 - Host memory placement differs per launch. Pinning a rank's CPUs to its GPU's NUMA node places its host memory there

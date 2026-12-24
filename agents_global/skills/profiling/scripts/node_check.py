@@ -84,7 +84,7 @@ from datetime import datetime
 EXPECT = {
     "NVIDIA H100 80GB HBM3": {
         "source": (
-            "node_check.py sweep of 15 H100 SXM nodes (700 W cap, 8x 400 Gb/s NDR IB), SLURM job 56108, 2026-11-11: "
+            "H100 SXM (700 W cap, 8x 400 Gb/s NDR IB): "
             "normal is about 3% and floor about 10% below the fleet median (wider for the noisy short GEMMs)"
         ),
         "nvlinks": 18,

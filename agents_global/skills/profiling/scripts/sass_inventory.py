@@ -69,11 +69,11 @@ DEFAULT_OPCODES = (
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("paths", nargs="+", help="cubin/.so files or directories to search")
-    parser.add_argument("--cuobjdump", default="/usr/local/cuda-13.0/bin/cuobjdump")
+    parser.add_argument("--cuobjdump", default="cuobjdump")
     parser.add_argument("--kernel", default=None, help="only functions whose name matches this regex")
     parser.add_argument("--extra", nargs="*", default=[], help="more opcode prefixes to count, e.g. FFMA SHFL.BFLY")
     parser.add_argument("--by-line", nargs="*", default=[], help="opcode prefixes to attribute to source lines")
-    parser.add_argument("--nvdisasm", default="/usr/local/cuda-13.0/bin/nvdisasm")
+    parser.add_argument("--nvdisasm", default="nvdisasm")
     return parser.parse_args()
 
 

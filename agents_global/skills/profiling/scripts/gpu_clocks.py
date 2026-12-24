@@ -27,7 +27,7 @@ individual kernels.
 
 `--steps FIRST LAST` with `--steps-log LABEL=LOG` (repeatable) windows the log labeled LABEL on a training run's steps:
 from the end of step FIRST-1 to the end of step LAST, read from the run's log lines that match `--step-regex` (an
-HH:MM:SS time, then the step number; the default matches prime-rl and prime-pt `Step N |` lines, which print at each
+HH:MM:SS time, then the step number; the default matches `Step N |` lines (as in prime-rl), which print at each
 step's end, local time, 1 s resolution). The start is rounded up a second, so the window holds only steady steps:
 throttle shares over a whole log include compile and warmup and can understate throttling in the steady window.
 

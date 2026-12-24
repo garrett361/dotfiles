@@ -1,7 +1,7 @@
 # Nsight Compute (ncu)
 
-Verified on H200 (sm90, 2026-10-10 and 2026-10-11) with ncu 2025.3.1. On the B300 cluster performance counters are
-admin-only, so ncu collects nothing there; see "Cluster notes" at the end.
+Recipes cover `ncu` 2025.3.1+ (and 2026.4.1+ where noted) on Hopper (`sm90`) and Blackwell (`sm100`+).
+Performance counters require non-admin profiling permissions on the driver (see "Counter permissions and versions" below).
 
 ## When to use
 
@@ -11,9 +11,10 @@ admin-only, so ncu collects nothing there; see "Cluster notes" at the end.
 
 ## Verified recipes
 
-- Binaries: `ncu` on `PATH` is `/usr/local/cuda-12.9/bin/ncu`, a shell wrapper (as is
-  `/usr/local/cuda-13.0/bin/ncu`) that runs the newest install under `/opt/nvidia/nsight-compute/`
-  (2025.2.1 and 2025.3.1 exist; both wrappers report 2025.3.1). Same layout on login and compute nodes.
+- Binaries: check `ncu --version` on a compute node (login and compute nodes can have different installs).
+  Recipes below need `ncu` 2025.3.1 or newer (2026.4.1+ for unprivileged counters when `RmProfilingAdminOnly` is 1).
+  When `PATH` points to an older CUDA toolkit's `ncu`, invoke the newest install by absolute path (CUDA toolkit
+  `ncu` wrappers often forward to the newest installed Nsight Compute, so verify with `--version`).
 - Check counter permissions on a compute node before planning any ncu work:
   `grep RmProfilingAdminOnly /proc/driver/nvidia/params`. A value of `1` means only admins can profile.
 - `ncu --list-sections` works without counters and maps each display name to the identifier `--section`
@@ -25,8 +26,7 @@ admin-only, so ncu collects nothing there; see "Cluster notes" at the end.
 
 ## Collecting and reading counters
 
-Counters work for normal users on the `prime-nebius-puku-h200-gpu-*` nodes (ncu 2025.3.1 via
-`/usr/local/cuda-13.0/bin/ncu`, SLURM job 3569).
+Recipes below require counter access (`ncu` 2025.3.1+):
 
 - One kernel, one launch, with per-line source counters:
   `ncu --target-processes all -k regex:<name> -s 1 -c 1 --section SpeedOfLight --section SourceCounters --section LaunchStats --import-source yes -o out -f uv run --no-sync python script.py`.
@@ -56,10 +56,13 @@ Counters work for normal users on the `prime-nebius-puku-h200-gpu-*` nodes (ncu 
   `torch.cuda.nvtx.range_push("steady")` / `range_pop()` and select with
   `--nvtx --nvtx-include "steady]" -k regex:<name> -c 1` (the `]` marks a push/pop range). Do not profile
   every launch (`-c` large): profiling the tuning launches changed the chosen config (BLOCK 4096 vs 256).
+- `ncu -i out.ncu-rep --print-summary per-kernel` prints min/max/average per kernel over launches.
+- To keep multi-launch replay fast on head-parallel kernels, profile a single independent slice (e.g. one KV head)
+  and scale by the slice count after verifying one full launch matches within 1%.
 
 ### TileLang kernels
 
-- Full set on a TileLang kernel at a production shape (DSv4 sparse attention forward):
+- Full set on a TileLang kernel at a production shape (e.g. a sparse attention forward kernel):
   `ncu --target-processes all -k regex:^main_kernel$ -c 1 --set full --import-source yes -o out -f uv run --no-sync python bench.py ...`.
   - It took 38 replay passes on a kernel that ran 3.42 ms under ncu. The SM frequency showed 1.36 GHz in this
     collection.
@@ -96,32 +99,27 @@ Counters work for normal users on the `prime-nebius-puku-h200-gpu-*` nodes (ncu 
 
 ## Gotchas
 
-- `ERR_NVGPUCTRPERM` on every collection means counters are admin-only (`RmProfilingAdminOnly: 1`); see the
-  B300 cluster notes for the fix. The target still runs to completion, but ncu exits with code 1, so the
-  script's own success output does not mean profiling worked.
+- `ERR_NVGPUCTRPERM` on every collection means counters are admin-only (`RmProfilingAdminOnly: 1`); see
+  "Counter permissions and versions" below for the fix and unprivileged workaround. The target still runs to
+  completion, but ncu exits with code 1, so the script's own success output does not mean profiling worked.
 - `--launch-skip` counts only launches that match the `--kernel-name` filter;
   `--launch-skip-before-match` counts all launches (from `ncu --help`).
-- Cross-rank kernels are unreliable under ncu (2026-10-22, 8x H200, NVLink): with one `ncu --target-processes all` wrapping torchrun, profiling two ranks whose kernels read each other's memory failed with `==ERROR== UnknownError` for the NVLink (`nvlrx__*`) and peer-aperture L2 (`lts__t_sectors_srcunit_tex_aperture_peer*`) metrics; basic metrics on one rank sometimes succeeded. Fall back to timing (`tools/do-bench.md`, `bench_ops.py --distributed`).
+- Cross-rank kernels are unreliable under ncu (Hopper, NVLink): with one `ncu --target-processes all` wrapping torchrun, profiling two ranks whose kernels read each other's memory failed with `==ERROR== UnknownError` for the NVLink (`nvlrx__*`) and peer-aperture L2 (`lts__t_sectors_srcunit_tex_aperture_peer*`) metrics; basic metrics on one rank sometimes succeeded. Fall back to timing (`tools/do-bench.md`, `bench_ops.py --distributed`).
+
+## Counter permissions and versions
+
+- When the driver sets `RmProfilingAdminOnly: 1` (`grep RmProfilingAdminOnly /proc/driver/nvidia/params`),
+  `ncu` 2025.x fails every collection with `ERR_NVGPUCTRPERM` even when `ncu --list-chips` and `--query-metrics`
+  recognize the GPU.
+- Only an admin can enable full counter access: set the `nvidia` kernel module option
+  `NVreg_RestrictProfilingToAdminUsers=0` (in modprobe config, then reload the module or reboot), or grant sudo for
+  `ncu`. Otherwise fall back to `torch.profiler`, `do_bench`, or unprivileged `ncu` 2026.4.1+ below.
+- With `RmProfilingAdminOnly: 1`, `ncu` 2026.4.1+ succeeds unprivileged for memory, duration, and throughput
+  counters (`dram__*`, `lts__*`, `sm__throughput*`, `gpu__time_duration.sum`) with
+  `--config-file off --clock-control none --cache-control none`. Warp-stall ratio metrics
+  (`smsp__warps_issue_stalled_*`) still return `n/a`, CSV reports use short unit `"ns"` (not `"nsecond"`), and
+  default output files use `.ncu-repz`.
 
 ## Not yet verified
 
 - Before/after comparison of one kernel, and replay overhead.
-
-Verified on H200 2026-10-11: `ncu -i out.ncu-rep --print-summary per-kernel` (min/max/average per kernel
-over launches), and NVTX push/pop filtering as above.
-
-## Cluster notes
-
-### B300 (2026-09-24, ncu 2025.3.1, driver 580.173.02, CUDA 13.0)
-
-- `ncu --query-metrics --devices 0` prints `Device NVIDIA B300 SXM6 PC (GB110)`, and `gb110` is in
-  `ncu --list-chips`, so 2025.3.1 recognizes the chip, but every collection fails with `ERR_NVGPUCTRPERM`:
-  the driver has `RmProfilingAdminOnly: 1`. No kernel metrics have been collected there.
-- The fix is admin-side: set the `nvidia` module option `NVreg_RestrictProfilingToAdminUsers=0` (modprobe config,
-  then reload the module or reboot), or grant sudo for `ncu`. Until then, use `torch.profiler` or `do_bench`.
-- Slurm there: `srun -p all -N1 --gpus=1 --time=00:20:00 bash -lc 'ncu ... uv run python script.py'`.
-
-### H100 (2026-12-11, driver 620.70.06, CUDA 12.9, RmProfilingAdminOnly: 1)
-
-- `ncu 2025.x` fails with `ERR_NVGPUCTRPERM`, while `ncu 2026.4.1+` succeeds unprivileged for memory, duration, and throughput counters (`dram__*`, `lts__*`, `sm__throughput*`, `gpu__time_duration.sum`) with `--config-file off --clock-control none --cache-control none`. Warp-stall ratio metrics (`smsp__warps_issue_stalled_*`) still return `n/a`, CSV reports use short unit `"ns"` (not `"nsecond"`), and default output files use `.ncu-repz`.
-- To keep multi-launch NCU replay fast on head-parallel kernels, profile a single independent slice (e.g. one KV head) and scale by the slice count after verifying one full launch matches within 1%.

@@ -16,7 +16,7 @@
 - Per-step timing without the profiler: `<run dir>/monitors/file/metrics.jsonl`, merge records by `step`,
   take the median `time/step` (and `perf/peak_memory`, GiB) over steady-state steps; `scripts/run_metrics.py
   --summarize` does this per run. In RL run dirs the orchestrator (`producer` "orch") also logs `time/step` under the
-  same step index with a different value (249.8 s vs the trainer's 199.4 s at one SWE step), so pass `--prefer
+  same step index with a different value (e.g. 249.8 s vs the trainer's 199.4 s), so pass `--prefer
   producer=trainer` to `run_metrics.py` and `--row-filter producer=trainer` to `compile_events.py`.
 - Trainer logs of the ranks in `log.ranks_filter` (default `[0]`), lines prefixed `[trainer<rank>]:`, are in
   `<run dir>/logs/attempt_<N>/trainer.log`; every rank's own stdout/stderr is under `trainer/torchrun/` there. The
@@ -53,9 +53,8 @@ a PR. Its steps have no optimizer, so take full-step timing claims from SFT runs
 ## Proxy for profiling, full model for timing
 
 - For DeepSeek V4 Flash, a one-node run with 6 layers (`model.debug.num_layers = 6`), cp 8, ep 8, the same
-  sequence length, and batch 1 matches the per-GPU tokens of the 8-node full-model run. It reproduced the
-  8-node MFU in a prior investigation. Re-check the before/after step-time ratio against full-model untraced
-  runs before trusting its traces.
+  sequence length, and batch 1 matches the per-GPU tokens of an 8-node full-model run. Re-check the before/after
+  step-time ratio against full-model untraced runs before trusting its traces.
 - Keep full-model untraced runs as the timing claim.
 - Its first 6 layers are sliding, sliding, CSA, HCA, CSA, HCA (`compress_ratios` 0, 0, 4, 128, 4, 128 in
   the DeepSeek-V4-Flash-0731 `config.json`), so the proxy exercises all three attention layer types.
@@ -72,7 +71,7 @@ a PR. Its steps have no optimizer, so take full-step timing claims from SFT runs
 - Any `--slurm.*` flag sends a single-node config through Slurm; pass `--slurm.partition <p>`, since it
   defaults to `cluster` (the job name defaults to `prime-rl`). The script uses `output_dir` verbatim after
   `cd $PROJECT_DIR`, so pass an absolute `--output-dir` if you launch from elsewhere.
-- Multi-node SFT inside an existing allocation: a `multi_node` deployment requires `[slurm]` and runs only as an sbatch script (as of prime-rl `401be2c46` and `main` on 2026-11-27). Instead render a single-node config with `uv run sft ... --no-monitors.prime --dry-run`, with `data.batch_size` sized for all nodes, then on every node (`srun --jobid=<job> --overlap -N<N> --ntasks-per-node=1`) run `torchrun --nnodes <N> --nproc-per-node 8 --rdzv-backend c10d --rdzv-endpoint <first host>:<port> -m prime_rl.trainer.sft.train @ <run dir>/configs/attempt_<a>/resolved/sft.json`, exporting `PRL_ATTEMPT_CONFIG_DIR` (that `resolved/` directory) and `PRL_ATTEMPT_LOG_DIR` (`<run dir>/logs/attempt_<a>`) as the sbatch templates do.
+- Multi-node SFT inside an existing allocation: a `multi_node` deployment requires `[slurm]` and runs only as an sbatch script (as of prime-rl `401be2c46`). Instead render a single-node config with `uv run sft ... --no-monitors.prime --dry-run`, with `data.batch_size` sized for all nodes, then on every node (`srun --jobid=<job> --overlap -N<N> --ntasks-per-node=1`) run `torchrun --nnodes <N> --nproc-per-node 8 --rdzv-backend c10d --rdzv-endpoint <first host>:<port> -m prime_rl.trainer.sft.train @ <run dir>/configs/attempt_<a>/resolved/sft.json`, exporting `PRL_ATTEMPT_CONFIG_DIR` (that `resolved/` directory) and `PRL_ATTEMPT_LOG_DIR` (`<run dir>/logs/attempt_<a>`) as the sbatch templates do.
 
 ## Startup timing without a capture
 

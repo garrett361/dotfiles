@@ -1,10 +1,8 @@
 # Finding CUDA host syncs
 
 Goal: every point in a steady-state step where the host blocks on the GPU, each with an op, a Python file:line,
-a count per step, and a cost. Verified 2026-09-24 on torch 2.13.0+cu130, 8xB300, prime-rl SFT (DeepSeek V4 Flash
-6-layer proxy: 121 syncs per step, identical on every step and rank). Rechecked 2026-10-11 on H200 against toy loops
-with known syncs (forward, backward, a worker thread, a `torch.compile` graph break): both passes found each at its
-line, with no false positive on a sync-free control.
+a count per step, and a cost. Applies to PyTorch 2.13+ (`torch.profiler` chrome traces and
+`set_sync_debug_mode("warn")` / CUDA trace callbacks).
 
 ## Which method answers what
 
@@ -144,7 +142,7 @@ counts by M to compare with a training step.
 before it, dropped as a duplicate when that point already has a callback record. It prints the match rate and
 records with no blocking call. Syncs on a `threading.Thread` the profiler records no ops for carry a different
 `tid` in the trace and stay unmatched; the autograd thread matches. The join requires equal per-thread counts and
-reports op chain mismatches (0 of 121 here).
+reports op chain mismatches.
 
 ## Pitfalls
 

@@ -1,7 +1,6 @@
 # Nsight Systems (nsys)
 
-Recipes verified with nsys 2025.3.2 on 8xB300 (2026-09-24, toy workloads) and H200 (2026-10-09 DSv4 proxy,
-2026-10-11 toy loops), torch 2.13.0+cu130. Facts that differ per cluster are under "Cluster notes" at the end.
+Recipes require `nsys` 2025.3.2 or newer (checked with torch 2.13+).
 
 ## When to use
 
@@ -12,10 +11,11 @@ Recipes verified with nsys 2025.3.2 on 8xB300 (2026-09-24, toy workloads) and H2
 
 ## Binary
 
-- Use 2025.3.2 by absolute path: `N=/opt/nvidia/nsight-systems/2025.3.2/bin/nsys` (the same version as the CUDA
-  13.0 toolkit's `nsys`).
-- `nsys` on `PATH` may be older (`/usr/local/cuda-12.9/bin/nsys`, 2025.1.3). It captures, but warns that
-  device-side CUDA event trace is on (disable with `--cuda-event-trace=false`).
+- Check `nsys --version` on a compute node (login and compute nodes can have different installs). Recipes below
+  use 2025.3.2 or newer; when `PATH` has an older install, set `N` to the newest `nsys` binary by absolute path
+  (otherwise `N=nsys`).
+- Older `nsys` (e.g. 2025.1.3) still captures, but warns that device-side CUDA event trace is on (disable with
+  `--cuda-event-trace=false`).
 - `nsys stats` and `nsys export` need no GPU, so a CPU-only allocation is enough; never run them on the login node.
 
 ## Verified recipes
@@ -75,8 +75,9 @@ report with both ranks. Both showed `ncclDevKernel_AllReduce_Sum_bf16_RING_LL` i
 
 ## Gotchas
 
-- CPU sampling and context-switch tracing need `perf_event_paranoid` at 2 or below. Check with `nsys status -e`;
-  where it reports Fail, add `-s none --cpuctxsw=none` (the recipes above include them).
+- CPU sampling and context-switch tracing need `perf_event_paranoid` at 2 or below. Check with `nsys status -e`:
+  when it reports OK, CPU and Python sampling work; where it reports Fail (e.g. `perf_event_paranoid` above 2
+  without root), add `-s none --cpuctxsw=none` (the recipes above include them).
 - NVTX capture range with `torch.cuda.nvtx` silently produced "No reports were generated" until
   `NSYS_NVTX_PROFILER_REGISTER_ONLY=0` was set: torch pushes unregistered NVTX strings.
 - With `--capture-range-end=stop`, the app blocks inside the stop call (6 to 12 s) while nsys flushes. Don't time
@@ -87,47 +88,24 @@ report with both ranks. Both showed `ncclDevKernel_AllReduce_Sum_bf16_RING_LL` i
   later iterations). Skip warmup iterations when reading it.
 - After re-capturing to the same `-o`, `nsys stats` refuses to run ("Existing SQLite export found ... older than
   input file"). Add `--force-export=true`.
-- Tracing is not free when the host is the bottleneck: kernel durations match `torch.profiler`, but take idle and
-  exposed NCCL time from untraced step time minus kernel time (`scripts/step_accounting.py --untraced`). Numbers
-  are under the H200 cluster notes.
+- Overhead: for GPU-bound loops, steady-state per-iteration time changes little (~2% on a BF16 matmul + GELU),
+  while first-iteration cost and whole-command wall time grow substantially (tens of seconds) from nsys startup and
+  report generation after exit. Startup also dominates small reports (~0.7 MB for 20 to 200 short iterations, ~0.1 MB
+  with a capture range).
+- `-t cuda,nvtx -s none` is not overhead-free when the host is the bottleneck: step time can rise 10 to 15% (more
+  with higher launch counts, e.g. 652 to 718 ms in BF16 and 698 to 806 ms in FP8 with 13% more launches). Kernel
+  durations match `torch.profiler` within a few ms per category, but idle and exposed NCCL time do not, so take
+  those from untraced step time minus kernel time (`scripts/step_accounting.py --untraced`).
+- When `perf_event_paranoid <= 2`, `-t none -s none --python-sampling=true --python-sampling-frequency=1000` adds
+  about 6% equally across arms, a usable low-overhead host check.
 - Python stacks (`--python-sampling`, `--python-backtrace=cuda`) export to SQLite only as payload-free
-  `NVTX_EVENTS` rows (eventType 34), so per-function host time needs the GUI. For Python file:line of syncs, use
-  `analysis/cuda-syncs.md`.
+  `NVTX_EVENTS` rows (eventType 34), so per-function host time needs the GUI. `-s cpu --cudabacktrace=sync:0`
+  stores a native backtrace per sync call in the SQLite export (`CUPTI_ACTIVITY_KIND_RUNTIME.callchainId` joined
+  to `CUDA_CALLCHAINS`): C++ frames such as `at::native::copy_kernel_cuda`, no Python lines. For Python file:line
+  of syncs, use `analysis/cuda-syncs.md`.
 
 ## Not yet verified
 
 - Per-rank capture under `srun` (multi-node) rather than torchrun, e.g. `%q{SLURM_PROCID}` in `-o`.
 - Real training runs: overhead and report size at full model scale, and `--cuda-graph-trace` for graphs.
 - `nvtx_gpu_proj_sum` (NVTX ranges projected onto GPU time) and `--gpu-metrics-devices` sampling.
-
-## Cluster notes
-
-### B300 (2026-09-24, driver 580.173.02, CUDA 13.0, NCCL 2.29.7, toy workloads)
-
-- `perf_event_paranoid` is 4 and there is no root, so `-s none --cpuctxsw=none` is required.
-- `/opt/nvidia/nsight-systems/2026.1.3` exists on the login node only, not on compute nodes.
-- No `/usr/bin/time` on compute nodes; use the bash `time` builtin.
-- Overhead on one B300 (bf16 4096 matmul + GELU): steady-state per-iteration time 0.1126 ms untraced vs
-  0.1145 ms traced (about +2%). First-iteration cost grows (loop 0.39 s to 0.63 s), and whole-command wall time
-  went from about 6.5 s to 26 to 30 s, mostly nsys startup and report generation after the app exits.
-- Report size about 0.7 MB for both 20 and 200 iterations (startup dominates); 0.1 MB with a capture range.
-- The stop call of `--capture-range-end=stop` blocked about 12 s.
-
-### H200 (2026-10-09, nsys 2025.3.2, DSv4 Flash 4L proxy)
-
-- `perf_event_paranoid` was 0 there, so CPU and Python sampling work (`nsys status -e` reports OK). Check it per cluster.
-- `-t cuda,nvtx -s none` is not overhead-free when the host is the bottleneck: steps went from 652 to 718 ms (bf16) and
-  698 to 806 ms (FP8, 13% more launches). Kernel durations matched torch.profiler within 3 ms per category, but idle
-  and exposed NCCL time did not, so take those from untraced step time minus kernel time
-  (`scripts/step_accounting.py --untraced`).
-- `-t none -s none --python-sampling=true --python-sampling-frequency=1000` added about 6% to both arms equally,
-  a usable low-overhead host check.
-
-### H200 (2026-10-11, toy loop with known syncs)
-
-- Compute and login nodes have only 2025.1.3 and 2025.3.2 under `/opt/nvidia/nsight-systems`;
-  `/usr/local/cuda-13.0/bin/nsys` is also 2025.3.2. The three capture recipes and the per-rank torchrun recipe
-  reproduced with 2025.3.2 (exactly 10 instances per kernel for 10 captured iterations); the stop call blocked 6 s.
-- `-s cpu --cudabacktrace=sync:0` stores a native backtrace per sync call in the SQLite export
-  (`CUPTI_ACTIVITY_KIND_RUNTIME.callchainId` joined to `CUDA_CALLCHAINS`): C++ frames such as
-  `at::native::copy_kernel_cuda`, no Python lines.

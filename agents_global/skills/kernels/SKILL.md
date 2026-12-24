@@ -7,6 +7,8 @@ description: Write and structure GPU kernels in Triton or CuTe DSL, with the com
 
 Paths in this skill are relative to this skill's directory. Scripts live in the profiling skill (`../profiling/scripts/`); run them as their module docstrings say.
 
+When adding to this skill, write only general advice that holds on any machine: state a fact by the condition it depends on (GPU architecture, driver setting, tool or library version, symptom). Never record hostnames or node names, job ids, machine-specific install paths, paths to one investigation's files, private repo or workload names, the user's personal setup, or dated session notes.
+
 ## Rule: inspect the compiled kernel after every structural change
 
 Many kernel regressions are silent: the kernel stays correct and only gets slower. After every structural change (a new fusion, a moved pointer computation, a new epilogue op, a different tile or stage count), check the compiled artifacts before timing: pipelining and MMA counts in the IR, vector widths in PTX, `n_regs`, `n_spills` and shared memory. When the change should not alter arithmetic, check outputs bitwise (`torch.equal`) against the unfused or previous kernel. Then measure with the profiling skill (`../profiling/SKILL.md`): op timing with `bench_ops.py`, the A/B hygiene rules, ncu for why.

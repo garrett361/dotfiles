@@ -1,8 +1,6 @@
 # Intra-kernel tracing (IKET for CuTe DSL)
 
-Status: verified on 2026-10-11 on H200 (sm90, `prime-nebius-puku-h200-gpu-*`), `nvidia-cutlass-dsl` 4.7.1,
-whose wheel ships IKET and `run-iket`. Worked example: the DSv4 CuTe forward study in prime-rl branch
-`exp/ds-v4-cute-intra-kernel-trace`, `benchmarks/scripts/dsv4_cute_trace/results/FINDINGS.md`.
+Applies to Hopper (`sm90`) with `nvidia-cutlass-dsl` 4.7.1+, whose wheel ships IKET and `run-iket`.
 
 Intra-kernel tracing records timestamps from inside a running kernel, per warp: when each warp role issued
 a load, started and finished each wait, entered the epilogue. It answers "what was this warp doing, and
@@ -102,8 +100,8 @@ example a 1.3% advantage reversed sign under tracing, while a 10% one was preser
 
 ## Pipeline
 
-One `intra_kernel_events.py` run per trace, then every analysis reads the tables together (the DSv4 study's
-marker names, with consumer warpgroups on warps 0-7 and the producer on warps 8-11):
+One `intra_kernel_events.py` run per trace, then every analysis reads the tables together (example marker names
+for a warp-specialized attention kernel with consumer warpgroups on warps 0-7 and a producer on warps 8-11):
 
 ```
 S=<skill>/scripts
@@ -127,7 +125,7 @@ gives the share of samples each one was the longest. Keep the investigation's fu
 
 ## Traces explain, variants decide
 
-From the sliding16k traces alone, moving a 4-byte tile-count load ahead of a 64 KiB TMA Q load looked worth
+In a non-persistent attention kernel, from the traces alone, moving a 4-byte tile-count load ahead of a 64 KiB TMA Q load looked worth
 at most 0.1 µs per CTA: the delayed load gated the first GEMM in only 11% of CTAs. Run as a variant, it
 recovered 86 µs of a 97 µs regression (about 0.7 µs per CTA). The per-CTA "which wait gated the next step"
 view missed two second-order effects: the late load delayed the producer (and so the keys) behind the Q, and
@@ -138,7 +136,7 @@ explanations and design variants, then let untraced timing of the variants decid
 ## Worked example: TMA versus `cp.async` for a Q tile
 
 - Question: why did moving a 64 KiB Q tile load from `cp.async` to TMA cost 0.8 µs per CTA in a
-  one-CTA-per-query kernel on the uniform sliding16k workload, but save time in its persistent version?
+  one-CTA-per-query kernel on a uniform 16k-window workload, but save time in its persistent version?
 - Traces: in the non-persistent kernel the Q wait gated the first score GEMM, and the TMA Q took 2.0 µs to
   land against 1.1 µs for `cp.async`. In the persistent kernel the next Q is issued during the previous
   epilogue and lands before it is needed.
@@ -146,11 +144,10 @@ explanations and design variants, then let untraced timing of the variants decid
   EVICT_FIRST made it worse. Waiting for the small tile-count load before issuing the TMA fixed it.
   Issuing that load first without waiting did not: the small load is delayed while the TMA is in flight,
   whatever the issue order.
-- Commands: the investigation's `commands.sh` under `~/tmp/profiling/dsv4-cute-trace/`.
 
 ## CUDA C++: hand-rolled phase timers
 
-Verified 2026-11-12 on H100 (sm90) on an ahead-of-time compiled CUDA extension and a JIT-compiled one, where neither IKET nor ncu counters were available.
+Works on Hopper (`sm90`) for ahead-of-time or JIT-compiled CUDA extensions when neither IKET nor ncu counters are available.
 
 - Instrument a copy of the kernel on a scratch branch and load it in place of the installed one without touching the venv: for a JIT library that compiles from its package's headers, put a copy of the package with the headers replaced first on `PYTHONPATH` (and give it its own JIT cache dir); for an AOT extension, build in place and put the build directory first on `PYTHONPATH`.
 - Per warp, keep phase accumulators in registers: `long long t = clock64();` before a phase, `acc[k] += clock64() - t;` after it, plus an iteration count. Read the clock after a `__syncwarp()` so every lane agrees on the phase boundary. A wait inside an `elect_one_sync()` branch is timed only on the elected lane (lane 0 in a converged warp), so print from that lane.

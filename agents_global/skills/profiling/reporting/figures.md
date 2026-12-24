@@ -36,7 +36,7 @@ two left-aligned timelines plus a per-category delta panel).
   shade idle gaps with `--annotate-gaps`, which names the CPU op the host was inside. Back the cause with
   evidence outside the trace (e.g. compile-cache file mtimes vs step end times).
 
-## What reads well (user feedback, 2026-09-24)
+## What reads well
 
 - The per-category delta bar panel (after minus before, main-stream kernel time per step) is the most
   readable part: keep it by default (see "Embedding in a PR" for when to caveat or drop it).
@@ -69,7 +69,7 @@ trace. The figure explains the mechanism; the untraced numbers are the claim.
 ## Captions
 
 Start with `**Figure:**`. Keep it to the PR description's level: a reader skims it to get the point, not to
-audit the setup (user feedback, 2026-10-07).
+audit the setup.
 - One or two sentences: what the figure shows, then the one takeaway, in plain words.
 - Name only what the reader must find: the one bar or shading that carries the point, by color and position.
 - Leave out what the figure already says. Rank, step, alignment anchor and axis meaning belong in the

@@ -67,7 +67,7 @@ little memory. Each file is read once per invocation and shared by every metric.
 
 Usage:
   uv run --script run_metrics.py --out parity.csv --step-table optim/grad_norm --step-table time/step \\
-    --run "dsv4:main=runs/main" --run "dsv4:fix=runs/fix"
+    --run "moe:main=runs/main" --run "moe:fix=runs/fix"
   uv run --script run_metrics.py --csv summary.csv --out bars.png --noise fp32-cap2,fp32-cap2-r2,fp32-main \\
     --bar "tok_s_gpu:tokens/s/GPU (higher is better)" --bar "peak_gib:peak memory GiB (lower is better)"
   uv run --script run_metrics.py --csv arms.csv --out roof.png --whiskers --bar "tok_s:tokens/s/GPU" \

@@ -4,8 +4,8 @@
 """What is allocated at the peak of a recorded window, by allocation site, from a CUDA allocator history dump.
 
 Input: the JSON `memory_history/sitecustomize.py` writes (`torch.cuda.memory._snapshot()` taken with
-`_record_memory_history(stacks="python")`), or a pickled `_snapshot()` such as prime-pt's in-tree recorder writes
-(`PRL_MEMORY_RECORD`, `PRL_MEMORY_SNAPSHOT_STEP`), read directly (detected by the pickle header; only builtin types
+`_record_memory_history(stacks="python")`), or a pickled `_snapshot()` (e.g. from `torch.cuda.memory._dump_snapshot()`),
+read directly (detected by the pickle header; only builtin types
 are unpickled). Allocated bytes follow `torch.cuda.memory_allocated()`: an `alloc` event
 adds its size, a `free_requested` event subtracts it (the allocator lowers its stat there, before any deferred free
 for blocks used on other streams completes), so the peak here is the window's `max_memory_allocated()`. The

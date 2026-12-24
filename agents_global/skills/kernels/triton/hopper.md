@@ -1,6 +1,6 @@
 # Triton kernel performance on Hopper
 
-Verified 2026-10-21/22 on H200 (sm90a) with Triton 3.8.0 and torch 2.14.1+cu130, on persistent grouped GEMM kernels (BF16 inputs, FP32 accumulation, WGMMA, the Hopper warpgroup MMA). Many of these regressions are silent: the kernel stays correct and only gets slower, so inspect the compiled kernel after every structural change, before timing it.
+Applies to Hopper (`sm90a`) with Triton 3.8.0 and torch 2.14.1+cu130, for persistent grouped GEMM kernels (BF16 inputs, FP32 accumulation, WGMMA, the Hopper warpgroup MMA). Many of these regressions are silent: the kernel stays correct and only gets slower, so inspect the compiled kernel after every structural change, before timing it.
 
 For sparse tiles, report useful and issued tensor-core FLOPs at the same input shape. Count valid interactions for useful work and include padded tile lanes for issued work. Sweep tile width and time the full operation, including index construction and reduction.
 
@@ -41,7 +41,7 @@ For sparse tiles, report useful and issued tensor-core FLOPs at the same input s
 
 ## Cross-CTA flags, claims and spin loops
 
-Verified 2026-10-22 on H200 with Triton 3.8.0, in a persistent grouped GEMM whose GEMM programs wait on per-tile flags published by gather programs in the same launch (`fusion.md`, "Peer gathers: gather once in the same launch"). Every ordering claim below was checked in PTX.
+Applies to Hopper (`sm90a`) with Triton 3.8.0, in persistent kernels whose consumer programs wait on per-tile flags published by producer programs in the same launch (`fusion.md`, "Peer gathers: gather once in the same launch"). Every ordering claim below was checked in PTX.
 
 - Publish with a CTA barrier then one release atomic: `tl.debug_barrier()` followed by `tl.atomic_add(flag_ptr, 1, sem="release", scope="gpu")` on a scalar pointer, result unused, lowers to `bar.sync` then one predicated `atom.global.gpu.release.add`, with no stores in between and no result broadcast. The barrier orders every thread's stores before thread 0's release, so the release publishes the whole CTA's writes.
 - Acquire with inline asm, in every thread: Triton has no acquire load, so use `tl.inline_asm_elementwise("ld.global.acquire.gpu.b32 $0, [$1];", "=r,l", [ptrs], dtype=tl.int32, is_pure=False, pack=1)` (a relaxed peek is the same with `ld.global.relaxed.gpu.b32`). Each thread that later reads the published data must acquire itself; check that `ld.global.acquire.gpu` in the PTX is unpredicated (one per thread).

@@ -36,7 +36,7 @@ INST_EXECUTED = "Instructions Executed"
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("report")
-    parser.add_argument("--ncu", default="/usr/local/cuda-13.0/bin/ncu", help="ncu binary")
+    parser.add_argument("--ncu", default="ncu", help="ncu binary")
     parser.add_argument("--kernel", default=None, help="passed to ncu --kernel-name, e.g. regex:attn")
     parser.add_argument("--view", choices=("line", "sass"), default="line", help="rank source lines or SASS")
     parser.add_argument("--top", type=int, default=20)
