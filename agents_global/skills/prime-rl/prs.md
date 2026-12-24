@@ -1,8 +1,8 @@
-# PRs relevant to the North Star
+# PRs relevant to the RL system design
 
-PRs in the public prime-rl repo that move toward, conflict with, or inform `north-star.md`. One line each. States go stale: refresh with `gh pr view <n> --json state` when reading, and update a row's note when a discussion changes how the PR relates to the design. Only public prime-rl PRs belong here: no private repos, artifacts, or internal document links. Keep under 100 lines.
+PRs in the public prime-rl repo that move toward, conflict with, or inform the RL system's design and `invariants.md`. One line each. States go stale: refresh with `gh pr view <n> --json state` when reading, and update a row's note when a discussion changes how the PR relates to the design. Only public prime-rl PRs belong here: no private repos, artifacts, or internal document links. Keep under 100 lines.
 
-| PR | Author | State | Relation to the North Star |
+| PR | Author | State | Relation to the design |
 |---|---|---|---|
 | #3963 | garrett361 | open | RL pipeline design doc; source of the pipeline invariants |
 | #4065 | skpulipaka26 | merged | Trainer pulls batches; basis for "trainer pull is the commit point" |
