@@ -17,6 +17,7 @@ REPOS=(
     prime-mega-moe
     router
     prime-agent
+    prime
 )
 
 # git refuses to check out main twice, so the clone parks on a detached HEAD and the -main worktree
