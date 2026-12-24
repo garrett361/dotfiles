@@ -141,7 +141,6 @@ fi
 
 dg_src="$(cd "$(dirname "$0")/../delegate" 2>/dev/null && pwd)"
 dg_arch=$(uname -m)
-dg_tool_dir="$HOME/.local/share/uv/tools-$dg_arch"
 dg_bin_dir="$HOME/.local/bin/$dg_arch"
 if ! command -v uv &>/dev/null; then
     echo "uv not found; run ./get_deps.sh before installing delegate" >&2
@@ -149,9 +148,7 @@ if ! command -v uv &>/dev/null; then
 elif [ -z "$dg_src" ]; then
     echo "delegate sibling missing at ../delegate (private to PrimeIntellect-ai); skipping dg" >&2
 else
-    UV_TOOL_DIR="$dg_tool_dir" UV_TOOL_BIN_DIR="$dg_bin_dir" \
-        uv tool install --editable "$dg_src" --force || exit 1
-    "$dg_bin_dir/dg" skills --install || exit 1
+    (cd "$dg_src" && uvx --from . dg install "$dg_bin_dir") || exit 1
 fi
 
 # git-tree man page (makes `git tree --help` work via `man git-tree`). Absolute path: a fresh
