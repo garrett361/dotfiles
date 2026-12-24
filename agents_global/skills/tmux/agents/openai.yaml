@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tmux"
+  short_description: "Open, reuse, and rearrange tmux panes and windows"
+  default_prompt: "Use $tmux to open, reuse, or rearrange panes and windows in the current tmux session."

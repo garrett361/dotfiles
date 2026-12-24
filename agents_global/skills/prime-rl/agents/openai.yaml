@@ -1,0 +1,3 @@
+interface:
+  display_name: "prime-rl"
+  short_description: "Conventions for prime-rl tests, reviews, and design"

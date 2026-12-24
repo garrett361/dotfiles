@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orchestrate"
+  short_description: "Coordinate parallel subagents across work streams"
+  default_prompt: "Use $orchestrate to plan independent work streams, dispatch subagents, and drive each to a verified result."

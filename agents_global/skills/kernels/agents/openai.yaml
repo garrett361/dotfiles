@@ -1,0 +1,3 @@
+interface:
+  display_name: "Kernels"
+  short_description: "Write and tune GPU kernels in Triton and CuTe DSL"

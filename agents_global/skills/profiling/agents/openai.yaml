@@ -1,0 +1,3 @@
+interface:
+  display_name: "Profiling"
+  short_description: "Measure and explain GPU and PyTorch performance"

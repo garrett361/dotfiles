@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dotfiles"
+  short_description: "Sync dotfiles, git_tree, and delegate across machines"
+  default_prompt: "Use $dotfiles to sync dotfiles and its sibling repos on this machine."
