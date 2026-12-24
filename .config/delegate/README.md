@@ -34,6 +34,7 @@ dg has no built-in roles. A role is a short brief fragment in `roles/` (overseer
 - Answer a worker's question yourself only when the user's instructions settle it; otherwise ask the user. When the right model or effort is unclear, ask, and say when you substituted a value.
 - Verify results against the code before relying on them, and report outcomes briefly with task ids.
 - Check a worker's numbers yourself: reports have claimed results the code did not show.
+- When a result looks empty or off-topic, read the worker's earlier messages: its last message is its result, and a chatty tail can bury the real report (a glm claim checker replied to its own stale background timers after reporting).
 - Keep facts that change (allocation ids, commit tips) in one file the briefs point to, not inline in each brief.
 - Briefs to `glm` or `flash` (prime-agent): add "Your final message is your reply; do not message other sessions." prime-agent workers otherwise sometimes try to message the sender or a sibling worker through prime-agent's own tool.
 - Claude workers (such as haiku) sometimes refuse a follow-up or steer as an instruction that did not come from the user. Put everything in the first brief; if a follow-up is refused, start a new task with the full brief instead of rephrasing the steer.
