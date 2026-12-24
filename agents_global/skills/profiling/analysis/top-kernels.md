@@ -14,7 +14,7 @@ default is only the last micro-batch: pass `--annotation-index -K --annotation-s
 2-micro-batch SFT step: 500 ms default window, 720 ms with `-2`/`2`, matching `time/step`). Load time scales
 with size: about 9 s for a 22 MB trace, 41 s for 83 MB.
 
-`uv run --script top_kernels.py trace_0.json.gz` prints tables by kernel name; `--by site` groups by the launching
+`uv run --script scripts/top_kernels.py trace_0.json.gz` prints tables by kernel name; `--by site` groups by the launching
 op and its `Input Dims`. Every flag is in the script's docstring. Choosing the window is the part that needs care:
 
 - `--annotation NAME --annotation-index N --annotation-span K` opens the window at the Nth CPU-side marker and

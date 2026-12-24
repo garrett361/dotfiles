@@ -31,7 +31,7 @@ The working-tree docs may describe a newer release.
   compiles in 1.3 s (2.4 s with line info and dumps). `cute.compile` writes no file cache, so every new
   process pays that again. A one-warp bulk-copy gather kernel (DSL 4.8.0, 2026-10-22): `import cutlass` plus
   its module 0.8 s, then 0.25 to 0.49 s per configuration; compile and launch each configuration once before
-  CUDA graph capture (`../../kernels/fusion.md`, side-stream producer, on why the first launch matters).
+  CUDA graph capture (`../kernels/fusion.md`, side-stream producer, on why the first launch matters).
 - File cache: node-local `/tmp/$USER/cutlass_python_cache` (override `CUTE_DSL_CACHE_DIR`), used by the
   implicit path only. Use a fresh `CUTE_DSL_CACHE_DIR` per A/B arm when the implicit path is involved.
 - Libraries that wrap `cute.compile` inherit this. The cuDNN frontend's DSA backward

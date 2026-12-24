@@ -3,14 +3,14 @@
 Status: checked against triton 3.7.1 source and measured on one H200 (torch 2.13). Numbers below are from that GPU.
 
 Use to answer "is this op faster, and by how much" in isolation, quickly, before any end-to-end run. For which
-kernels inside the op changed, see `torch-profiler.md`.
+kernels inside the op changed, see `tools/torch-profiler.md`.
 
 ## Comparing implementations: `scripts/bench_ops.py`
 
 1. Write `inputs/cases.py` in the investigation, with the reference implementation as the first label of every case.
    Use the model's real shapes and dtypes (a trace's `Input Dims`, captured with `record_shapes=True`, lists them).
    For data-dependent ops (routing, top-k, gathers), also use real values: replay inputs captured from a real step
-   (record-and-replay recipe below) rather than random or balanced ones (`../SKILL.md`, A/B hygiene).
+   (record-and-replay recipe below) rather than random or balanced ones (`SKILL.md`, A/B hygiene).
    The script's docstring has an example that times forward and backward together; do that when the change
    touches autograd, since a faster forward can hide a slower backward.
 2. Run it with the project's interpreter from the investigation root, e.g.
@@ -106,7 +106,7 @@ docstring has the details; `--cudagraph` is not supported).
   and the event pair counts the wait (100 us of host work per call read as 58 us, 500 us as 462 us). A large gap
   between `do_bench` and `do_bench_cudagraph` means the op is host-bound; which number matters depends on whether
   the real loop is. Calling a `@cute.jit` function directly costs about 7 ms of host time per call, against 4 us
-  for a cached TVM-FFI executor: read `cute-dsl.md` before timing a CuTe DSL kernel.
+  for a cached TVM-FFI executor: read `tools/cute-dsl.md` before timing a CuTe DSL kernel.
 - If `fn` runs a backward, pass `grad_to_none=[...]` or set `.grad = None` inside `fn`; otherwise every call also
   accumulates into `.grad` (160 us against 109 us measured).
 

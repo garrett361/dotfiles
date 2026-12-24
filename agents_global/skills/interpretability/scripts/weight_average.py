@@ -16,7 +16,7 @@ Poisson document weights (`bootstrap.py` `PoissonBootstrap`), so differences and
 (base - full)`, the effect of removing the family from the average; with pairwise interactions only, the two bracket the
 family's part; with three or more families interacting jointly they need not (both can sit far from the exact split),
 and exact Shapley values over families need all `2^k` hybrids (`routes.py` `subset_values`, `shapley`).
-`additivity(effects, full, families)` is the sum of the forward effects minus the full effect, with its interval: near 0
+`additivity(effects, families, full)` is the sum of the forward effects minus the full effect, with its interval: near 0
 when family gains add up. `lerp_fit(ts, deltas)` fits `delta(T) = a T + b T^2` to an interpolation sweep and gives the
 best fraction `-a / (2 b)`; a pure-noise difference gives a parabola with its minimum near 1.
 

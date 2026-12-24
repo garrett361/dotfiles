@@ -33,7 +33,7 @@ synthetic routing with known answers.
 
 Usage:
   uv run --script moe_routing.py indices.npy --n-experts E [--scores s.npy] [--probs p.npy] [--labels l.npy]
-      [--label-names names.txt] [--tokens t.npy] [--docs d.npy] [--min-count 5] [--top-pairs 5]
+      [--tokens t.npy] [--docs d.npy] [--min-count 5] [--top-pairs 5]
   uv run --script moe_routing.py --self-test
 """
 

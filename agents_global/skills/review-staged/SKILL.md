@@ -65,13 +65,13 @@ concise code review.
    ```
 
    If nothing notable, the Summary is still required, followed by exactly
-   `LGTM — no issues found in staged changes.`:
+   `LGTM: no issues found in staged changes.`:
 
    ```
    ## Summary
    - <what the change does and why>
 
-   LGTM — no issues found in staged changes.
+   LGTM: no issues found in staged changes.
    ```
 
    One line per finding. No preamble or closing filler beyond the Summary.
