@@ -311,13 +311,19 @@ local function config()
 			},
 		},
 	})
+
+	vim.api.nvim_create_user_command(
+		"DiffviewPR",
+		diffview_pr,
+		{ desc = "Open Diffview for this branch's PR-style diff" }
+	)
 end
 
 return {
 	"dlyongemallo/diffview-plus.nvim",
 	lazy = true,
 	config = config,
-	cmd = "DiffviewOpen",
+	cmd = { "DiffviewOpen", "DiffviewPR" },
 	keys = {
 		{
 			"<leader>ad",
