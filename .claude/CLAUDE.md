@@ -73,6 +73,9 @@ auto mode, so every tool call would otherwise prompt. Key and log: `~/.local/sta
 only `~/.claude/skills`, so `install.sh` links it there as well as into `~/.agents/skills`.
 `claude_global/skills/` holds only skills that need something Claude-specific.
 
+When a change alters how a machine is set up (`get_deps.sh`, `install.sh`, the clone scripts, git
+credentials or `PATH`), update `agents_global/skills/dotfiles/setup.md` in the same commit.
+
 ## Conventions
 
 - Lua: `stylua`, 100 col, tabs (stylua's default; `.stylua.toml` sets only width). Use `prequire()`

@@ -1,11 +1,13 @@
 ---
 name: dotfiles
-description: Sync this machine with the dotfiles repo and its sibling repos git_tree and delegate, by pulling remote changes and reinstalling, pushing local commits, or both. Use when the user says "/dotfiles", "update dotfiles", "sync dotfiles", or asks to pull or push dotfiles changes.
+description: Sync this machine with the dotfiles repo and its sibling repos git_tree and delegate, by pulling remote changes and reinstalling, pushing local commits, or both; or set up or repair a machine (install scripts, GitHub login, unattended git over HTTPS, repo clones). Use when the user says "/dotfiles", "update dotfiles", "sync dotfiles", asks to pull or push dotfiles changes, or to set up a machine or fix git access on one.
 ---
 
 # Dotfiles
 
 Three repos sit side by side in `~/github/garrett361/`: the public `dotfiles` and `git_tree`, and `delegate`, private in the PrimeIntellect-ai org. `dotfiles/install.sh` installs the last two as editable uv tools (`git tree`, `dg`), and `dotfiles/.config/delegate` must match dg's config format. Do only what the user asked for, a pull, a push, or both (pull first); if the request doesn't say, ask.
+
+To set up a machine, or to repair one where an agent cannot fetch, clone or push unattended, follow `setup.md`.
 
 ## Pull
 
