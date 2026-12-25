@@ -1,6 +1,6 @@
 # Training dynamics
 
-Training dynamics asks what the optimizer and the data are doing to a model over steps and checkpoints, rather than what a fixed checkpoint computes: whether updates carry signal or noise, whether logged series oscillate, and what forks of a run show. Use this page to pick the method; each linked doc has the recipe, a script with a self-test, and its pitfalls.
+Training dynamics asks what the optimizer and the data are doing to a model over steps and checkpoints, rather than what a fixed checkpoint computes: whether updates carry signal or noise, whether logged series oscillate, and what forks of a run show. Use this page to pick the method; each linked doc has the recipe and its pitfalls, and most have a script with a self-test.
 
 ## Which doc
 
@@ -14,6 +14,7 @@ Training dynamics asks what the optimizer and the data are doing to a model over
 - Do held-out loss drops come from copies of eval documents in the training data, and how much do they bias an eval set's loss? `eval-contamination.md`, `scripts/contamination.py`.
 - Which parameter families and depths carry a weight average's (EMA's) gain over the raw checkpoint? `weight-averages.md`, `scripts/weight_average.py`.
 - Is the difference of two weights (raw minus a weight average, two checkpoints) isotropic noise? `geometry.md` (`spectra.py diff`).
+- Why did trainer/sampler mismatch KL rise in an asynchronous RL run: higher staleness, faster drift or a few flipping tokens, numerical mismatch, or mislabeled policy versions? `mismatch-kl.md`.
 - Intervals and spikes on a single step series: `statistics.md` (block bootstrap, `bootstrap.py spikes`).
 
 ## Common ground

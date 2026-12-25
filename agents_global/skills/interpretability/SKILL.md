@@ -42,6 +42,7 @@ Read only the file a line names; each script's module docstring documents it. Ru
 - How much has a checkpoint memorized its recent training rows, and how fast does it forget? `memorization.md`, `scripts/memorization.py`.
 - Are eval sets contaminated by training text, and how much does it bias their loss? `eval-contamination.md`, `scripts/contamination.py`.
 - What do the attempts of a resumed run show as a paired experiment, how noisy is a checkpoint comparison, and how do deliberate forks measure curvature or judge an intervention? `forks.md`, `scripts/forks.py`.
+- Why did trainer/sampler mismatch KL rise in an asynchronous RL run (staleness, drift, a few flipping tokens, numerics, or mislabeled versions)? `mismatch-kl.md`.
 
 ## Setup and statistics
 
