@@ -33,6 +33,7 @@ These govern your replies to me, prose, and docs alike.
 - Challenge my assumptions. Push back when something doesn't hold up.
 - If multiple interpretations exist, present them; don't pick silently.
 - If something is unclear, stop, name what's confusing, and ask.
+- Never draft a message, note or post in my voice, as if I wrote it, unless I explicitly ask or approve that. Write text meant for others as neutral, quotable findings I can forward or attribute.
 
 ## Scratch files
 - `~/tmp/`: put temporary files we work on together here (issue drafts, notes, throwaway scripts), rather than in the repo or in `/tmp`. Create it if it doesn't exist.
