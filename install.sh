@@ -56,8 +56,8 @@ for localdir in ".local" ".config"; do
 done
 
 # Link a repo skills dir into a harness skills dir one entry at a time, never as a whole. A
-# harness skills dir is a shared namespace that other installers also write into (`git tree skills
-# --install`, `claude plugin init`); linking the repo dir itself would make this repo *be* that
+# harness skills dir is a shared namespace that other installers also write into (`git tree install
+# skills`, `claude plugin init`); linking the repo dir itself would make this repo *be* that
 # namespace, so their machine-specific output would land here as untracked files.
 link_skills() {
 	local src_dir="$1" dest_dir="$2" skilldir name
@@ -151,16 +151,17 @@ else
     (cd "$dg_src" && uvx --from . dg install "$dg_bin_dir") || exit 1
 fi
 
-# git-tree man page (makes `git tree --help` work via `man git-tree`). Absolute path: a fresh
-# bootstrap may not have ~/.local/bin on PATH yet. Command is git_tree-owned; see ../git_tree/CLAUDE.md.
+# git-tree man page (`git tree install manpage`, makes `git tree --help` work via `man git-tree`).
+# Absolute path: a fresh bootstrap may not have ~/.local/bin on PATH yet. Command is git_tree-owned;
+# see ../git_tree/CLAUDE.md.
 gt_bin="$HOME/.local/bin/git-tree"
-[ -x "$gt_bin" ] && "$gt_bin" manpage --install &>/dev/null || true
+[ -x "$gt_bin" ] && "$gt_bin" install manpage &>/dev/null || true
 
-# git-tree agent skills, linked into ~/.claude/skills and ~/.agents/skills. Command is
-# git_tree-owned; see ../git_tree/AGENTS.md. stdout is noise on a bootstrap, but stderr is kept:
-# the command refuses rather than overwrite a path it did not write, and a silent refusal would be
-# indistinguishable from a successful install.
-[ -x "$gt_bin" ] && "$gt_bin" skills --install >/dev/null || true
+# git-tree agent skills (`git tree install skills`), linked into ~/.claude/skills and
+# ~/.agents/skills. Command is git_tree-owned; see ../git_tree/AGENTS.md. stdout is noise on a
+# bootstrap, but stderr is kept: the command refuses rather than overwrite a path it did not write,
+# and a silent refusal would be indistinguishable from a successful install.
+[ -x "$gt_bin" ] && "$gt_bin" install skills >/dev/null || true
 
 # Restore nvim plugin state from lazy-lock.json, skipping when a lock file's content hash
 # matches its cache from the last successful restore. The cache lives outside the repo, since it's

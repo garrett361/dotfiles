@@ -171,38 +171,47 @@ class WiringTests(unittest.TestCase):
             0,
         )
 
-    def prepare_install(self):
+    def prepare_install(self) -> None:
         for name in ("install.sh",):
             shutil.copy2(ROOT / name, self.repo / name)
         for name in (
             ".config",
             ".local",
-            "agents_global",
-            "claude_global",
+            "agents_global/skills",
+            "claude_global/skills",
             "codex_global",
             "prime_agent_global",
             ".ssh",
         ):
-            (self.repo / name).mkdir(exist_ok=True)
+            (self.repo / name).mkdir(parents=True, exist_ok=True)
         shutil.copytree(ROOT / ".config/delegate", self.repo / ".config/delegate")
         (self.repo / ".local/scripts").mkdir()
-        (self.repo / "delegate").mkdir()
+        (self.base / "git_tree").mkdir()
+        (self.base / "delegate").mkdir()
         bins = self.base / "bin"
         bins.mkdir()
         uv = bins / "uv"
         uv.write_text("""#!/bin/sh
-printf '%s\\n' "$UV_TOOL_DIR" "$UV_TOOL_BIN_DIR" "$*" >> "$HOME/install-log"
-mkdir -p "$UV_TOOL_BIN_DIR"
-printf '#!/bin/sh\\nprintf "skills:%%s\\\\n" "$*" >> "$HOME/install-log"\\n' > "$UV_TOOL_BIN_DIR/dg"
-chmod +x "$UV_TOOL_BIN_DIR/dg"
+printf 'uv:%s\\n' "$*" >> "$HOME/install-log"
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/git-tree" <<'EOF'
+#!/bin/sh
+printf 'git-tree:%s:%s\\n' "$#" "$*" >> "$HOME/install-log"
+EOF
+chmod +x "$HOME/.local/bin/git-tree"
 """)
         uv.chmod(0o755)
+        uvx = bins / "uvx"
+        uvx.write_text("""#!/bin/sh
+printf 'uvx:%s:%s\\n' "$(pwd -P)" "$*" >> "$HOME/install-log"
+""")
+        uvx.chmod(0o755)
         nvim = bins / "nvim"
         nvim.write_text("#!/bin/sh\nexit 0\n")
         nvim.chmod(0o755)
         self.env["PATH"] = str(bins) + os.pathsep + self.env["PATH"]
 
-    def test_install_fresh_home(self):
+    def test_install_fresh_home(self) -> None:
         self.prepare_install()
         result = self.run_command(["bash", "install.sh"])
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -210,14 +219,29 @@ chmod +x "$UV_TOOL_BIN_DIR/dg"
             (self.home / ".config/delegate").resolve(), self.repo / ".config/delegate"
         )
         arch = os.uname().machine
-        log = (self.home / "install-log").read_text()
-        self.assertIn(f"/tools-{arch}\n", log)
-        self.assertIn(f"/bin/{arch}\n", log)
-        self.assertIn(f"tool install --editable {self.repo}/delegate --force", log)
-        self.assertIn("skills:skills --install", log)
+        log = (self.home / "install-log").read_text().splitlines()
+        self.assertIn(
+            f"uvx:{self.base / 'delegate'}:--from . dg install {self.home}/.local/bin/{arch}",
+            log,
+        )
         self.assertEqual(
             self.git("config", "--local", "core.hooksPath").stdout.strip(), ".githooks"
         )
+
+    def test_install_git_tree_manpage_and_skills(self) -> None:
+        self.prepare_install()
+        result = self.run_command(["bash", "install.sh"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.home / "install-log").read_text().splitlines()
+        self.assertIn(f"uv:tool install -e {self.base / 'git_tree'} --force", log)
+        self.assertIn("git-tree:2:install manpage", log)
+        self.assertIn("git-tree:2:install skills", log)
+        for skills_dir in (
+            self.home / ".claude/skills",
+            self.home / ".agents/skills",
+        ):
+            self.assertTrue(skills_dir.is_dir())
+            self.assertFalse(skills_dir.is_symlink())
 
     def test_install_existing_folder_refused(self):
         self.prepare_install()
