@@ -364,7 +364,7 @@ if [ "$pinned_ok" -eq 1 ]; then
     install_pinned gh "$GH_VERSION" \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_ASSET}" bin/gh
 
-    # gh-stack: gh extension the git-tree-stack-prs skill uses to link a branch chain into a GitHub
+    # gh-stack: gh extension /git-tree's stack-prs topic uses to link a branch chain into a GitHub
     # PR stack (`gh stack link`). `gh extension install` has no separate "already installed, skip"
     # behavior of its own, so check `gh extension list` first to keep re-runs quiet.
     if [ -x "$bin_dir/gh" ]; then

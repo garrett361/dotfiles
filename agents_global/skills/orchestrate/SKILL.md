@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: Run several determined subagents on independent work streams toward a goal, holding each to a target until it reaches a terminal state (done, a proven blocker, not worth it, escalated, or out of time), moving what works between streams and verifying every result before it reaches the user. Use when the user says "/orchestrate", asks you to orchestrate agents or work streams, or wants agents to push a hard problem over many hours while they are away. Not for a one-round review fan-out (review-plan, review-impl), a single delegated lookup, or a handoff to one worktree (git-tree-plan).
+description: Run several determined subagents on independent work streams toward a goal, holding each to a target until it reaches a terminal state (done, a proven blocker, not worth it, escalated, or out of time), moving what works between streams and verifying every result before it reaches the user. Use when the user says "/orchestrate", asks you to orchestrate agents or work streams, or wants agents to push a hard problem over many hours while they are away. Not for a one-round review fan-out (review-plan, review-impl), a single delegated lookup, or a handoff to one worktree (handoff).
 ---
 
 # Orchestrate

@@ -20,4 +20,4 @@ After a summary of your context, or in a branched or new session:
 2. Reconcile with reality before acting: the job queue, each worktree's `git status` and `git log`, each agent's last message.
 3. If another live session owns the agents, stop and ask the user; two orchestrators driving the same agents corrupt state.
 
-Agents' messages and scheduled reminders belong to the session that launched them; a new session cannot receive them. At round end, if your context is degraded, hand the remaining steps (reviews, the summary, and pushes only with the user's explicit approval for each) to a fresh session through these files, for example with git-tree-plan.
+Agents' messages and scheduled reminders belong to the session that launched them; a new session cannot receive them. At round end, if your context is degraded, hand the remaining steps (reviews, the summary, and pushes only with the user's explicit approval for each) to a fresh session through these files, for example with handoff.
