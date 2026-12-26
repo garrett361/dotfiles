@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 Personal dotfiles repo (macOS + Linux): Neovim (Lua), zsh/bash, CLI tools.
 
