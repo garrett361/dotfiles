@@ -140,6 +140,7 @@ FD_VERSION="10.5.0"
 GH_VERSION="2.103.3"
 GIT_LFS_VERSION="3.8.1"
 JQ_VERSION="1.8.2"
+KUBECTL_VERSION="1.38.0"
 
 pinned_ok=1
 case "$os-$arch" in
@@ -163,6 +164,7 @@ case "$os-$arch" in
         GH_ASSET="gh_${GH_VERSION}_macOS_arm64.zip"
         GIT_LFS_ASSET="git-lfs-darwin-arm64-v${GIT_LFS_VERSION}.zip"
         JQ_ASSET="jq-macos-arm64"
+        KUBECTL_ASSET="darwin/arm64"
         ;;
     Linux-x86_64)
         NVIM="nvim-linux-x86_64"
@@ -186,6 +188,7 @@ case "$os-$arch" in
         GH_ASSET="gh_${GH_VERSION}_linux_amd64.tar.gz"
         GIT_LFS_ASSET="git-lfs-linux-amd64-v${GIT_LFS_VERSION}.tar.gz"
         JQ_ASSET="jq-linux-amd64"
+        KUBECTL_ASSET="linux/amd64"
         ;;
     Linux-aarch64)
         NVIM="nvim-linux-arm64"
@@ -207,6 +210,7 @@ case "$os-$arch" in
         GH_ASSET="gh_${GH_VERSION}_linux_arm64.tar.gz"
         GIT_LFS_ASSET="git-lfs-linux-arm64-v${GIT_LFS_VERSION}.tar.gz"
         JQ_ASSET="jq-linux-arm64"
+        KUBECTL_ASSET="linux/arm64"
         ;;
     *)
         # Warn rather than exit: fzf, uv, claude and the brew branch still work.
@@ -380,6 +384,9 @@ if [ "$pinned_ok" -eq 1 ]; then
     # Linux images. Its release tag carries the jq- prefix rather than a bare v.
     install_pinned jq "$JQ_VERSION" \
         "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/${JQ_ASSET}"
+
+    install_pinned kubectl "$KUBECTL_VERSION" \
+        "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/${KUBECTL_ASSET}/kubectl"
 fi
 
 # Both prefixes, not just PATH: the installer runs in a child shell so it cannot put brew on this
