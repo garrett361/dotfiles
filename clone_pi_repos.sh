@@ -18,6 +18,7 @@ REPOS=(
     router
     prime-agent
     prime
+    model-factory
 )
 
 # git refuses to check out main twice, so the clone parks on a detached HEAD and the -main worktree
