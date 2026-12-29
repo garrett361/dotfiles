@@ -24,6 +24,7 @@ description: Open, reuse, rearrange, and inspect panes and windows in the user's
   ```
 - Flags: `-v` opens below, `-h` opens to the right, `-f` spans the full window width or height, `-l 50%` sets size, `-c <dir>` sets working directory, `-P -F '#{pane_id}'` prints the new pane's id, and `-d` keeps focus where it is (default gives focus to the new pane).
 - Wrap commands as `"<cmd>; exec \$SHELL"` so the pane stays alive after `<cmd>` exits and can be reused.
+- Label each pane you open for a long-lived job in plain words (see Labeling panes).
 - Launch Neovim as `nvim --cmd 'let g:auto_session_enabled = v:false' ...`: otherwise the user's auto-session plugin restores its saved session over the requested view at startup and, on quit, overwrites the user's own session for that directory and branch.
 - To reuse a pane running Neovim, quit it cleanly with `tmux send-keys -t <pane> Escape ":qa" Enter` (never `:qa!`, so unsaved buffers refuse to close), confirm a shell is back, then send the new command with `tmux send-keys -t <pane> "<cmd>" Enter`.
 
