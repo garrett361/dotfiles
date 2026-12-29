@@ -51,6 +51,7 @@
     "code-simplifier@claude-plugins-official": false,
     "frontend-design@claude-plugins-official": false
   },
+  "model": "claude-opus-5-5",
   "modelSettings": {
     "claude-opus-5-5": {
       "effortLevel": "high"
