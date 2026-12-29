@@ -35,6 +35,12 @@ description: Open, reuse, rearrange, and inspect panes and windows in the user's
 - Even out a window's layout: `tmux select-layout -t "$TMUX_PANE" even-horizontal|even-vertical|tiled|main-vertical`.
 - Resize a pane: `tmux resize-pane -t <pane> -U|-D|-L|-R <cells>` (or `-x <size>` / `-y <size>`).
 
+## Labeling panes
+
+- Label a pane with a pane user option, not its title: programs (shells, coding agents) rewrite `pane_title` through escape sequences, but `@label` stays: `tmux set -p -t <pane> @label "<label>"`; clear it with `tmux set -pu -t <pane> @label`.
+- Labels show only if the border format draws them. Check `tmux show -gv pane-border-format`; if it lacks `@label`, run `tmux set -g pane-border-status top` and `tmux set -g pane-border-format ' #{?@label,#{@label},#{pane_title}} '`, and tell the user this lasts until the tmux server restarts unless their tmux config sets it.
+- Verify with `tmux display -p -t <pane> '#{@label}'`.
+
 ## Safety
 
 - Only kill panes or windows you created in this session; ask before closing anything else, and before closing any pane running an editor or a long job.
