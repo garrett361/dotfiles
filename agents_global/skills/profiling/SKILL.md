@@ -133,6 +133,7 @@ An op-level win that disappears end to end is a finding, not noise: go to layer 
 - A trace figure when the mechanism is visual (a removed gap, new overlap): `reporting/figures.md`.
 - Say what was measured where: scaled-down proxy vs full model, traced vs untraced, which rank and step.
 - Single runs are single runs; say so rather than implying statistics you did not collect.
+- State every throughput number as a percentage of a back-of-the-envelope roofline (speed of light) for that workload on that hardware, at the measured operating point (`scripts/roofline.py` for ops and steps): one agent writes the roofline with every input and assumption named, and a second agent, from another model family where possible, reviews it for accuracy and reasonableness before the number is reported. A result far below 10% or near 100% is a reason to recheck the model or the measurement before publishing.
 
 ## Layout
 
