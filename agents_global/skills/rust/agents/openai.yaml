@@ -1,0 +1,3 @@
+interface:
+  display_name: "Rust"
+  short_description: "Write and review clean, conventional Rust"
