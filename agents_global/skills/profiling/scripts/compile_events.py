@@ -52,9 +52,11 @@ Paths are relative to RUN_DIR unless absolute. The defaults match a prime-rl run
   entries newer than the last step's end to an `after` row, and neither counts toward the last compile step. Without
   it, every entry lands in the step whose window holds it, the first or the last step at the ends.
 
-Prints a markdown table per step with any event (step time, Dynamo recompiles with their ranks, compiles per JIT cache
-with their nodes), then `last compile step: K` over all events. Pass K + 1 as the start of `run_metrics.py --steady` to
-report steady-state step time after every compile. `--events-csv` writes one row per event: kind, step, time, where
+Prints which JIT caches were listed on which hosts, then a markdown table per step with any event (step time, Dynamo
+recompiles with their ranks, compiles per JIT cache with their nodes), then `last compile step: K` over all events.
+K covers only the listed caches and hosts: check that list holds every node and cache the run used before calling
+the steps after K warm. Pass K + 1 as the start of `run_metrics.py --steady` to report steady-state step time after
+every compile. `--events-csv` writes one row per event: kind, step, time, where
 (rank or host), what (function and first guard failure, or cache entry).
 
 Usage:
@@ -249,6 +251,12 @@ def main():
               "TORCH_LOGS=recompiles); Dynamo counts below are not evidence of zero recompiles.\n")
     if not listings and not args.bundle:
         print("note: no JIT cache listing found; the missing compile columns are not evidence of zero compiles.\n")
+    if listings:
+        hosts_by_kind = defaultdict(set)
+        for _, kind, host in listings:
+            hosts_by_kind[kind].add(host)
+        print("listings read: " + "; ".join(f"{kind} on {','.join(sorted(hosts))}"
+                                            for kind, hosts in sorted(hosts_by_kind.items())) + "\n")
     events += cache_events(listings)
     for spec in args.bundle:
         events += bundle_events(spec)

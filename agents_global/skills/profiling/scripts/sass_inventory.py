@@ -15,7 +15,9 @@ skips cubins with no matching symbol before disassembly, which matters on caches
   `HMMA` (`mma.sync`), `UTCHMMA` (sm100 `tcgen05.mma`), `WARPGROUP.ARRIVE`/`DEPBAR` (WGMMA issue and
   wait), `LDGSTS` (`cp.async`), `UTMALDG`/`UTMASTG` (TMA), `UBLKCP` (bulk copy), `LDSM`/`STSM`
   (`ldmatrix`/`stmatrix`), `BAR.SYNC`/`BAR.ARV` (named barriers), `SYNCS` (mbarrier), `MUFU.*`, global
-  loads and stores, and `LDL`/`STL` (local memory traffic).
+  loads and stores, `LDL`/`STL` (local memory traffic), and atomics and reductions (`ATOM`, `ATOMG`, `ATOMS`, `RED`,
+  `REDG`) split by full opcode, which names the operation and any type suffix. An atomic whose result is unused
+  compiles to the `RED` family, so a search for `ATOM` alone misses it.
 
 Counts are static (instructions in the binary), not executed counts: a loop body the compiler emitted
 twice counts twice. Use ncu for executed counts.
@@ -154,12 +156,15 @@ def cubin_lines_by_source(nvdisasm: str, path: str, opcodes: list[str], arch: st
     return per_function
 
 
+ATOMICS = re.compile(r"(ATOMG?|ATOMS|REDG?)(\.|$)")
+
+
 def count_opcodes(lines: list[str], opcodes: list[str]) -> Counter:
     counts = Counter()
     for line in lines:
         instruction = line.split("*/", 1)[-1].strip()
         opcode = re.sub(r"^@!?U?P[T0-9]+\s+", "", instruction).split(" ")[0]
-        if opcode.startswith("HGMMA."):
+        if opcode.startswith("HGMMA.") or ATOMICS.match(opcode):
             counts[opcode] += 1
             continue
         for prefix in opcodes:
@@ -197,7 +202,7 @@ def main():
             resources = usage.get((arch, name)) or usage.get(("", name), "resource usage not found")
             print(f"### {title}\n\n`{path}`\n\n{resources}, {len(lines)} instructions\n")
             print("| opcode | count |\n|---|---|")
-            for opcode in sorted(k for k in counts if k.startswith("HGMMA")) + opcodes:
+            for opcode in sorted(k for k in counts if k.startswith("HGMMA") or ATOMICS.match(k)) + opcodes:
                 if counts.get(opcode):
                     print(f"| `{opcode}` | {counts[opcode]} |")
             print()

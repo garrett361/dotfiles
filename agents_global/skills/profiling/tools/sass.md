@@ -13,11 +13,7 @@ Covers inspecting cubins and diffing compiled PTX/TTIR/SASS across compilers or 
 
 ## Reading it
 
-- `scripts/sass_inventory.py <cache dir, cubin or .so> ...` prints, per kernel (and per SASS arch in a
-  multi-arch `.so`), registers/stack/local plus static counts of `HGMMA` by shape, `HMMA`, `UTCHMMA`
-  (sm100), `LDGSTS`, TMA, `LDSM`/`STSM`, barriers (`BAR.*`, mbarrier `SYNCS`) and `MUFU`. Works on TileLang,
-  CuTe DSL and Triton cubins as well as `.so` extensions (e.g. `flash_mla`). Pass `--kernel` on a large cache: it
-  skips non-matching cubins before disassembly (3 s instead of 5.5 min on a 983-cubin Triton cache).
+- `scripts/sass_inventory.py <cache dir, cubin or .so> ...` prints, per kernel (and per SASS arch in a multi-arch `.so`), registers/stack/local plus static counts of `HGMMA` by shape, `HMMA`, `UTCHMMA` (sm100), `LDGSTS`, TMA, `LDSM`/`STSM`, barriers (`BAR.*`, mbarrier `SYNCS`), `MUFU`, and atomics and reductions (`ATOM`, `ATOMG`, `ATOMS`, `RED`, `REDG`) by full opcode. Works on TileLang, CuTe DSL and Triton cubins as well as `.so` extensions (e.g. `flash_mla`). Pass `--kernel` on a large cache: it skips non-matching cubins before disassembly (3 s instead of 5.5 min on a 983-cubin Triton cache).
 - MMA flavor: `HGMMA` is WGMMA (sm90a), `HMMA` is `mma.sync`. `WARPGROUP.DEPBAR.LE gsb0, 0x0` right after the
   `HGMMA`s means the WGMMA is waited on immediately (synchronous).
 
