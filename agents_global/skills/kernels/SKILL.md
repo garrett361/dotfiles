@@ -11,7 +11,7 @@ When adding to this skill, write only general advice that holds on any machine: 
 
 ## Rule: inspect the compiled kernel after every structural change
 
-Many kernel regressions are silent: the kernel stays correct and only gets slower. After every structural change (a new fusion, a moved pointer computation, a new epilogue op, a different tile or stage count), check the compiled artifacts before timing: pipelining and MMA counts in the IR, vector widths in PTX, `n_regs`, `n_spills` and shared memory. When the change should not alter arithmetic, check outputs bitwise (`torch.equal`) against the unfused or previous kernel. Then measure with the profiling skill (`../profiling/SKILL.md`): op timing with `../profiling/scripts/bench_ops.py`, the A/B hygiene rules, ncu for why.
+Many kernel regressions are silent: the kernel stays correct and only gets slower. After every structural change (a new fusion, a moved pointer computation, a new epilogue op, a different tile or stage count), check the compiled artifacts before timing: pipelining and MMA counts in the IR, vector widths in PTX, `n_regs`, `n_spills` and shared memory. When the change should not alter arithmetic, check outputs bitwise (`torch.equal`) against the unfused or previous kernel; the other correctness gates (atomics and repeatability, selectors such as top-k, poisoned destinations) are in `../profiling/tools/do-bench.md`, "Correctness first". Then measure with the profiling skill (`../profiling/SKILL.md`): op timing with `../profiling/scripts/bench_ops.py`, the A/B hygiene rules, ncu for why.
 
 ## Rule: compute the floor before building a kernel
 

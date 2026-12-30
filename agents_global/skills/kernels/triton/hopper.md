@@ -12,12 +12,13 @@ Applies to Hopper (`sm90a`) with Triton 3.8.0 (and 3.9 where noted) and torch 2.
 | Check | Where | Healthy |
 |---|---|---|
 | cp.async pipelining | `async_copy_global_to_local` count in TTGIR | nonzero |
-| WGMMA | `warp_group_dot ` count in TTGIR | one per MMA in the loop |
+| WGMMA | `warp_group_dot ` count in TTGIR | one per MMA in the loop, when M is a multiple of 64 |
 | MMA overlap | `pendings = ` on `ttng.warp_group_dot_wait` in TTGIR | 1 inside the loop (0 only in the drain after it) |
 | Loops after flattening | `scf.for ` count in TTGIR | one fewer per fused loop |
 | 128-bit register loads | `ld.global.v4.b32` or `ld.global.cg.v4.b32` in PTX | present on the vectorized loads |
 | Spills | `ck.n_spills` | 0 |
 
+- A `tl.dot` whose M is not a multiple of 64 (e.g. 16 or 32) lowers to `mma.sync` (`HMMA` in SASS), so a zero `warp_group_dot` count there is expected, not a regression.
 - For the mainloop's instructions, use `../profiling/tools/sass.md` (`../profiling/scripts/sass_inventory.py <TRITON_CACHE_DIR> --kernel <name>`); to see what a change altered, `../profiling/scripts/artifact_diff.py` on two fresh `TRITON_CACHE_DIR`s.
 - When one kernel lags a sibling that shares its structure (e.g. the input-gradient GEMM vs the forward GEMM), profile both with `../profiling/tools/nsight-compute.md` and compare `smsp__inst_executed.sum`, registers, and the `dispatch` and `wait` stall reasons. Extra instructions with dispatch and wait stalls point at address arithmetic in the mainloop (the stride items below), not at memory.
 
