@@ -128,6 +128,7 @@ An op-level win that disappears end to end is a finding, not noise: go to layer 
 ## 4. Report hard evidence
 
 - A results table with medians, spread (min/max), and the exact configs and commits of both arms.
+- Name each statistic: a paired difference of run means (`scripts/paired_rounds.py`) is not a difference of run medians. When a run ends early, report the step window every run completed first, and label any wider subset.
 - An ASCII diagram of what differs between the arms: `reporting/ascii-diagrams.md`.
 - A trace figure when the mechanism is visual (a removed gap, new overlap): `reporting/figures.md`.
 - Say what was measured where: scaled-down proxy vs full model, traced vs untraced, which rank and step.

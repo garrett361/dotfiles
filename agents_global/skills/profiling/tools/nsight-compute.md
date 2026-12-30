@@ -92,8 +92,8 @@ Recipes below require counter access (`ncu` 2025.3.1+):
 - Both Memory and Compute throughput well below peak: latency-bound. WarpStateStats says which stall
   dominates; `scripts/ncu_source_lines.py` says where. `long_sb` means waiting on global/local memory,
   `barrier` on `__syncthreads`, `mio`/`lg` on full load/store queues, `wait` on fixed-latency dependencies.
-- Occupancy: compare Achieved with Theoretical Occupancy, and read the "Block Limit" rows (registers,
-  shared memory, warps) for what caps it. Low occupancy matters most when latency-bound.
+- For gathers and other indirect reads, compare DRAM bytes with compulsory traffic (the unique sectors touched), not with requested bytes: repeated indices can hit in L2, so a no-reuse traffic estimate is a lower bound only once reuse is ruled out.
+- Occupancy: compare Achieved with Theoretical Occupancy, and read the "Block Limit" rows (registers, shared memory, warps) for what caps it. Low occupancy matters most when latency-bound. Report it as either a residency limit or measured active warps, and name the source; when computing it with the driver's `cuOccupancyMaxActiveBlocksPerMultiprocessor`, pass the compiled function, the launch's threads per block and its actual dynamic shared memory.
 - These cutoffs are rules of thumb, not ncu outputs; the OPT notes under each section also estimate a speedup.
 
 ## Gotchas

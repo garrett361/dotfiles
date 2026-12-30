@@ -59,6 +59,8 @@ user_annotation enclosing the kernel's launch on its thread, outermost first, jo
 innermost cpu_op's first 3 Input Dims. Use it to split kernels that one name serves (e.g. nvjet GEMMs of the LM head,
 dense layers and the optimizer) by launching op, annotation or shape, and to keep a custom op's kernels out of a
 name-based category (see `top_kernels.py --category-context`). `--comm` detection and `--step-boundary` stay name-only.
+Ranks load one after another on one thread, and at about 200k GPU events per rank `--category-context` took about 2
+minutes per rank, so settle the regexes with `--ranks 0` before running every rank.
 
 The header also reports the number of GPU activities (kernels, memcpys, memsets) per step. `--csv` writes the table's
 rows, ending with the same total rows as the printed table ("traced step window", then with `--untraced` the residual
@@ -341,7 +343,8 @@ def main():
     parser.add_argument("--comm-label", action="append", default=[], help="LABEL:REGEX naming comm kernels")
     parser.add_argument("--category-context", action="store_true",
                         help="match --category and --comm-label against '<host stack> [<dims>] : <name>'")
-    parser.add_argument("--untraced", action="append", default=[], help="LABEL=SECONDS untraced median step")
+    parser.add_argument("--untraced", action="append", default=[],
+                        help="LABEL=SECONDS untraced median step, in seconds though the table prints ms")
     parser.add_argument("--ranks", default=None, help="comma list of ranks (file order or deviceId) to include")
     parser.add_argument("--host-depth", type=int, default=1)
     parser.add_argument("--top-idle", type=int, default=10, help="host-late idle sites kept per arm, rest folded")

@@ -103,8 +103,10 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--csv", default=None)
     parser.add_argument("--run", action="append", default=[], help="GROUP:VARIANT=RUN_DIR, instead of --csv")
-    parser.add_argument("--summarize", action="append", default=[], help="COLUMN=METRIC, write a summary CSV")
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--summarize", action="append", default=[],
+                        help="COLUMN=METRIC, one flag per summary column; writes a summary CSV to --out")
+    parser.add_argument("--out", required=True,
+                        help="output: the CSV with --summarize, --step-table or --fit, else the figure")
     parser.add_argument("--bar", action="append", default=[], help="COLUMN:TITLE")
     parser.add_argument("--noise", default=None, help="comma-separated same-code variants for the noise band")
     parser.add_argument("--whiskers", action="store_true", help="draw COLUMN_min to COLUMN_max on every bar")
