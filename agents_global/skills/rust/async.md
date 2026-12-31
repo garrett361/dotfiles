@@ -16,6 +16,8 @@ A future can be dropped at any `.await`: the client disconnects, a `select!` bra
 - **Admission against a drain needs a real ordering argument.** A single atomic increment cannot decide what a concurrent drain sees: the flag write, the flag read and the counter read all matter. Serialize admission and the switch to draining under the same lock, or show the ordering on both sides.
 - **Late results for callers who left must not accumulate.** Register the waiter before dispatching and discard replies that match no waiter; if replies can arrive before registration, bound the results map itself.
 - Blocking work (file reads, CPU-heavy loops) does not belong on the async runtime's threads: use `spawn_blocking` or a separate pool.
+- **A deadline checked between awaits cannot stop work blocked inside one.** A loop that checks elapsed time after each step never fires while a read hangs, and `spawn_blocking` work cannot be cancelled at all (aborting its handle only detaches it). Bound each await with `tokio::time::timeout` on the remaining budget, and where the process must stop at a limit whatever the blocked work does, use a watchdog that does not depend on it (an OS thread or a timer on another runtime that exits the process).
+- **A handler returning does not mean its response was written.** The server can still be writing the body to a slow client. To stop cleanly, close admission, use the server's graceful shutdown (for example axum's `with_graceful_shutdown`) so outstanding responses finish, then await the background task whose result decides the exit status before returning from `main`; returning when the server stops skips its result.
 
 ## Shared ownership
 

@@ -11,6 +11,7 @@
 - **Every `unsafe` block carries a `// SAFETY:` comment** that names the invariant it relies on and where it is established.
 - **Soundness is a property of the module, not the block** (The Rustonomicon, "Working with unsafe"). An `unsafe` block depends on invariants that safe code in the same module maintains; changing a `<` to `<=` in a safe bounds check can break it. Keep the fields those invariants depend on private, and review the whole module when touching either side.
 - **Validate before crossing into `unsafe` or foreign code.** Counts, indices, dtypes and shapes from files or the network are checked first (`errors.md`, "Boundaries"); an out-of-range index handed to a kernel reads or writes out of bounds with no panic.
+- **Memory that a device or a remote peer may still write is not a Rust slice.** A DMA or RDMA target, or a buffer whose transfer was abandoned after a timeout, can change at any moment, so forming `&[u8]` over it is a data race and the compiler may re-read it after you checked it. Copy out with raw-pointer or volatile reads into memory only you own, then verify and use the copy.
 - Know the list of undefined behavior in the Rust Reference (data races, dangling or misaligned access, invalid values such as a `bool` that is not 0 or 1, aliasing violations); "it worked in the test" proves nothing about undefined behavior.
 
 ## FFI

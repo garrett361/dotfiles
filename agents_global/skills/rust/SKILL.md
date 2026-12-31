@@ -9,6 +9,12 @@ Paths in this skill are relative to this skill's directory. It holds general Rus
 
 Most rules below come from mistakes coding agents made repeatedly in real Rust work; the rest from the standard references (`resources.md`). Each sub-document expands its area.
 
+## Improving this skill
+
+Keep this skill growing from real work. When a Rust mistake costs a review round, a fix commit or a failed run, and the same mistake could happen in another repository, add or sharpen the rule here in the same session: a correction or a cut beats an addition, and a new rule goes in the sub-document that covers its area, with a one-line rule in this file only if agents keep missing it. Write only general advice: state a fact by the condition it depends on (crate and version, platform, symptom), and never record repository, project, host or workload names, paths to one task's files, or dated session notes.
+
+This skill directory is a symlink into the dotfiles git repo (`readlink -f` on it shows where). Commit each improvement there right away with a conventional commit such as `docs(rust): ...`, staging only the files you changed, because other sessions may hold uncommitted edits in the same repo.
+
 ## Rule: run the repository's gates on the whole workspace before calling it done
 
 From the workspace root: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked` and `cargo test --workspace --locked`, under the repository's pinned toolchain and warning policy, plus any build variant the repository supports with optional native code turned off. Checking one crate does not compile its siblings' tests, and unformatted commits followed by "fmt" fixups were the most common churn. `tooling.md`.
